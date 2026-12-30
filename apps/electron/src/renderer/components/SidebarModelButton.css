@@ -20,7 +20,7 @@
   line-height: 1.35;
   overflow-wrap: anywhere;
 }
-.session-account-popup :is(header, footer, button), .session-account-row {
+.session-account-popup :is(header, footer, button) {
   display: flex;
   align-items: center;
 }
@@ -51,10 +51,12 @@
 }
 .session-account-popup svg { flex-shrink: 0; }
 .session-account-popup hr { margin: 4px 8px; border: none; border-top: 1px solid var(--account-line); }
-.session-account-row { flex-wrap: wrap; }
-.session-account-row hr { flex: 1 0 calc(100% - 52px); margin: 2px 10px 2px 41px; }
+.session-account-row { position: relative; border-radius: 10px; }
+.session-account-row hr { margin: 2px 10px 2px 41px; }
 .session-account-popup:popover-open { display: flex; flex-direction: column; }
 .session-provider-list {
+  position: relative;
+  overflow-anchor: none;
   min-height: 92px;
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -90,28 +92,94 @@
 @media (pointer: coarse) {
   .session-account-popup .session-provider-connect { min-height: 44px; }
 }
-.session-account-popup .desktop-rail-model-brand { flex: none; color: inherit; font-weight: 600; }
+.session-account-popup .desktop-rail-model-brand {
+  flex: none;
+  place-content: center;
+  color: inherit;
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 1;
+}
+/* Keep the rail's 21px column. Compensate for different ink coverage in the 24×24 SVGs. */
+.session-account-popup .desktop-rail-model-brand > .provider-brand-mark {
+  width: var(--account-mark-size, 20px);
+  height: var(--account-mark-size, 20px);
+}
+.session-account-popup [data-brand="qwen"] { --account-mark-size: 18px; }
+.session-account-popup :is([data-brand="openrouter"], [data-brand="zai"], [data-brand="glm-coding"]) { --account-mark-size: 19px; }
+.session-account-popup :is([data-brand="gemini"], [data-brand="google"], [data-brand="github-copilot"],
+    [data-brand="kimi"], [data-brand="kimi-code"], [data-brand="minimax"]) { --account-mark-size: 22px; }
+.session-account-popup :is([data-brand="kimi"], [data-brand="kimi-code"]) > .provider-brand-mark { translate: 0 1px; }
 .session-provider-connect, .session-account-choice, .session-account-auto, .session-account-manage { width: 100%; }
-.session-provider-connect > span:nth-child(2), .session-account-row .session-account-choice, .session-provider-label,
+.session-provider-connect > span:nth-child(2), .session-provider-label,
 .session-account-auto > span { flex: 1; min-width: 0; }
 .session-provider-label strong, .session-account-popup .session-provider-label small, .session-account-auto > span,
 .session-provider-connect > span:nth-child(2) { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .session-provider-summary { display: flex; gap: 6px; align-items: center; }
 .session-provider-summary > strong { min-width: 0; }
 .session-provider-summary > small { flex: none; margin-block: 0; margin-inline-start: auto; max-width: 47%; }
-.session-account-popup .session-account-choice[draggable="true"] { position: relative; cursor: grab; }
-.session-account-choice img { -webkit-user-drag: none; }
-.session-account-choice[data-dragging] { opacity: .55; }
-.session-account-choice[data-drop]::after {
-  content: "";
-  position: absolute;
-  inset-inline: 8px;
-  height: 2px;
-  border-radius: 2px;
-  background: var(--account-accent);
+.session-account-strip {
+  position: relative;
+  overflow: clip;
+  border-radius: 9px;
 }
-.session-account-choice[data-drop="before"]::after { top: 0; }
-.session-account-choice[data-drop="after"]::after { bottom: 0; }
+.session-account-strip > button { transform: translateX(var(--account-slide, 0px)); }
+/* The logo slides out first. Keep the account name visible next to Remove
+   without reflowing usage text under the pointer. */
+.session-account-strip .session-provider-label {
+  --label-offset: max(0px, -31px - var(--account-slide, 0px));
+  translate: var(--label-offset) 0;
+  clip-path: inset(0 var(--label-offset) 0 0);
+}
+.session-account-strip .session-provider-summary,
+.session-account-strip .session-provider-label small.session-account-limits {
+  margin-inline-end: var(--label-offset);
+}
+.session-account-choice {
+  touch-action: pan-y pinch-zoom;
+  user-select: none;
+}
+.session-account-choice img { -webkit-user-drag: none; }
+.session-account-popup .session-account-choice[data-sortable] { cursor: grab; }
+.session-account-row[data-dragging] {
+  z-index: 1;
+  background: var(--account-surface);
+  box-shadow: 0 5px 16px #0002, 0 1px 4px #0001;
+}
+.session-account-row[data-dragging] .session-account-choice[data-sortable] { cursor: grabbing; }
+.session-account-chevron { display: flex; color: var(--account-muted); }
+.session-account-choice[aria-expanded="true"] .session-account-chevron { rotate: 90deg; }
+.session-account-row:not([data-dragging]):has([aria-expanded="true"]) { background: color-mix(in srgb, var(--account-muted) 6%, transparent); }
+.session-account-options { overflow: clip; margin-inline: 31px 4px; }
+.session-account-models { overflow-y: auto; max-height: min(174px, 30dvh); }
+.session-account-options :is(.session-account-model, .session-account-reconnect) {
+  width: 100%;
+  min-height: 34px;
+}
+.session-account-model { justify-content: space-between; }
+.session-account-model[aria-pressed="true"], .session-account-options .session-account-reconnect { color: var(--account-accent); }
+.session-account-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  margin-block: 2px 4px;
+  padding-top: 3px;
+  border-top: 1px solid var(--account-line);
+  color: var(--account-muted);
+  font-size: var(--ui-caption-size);
+}
+.session-account-actions button:last-child { color: var(--account-danger); }
+@media (pointer: coarse) {
+  .session-account-popup .session-account-options button { min-height: 44px; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .session-account-chevron { transition: rotate 180ms cubic-bezier(.2,.8,.25,1); }
+  .session-account-row { transition: box-shadow 150ms ease-out; }
+  .session-provider-list:has([data-dragging]) .session-account-row:not([data-dragging]) {
+    transition: transform 200ms cubic-bezier(.2,.8,.25,1);
+  }
+}
 .session-account-popup .session-provider-label small:is([data-status="needs_auth"], [data-status="quota_exhausted"], [data-status="limits_unavailable"]) {
   color: var(--account-danger);
   font-weight: 500;
@@ -188,9 +256,13 @@
   .session-account-popup small { color: inherit; }
 }
 .session-account-popup .session-account-remove {
-  align-self: stretch;
+  position: absolute;
+  inset: 0 auto 0 100%;
   justify-content: center;
+  width: max-content;
+  min-width: 76px;
   max-width: 38%;
+  font-weight: 550;
   color: var(--account-danger);
   background: color-mix(in srgb, var(--account-danger) 12%, transparent);
 }

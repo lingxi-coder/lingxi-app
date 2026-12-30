@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { lazy, Suspense, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { AccountStatus } from './AccountStatus';
 import { AccountKeyUsage } from './AccountKeyUsage';
 import { accountUsageByAccount } from '../../shared/accountUsage';
@@ -13,6 +13,7 @@ import { tr } from '../i18n/locale';
 import { useT } from '../theme/ThemeContext';
 import { Icon } from './Icon';
 import { ProviderBrandIcon } from './settings/pages/ProviderBrandIcon';
+import { useSessionAccountGestures } from './useSessionAccountGestures';
 import './SidebarModelButton.css';
 
 import type { AccountDialogRequest } from './settings/pages/ProviderAccounts';
@@ -39,10 +40,7 @@ export function SidebarModelButton({ bridge, onOpenSettings }: Props) {
   const [saving, setSaving] = useState(false);
   const [failed, setFailed] = useState(false);
   const [dialog, setDialog] = useState<AccountDialogRequest>();
-  const [revealed, setRevealed] = useState<string>();
   const [authRequired, setAuthRequired] = useState<Set<string>>(() => new Set());
-  const swipe = useRef<{ id: string; x: number; y: number; moved: boolean }>();
-  const wheel = useRef({ id: '', distance: 0, time: 0 });
   const [confirm, setConfirm] = useState<{ request: SessionAccountRequest; name: string; model?: string }>();
   const { desktop } = bridge;
   const sessionId = bridge.activeSession?.sessionId;
@@ -61,10 +59,7 @@ export function SidebarModelButton({ bridge, onOpenSettings }: Props) {
     const toggle = () => {
       const visible = !!element?.matches(':popover-open');
       setOpen(visible);
-      setRevealed(undefined);
       setAuthRequired(new Set());
-      swipe.current = undefined;
-      setDrag(undefined);
       setConfirm(undefined);
       setFailed(false);
     };
@@ -133,10 +128,8 @@ export function SidebarModelButton({ bridge, onOpenSettings }: Props) {
     return new Map([...ids].map(id => [id, accountUsageByAccount(bridge.cost?.by_account, id)]));
   }, [rows, open, bridge.cost?.by_account]);
   const subscriptions = currentRows.filter(row => isSubscription(row.account) && row.account.enabled).map(row => identityOf(row.account));
-  const [drag, setDrag] = useState<{ context: string; from: number; over?: number }>();
   const positions = useRef(new Map<HTMLElement, number>());
   const orderKey = JSON.stringify(subscriptions);
-  const dragContext = JSON.stringify([sessionId, scope, revision, model.reference, orderKey]);
   useLayoutEffect(() => {
     const before = positions.current;
     positions.current = new Map();
@@ -208,8 +201,12 @@ export function SidebarModelButton({ bridge, onOpenSettings }: Props) {
     } else void save(request, reorder);
   }
 
-  const canReorder = !pinned && subscriptions.length > 1 && !unavailable && (!saving || !!preview)
-    && !!automatic && isSubscription(automatic);
+  const canReorder = subscriptions.length > 1 && !unavailable && (!saving || !!preview)
+    && (pinned ? !!selected && isSubscription(selected.account) && selected.targetModel === model.reference
+      : !!automatic && isSubscription(automatic));
+  const gestures = useSessionAccountGestures(
+    JSON.stringify([open, !!confirm, sessionId, scope, revision, model.reference, orderKey, canReorder, unavailable]),
+    locked, move);
 
   function move(from: number, to: number) {
     if (!canReorder || !subscriptions[from] || !subscriptions[to] || from === to) return;
@@ -219,7 +216,7 @@ export function SidebarModelButton({ bridge, onOpenSettings }: Props) {
     });
     const order = [...subscriptions];
     order.splice(to, 0, ...order.splice(from, 1));
-    choose(undefined, order, true);
+    choose(selected, order, true);
   }
 
   useEffect(() => {
@@ -251,7 +248,10 @@ export function SidebarModelButton({ bridge, onOpenSettings }: Props) {
           event.preventDefault();
           event.stopPropagation();
           if (confirm) setConfirm(undefined);
-          else close();
+          else if (gestures.dismiss()) {
+            const opener = gestures.expanded ?? gestures.revealed;
+            if (opener) document.getElementById(opener)?.focus({ preventScroll: true });
+          } else close();
         }
       }}>
       {open && <>
@@ -268,15 +268,15 @@ export function SidebarModelButton({ bridge, onOpenSettings }: Props) {
             <button type="button" disabled={locked} onClick={() => void save({ ...confirm.request, confirmMetered: true })}>{tr('session_account_confirm')}</button>
           </footer>
         </div> : <>
-          <div className="session-provider-list">
+          <div ref={gestures.list} className="session-provider-list">
             {rows.map((row, i) => {
               const { account, provider: entry, label: name, targetModel, modelLabel } = row;
               const index = subscriptions.findIndex(item => sameAccount(item, account));
               const checked = active === row;
               const sortable = canReorder && index >= 0;
-              const currentDrag = sortable && drag?.context === dragContext ? drag : undefined;
-              const drop = currentDrag?.over === index && currentDrag.from !== index
-                ? (index < currentDrag.from ? 'before' : 'after') : undefined;
+              const buttonId = id + '-account-' + row.directoryIndex;
+              const expanded = gestures.expanded === buttonId;
+              const revealed = gestures.revealed === buttonId;
               const caption = targetModel ? modelLabel : tr('session_account_unavailable');
               const health = snapshot?.health.filter(h => sameAccount(h, account)).sort((a, b) => b.healthRevision - a.healthRevision)[0];
               const contact = row.email && row.email !== name ? row.email : undefined;
@@ -292,101 +292,78 @@ export function SidebarModelButton({ bridge, onOpenSettings }: Props) {
                 close();
                 setDialog({ action, account, snapshot });
               };
-              return <div className="session-account-row" key={rowId}
-                onWheel={event => {
-                  const { deltaX, deltaY, timeStamp } = event;
-                  if (locked || Math.abs(deltaX) <= Math.abs(deltaY)) return;
-                  const previous = wheel.current;
-                  const distance = deltaX + (previous.id === rowId && timeStamp - previous.time < 200 &&
-                    previous.distance * deltaX > 0 ? previous.distance : 0);
-                  wheel.current = { id: rowId, distance, time: timeStamp };
-                  if (Math.abs(distance) >= 32) setRevealed(distance > 0 ? rowId : undefined);
-                }}>
+              return <div className="session-account-row" key={rowId} data-order-index={sortable ? index : undefined}>
                 {i > 0 && rows[i - 1].provider.id !== entry.id && <hr />}
-                <button type="button" className="session-account-choice"
-                  disabled={locked && !sortable} aria-disabled={locked || (!targetModel && !reconnect)}
-                  onPointerDown={event => {
-                    swipe.current = { id: rowId, x: event.clientX, y: event.clientY, moved: false };
-                  }}
-                  onPointerMove={event => {
-                    const start = swipe.current;
-                    if (locked || !start || start.id !== rowId || event.buttons !== 1) return;
-                    const dx = event.clientX - start.x;
-                    if (Math.abs(dx) < 3 || Math.abs(dx) <= Math.abs(event.clientY - start.y)) return;
-                    // Chromium starts native drag after a few pixels. Reserve horizontal movement for swipe.
-                    event.currentTarget.draggable = false;
-                    start.moved = true;
-                    event.currentTarget.setPointerCapture(event.pointerId);
-                    if (Math.abs(dx) >= 36) setRevealed(dx < 0 ? rowId : undefined);
-                  }}
-                  onPointerUp={event => { event.currentTarget.draggable = sortable; }}
-                  onPointerCancel={event => { event.currentTarget.draggable = sortable; }}
-                  draggable={sortable} data-drop={drop} data-dragging={currentDrag?.from === index || undefined}
-                  aria-keyshortcuts={sortable ? 'Alt+ArrowUp Alt+ArrowDown' : undefined}
-                  onKeyDown={event => {
-                    if (event.key === 'Delete' && !locked) { event.preventDefault(); setRevealed(rowId); return; }
-                    if (!sortable || !event.altKey || !['ArrowUp', 'ArrowDown'].includes(event.key)) return;
-                    event.preventDefault();
-                    move(index, index + (event.key === 'ArrowUp' ? -1 : 1));
-                  }}
-                  onDragStart={event => {
-                    if (!sortable || swipe.current?.moved) { event.preventDefault(); return; }
-                    setRevealed(undefined);
-                    event.dataTransfer.effectAllowed = 'move';
-                    setDrag({ context: dragContext, from: index });
-                  }}
-                  onDragOver={event => {
-                    if (!currentDrag) return;
-                    event.preventDefault();
-                    event.dataTransfer.dropEffect = 'move';
-                    if (currentDrag.over !== index) setDrag({ ...currentDrag, over: index });
-                  }}
-                  onDragLeave={event => {
-                    if (currentDrag?.over === index && !event.currentTarget.contains(event.relatedTarget as Node | null))
-                      setDrag({ ...currentDrag, over: undefined });
-                  }}
-                  onDrop={event => {
-                    if (!currentDrag) return;
-                    event.preventDefault();
-                    setDrag(undefined);
-                    move(currentDrag.from, index);
-                  }}
-                  onDragEnd={() => setDrag(undefined)}
-                  aria-current={checked || undefined} aria-pressed={selected === row} title={[methodLabel, summary, contact, caption].filter(Boolean).join(' · ')}
-                  onClick={event => {
-                    if (event.detail && swipe.current?.moved) return;
-                    if (revealed) { setRevealed(undefined); return; }
-                    if (reconnect) { showDialog('reconnect'); return; }
-                    if (locked || !targetModel) return;
-                    if (selected === row && targetModel === model.reference) close();
-                    else choose(row);
-                  }}>
-                  <ProviderBrandIcon provider={entry} className="desktop-rail-model-brand" />
-                  <span className="session-provider-label">
-                    <span className="session-provider-summary">
-                      <strong dir="auto">{summary}</strong>
-                      {checked && <Icon name="check" size={15} color={t.accent} stroke={2.1} />}
-                      <small>{caption}</small>
+                <div className="session-account-strip" onWheel={gestures.onWheel}>
+                  <button id={buttonId} type="button" className="session-account-choice" {...gestures.pointerHandlers}
+                    data-sortable={sortable || undefined}
+                    aria-keyshortcuts={sortable ? 'Delete Alt+ArrowUp Alt+ArrowDown' : 'Delete'}
+                    onKeyDown={event => {
+                      if (event.key === 'Delete' && !locked) {
+                        event.preventDefault();
+                        gestures.reveal(event.currentTarget);
+                        return;
+                      }
+                      if (!sortable || !event.altKey || !['ArrowUp', 'ArrowDown'].includes(event.key)) return;
+                      event.preventDefault();
+                      move(index, index + (event.key === 'ArrowUp' ? -1 : 1));
+                    }}
+                    onContextMenu={event => { if (sortable) event.preventDefault(); }}
+                    aria-current={checked || undefined} aria-expanded={expanded} aria-controls={expanded ? buttonId + '-options' : undefined}
+                    title={[methodLabel, summary, contact, caption].filter(Boolean).join(' · ')}
+                    onClick={event => gestures.toggle(buttonId, event.detail)}>
+                    <ProviderBrandIcon provider={entry} className="desktop-rail-model-brand" />
+                    <span className="session-provider-label">
+                      <span className="session-provider-summary">
+                        <strong dir="auto">{summary}</strong>
+                        {checked && <Icon name="check" size={15} color={t.accent} stroke={2.1} />}
+                        <small>{caption}</small>
+                        <span className="session-account-chevron" aria-hidden="true"><Icon name="chevronR" size={13} stroke={2} /></span>
+                      </span>
+                      {usageApi ? <AccountKeyUsage api={usageApi} account={account} method={methodLabel} contact={contact}
+                        session={usage.get(account.providerId)?.get(account.accountId)?.get(account.identityGeneration)} />
+                        : (methodLabel || contact) && <small>{methodLabel}{contact && <>{methodLabel && ' · '}<bdi>{contact}</bdi></>}</small>}
+                      {bridge.providerAccounts && isSubscription(account) &&
+                        <AccountStatus compact api={bridge.providerAccounts} account={account} health={health} onAuthRequired={required => {
+                          setAuthRequired(previous => {
+                            if (previous.has(rowId) === required) return previous;
+                            const next = new Set(previous);
+                            if (required) next.add(rowId); else next.delete(rowId);
+                            return next;
+                          });
+                        }} />}
+                      {account.authKind === 'api_key' && account.enabled && health && health.status !== 'ready' &&
+                        <small data-status={health.status}>{tr(health.status === 'needs_auth' ? 'provider_accounts_limit_invalid' : 'provider_accounts_health_' + health.status)}</small>}
+                      {account.authKind === 'api_key' && !account.enabled && <small>{tr('provider_accounts_health_disabled')}</small>}
                     </span>
-                    {usageApi ? <AccountKeyUsage api={usageApi} account={account} method={methodLabel} contact={contact}
-                      session={usage.get(account.providerId)?.get(account.accountId)?.get(account.identityGeneration)} />
-                      : (methodLabel || contact) && <small>{methodLabel}{contact && <>{methodLabel && ' · '}<bdi>{contact}</bdi></>}</small>}
-                    {bridge.providerAccounts && isSubscription(account) &&
-                      <AccountStatus compact api={bridge.providerAccounts} account={account} health={health} onAuthRequired={required => {
-                        setAuthRequired(previous => {
-                          if (previous.has(rowId) === required) return previous;
-                          const next = new Set(previous);
-                          if (required) next.add(rowId); else next.delete(rowId);
-                          return next;
-                        });
-                      }} />}
-                    {account.authKind === 'api_key' && account.enabled && health && health.status !== 'ready' &&
-                      <small data-status={health.status}>{tr(health.status === 'needs_auth' ? 'provider_accounts_limit_invalid' : 'provider_accounts_health_' + health.status)}</small>}
-                    {account.authKind === 'api_key' && !account.enabled && <small>{tr('provider_accounts_health_disabled')}</small>}
-                  </span>
-                </button>
-                {revealed === rowId && <button type="button" className="session-account-remove" disabled={locked}
-                  onClick={() => showDialog('remove')}>{tr('provider_accounts_remove')}</button>}
+                  </button>
+                  <button type="button" className="session-account-remove" disabled={!revealed || locked}
+                    aria-hidden={!revealed} onClick={() => showDialog('remove')}>{tr('provider_accounts_remove')}</button>
+                </div>
+                <AccountOptions open={expanded} buttonId={buttonId}>
+                  {() => <>
+                    {reconnect ? <button type="button" className="session-account-reconnect" disabled={locked}
+                      onClick={() => showDialog('reconnect')}><Icon name="refresh" size={14} />{tr('provider_accounts_reconnect')}</button>
+                      : <div className="session-account-models">
+                        {row.modelOptions.map(({ reference, label }) => {
+                          const pinnedModel = selected === row && reference === model.reference;
+                          return <button type="button" className="session-account-model" key={reference}
+                            disabled={locked} aria-pressed={pinnedModel} title={reference}
+                            onClick={() => pinnedModel ? close() : choose({ ...row, targetModel: reference, modelLabel: label })}>
+                            <span>{label}</span>
+                            {pinnedModel && <Icon name="check" size={14} color={t.accent} stroke={2} />}
+                          </button>;
+                        })}
+                      </div>}
+                    <div className="session-account-actions">
+                      <button type="button" onClick={() => {
+                        close();
+                        onOpenSettings(providerById(entry.id) ? 'provider-credentials' : 'custom-providers', entry.id);
+                      }}>{tr('session_account_manage')}</button>
+                      <button type="button" disabled={locked} onClick={() => showDialog('remove')}>{tr('provider_accounts_remove')}</button>
+                    </div>
+                  </>}
+                </AccountOptions>
               </div>;
             })}
             {!!available.length && <>
@@ -424,4 +401,35 @@ export function SidebarModelButton({ bridge, onOpenSettings }: Props) {
       </>}
     </div>
   </>;
+}
+
+// Mount only the open list (a provider can offer hundreds of models). Keep it
+// inert during collapse and reverse from the current height on a second click.
+function AccountOptions({ open, buttonId, children }: { open: boolean; buttonId: string; children: () => ReactNode }) {
+  const [present, setPresent] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const panel = ref.current;
+    if (!panel) return;
+    panel.inert = !open;
+    const from = present ? panel.getBoundingClientRect().height : 0;
+    panel.getAnimations().forEach(animation => animation.cancel());
+    const to = open ? panel.scrollHeight : 0;
+    if (open) setPresent(true);
+    const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const finish = () => {
+      if (open) panel.parentElement?.scrollIntoView({ block: 'nearest', behavior: reduced ? 'instant' : 'smooth' });
+      else setPresent(false);
+    };
+    if (reduced) return finish();
+    const animation = panel.animate([{ height: from + 'px' }, { height: to + 'px' }],
+      { duration: open ? 220 : 170, easing: 'cubic-bezier(.2,.8,.25,1)', fill: 'both' });
+    animation.onfinish = () => {
+      if (open) animation.cancel();
+      finish();
+    };
+    return () => { animation.onfinish = null; };
+  }, [open]);
+  return open || present ? <div ref={ref} className="session-account-options" id={buttonId + '-options'}
+    role="group" aria-labelledby={buttonId}>{children()}</div> : null;
 }

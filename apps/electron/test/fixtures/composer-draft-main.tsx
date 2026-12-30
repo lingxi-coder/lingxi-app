@@ -331,7 +331,7 @@ function FixtureAccountRail({ bridge }: { bridge: ReturnType<typeof bridgeFixtur
   const [model, setModel] = useState('openai-chatgpt/gpt-6.1-sol');
   const [choice, setChoice] = useState<SessionModelAccount>();
   const snapshot = fixtureAccountSnapshot(['openai', 'openai-chatgpt', 'openai-chatgpt', 'gemini'],
-    ['openai/gpt-6.1-sol', 'openai-chatgpt/gpt-6.1-sol', 'gemini/gemini-pro']);
+    ['openai/gpt-6.1-sol', 'openai-chatgpt/gpt-6.1-sol', 'gemini/gemini-pro', 'openai-chatgpt/gpt-6-astra']);
   ['Work', 'OpenAI', 'Team', 'Studio'].forEach((name, i) => { snapshot.accounts[i].displayName = name; });
   const quotaFixture = new URLSearchParams(location.search).has('quota-status');
   if (quotaFixture) snapshot.health[0].status = 'quota_exhausted';

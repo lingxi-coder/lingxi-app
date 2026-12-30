@@ -57,8 +57,10 @@ test('provider rows preview the exact eligible model and keep real names scoped 
   assert.equal(rows[0].label, 'Ari');
   assert.ok(!rows.some(row => row.label.includes('Previous')));
   assert.equal(rows[1].targetModel, 'gemini/gpt-6.3-astra');
+  assert.deepEqual(rows[1].modelOptions.map(item => item.reference), ['gemini/gpt-6.3-astra', 'gemini/a', 'gemini/b']);
   assert.deepEqual(available.map(entry => entry.id), ['anthropic']);
   assert.equal(rows[2].targetModel, 'custom/team/wire');
+  assert.equal(rows[2].modelOptions[0].reference, 'custom/team/wire');
   const request = { model: sub, configRevision: 1, storeScope: providers.storeScope, pinned: gemini,
     targetModel: rows[1].targetModel, order: [], confirmMetered: true };
   assert.equal(resolveSessionAccount(sub, providers, request).model, rows[1].targetModel);
@@ -68,9 +70,26 @@ test('provider rows preview the exact eligible model and keep real names scoped 
   providers.modelAvailability![2].eligibleAccountIds = [];
   assert.throws(() => resolveSessionAccount(sub, providers, request), 'must not silently change the preview');
   assert.equal(sessionProviders(sub, providers, catalog).rows[1].targetModel, 'gemini/b');
-  assert.equal(sessionProviders(sub, providers, catalog, { gemini: { visibleModelIds: ['a'] } }).rows[1].targetModel, 'gemini/a');
-  assert.equal(sessionProviders(sub, providers, catalog, { gemini: { showInModelPicker: false } }).rows[1].targetModel, undefined);
+  const visible = sessionProviders(sub, providers, catalog, { gemini: { visibleModelIds: ['a'] } }).rows[1];
+  assert.equal(visible.targetModel, 'gemini/a');
+  assert.deepEqual(visible.modelOptions.map(item => item.reference), ['gemini/a']);
+  const hidden = sessionProviders(sub, providers, catalog, { gemini: { showInModelPicker: false } }).rows[1];
+  assert.equal(hidden.targetModel, undefined);
+  assert.deepEqual(hidden.modelOptions, []);
   assert.equal(providers.accounts[0].providerId, 'gemini');
+});
+
+test('account options disambiguate duplicate labels and keep the current visible model first', () => {
+  const directory = fixtureAccountSnapshot(['custom'], ['custom/org-a/alpha', 'custom/org-b/alpha', 'custom/org-a/alpha']);
+  const current = 'custom/org-b/alpha';
+  const [account] = sessionProviders(current, directory).rows;
+  assert.deepEqual(account.modelOptions, [
+    { reference: current, label: 'org-b/alpha' },
+    { reference: 'custom/org-a/alpha', label: 'org-a/alpha' },
+  ]);
+  assert.equal(account.modelLabel, 'org-b/alpha');
+  const [hidden] = sessionProviders(current, directory, [], { custom: { showInModelPicker: false } }).rows;
+  assert.deepEqual(hidden.modelOptions.map(item => item.reference), [current]);
 });
 
 test('account menu, billing confirmation and errors have complete desktop translations', async () => {

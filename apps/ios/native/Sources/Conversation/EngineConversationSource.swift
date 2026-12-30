@@ -2204,6 +2204,12 @@ final class EngineConversationSource: ConversationSource {
         return (parentID, parentEpoch, sideEpoch, outstanding)
     }
 
+    private func sharingRoute(modelID: String? = nil) -> AISharingRoute {
+        AISharingRoute(model: modelID ?? (model.activeModelId.isEmpty ? config.model : model.activeModelId),
+                       profiles: config.providerProfilesJson, routing: config.providerRoutingJson,
+                       vision: config.visionDelegationEnabled, apiBase: config.apiBase)
+    }
+
     private func submitCommand(_ command: ClientCommand, expectedSessionEpoch: UInt64? = nil,
                                followUp: (owner: UInt64, priority: String)? = nil,
                                beforePromptDispatch: (() -> Bool)? = nil) async throws {
@@ -2236,6 +2242,19 @@ final class EngineConversationSource: ConversationSource {
         try Task.checkCancellation()
         if let expectedSessionEpoch, sessionEpoch != expectedSessionEpoch { throw CancellationError() }
         if sideID != nil, sideEnded { throw CancellationError() }
+        let needsConsent: Bool
+        switch command {
+        case .answerAskUserQuestion, .resumeTurn: needsConsent = true
+        case .approvePermission(_, let response): needsConsent = response != .deny
+        default: needsConsent = ownsTurnAdmission
+        }
+        if needsConsent {
+            let epoch = sessionEpoch
+            let route = sharingRoute()
+            guard await SafetyConsent.shared.request(route), epoch == sessionEpoch,
+                  !isRetiredForReconnect, !sideEnded, route == sharingRoute(),
+                  SafetyConsent.shared.permits(route) else { throw CancellationError() }
+        }
         #if DEBUG
         if beforePromptDispatch != nil { await promptDispatchBarrierForTesting?() }
         #endif
@@ -2670,7 +2689,10 @@ final class EngineConversationSource: ConversationSource {
     }
 
     func nativeVoiceReply(binding: AudioPromptBinding, target: NativeVoiceTarget, wave: Data) async throws -> (pcm: Data, scope: String?) {
+        let route = sharingRoute(modelID: target.profile + "/" + target.model)
+        guard await SafetyConsent.shared.request(route) else { throw CancellationError() }
         guard let handle, AudioPromptDraft.valid(wave), await recordingBinding() == binding,
+              SafetyConsent.shared.permits(route),
               isCurrentVoiceTarget(binding, target) else { throw AudioServiceFailure.unavailable }
         let op = UUID().uuidString.lowercased()
         var request: [String: Any] = [

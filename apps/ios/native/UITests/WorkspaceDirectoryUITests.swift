@@ -50,7 +50,9 @@ final class WorkspaceDirectoryUITests: XCTestCase {
             browse.tap()
             let choose = app.buttons["workspace.browser.choose"]
             XCTAssertTrue(choose.waitForExistence(timeout: 5), app.debugDescription)
-            XCTAssertTrue(choose.isHittable)
+            // The button appears before the asynchronous directory listing completes.
+            XCTAssertTrue(choose.wait(for: \.isEnabled, toEqual: true, timeout: 10), app.debugDescription)
+            XCTAssertTrue(choose.wait(for: \.isHittable, toEqual: true, timeout: 5), app.debugDescription)
             XCTAssertGreaterThanOrEqual(choose.frame.height, 44)
             XCTAssertLessThanOrEqual(choose.frame.maxY, app.frame.maxY)
             capture(app, "Workspace-Browser-\(theme)-Chinese")

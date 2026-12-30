@@ -691,7 +691,7 @@ export class SessionRuntime {
   onRealtimeAudioEvent(callback: (eventJson: string) => void): () => void {
     this.realtimeAudioSubscribers.add(callback); return () => this.realtimeAudioSubscribers.delete(callback);
   }
-  private activeRealtime?: { client: BridgeClient; generation: number; release(): void; disconnected?: () => void };
+  private activeRealtime?: { consentCurrent?: () => void; client: BridgeClient; generation: number; release(): void; disconnected?: () => void };
   private finishRealtime(interrupted = false): void {
     const active = this.activeRealtime;
     if (!active) return;
@@ -705,13 +705,22 @@ export class SessionRuntime {
     const client = this.requireClient();
     if (this.changingSessionAccount || this.pendingModelSwitch) throw new Error('Realtime audio context changed');
     if (this.activeRealtime) throw new Error('A realtime call is active.');
-    this.assertTurnStartAllowed();
-    const active = { client, generation: this.generation, release: this.retainAudioOperation(), disconnected };
+    const cloud = this.opts.consent && JSON.parse(requestJson).cloud;
+    const model = cloud?.binding === 'explicit_profile' ? cloud.profileId : this.cachedAudioSessionContext?.profileId;
+    this.assertTurnStartAllowed(model, 'Audio');
+    const active = { client, generation: this.generation, consentCurrent: this.opts.consent?.captureOwner(),
+      release: this.retainAudioOperation(), disconnected };
     this.activeRealtime = active;
     try { client.sendCommand({ type: 'start_realtime_audio', request_json: requestJson }); }
     catch (error) { if (this.activeRealtime === active) this.finishRealtime(); throw error; }
   }
-  realtimeAudioInput(inputJson: string): void { this.requireClient().sendCommand({ type: 'realtime_audio_input', input_json: inputJson }); }
+  realtimeAudioInput(inputJson: string): void {
+    if (this.opts.consent) {
+      if (!this.activeRealtime?.consentCurrent) throw new Error('Realtime audio is inactive');
+      this.activeRealtime.consentCurrent();
+    }
+    this.requireClient().sendCommand({ type: 'realtime_audio_input', input_json: inputJson });
+  }
   stopRealtimeAudio(): void {
     const active = this.activeRealtime;
     if (!active) return;
@@ -1362,6 +1371,7 @@ export class SessionRuntime {
     if (this.changingWorkspace) throw new Error('interrupted: The target chat’s directory is being changed.');
     const config = task.automation;
     if (!config?.model) throw new Error('paused: Configure a model for this task.');
+    const checkOwner = this.opts.consent?.captureOwner();
     const generation = this.generation;
     while (this.turnActive || this.pendingInteractions > 0) {
       if (this.resumeOperationInProgress) throw new Error('interrupted: The target chat is being resumed.');
@@ -1406,13 +1416,19 @@ export class SessionRuntime {
         || selectionKey(model.reasoning.provider_default) === selectionKey(selection)
         || (selection.type === 'token_budget' && model.reasoning.budget_range && selection.tokens >= model.reasoning.budget_range.min_tokens && selection.tokens <= model.reasoning.budget_range.max_tokens);
       if (!supported) throw new Error('paused: The configured reasoning setting is unavailable. Choose another effort.');
+      if (this.opts.consent) {
+        try { checkOwner?.(); await this.prepareAiConsent(config.model); }
+        catch { throw new Error('paused: AI consent required.'); }
+        assertPreparing();
+      }
       await beforeStart?.();
       if (this.accountDeliveryPending) this.refreshAccountSkills();
       assertPreparing();
       if (this.reconcileBot && this.needsBotReconciliation)
         throw new Error('interrupted: Bot settings changed during scheduled preparation.');
       return await new Promise<string>((resolve, reject) => {
-        this.assertTurnStartAllowed();
+        checkOwner?.();
+        this.assertTurnStartAllowed(config.model);
         this.pendingScheduledTurns.set(runId, { resolve, reject });
         this.activeTurn = true;
         this.activeTurnGeneration = this.generation;
@@ -1603,7 +1619,33 @@ export class SessionRuntime {
     return false;
   }
 
-  private assertTurnStartAllowed(): void {
+  private aiEndpoint?: string;
+  private aiRoute(model = this.remoteModel, service: 'Chat' | 'Audio' = 'Chat') {
+    const selected = model ?? this.cachedAudioSessionContext?.profileId;
+    const enabled = new Set(this.accountSnapshot?.accounts.filter(a => a.enabled).map(a => a.executionBindingId));
+    if (selected) enabled.add(selected.split('/')[0]!);
+    const profiles = this.latestOfficialProviderCatalog
+      .filter(entry => enabled.has(entry.provider_id) || (selected && entry.models.some(m => m.reference === selected || m.model_id === selected)))
+      .map(entry => ({ provider_id: entry.provider_id, base_url: entry.definition?.base_url }));
+    return { service, model: selected, endpoint: this.aiEndpoint, profiles,
+      settings: this.credentialRoutingSettings, directory: this.accountSnapshot };
+  }
+
+  async prepareAiConsent(model?: string, service: 'Chat' | 'Audio' = 'Chat') {
+    if (!this.opts.consent) return;
+    const checkOwner = this.opts.consent.captureOwner();
+    const client = this.requireClient();
+    const generation = this.generation;
+    if (this.credentialRoutingSettings === undefined) await this.ensureCredentialSettings();
+    if (client !== this.client || generation !== this.generation) throw new Error('Session changed before consent');
+    checkOwner();
+    await this.opts.consent.request(this.aiRoute(model, service));
+    checkOwner();
+    if (client !== this.client || generation !== this.generation) throw new Error('Session changed during consent');
+  }
+
+  private assertTurnStartAllowed(model?: string, service: 'Chat' | 'Audio' = 'Chat'): void {
+    this.opts.consent?.assert(this.aiRoute(model, service));
     this.opts.assertTurnStartAllowed?.(this.engineWorkspacePath || this.projectPath);
   }
 
@@ -2849,6 +2891,7 @@ export class SessionRuntime {
     this.configuredCustomProviderIds = [];
     this.credentialRoutingSettings = undefined;
     this.selectedModelReference = undefined;
+    this.aiEndpoint = undefined;
     this.accountSnapshot = undefined;
     this.appliedAccount = undefined;
     this.pendingCredentialSettings?.reject(new Error('Provider settings loading was interrupted.'));
@@ -2950,6 +2993,7 @@ export class SessionRuntime {
     // An engine receives only the access token; this host refreshes the session.
     if (this.disposed) throw new Error('SessionRuntime is disposed');
     this.selectedModelReference = launch.model;
+    this.aiEndpoint = launch.apiBaseUrl;
     this.activeWorkspace = launch.workspace;
     if (launch.sessionId && launch.sessionId !== this.sessionId) {
       throw new Error('bridge launch session id does not match the runtime');
@@ -4437,9 +4481,10 @@ export class SessionRuntime {
     if (desktop && (!id || validatedImages.length || admission.recording || context || typeof admission.observeOnly !== 'boolean'
         || !admission.authorize || !admission.desktopSent || !admission.desktopUpdate))
       throw new Error('Invalid desktop request');
-    if (desktop || this.opts.resolveProviderAccounts || this.pendingModelSwitch || this.pendingCompaction) {
+    if (desktop || this.opts.consent || this.opts.resolveProviderAccounts || this.pendingModelSwitch || this.pendingCompaction) {
       const generation = this.generation;
       const client = this.requireClient();
+      const checkOwner = this.opts.consent?.captureOwner();
       const token = Symbol('pending prompt');
       this.pendingPromptHydrations.set(token, id);
       this.notifyActivityChanged();
@@ -4459,6 +4504,9 @@ export class SessionRuntime {
             if (this.credentialRoutingSettings === undefined) await this.ensureCredentialSettings();
             if (this.selectedModelReference || this.sessionAccountState().choice) await this.refreshProviderAccounts();
           }
+          checkOwner?.();
+          if (this.opts.consent) await this.prepareAiConsent();
+          checkOwner?.();
           if (this.archiving || !this.pendingPromptHydrations.has(token) || generation !== this.generation || client !== this.client) throw new Error('Prompt credential loading was interrupted.');
           await this.sendPreparedPrompt(prompt, validatedImages, id, context, source, admission, token);
         } finally {
@@ -4623,6 +4671,7 @@ export class SessionRuntime {
     const id = validateRequestId(requestId);
     const permissionResponse = validatePermissionResponse(response);
     if (!this.pendingPermissionIds.has(id)) throw new Error('permission request is not pending');
+    if (permissionResponse.type !== 'deny') this.opts.consent?.assert(this.aiRoute());
     this.requireClient().approvePermission(id, permissionResponse);
     this.clearPendingPermission(id);
     this.completePendingSessionResumeIfReady();
@@ -4644,6 +4693,7 @@ export class SessionRuntime {
     const pending = this.pendingComputerAccessIds.get(id);
     if (!pending) throw new Error('computer access request is not pending');
     assertComputerAccessSubset(pending, computerAccessResponse);
+    this.opts.consent?.assert(this.aiRoute());
     this.requireClient().approveComputerAccess(id, computerAccessResponse);
     this.pendingComputerAccessIds.delete(id);
     this.notifyRemotePending();
@@ -4676,6 +4726,7 @@ export class SessionRuntime {
     const id = validateRequestId(requestId);
     const validatedAnswers = validateAskUserQuestionAnswers(answers);
     if (!this.pendingAskUserQuestionIds.has(id)) throw new Error('AskUserQuestion request is not pending');
+    this.opts.consent?.assert(this.aiRoute());
     this.requireClient().answerAskUserQuestion(id, validatedAnswers);
     this.clearPendingAskUserQuestion(id);
     this.completePendingSessionResumeIfReady();
@@ -4854,6 +4905,7 @@ export class SessionRuntime {
   /** Capture one read-only summary from this runtime without interrupting its turn. */
   prepareSessionHandoff(requestId: string, targetMode: RuntimeSessionMode, signal: AbortSignal, retry = false): Promise<Extract<ClientEvent, { type: 'session_handoff_prepared' }>> {
     const client = this.requireClient();
+    this.opts.consent?.assert(this.aiRoute());
     const generation = this.generation;
     return new Promise((resolve, reject) => {
       let settled = false;
@@ -4908,6 +4960,16 @@ export class SessionRuntime {
     if (this.archiving) throw new Error('This chat is being archived.');
     const input = validateClientCommand(command, this.activeWorkspace, this.sideCommands);
     const usesSkills = ['run_slash_command', 'side_chat_create', 'side_chat_submit', 'task_message', 'send_prompt', 'send_audio_prompt', 'force_compact'].includes(input.type);
+    if (this.opts.consent && usesSkills) {
+      const side = input.type === 'side_chat_submit' ? JSON.parse(input.command_json) : undefined;
+      const needsConsent = input.type === 'side_chat_create' ? !!input.initial_input :
+        !side || ['send_prompt', 'run_slash_command', 'answer_ask_user_question', 'approve_permission', 'force_compact'].includes(side.type);
+      if (needsConsent) {
+        await this.prepareAiConsent();
+        authorize?.();
+        this.opts.consent.assert(this.aiRoute());
+      }
+    }
     if (usesSkills && this.reconcileBot && this.needsBotReconciliation) {
       return this.prepareTurn('turn_id' in input ? validateOptionalTurnId(input.turn_id) : undefined, check =>
         this.dispatchPreparedCommand(input, usesSkills, source, authorize, check));
@@ -4985,9 +5047,14 @@ export class SessionRuntime {
         return;
       }
       if (validated.type === 'side_chat_end') this.sideChatRecovery.requestEnd(validated.side_id);
-      if (validated.type === 'side_chat_create') this.pendingSideCreates.add(validated.request_id);
+      if (validated.type === 'side_chat_create') {
+        if (validated.initial_input) this.opts.consent?.assert(this.aiRoute());
+        this.pendingSideCreates.add(validated.request_id);
+      }
       if (validated.type === 'side_chat_submit') {
         const child = JSON.parse(validated.command_json);
+        if (['answer_ask_user_question', 'approve_permission', 'force_compact'].includes(child.type))
+          this.opts.consent?.assert(this.aiRoute());
         if (child.type === 'send_prompt' || child.type === 'run_slash_command') {
           this.assertTurnStartAllowed();
           this.pendingSideWork.set(validated.request_id, { side: validated.side_id, turn: child.turn_id });
@@ -5101,6 +5168,7 @@ export class SessionRuntime {
     const client = this.requireClient();
     if (['force_compact', 'task_message', 'send_prompt', 'send_audio_prompt', 'start_realtime_audio'].includes(validated.type))
       this.assertTurnStartAllowed();
+    if (validated.type === 'record_prompt_suggestion_submission') this.opts.consent?.assert(this.aiRoute());
     if (validated.type === 'force_compact') {
       if (this.pendingCompaction) return;
       this.setCompactionActive(true);

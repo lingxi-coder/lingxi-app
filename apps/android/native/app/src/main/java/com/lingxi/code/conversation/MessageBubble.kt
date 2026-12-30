@@ -1,5 +1,8 @@
 package com.lingxi.code.conversation
 
+import com.lingxi.code.safety.ReportButton
+import com.lingxi.code.safety.ReportKind
+
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.FlowRow
@@ -232,6 +235,7 @@ fun MessageBubble(
                         }
                     }
                 }
+                if (!streaming) ReportButton(ReportKind.AI, message.id)
                 if (isCollapsible) {
                     val toggleLabel = stringResource(
                         if (expanded) R.string.chat_run_collapse else R.string.chat_run_expand,

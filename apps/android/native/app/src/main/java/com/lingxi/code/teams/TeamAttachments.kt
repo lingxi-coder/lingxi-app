@@ -264,7 +264,7 @@ internal object TeamAttachments {
     fun sha256Hex(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
 
     /** Whether an answer will not change by asking again. Anything else (no connection, a busy service) is tried again. */
-    fun isFinal(code: String): Boolean = code == "STALE_CHANNEL_MEMBERSHIP" || code.startsWith("UPLOAD_") || code.startsWith("ATTACHMENT_") || code.startsWith("INVALID_") ||
+    fun isFinal(code: String): Boolean = permanentSafetyFailure(code) || code == "STALE_CHANNEL_MEMBERSHIP" || code.startsWith("UPLOAD_") || code.startsWith("ATTACHMENT_") || code.startsWith("INVALID_") ||
         code in setOf("CONVERSATION_REQUIRED", "MEMBERSHIP_REQUIRED", "STALE_MEMBERSHIP", "SIGN_IN_REQUIRED", "REQUEST_TOO_LARGE", "COMMAND_ID_CONFLICT")
 
     fun boundedInt(value: Any?, range: IntRange): Int? {

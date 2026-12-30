@@ -301,6 +301,15 @@ final class IOSAudioProviderService {
             && notice.remainsBlocked(by: health(notice.account))
     }
 
+    /// Per-frame validation must stay cheap. Never parse profiles, hash or read
+    /// defaults on the microphone or playback loop.
+    struct SharingApproval {
+        let owner: String?
+        let revocation: UUID
+        let providerRevision: Int
+        let region: String?
+    }
+
     struct Route {
         let owner: IOSAudioOwner?
         let version: UUID?
@@ -308,6 +317,7 @@ final class IOSAudioProviderService {
         let revision: UInt64
         var explicitScope: String?
         var credential: Credential?
+        var sharing: SharingApproval?
     }
 
     struct PinnedOperation {
@@ -628,6 +638,12 @@ final class IOSAudioProviderService {
     func checkRoute(_ route: Route, checkQuota: Bool = false) throws {
         try Task.checkCancellation()
         guard route.revision >= observedRevision else { throw CancellationError() }
+        if let grant = route.sharing {
+            guard grant.owner == FirebaseAccount.shared.user?.uid,
+                  grant.revocation == SafetyConsent.shared.revocation,
+                  grant.providerRevision == ProviderRepository.shared.syncRevision,
+                  grant.region == (contextRegion ?? hostRegion) else { throw CancellationError() }
+        }
         if let context = route.context, !acceptsScope(context.accountScope, profile: context.profileId) {
             throw CancellationError()
         }
@@ -658,6 +674,29 @@ final class IOSAudioProviderService {
         }
     }
 
+    private func authorizeAudio(_ route: Route, kind: String, profile: String, model: String?,
+                                provider: String, revision: Int) async throws -> Route {
+        guard revision == ProviderRepository.shared.syncRevision else { throw CancellationError() }
+        let account = route.credential.flatMap { credential in accounts().accounts.first(where: credential.matches) }
+        let binding = account?.executionBindingId ?? profile
+        let profiles = ProviderRepository.shared.makeLaunchSnapshot().profiles.filter {
+            $0.id == binding || binding.hasPrefix($0.id + ":") || $0.id == profile
+        }
+        let endpoints = profiles.flatMap { [$0.baseURL] + $0.connections.map(\.baseURL) }
+        let region = contextRegion ?? hostRegion
+        let identity = [account?.accountId ?? "", String(account?.identityGeneration ?? 0),
+                        route.explicitScope ?? route.context?.accountScope ?? ""]
+        let sharing = AISharingRoute(audioKind: kind, profile: binding, model: model,
+                                     provider: account?.providerId ?? provider, endpoints: endpoints,
+                                     region: region ?? "", account: AISharingRoute.hash(identity))
+        guard await SafetyConsent.shared.request(sharing) else { throw CancellationError() }
+        var approved = route
+        approved.sharing = SharingApproval(owner: FirebaseAccount.shared.user?.uid, revocation: SafetyConsent.shared.revocation,
+                                           providerRevision: revision, region: region)
+        try checkRoute(approved, checkQuota: true)
+        return approved
+    }
+
     func pinRealtime(snapshot: AudioConfigurationSnapshot, owner: IOSAudioOwner) async throws -> (host: IosAudioProviderHost, requestJSON: String, route: Route) {
         guard ["turn_based", "interruptible"].contains(snapshot.configuration.conversation.interaction) else {
             throw AudioServiceFailure.nativeFailure("Interruptible realtime capture is unavailable. Select turn-based conversation.")
@@ -667,12 +706,14 @@ final class IOSAudioProviderService {
         let routeOwner = route.owner
         let capturedContext = route.context
         guard let profileID = profileID(for: binding, owner: routeOwner), !profileID.isEmpty else { throw AudioServiceFailure.unavailable }
+        let providerRevision = ProviderRepository.shared.syncRevision
         let transport = try obtainHost(binding: binding, owner: routeOwner)
         guard let adapter = transport as? IOSAudioProviderHost else { throw AudioServiceFailure.unsupported }
         let request = try requestJSON(binding: binding, kind: "realtime", operationID: UUID().uuidString.lowercased(), snapshot: snapshot, voice: snapshot.configuration.conversation.voice?.id, sessionContext: capturedContext)
         let response = try await preview(host: transport, request: request, route: route)
         var object = try Self.object(response, request: request)
         let capability = Self.parseRealtimeCapability(object)
+        let capabilityProvider = object["providerId"] as? String ?? ""
         let modelID = binding.modelId ?? capability.modelID
         if let issue = capability.accountIssue { throw AudioServiceFailure.nativeFailure(issue.message) }
         guard capability.supported, capability.readiness == "ready", capability.models.contains(modelID) else {
@@ -691,6 +732,8 @@ final class IOSAudioProviderService {
             object["expectedAccountScope"] = scope
             route.explicitScope = scope
         }
+        route = try await authorizeAudio(route, kind: "realtime", profile: profileID, model: modelID,
+                                         provider: capabilityProvider, revision: providerRevision)
         return (adapter.host, String(decoding: try JSONSerialization.data(withJSONObject: object, options: .sortedKeys), as: UTF8.self), route)
     }
 
@@ -738,6 +781,7 @@ final class IOSAudioProviderService {
     func pin(kind: AudioProviderKind, snapshot: AudioConfigurationSnapshot, voice: String? = nil, owner: IOSAudioOwner? = nil, operationID: String? = nil, maximumBytes: UInt64? = nil, timeoutBudgetMs: UInt64? = nil) async throws -> PinnedOperation {
         let binding = Self.binding(for: kind, configuration: snapshot.configuration)
         var route = try route(for: binding, owner: owner, revision: snapshot.revision)
+        let providerRevision = ProviderRepository.shared.syncRevision
         let host = try obtainHost(binding: binding, owner: owner)
         guard let profile = profileID(for: binding, owner: owner), !profile.isEmpty else {
             throw AudioServiceFailure.nativeFailure("Choose a provider profile or open a session before using cloud audio.")
@@ -772,6 +816,8 @@ final class IOSAudioProviderService {
             pinnedRequest["expectedAccountScope"] = scope
             route.explicitScope = scope
         }
+        route = try await authorizeAudio(route, kind: kind.rawValue, profile: profile, model: model,
+                                         provider: capability.route.providerId, revision: providerRevision)
         let pinnedJSON = String(decoding: try JSONSerialization.data(withJSONObject: pinnedRequest, options: .sortedKeys), as: UTF8.self)
         return PinnedOperation(id: id, host: host, requestJSON: pinnedJSON, profileID: profile, modelID: model, maxDurationSeconds: capability.maxDurationSeconds, owner: owner, route: route)
     }
@@ -797,7 +843,7 @@ final class IOSAudioProviderService {
         for operation: PinnedOperation,
         send: () async throws -> String
     ) async throws -> ([String: Any], IOSAudioSessionContext?) {
-        guard let route = operation.route else { throw CancellationError() }
+        guard let route = operation.route, route.sharing != nil else { throw CancellationError() }
         try checkRoute(route, checkQuota: true)
         let payload: String
         do {

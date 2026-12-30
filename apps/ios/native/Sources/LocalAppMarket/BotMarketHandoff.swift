@@ -127,6 +127,7 @@ struct BotMarketHandoffPage: View {
             Section("bot_market_download") {
                 Text(handoff.stage == "installed" ? "bot_market_downloaded_desktop" : "bot_market_continue_desktop").font(.headline)
                 Text("bot_market_desktop_setup_hint")
+                SafetyReportButton(kind: .bot, reference: listingID)
                 LabeledContent("bot_market_listing") { Text(verbatim: listingID).textSelection(.enabled) }
                 if let versionID = handoff.versionID { LabeledContent("bot_market_release") { Text(verbatim: versionID).textSelection(.enabled) } }
             }

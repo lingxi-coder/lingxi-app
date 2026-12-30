@@ -75,8 +75,8 @@ const uploadPlan = (location, message, version, row) => ({
 });
 
 export function createTeamVisualizations({ db, bucket, core, channels = '', botEditChannels = '', appActionPolicies,
-  enableAppActions = false, clock = Date.now }) {
-  const waitForDatasetChanges = createDatasetChangeWaiter();
+  enableAppActions = false, clock = Date.now, keepSubscribedMs }) {
+  const waitForDatasetChanges = createDatasetChangeWaiter({ keepSubscribedMs });
   const appActions = createVisualizationActions({ db, policies: appActionPolicies, clock });
   const canPublish = input => visualizationChannelEnabled(channels, input.teamId, input.conversationId);
   const stateRef = (input, uid) => rowRef(db, input.message, input.version).collection('viewerState')

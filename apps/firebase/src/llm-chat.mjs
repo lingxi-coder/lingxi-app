@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { EgressError } from './llm-egress.mjs';
+import { contentPolicy } from './content-safety.mjs';
 import { buildRequest, normalize, parseSse, statusCode } from './llm-upstream.mjs';
 import { VaultError, providerId } from './llm-vault.mjs';
 
@@ -64,6 +65,7 @@ export function createChat({ vault, transport, pingMs = 15_000, limits = CHAT_LI
     const parsed = chatInput.safeParse(body);
     if (!parsed.success) throw new VaultError(400, 'INVALID_INPUT');
     const input = parsed.data;
+    if (contentPolicy.blocksText(input.messages.at(-1).content)) throw new VaultError(400, 'CONTENT_BLOCKED');
     // The upstream call stops when the caller leaves or the answer stream is cancelled, whichever comes first.
     const turn = new AbortController(), leave = () => turn.abort();
     if (signal?.aborted) turn.abort(); else signal?.addEventListener('abort', leave, { once: true });

@@ -24,6 +24,8 @@ import { CH_INTERFACE_LOCALE } from '../shared/interfaceLocale.js';
 import { CH_BROWSER_PREVIEW, type BrowserFrame, CH_COMPUTER_SETTINGS, CH_COMPUTER_SETTINGS_CHANGED, type ComputerSettingsApi } from '../shared/computerSettings.js';
 import { ModUiIpcQueue } from '../shared/modUiIpcQueue';
 import { unwrapSessionReply } from '../shared/sessionIpc';
+import { CH_SAFETY_REPORT, CH_AI_REVOKE, type DesktopSafetyApi } from '../shared/desktopSafety.js';
+import { publicDesktop } from '../shared/releaseFeatures.js';
 import type { AccountApi, AccountState } from '../shared/account.js';
 import { CH_ACCOUNT_SKILLS, CH_ACCOUNT_SKILLS_CHANGED, type AccountSkillsApi } from '../shared/accountSkills.js';
 import type { DesktopTeamsApi, TeamRosterSnapshot } from '../../../../packages/teams';
@@ -319,6 +321,7 @@ export interface LingxiApi {
   platform: NodeJS.Platform;
   isElectron: true;
   accountSkills: AccountSkillsApi;
+  safety?: DesktopSafetyApi;
   account: AccountApi;
   inbox: DesktopInboxApi;
   teams: DesktopTeamsApi;
@@ -605,6 +608,10 @@ const api: LingxiApi = {
     request: command => ipcRenderer.invoke(CH_ACCOUNT_SKILLS, command),
     onChanged: callback => subscribe(CH_ACCOUNT_SKILLS_CHANGED, callback),
   },
+  ...(publicDesktop ? { safety: {
+    report: (report, uid) => ipcRenderer.invoke(CH_SAFETY_REPORT, report, uid),
+    revoke: () => ipcRenderer.invoke(CH_AI_REVOKE),
+  } satisfies DesktopSafetyApi } : {}),
   account: {
     request: command => ipcRenderer.invoke('lingxi:account', command) as Promise<AccountState>,
     onChanged: callback => {

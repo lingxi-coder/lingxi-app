@@ -714,8 +714,10 @@ import Combine
             _ expectedCount: Int,
             commands: @autoclosure () -> [ClientCommand]
         ) async {
-            for _ in 0..<50 where commands().count < expectedCount {
-                await Task.yield()
+            // Task.yield() can immediately resume the same task on a busy simulator.
+            let deadline = ContinuousClock.now + .seconds(2)
+            while commands().count < expectedCount && ContinuousClock.now < deadline {
+                try? await Task.sleep(for: .milliseconds(5))
             }
         }
 
@@ -2142,7 +2144,12 @@ import Combine
             source.beginTurnForTesting(turnId: 18, sessionId: "session-a")
 
             source.resumeSession("session-b")
-            await waitForSubmittedCommands(1, commands: submittedCommands)
+            // Recording the command precedes installing its cancellation continuation.
+            let deadline = ContinuousClock.now + .seconds(2)
+            while releaseCancellation == nil && ContinuousClock.now < deadline {
+                try? await Task.sleep(for: .milliseconds(5))
+            }
+            XCTAssertNotNil(releaseCancellation)
             source.resumeSession("session-c")
             await flushTasks()
             releaseCancellation?.resume()

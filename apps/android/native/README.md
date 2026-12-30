@@ -43,11 +43,11 @@ shared with the iOS client (see `theme/DesignTokens.kt`).
 | Tool | Version |
 |---|---|
 | JDK | 17 |
-| Gradle | 8.14 (via the checked-in wrapper — use `./gradlew`) |
-| Android Gradle Plugin | 8.13.2 |
-| Kotlin | 2.2.20 |
-| compileSdk / targetSdk | 35 |
-| minSdk | 26 |
+| Gradle | 9.6.1 (via the checked-in wrapper — use `./gradlew`) |
+| Android Gradle Plugin | 9.4.1 |
+| Kotlin | 2.4.21 |
+| compileSdk / targetSdk | 37 / 36 |
+| minSdk | 29 |
 
 The Android SDK location is read from `local.properties`
 (`sdk.dir=$ANDROID_HOME`). That file is environment-specific and is **not**
@@ -62,21 +62,43 @@ echo "sdk.dir=$ANDROID_HOME" > local.properties
 All commands run from `apps/android/native/`.
 
 ```bash
-# Assemble the debug APK (output: app/build/outputs/apk/debug/app-debug.apk)
-./gradlew :app:assembleDebug
+# Assemble a Play debug APK.
+./gradlew :app:assemblePlayDebug
 ```
+
+### Public release checks
+
+Use `:app:bundlePlayRelease` for Play. The build requires the ignored
+`.signing/release-signing.properties` PKCS12 configuration, a production
+`app/google-services.json` with the Android and web OAuth clients, and
+`apps/web/public/.well-known/assetlinks.json` matching the distribution
+certificate. Remove source-set Firebase overrides from the production checkout.
+Pass the following Gradle project properties, without placing private keys or
+passwords on the command line.
+
+- `lingxiVersionName` and `lingxiVersionCode` identify the actual release.
+- `lingxiPreviousVersionCode` is the maximum already uploaded code for this
+  package, or `0` for a verified first upload.
+- `lingxiPlaySigningCertificate` points to the public Play App Signing DER/PEM
+  certificate for Play. Direct uses its local signing certificate.
+
+`:app:verifyPlayReleaseIdentity` and `:app:verifyDirectReleaseIdentity` run
+without building the native payload. Packaging also checks the merged manifest.
+Confirm the same results on a signed bundle and delivered splits before upload.
+Dataset QA remains confined to a separate Stage APK. Internal builds bypass the
+production consent UI for automation and cannot send production safety reports.
 
 ## Run
 
 ### Android Studio
 1. Open the `apps/android/native/` folder in Android Studio (Giraffe or newer).
 2. Let Gradle sync, then select the `app` run configuration.
-3. Choose a device/emulator (API 26+) and press Run.
+3. Choose a device/emulator (API 29+) and press Run.
 
 ### Command line (emulator or device)
 ```bash
 # Start an emulator (or plug in a device with USB debugging), then:
-./gradlew :app:installDebug
+./gradlew :app:installPlayDebug
 adb shell am start -n com.lingxi.code.debug/com.lingxi.code.MainActivity
 ```
 

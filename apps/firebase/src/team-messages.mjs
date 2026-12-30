@@ -1,5 +1,6 @@
 import { id as noticeId, inboxMembershipStart } from './inbox-model.mjs';
 import { messageFormatsSchema, validMessageFormats } from './team-message-format.mjs';
+import { contentPolicy } from './content-safety.mjs';
 import { confirmShareDelivery } from './dataset-message-grant.mjs';
 import { confirmVisualizationDelivery } from './team-visualization-contract.mjs';
 import { recallVisualization } from './team-visualization-storage.mjs';
@@ -38,11 +39,12 @@ export const messageCommand = z.discriminatedUnion('action', [
   z.object({ action: z.literal('postHistory'), ...thread, postId: id, before: cursor.optional() }).strict(),
   z.object({ action: z.literal('postInteraction'), ...thread, postId: id, liked: z.boolean().optional() }).strict(),
   z.object({ action: z.literal('mutate'), ...thread, messageId: id, changeId: id,
+    approvedAutoReplyBotIds: z.array(id).max(8).refine(values => new Set(values).size === values.length).optional(),
     operation: z.enum(['create', 'edit', 'recall']), channelMode: z.enum(['chat', 'posts']).optional(),
     channelGeneration: scope.generation.optional(), text: z.string(), replyTo: id.optional(), mentionEntities: mentionEntitiesSchema.optional(), formats: messageFormatsSchema.optional() }).strict()
     .refine(value => value.operation === 'recall' ? value.text === '' : text.safeParse(value.text).success)
     .refine(value => validMentionEntities(value.text, value.mentionEntities) && validMessageFormats(value.text, value.formats))
-    .refine(value => value.operation === 'create' || value.replyTo === undefined),
+    .refine(value => value.operation === 'create' || (value.replyTo === undefined && value.approvedAutoReplyBotIds === undefined)),
   z.object({ action: z.literal('read'), ...thread, lastReadSeq: cursor }).strict(),
 ]);
 export class TeamMessageError extends Error {
@@ -136,6 +138,7 @@ export class TeamMessagesStore {
     if (input.action === 'mutate' && (input.messageId.startsWith('bot_') || input.changeId.startsWith('bot_'))) fail(400, 'INVALID_INPUT');
     if (input.action === 'create') {
       if (!input.participantUids.includes(user.uid)) fail(403, 'CONVERSATION_REQUIRED');
+      if (contentPolicy.blocksText(input.title)) fail(400, 'CONTENT_BLOCKED');
       const value = await createTeamConversation(this.db, { teamId: input.teamId, conversationId: input.conversationId,
         callerUid: user.uid, callerGeneration: input.generation, kind: input.kind, title: input.title,
         participants: input.participantUids.map(uid => `user:${uid}`) });
@@ -256,6 +259,7 @@ export class TeamMessagesStore {
       if (input.operation !== 'create' && (!m || m.author.kind !== 'user' || m.author.uid !== user.uid)) fail(403, 'MESSAGE_AUTHOR_REQUIRED');
       if (m?.decision) fail(409, 'MESSAGE_IMMUTABLE');
       if (m?.recalled) fail(409, 'MESSAGE_RECALLED');
+      if (input.operation !== 'recall' && contentPolicy.blocksText(input.text)) fail(400, 'CONTENT_BLOCKED');
       if (input.operation === 'edit' && (m.kind === 'visualization' || m.restrictedReply)) fail(409, 'MESSAGE_IMMUTABLE');
       const clock = this.clock();
       const activateVisualization = visualization

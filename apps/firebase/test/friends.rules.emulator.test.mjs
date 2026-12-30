@@ -51,6 +51,25 @@ beforeEach(async () => {
   await environment.clearFirestore();
   friends = new FriendsStore(admin, Date.now, { auth });
 });
+
+test('pending deletion blocks existing ID tokens, reports and deletion jobs are never client-readable', options, async () => {
+  const mine = user('alice');
+  const library = doc(mine, 'users/alice/skillLibraries/default');
+  await assertSucceeds(setDoc(library, { version: 1, content: 'private' }));
+  await befriend(alice, bob);
+  await assertSucceeds(getDoc(doc(mine, 'profiles/bob')));
+  for (const name of ['accountDeletionRequests', 'accountDeletionReceipts', 'safetyReportQuota', 'safetyReports']) {
+    const entry = doc(mine, name, 'alice');
+    await assertFails(getDoc(entry));
+    await assertFails(setDoc(entry, { state: 'open' }));
+  }
+  await admin.doc('accountDeletionRequests/alice').set({ status: 'pending' });
+  await assertFails(getDoc(library));
+  await assertFails(setDoc(library, { version: 1, content: 'recreated' }));
+  await assertFails(getDoc(doc(mine, 'profiles/bob')));
+  await assertFails(getDocs(collection(mine, 'users/alice/friends')));
+  await assertSucceeds(getDoc(doc(user('bob'), 'users/bob/friends/alice')));
+});
 after(async () => {
   await environment?.cleanup();
   await admin?.terminate();

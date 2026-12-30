@@ -130,7 +130,23 @@ final class VoiceCapabilityTests: XCTestCase {
         XCTAssertNil(model.configurationSnapshot.configuration.speech.voice)
     }
 
+    private var fixtureVoices: SystemSpeechInventory {
+        let voice = SystemSpeechInventory.Voice(
+            identifier: "fixture.system.voice", name: "Fixture", language: "en-US", quality: 1
+        )
+        return .init(identifiers: [voice.identifier], defaultLanguage: nil, voices: [voice])
+    }
+
     func testSystemDefaultTtsSelectionProducesPcm() async throws {
+        // Measure synthesis with actual voices once the simulator's speech daemon
+        // is ready. Cold admission and cancellation have separate loader tests.
+        let language = resolveAudioLanguageForNativeDevice(configured: AudioConfigurationStore(defaults: defaults).configuration.language)
+        // A cold simulator can spend several minutes enumerating VoiceDB assets.
+        // Keep the real service's operation budget and PCM assertions below intact.
+        let inventory = await SystemSpeechInventoryLoader.shared.snapshot(language: language, timeout: .seconds(240))
+        guard inventory?.readiness(for: language) == .available else {
+            return XCTFail("The simulator must provide a system speech voice for the PCM integration test")
+        }
         let completed = expectation(description: "system default TTS completes")
         var result: IOSAudioOperationResult?
         let service = IOSAudioService(
@@ -216,10 +232,8 @@ final class VoiceCapabilityTests: XCTestCase {
     }
 
     func testSavingConfigurationPreservesRequestedSystemDefault() throws {
-        let model = VoiceCapabilityModel(defaults: defaults)
-        guard model.selectedVoice != nil else {
-            throw XCTSkip("This test host has no installed system speech voices")
-        }
+        let model = VoiceCapabilityModel(defaults: defaults, initialSpeechInventory: fixtureVoices)
+        XCTAssertNotNil(model.selectedVoice)
 
         let readiness = model.saveConfiguration()
 
@@ -303,13 +317,11 @@ final class VoiceCapabilityTests: XCTestCase {
     func testStoppingPreviewCancelsPlaybackAndClearsPreviewState() async {
         let player = CapabilityBlockingSpeechPlayer()
         let playback = VoicePreviewPlayback(player: player)
-        let model = VoiceCapabilityModel(defaults: defaults, previewPlayback: playback)
-        guard model.selectedVoice != nil else {
-            return XCTFail("Test host must expose at least one system voice")
-        }
+        let model = VoiceCapabilityModel(defaults: defaults, previewPlayback: playback, initialSpeechInventory: fixtureVoices)
+        XCTAssertNotNil(model.selectedVoice)
 
         let previewTask = Task { @MainActor in await model.preview() }
-        for _ in 0..<6 { await Task.yield() }
+        for _ in 0..<100 where player.requests.isEmpty { try? await Task.sleep(for: .milliseconds(10)) }
         XCTAssertTrue(model.isPreviewing)
         XCTAssertEqual(player.requests.count, 1)
 
@@ -321,10 +333,8 @@ final class VoiceCapabilityTests: XCTestCase {
     }
 
     func testChangingChoicesPersistsImmediately() throws {
-        let model = VoiceCapabilityModel(defaults: defaults)
-        guard model.selectedVoice != nil else {
-            throw XCTSkip("This test host has no installed system speech voices")
-        }
+        let model = VoiceCapabilityModel(defaults: defaults, initialSpeechInventory: fixtureVoices)
+        XCTAssertNotNil(model.selectedVoice)
 
         model.setMode(.onDevice)
         XCTAssertEqual(model.configurationSnapshot.configuration.recognition.source, .offline)
@@ -333,13 +343,11 @@ final class VoiceCapabilityTests: XCTestCase {
         XCTAssertEqual(model.configurationSnapshot.configuration.recognition.source, .automatic)
         XCTAssertGreaterThan(model.configurationRevision, offlineRevision)
 
-        let alternativeVoice = model.voices.first { $0.id.hasPrefix("system:") && $0.id != model.voiceIdentifier }
-        if let alternativeVoice {
-            model.setVoice(alternativeVoice.id)
-            let selected = try XCTUnwrap(model.configurationSnapshot.configuration.speech.voice)
-            XCTAssertEqual(selected.source, .system)
-            XCTAssertEqual(selected.id, String(alternativeVoice.id.dropFirst("system:".count)))
-        }
+        let alternativeVoice = try XCTUnwrap(model.voices.first { $0.id.hasPrefix("system:") && $0.id != model.voiceIdentifier })
+        model.setVoice(alternativeVoice.id)
+        let selected = try XCTUnwrap(model.configurationSnapshot.configuration.speech.voice)
+        XCTAssertEqual(selected.source, .system)
+        XCTAssertEqual(selected.id, String(alternativeVoice.id.dropFirst("system:".count)))
 
         let savedConfiguration = model.configurationSnapshot.configuration
         let reloaded = VoiceCapabilityModel(defaults: defaults)
@@ -347,10 +355,8 @@ final class VoiceCapabilityTests: XCTestCase {
     }
 
     func testReloadFromDefaultsReadsExternalConfigurationChanges() throws {
-        let writer = VoiceCapabilityModel(defaults: defaults)
-        guard writer.selectedVoice != nil else {
-            throw XCTSkip("This test host has no installed system speech voices")
-        }
+        let writer = VoiceCapabilityModel(defaults: defaults, initialSpeechInventory: fixtureVoices)
+        XCTAssertNotNil(writer.selectedVoice)
         let reader = VoiceCapabilityModel(defaults: defaults)
 
         writer.setLanguage("en-US")

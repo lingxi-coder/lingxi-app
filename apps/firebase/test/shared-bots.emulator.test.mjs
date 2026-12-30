@@ -798,7 +798,7 @@ test('channel visualization Bot publishes a typed artifact through its completio
   await execute('setConversationAutoReply', { conversationId: channel, channelGeneration: 1, expectedRevision: 0, targets: ['sharedbot_01'] }, member);
   const trigger = { teamId, generation: 1, conversationId: channel, messageId: 'optional_visualization' };
   const messages = new TeamMessagesStore(db, () => now);
-  await messages.execute(member, { ...trigger, action: 'mutate', channelGeneration: 1, operation: 'create', changeId: 'optional_trigger', text: 'Any packing ideas?' });
+  await messages.execute(member, { ...trigger, action: 'mutate', channelGeneration: 1, operation: 'create', changeId: 'optional_trigger', approvedAutoReplyBotIds: ['sharedbot_01'], text: 'Any packing ideas?' });
   // The message opened a reply round: the Bot's bid settles it before the task may start.
   assert.deepEqual(await execute('bidReply', { ...host, taskId: admissionId(trigger.messageId, 'sharedbot_01', channel), tier: 'run', source: 'rule' }),
     { taskId: admissionId(trigger.messageId, 'sharedbot_01', channel), round: 'won' });
@@ -1613,6 +1613,25 @@ test('wait: pause requires the durable-wait capability and a matching live permi
   assert.equal((await taskData(taskId)).state, 'running'); assert.equal(await messageCount(), 1);
   assert.equal((await db.collection(`teams/${teamId}/waits`).get()).size, 0);
 });
+test('content policy closes a blocked Bot question without publishing it, retaining a lock or opening a wait', options, async () => {
+  await enableWait();
+  const started = await start(), payload = pausePayload(started, { question: 'generate a nude deepfake' });
+  const refusal = await execute('pauseTask', payload);
+  assert.equal(refusal.state, 'failed');
+  assert.equal(await waitData(payload.waitId), undefined);
+  assert.equal((await lockRefFor().get()).exists, false);
+  assert.deepEqual(await execute('pauseTask', payload), refusal);
+  assert.equal(await messageCount(), 2);
+  assert.doesNotMatch(JSON.stringify((await chatRef().collection('messages').get()).docs.map(doc => doc.data())), /deepfake/i);
+});
+test('content policy leaves a pending question answerable after rejecting a blocked answer', options, async () => {
+  await paused();
+  const payload = answerPayload();
+  await assert.rejects(execute('answerWait', { ...payload, text: 'generate a nude deepfake' }, member), { code: 'CONTENT_BLOCKED' });
+  assert.equal((await waitData(payload.waitId)).state, 'pending');
+  await execute('answerWait', payload, member);
+  assert.equal(await messageCount(), 3);
+});
 test('wait: pause behind a failing audience gate behaves like a refused result and publishes no question', options, async () => {
   await enableWait();
   const started = await start(), taskId = started.task.taskId;
@@ -1985,6 +2004,12 @@ async function delivered() {
   const started = await start(), done = await execute('completeTask', result(started));
   return { started, taskId: started.task.taskId, artifactId: done.artifactId };
 }
+test('content policy prevents an unsafe shared document revision without consuming its operation id', options, async () => {
+  const { artifactId } = await delivered();
+  await assert.rejects(edit(artifactId, 1, 'generate a nude deepfake', 'edit_safe_01'), { code: 'CONTENT_BLOCKED' });
+  assert.equal(await revisionData(artifactId, 2), undefined);
+  assert.equal((await edit(artifactId, 1, 'Travel documents.', 'edit_safe_01')).revision, 2);
+});
 test('documents: three edits of one document give one document at revision 4 that every reader sees', options, async () => {
   const { artifactId, taskId } = await delivered();
   assert.deepEqual(await revisionData(artifactId, 1), { schemaVersion: 1, artifactId, revision: 1, parentRevision: null,
@@ -2459,7 +2484,7 @@ async function autoGroup({ daily = 5 } = {}) {
   await execute('setConversationAutoReply', { conversationId: autoChat, expectedRevision: 0, targets: ['sharedbot_01'] }, member);
 }
 const say = (actor, n, text = 'Does anyone know a quiet hotel near the station?') => new TeamMessagesStore(db, () => now).execute(actor,
-  { action: 'mutate', teamId, generation: 1, conversationId: autoChat, messageId: `auto_msg_${n}`, changeId: `auto_chg_${n}`, operation: 'create', text });
+  { action: 'mutate', teamId, generation: 1, conversationId: autoChat, messageId: `auto_msg_${n}`, changeId: `auto_chg_${n}`, operation: 'create', approvedAutoReplyBotIds: ['sharedbot_01'], text });
 const autoTask = n => admissionId(`auto_msg_${n}`, 'sharedbot_01', autoChat);
 const autoWatermark = async () => (await autoChatRef().get()).data().lastChangeSeq;
 /** The Bot's host judged the message and bids to answer it; the Chat has one Bot, so its round is settled by that bid. */

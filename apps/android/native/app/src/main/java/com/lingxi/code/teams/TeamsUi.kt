@@ -118,6 +118,8 @@ internal fun rememberTeamsListStrings(): TeamsListStrings {
 /** Error code (HTTP or local) to text (SPEC-mobile-team-bot-ui section 6.7). */
 @StringRes
 internal fun teamsErrorRes(code: String): Int = when {
+    code == "AI_CONSENT_REQUIRED" -> R.string.teams_error_ai_consent_required
+    code == "CONTENT_BLOCKED" -> R.string.teams_error_content_blocked
     // Files in a message: why one was not taken, could not be uploaded or cannot be opened.
     code == "ATTACHMENT_TYPE" || code == "UPLOAD_TYPE_MISMATCH" -> R.string.teams_file_error_type
     code == "ATTACHMENT_EMPTY" -> R.string.teams_file_error_empty

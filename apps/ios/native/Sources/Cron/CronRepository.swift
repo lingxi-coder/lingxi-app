@@ -481,6 +481,9 @@ final class CronRepository {
             let requestedDraft = draft
             let requestedMode = editorMode
             let scope = try requireScope(requestedDraft.scopeID)
+            if requestedDraft.automation.status == .active {
+                try await executor.requestSharing(model: requestedDraft.automation.model)
+            }
             let store = try await storeProvider.store(for: scope, appSandboxRoot: appSandboxRoot)
             guard draft == requestedDraft, editorMode == requestedMode else {
                 throw CronExecutionError(kind: .validation, message: "The task changed while it was being saved. Review it and try again.", statusOverride: .failed)
@@ -579,6 +582,10 @@ final class CronRepository {
                 throw CronExecutionError(kind: .validation, message: "Update the app before changing this task’s status.", statusOverride: .failed)
             }
             var config = task.configuration
+            if status == .active {
+                try await executor.requestSharing(model: config.model)
+                guard try await requireTask(scopeID: scopeID, taskID: taskID) == task else { throw CancellationError() }
+            }
             config.status = status
             config.statusReason = nil
             let store = try await storeProvider.store(for: scope, appSandboxRoot: appSandboxRoot)
@@ -649,6 +656,8 @@ final class CronRepository {
             guard task.status == .active else {
                 throw CronExecutionError(kind: .validation, message: "Resume this task before running it.", statusOverride: .failed)
             }
+            try await executor.requestSharing(model: task.configuration.model)
+            guard try await requireTask(scopeID: scopeID, taskID: taskID) == task else { throw CancellationError() }
             try Task.checkCancellation()
             guard let claimed = try await historyStore.claim(
                 scope: scope,

@@ -12,14 +12,19 @@ service cloud.firestore {
     function convPath(tid, cid) { return /databases/$(database)/documents/teams/$(tid)/conversations/$(cid); }
     function friendPath(uid, other) { return /databases/$(database)/documents/users/$(uid)/friends/$(other); }
 
-    function isSelf(uid) { return database == '(default)' && request.auth != null && request.auth.uid == uid; }
+    // A revoked Firebase Auth token can still be presented to database rules.
+    function activeAccount() {
+      return database == '(default)' && request.auth != null
+        && !exists(/databases/$(database)/documents/accountDeletionRequests/$(request.auth.uid));
+    }
+    function isSelf(uid) { return activeAccount() && request.auth.uid == uid; }
     // The friends index is trusted backend state: a card with state 'friends' is the only thing that opens a profile.
     function isFriend(uid) {
-      return database == '(default)' && request.auth != null && exists(friendPath(request.auth.uid, uid))
+      return activeAccount() && exists(friendPath(request.auth.uid, uid))
         && get(friendPath(request.auth.uid, uid)).data.state == 'friends';
     }
     function isMember(tid) {
-      return database == '(default)' && request.auth != null && get(teamPath(tid)).data.state == 'active'
+      return activeAccount() && get(teamPath(tid)).data.state == 'active'
         && exists(memberPath(tid, request.auth.uid));
     }
     function inConversation(tid, cid) {
@@ -32,6 +37,13 @@ service cloud.firestore {
       return r.keys().hasOnly(['lastReadSeq', 'generation']) && r.generation == get(memberPath(tid, request.auth.uid)).data.generation && r.lastReadSeq is int && r.lastReadSeq >= 0
         && r.lastReadSeq <= getAfter(convPath(tid, cid)).data.lastSeq;
     }
+
+    // Only the server owns reports, receipts, moderation and deletion fences.
+    match /accountDeletionRequests/{document=**} { allow read, write: if false; }
+    match /accountDeletionReceipts/{document=**} { allow read, write: if false; }
+    match /safetyReports/{document=**} { allow read, write: if false; }
+    match /safetyReportQuota/{document=**} { allow read, write: if false; }
+    match /safetyPolicy/{document=**} { allow read, write: if false; }
 
     // One private, versioned library per account. The desktop reads this
     // document directly. Only an explicit edit in the library writes it.

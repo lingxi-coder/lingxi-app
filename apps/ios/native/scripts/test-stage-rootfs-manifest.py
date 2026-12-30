@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """Exercise the Xcode rootfs build phase with isolated staged files."""
+import hashlib
+import json
 import os
 from pathlib import Path
 import shutil
@@ -35,7 +37,7 @@ with tempfile.TemporaryDirectory(prefix='lingxi-ios-rootfs-phase-') as temporary
     (resources / 'default_mount/file').write_bytes(b'old')
     (resources / 'libvdso.so.elf').write_bytes(b'elf')
     destination = root / 'products/LingxiCode.app'
-    environment = dict(os.environ, SRCROOT=str(source), PLATFORM_NAME='iphoneos',
+    environment = dict(os.environ, SRCROOT=str(source), PLATFORM_NAME='iphoneos', CONFIGURATION='Debug',
                        TARGET_BUILD_DIR=str(destination.parent), SCRIPT_OUTPUT_FILE_0=str(receipt),
                        UNLOCALIZED_RESOURCES_FOLDER_PATH=destination.name)
 
@@ -107,5 +109,26 @@ with tempfile.TemporaryDirectory(prefix='lingxi-ios-rootfs-phase-') as temporary
     assert (simulator_product / 'RootfsPatch.bundle/change').read_bytes() == b'simulator'
     assert simulator_receipt.is_file()
     assert (staged / 'change').read_bytes() == b'two'
+
+    # A device release must stage the five originals from the same verified SDK build.
+    environment['CONFIGURATION'] = 'StoreRelease'
+    sdk = source / 'build/mobile-linux-sdk'
+    (sdk / 'licenses').mkdir(parents=True)
+    artifacts = {}
+    for name in ('OpenMinis-LICENSE', 'iSH-LICENSE.md', 'iSH-LICENSE.IOS', 'libapps-LICENSE', 'libarchive-COPYING'):
+        (sdk / 'licenses' / name).write_bytes(name.encode())
+        artifacts['licenses/' + name] = hashlib.sha256(name.encode()).hexdigest()
+    (sdk / 'native-support-manifest.json').write_text(json.dumps({
+        'source_revision': 'device', 'source_manifest_sha256': 'source', 'slices': ['iphoneos-arm64'],
+        'artifacts': artifacts}))
+    (stage / 'manifest.json').write_text(json.dumps({
+        'sdk_source': {'revision': 'device'}, 'source_manifest_sha256': 'source'}))
+    sync()
+    for entry in (sdk / 'licenses').iterdir():
+        assert (destination / 'MobileLinuxLicenses' / entry.name).read_bytes() == entry.read_bytes()
+    (sdk / 'licenses/iSH-LICENSE.IOS').unlink()
+    invalid = subprocess.run(['/bin/bash', '-euo', 'pipefail', '-c', script],
+                             env=environment, capture_output=True, text=True)
+    assert invalid.returncode and 'license inventory' in invalid.stderr
 
 print('Rootfs staging passed for required inputs, incremental synchronization, recovery and simulator builds.')

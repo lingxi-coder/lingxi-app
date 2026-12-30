@@ -47,7 +47,22 @@ internal object TeamHttp {
     }
 
     /** [seconds] bounds the whole request; a part of a file gets longer than a command does. */
-    suspend fun request(url: String, token: String, body: JSONObject?, seconds: Long = 20, waitForChanges: Boolean = false): JSONObject = suspendCancellableCoroutine { continuation ->
+    suspend fun request(url: String, token: String, body: JSONObject?, seconds: Long = 20, waitForChanges: Boolean = false): JSONObject =
+        dispatch(url, token, body, seconds, waitForChanges)
+
+    fun requireProductionReports() {
+        check(com.lingxi.code.safety.mayReport(BuildConfig.INTERNAL_FEATURES, BuildConfig.APPLICATION_ID,
+            com.google.firebase.FirebaseApp.getInstance().options.projectId, TEAMS_API_ROOT))
+    }
+
+    suspend fun sendSafetyReport(token: String?, body: JSONObject): JSONObject {
+        requireProductionReports()
+        require((token == null) == body.optBoolean("anonymous"))
+        return dispatch("https://lingxios.net/v1/safety/reports", token, body, 20, false)
+    }
+
+    private suspend fun dispatch(url: String, token: String?, body: JSONObject?, seconds: Long, waitForChanges: Boolean): JSONObject =
+        suspendCancellableCoroutine { continuation ->
         val executor = if (waitForChanges) watches else requests
         val finished = AtomicBoolean(false)
         val connection = AtomicReference<HttpURLConnection?>()
@@ -75,7 +90,7 @@ internal object TeamHttp {
                     connection.set(socket)
                     if (finished.get()) return@submit
                     socket.connectTimeout = 20000; socket.readTimeout = (seconds * 1000).toInt(); socket.instanceFollowRedirects = false; socket.useCaches = false
-                    socket.setRequestProperty("Authorization", "Bearer $token")
+                    if (token != null) socket.setRequestProperty("Authorization", "Bearer $token")
                     if (body != null) {
                         socket.requestMethod = "POST"; socket.doOutput = true; socket.setRequestProperty("Content-Type", "application/json")
                         val bytes = requestBody(body)

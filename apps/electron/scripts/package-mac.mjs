@@ -8,9 +8,11 @@ import { execFileSync } from 'node:child_process';
 import {
   APP_NAME,
   TARGET_ARCH,
+  macBinaryArchitecture,
+  macTargetTriple,
   artifactPaths,
   buildMacBridgeClient,
-  assertArm64Executable,
+  assertMacExecutable,
   assertBridgeEdition,
   commandAvailable,
   copyElectronApp,
@@ -52,6 +54,7 @@ import {
   buildAudioHelperApp,
   ensureAudioHelperResourceLayout,
 } from './audio-helper.mjs';
+import { assertFlareBuild } from './mac-direct.mjs';
 import { stageIm, prepareIm } from './stage-im.mjs';
 import { prepareModBun, sealModBun, stageModBun } from './mod-bun.mjs';
 import { stageCrashlytics, signCrashlytics } from './desktop-crashlytics.mjs';
@@ -139,9 +142,10 @@ function signApplication(appPath, contents, appContainer, packagedSidecar, broke
     teamId,
     bundleId: identifiers.desktopBundleId,
     allowJit: true,
-    disableLibraryValidation: true,
+    allowUnsignedMemory: channel === 'development',
+    disableLibraryValidation: channel === 'development',
     audioInput: true,
-    camera: true, automation: true,
+    camera: channel === 'development', automation: true,
   });
   const brokerEntitlementsPath = join(appContainer, 'LingXiCredentialBroker.entitlements.plist');
   writeEntitlements(brokerEntitlementsPath, {
@@ -157,7 +161,7 @@ function signApplication(appPath, contents, appContainer, packagedSidecar, broke
   const helperEntitlementsPath = join(appContainer, 'Electron-Helper.entitlements.plist');
   const pluginEntitlementsPath = join(appContainer, 'Electron-Plugin-Helper.entitlements.plist');
   writeHelperEntitlements(helperEntitlementsPath);
-  writeHelperEntitlements(pluginEntitlementsPath, true);
+  writeHelperEntitlements(pluginEntitlementsPath, channel === 'development');
   ensureBrokerResourceLayout(brokerResourceRoot);
   ensureAudioHelperResourceLayout(join(contents, 'Resources'));
   const nestedFrameworkBinaries = signNestedFrameworks(
@@ -199,8 +203,8 @@ function signApplication(appPath, contents, appContainer, packagedSidecar, broke
 }
 
 async function main() {
-  if (process.platform !== 'darwin' || process.arch !== TARGET_ARCH) {
-    throw new Error(`macOS ${TARGET_ARCH} host required; received ${process.platform} ${process.arch}`);
+  if (process.platform !== 'darwin' || !['arm64', 'x64'].includes(TARGET_ARCH)) {
+    throw new Error(`native arm64 or x64 macOS host required; received ${process.platform} ${process.arch}`);
   }
 
   const metadata = readJson(join(packageRoot, 'package.json'));
@@ -208,6 +212,10 @@ async function main() {
   const internal = brokerChannel === 'development';
   const fast = process.argv.includes('--fast');
   const buildRuntime = process.argv.includes('--build-runtime');
+  if (!internal) {
+    assertFlareBuild(metadata.version);
+    if (!buildRuntime) throw new Error('Production requires a fresh runtime build');
+  }
   if (fast && (!buildRuntime || brokerChannel !== 'development' || !process.env.LINGXI_PACKAGE_OUTPUT_ROOT
     || process.env.LINGXI_DATA_HOST_REUSE === '1')) {
     throw new Error('Fast packaging requires an isolated development build through the Flare wrapper');
@@ -225,11 +233,11 @@ async function main() {
       join(runtimeRoot, 'bridge-server'),
   );
 
-  assertArm64Executable(electronExecutable, 'Electron runtime');
+  assertMacExecutable(electronExecutable, 'Electron runtime');
   const reuseTeam = process.env.LINGXI_TEAM_RUNTIME_REUSE === '1';
   const buildBridge = buildRuntime && !reuseTeam && !process.env.LINGXI_BRIDGE_SERVER_BIN;
   function checkBridge() {
-    assertArm64Executable(sidecar, 'release bridge-server sidecar');
+    assertMacExecutable(sidecar, 'release bridge-server sidecar');
     preflightMacGStreamerRuntime(sidecar);
   }
   if (!buildBridge) checkBridge();
@@ -240,20 +248,20 @@ async function main() {
   if (buildBridge) checkBridge();
   // Team provenance covers only host and worker. A reused Team still needs a fresh CLI.
   if (!combinedCli) prepareIm();
-  assertArm64Executable(join(runtimeRoot, 'lingxi-cli'), 'IM CLI');
+  assertMacExecutable(join(runtimeRoot, 'lingxi-cli'), 'IM CLI');
   console.timeEnd('[package:mac] Rust runtime and IM');
   console.time('[package:mac] pinned Data host');
   const dataHost = internal ? (buildRuntime ? buildDataHost({ fast }) : resolvePackagedDataHost()) : undefined;
   console.timeEnd('[package:mac] pinned Data host');
   console.time('[package:mac] validate inputs and build UI');
   const teamBinaries = resolvePackagedTeamBinaries({ fast });
-  for (const path of teamBinaries) { assertArm64Executable(path, 'Team runtime sidecar'); scanTreeForForbiddenContent(path); }
+  for (const path of teamBinaries) { assertMacExecutable(path, 'Team runtime sidecar'); scanTreeForForbiddenContent(path); }
   if (dataHost) {
-    assertArm64Executable(dataHost, 'LingXi Data host');
+    assertMacExecutable(dataHost, 'LingXi Data host');
     scanTreeForForbiddenContent(dataHost);
   }
   const modCompiler = await prepareModBun({ platform: 'darwin', arch: TARGET_ARCH });
-  assertArm64Executable(modCompiler.executable, 'Mod Bun compiler');
+  assertMacExecutable(modCompiler.executable, 'Mod Bun compiler');
   try {
     scanTreeForForbiddenContent(sidecar);
   } catch (error) {
@@ -316,9 +324,9 @@ async function main() {
     const packagedDataHost = join(binDir, DATA_HOST_BINARY);
     copyFileSync(dataHost, packagedDataHost);
     chmodSync(packagedDataHost, 0o755);
-    assertArm64Executable(packagedDataHost, 'packaged LingXi Data host');
+    assertMacExecutable(packagedDataHost, 'packaged LingXi Data host');
   }
-  prepareMacGStreamerRuntime(packagedSidecar, join(contents, 'Frameworks'), 'arm64');
+  prepareMacGStreamerRuntime(packagedSidecar, join(contents, 'Frameworks'), macBinaryArchitecture(TARGET_ARCH));
   stageModBun(resources, modCompiler);
   const brokerResourceRoot = join(resources, BROKER_RESOURCE_DIRNAME);
   buildCredentialBrokerResources(brokerResourceRoot, {
@@ -329,7 +337,7 @@ async function main() {
         ? resolve(process.env['LINGXI_MAC_PROVISIONING_PROFILE'])
         : undefined),
     version: metadata.version,
-    targetTriple: 'aarch64-apple-darwin',
+    targetTriple: macTargetTriple(TARGET_ARCH),
     target: TARGET_ARCH,
   });
   const audioHelperStageRoot = join(paths.appContainer, 'audio-helper-resource');
@@ -339,7 +347,7 @@ async function main() {
       ? resolve(process.env['LINGXI_MAC_AUDIO_PROVISIONING_PROFILE'])
       : undefined,
     version: metadata.version,
-    targetTriple: 'aarch64-apple-darwin',
+    targetTriple: macTargetTriple(TARGET_ARCH),
     target: TARGET_ARCH,
   });
   cpSync(builtAudioHelperApp, join(resources, AUDIO_HELPER_APP), { recursive: true });
@@ -347,15 +355,15 @@ async function main() {
 
   copyFileSync(join(packageRoot, 'assets', 'icons', 'icon.icns'), join(resources, 'icon.icns'));
   copyFileSync(join(packageRoot, 'assets', 'icons', 'icon.png'), join(resources, 'icon.png'));
-  copyFileSync(join(packageRoot, 'INTERNAL_BETA.md'), join(resources, 'INTERNAL_BETA.md'));
+  if (internal) copyFileSync(join(packageRoot, 'INTERNAL_BETA.md'), join(resources, 'INTERNAL_BETA.md'));
   const mainExecutable = renameElectronExecutable(paths.appPath);
-  rewriteInfoPlist(join(contents, 'Info.plist'), metadata.version, identifiers.desktopBundleId);
+  rewriteInfoPlist(join(contents, 'Info.plist'), metadata.version, identifiers.desktopBundleId, { direct: !internal });
   execFileSync('/usr/bin/plutil', ['-replace', 'NSApplicationCrashOnExceptions', '-bool', 'YES', join(contents, 'Info.plist')]);
   execFileSync('/usr/bin/plutil', ['-replace', 'FirebaseCrashlyticsCollectionEnabled', '-bool', 'YES', join(contents, 'Info.plist')]);
   stageCrashlytics(resources, { channel: brokerChannel, bundleId: identifiers.desktopBundleId, symbolsDirectory: join(paths.appContainer, 'symbols') });
 
-  assertArm64Executable(mainExecutable, `${APP_NAME} executable`);
-  assertArm64Executable(packagedSidecar, 'packaged bridge-server sidecar');
+  assertMacExecutable(mainExecutable, `${APP_NAME} executable`);
+  assertMacExecutable(packagedSidecar, 'packaged bridge-server sidecar');
   console.timeEnd('[package:mac] stage app and helpers');
   console.time('[package:mac] sign and verify');
   signApplication(
@@ -378,6 +386,7 @@ async function main() {
   console.timeEnd('[package:mac] ZIP and SHA-256');
   const metadataPath = join(paths.appContainer, 'build-metadata.json');
   writeJson(metadataPath, {
+    distribution: internal ? 'development' : 'pending-notarization',
     ...(fast && { rustProfile: 'desktop-fast' }),
     app: `${APP_NAME}.app`,
     architecture: TARGET_ARCH,

@@ -1,5 +1,8 @@
 package com.lingxi.code.apps
 
+import com.lingxi.code.safety.ReportButton
+import com.lingxi.code.safety.ReportKind
+
 import android.content.Context
 import android.content.Intent
 import androidx.compose.foundation.layout.Arrangement
@@ -127,6 +130,7 @@ fun BotMarketHandoffPage(listingId: String, versionId: String?, intentId: String
         TextButton(onClick = onBack) { Text("Back") }
         Text(if (handoff.status == "installed") "Downloaded on Desktop" else "Continue on Desktop", style = MaterialTheme.typography.headlineSmall)
         Text("Choose your own model and authorize your own resources on Desktop before sharing this Bot with a Team.")
+        ReportButton(ReportKind.BOT, listingId)
         Text("Listing: $listingId")
         handoff.versionId?.let { Text("Release: $it") }
         Button(enabled = !busy, onClick = { runCatching { handoff.save(context); LocalAppBrowser.openBotMarket(context, handoff) }.onFailure { error = it.message } }) { Text("View in market") }

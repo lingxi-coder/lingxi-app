@@ -390,8 +390,13 @@ internal fun TeamRoomButton(
                         if (grant == null) {
                             if (bot.optBoolean("invite")) TextButton({ call.send("invite",JSONObject().put("bot",id)) }) { Text(stringResource(R.string.teams_room_invite)) }
                         } else {
-                            fun choose(scope: String, allow: Boolean) = call.send("consent",JSONObject().put("bot",id)
-                                .put("version",grant.getInt("version")).put("scope",scope).put("allow",allow))
+                            fun choose(scope: String, allow: Boolean) {
+                                if (allow && !com.lingxi.code.safety.SharingConsent.admit(
+                                        target = com.lingxi.code.safety.SharingTarget.bot("room", id, listOf(scope)),
+                                    )) return
+                                call.send("consent", JSONObject().put("bot", id)
+                                    .put("version", grant.getInt("version")).put("scope", scope).put("allow", allow))
+                            }
                             val live = grant.optBoolean("listening")
                             Text(stringResource(when {
                                 grant.optBoolean("raw") -> R.string.teams_room_original

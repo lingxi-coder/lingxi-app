@@ -1,5 +1,8 @@
 package com.lingxi.code.friends
 
+import com.lingxi.code.safety.ReportButton
+import com.lingxi.code.safety.ReportKind
+
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -239,6 +242,7 @@ private fun FriendProfileSheet(card: FriendCard, onDismiss: () -> Unit) {
                 card.handle?.let { Text("@$it", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
             }
         }
+        ReportButton(ReportKind.USER, card.uid)
         if (card.sinceMs > 0) Text(
             stringResource(R.string.friends_since_fmt, formatDate(card.sinceMs, zone, locale, "yMMMd")),
             style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,

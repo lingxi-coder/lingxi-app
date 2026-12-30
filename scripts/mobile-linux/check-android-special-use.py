@@ -31,6 +31,8 @@ CONTROL = ".computeruse.ComputerUseSessionService"
 LOCAL_APP = ".apps.LocalAppProcessService"
 MAIN = Path("apps/android/native/app/src/main/AndroidManifest.xml")
 DIRECT = Path("apps/android/native/app/src/direct/AndroidManifest.xml")
+PLAY = MAIN.parent.parent / "play/AndroidManifest.xml"
+PUBLIC_RELEASE = MAIN.parent.parent / "publicRelease/AndroidManifest.xml"
 VOICE_FIXTURE = MAIN.parent.parent / "voiceFixture/AndroidManifest.xml"
 TOKEN = re.compile(r"FOREGROUND_SERVICE_(?:TYPE_)?SPECIAL_USE|PROPERTY_SPECIAL_USE_FGS_SUBTYPE|specialUse")
 CONSTANT = "ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE"
@@ -65,12 +67,39 @@ def validate_voice_fixture(path, tree):
         reject(path, "expected a permission-free voice fixture with only the reviewed activity")
 
 
+def validate_removals(path, tree, play):
+    permissions = {
+        "READ_MEDIA_IMAGES", "READ_MEDIA_VIDEO", "READ_EXTERNAL_STORAGE", "WRITE_EXTERNAL_STORAGE",
+        "READ_CONTACTS", "READ_CALENDAR", "ACCESS_FINE_LOCATION", "ACCESS_COARSE_LOCATION",
+        "FOREGROUND_SERVICE_MEDIA_PROJECTION",
+    } if play else set()
+    service = "io.livekit.android.room.track.screencapture.ScreenCaptureService" if play else LOCAL_APP
+    apps = tree.findall("application")
+    if tree.attrib or len(tree) != 1 + len(permissions) or len(apps) != 1 or apps[0].attrib or len(apps[0]) != 1:
+        reject(path, "expected removal-only release overlay")
+    removed = apps[0][0]
+    if removed.tag != "service" or len(removed) or removed.attrib != {ANDROID + "name": service, TOOLS + "node": "remove"}:
+        reject(path, "expected exact release service removal")
+    for node in tree:
+        if node is apps[0]:
+            continue
+        name = node.get(ANDROID + "name", "")
+        if (node.tag != "uses-permission" or len(node)
+                or node.attrib != {ANDROID + "name": name, TOOLS + "node": "remove"}
+                or name not in {"android.permission." + item for item in permissions}):
+            reject(path, "expected exact Play permission removal")
+        permissions.remove(name.split(".")[-1])
+
+
 def validate_manifest(path, repo_root, mode):
     tree = ET.parse(path).getroot()
     if tree.tag != "manifest":
         reject(path, "expected manifest XML")
     parents = {child: parent for parent in tree.iter() for child in parent}
     relative = path.relative_to(repo_root) if path.is_relative_to(repo_root) else None
+    if relative in (PLAY, PUBLIC_RELEASE):
+        validate_removals(path, tree, relative == PLAY)
+        return
     if relative == VOICE_FIXTURE:
         validate_voice_fixture(path, tree)
     expected = {}
@@ -145,7 +174,7 @@ def validate_sources(repo_root, mode, scan_paths):
     result = subprocess.run(command + ["--files"] + list(map(str, scan_paths)), capture_output=True, check=True)
     paths = [Path(item.decode()) for item in result.stdout.split(b"\0") if item]
     manifests = {path for path in paths if path.name == "AndroidManifest.xml"}
-    required = {repo_root / MAIN} | ({repo_root / DIRECT} if mode == "direct" else set())
+    required = {repo_root / MAIN, repo_root / PLAY, repo_root / PUBLIC_RELEASE} | ({repo_root / DIRECT} if mode == "direct" else set())
     if not required <= manifests:
         raise ValueError("missing reviewed Android manifest")
     for path in sorted(manifests):

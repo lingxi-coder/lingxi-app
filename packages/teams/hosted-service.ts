@@ -373,6 +373,8 @@ export function availabilityText(availability: ServiceAvailability, locale: stri
 export function serviceErrorText(code: string, locale: string): string {
   const t = teamsText(locale);
   const known: Record<string, string> = {
+    AI_CONSENT_REQUIRED: t('teams_error_ai_consent_required'),
+    CONTENT_BLOCKED: t('teams_error_content_blocked'),
     NOT_FOUND: t('services_error_not_found'),
     SERVICE_ENTRY_REQUIRED: t('services_error_entry_required'),
     SERVICE_ACCESS_REQUIRED: t('services_error_access_required'),

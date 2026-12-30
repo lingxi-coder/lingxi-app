@@ -1,4 +1,7 @@
-import { tr } from '../../../i18n/locale';
+import { ReportButton, RevokeAiConsent } from '../../SafetyReport';
+import { publicDesktop } from '../../../../shared/releaseFeatures';
+import { safetyCopy, TERMS_URL } from '../../../../shared/desktopSafety';
+import { currentLocale, tr } from '../../../i18n/locale';
 import { Card, Row } from '../rows';
 import { useT } from '../../../theme/ThemeContext';
 import type { PageContentProps } from '../SettingsScreen';
@@ -16,6 +19,7 @@ import type { PageContentProps } from '../SettingsScreen';
  */
 export function About({ bridge }: PageContentProps) {
   const t = useT();
+  const copy = safetyCopy[currentLocale()];
   const versions = bridge.bootstrap?.versions;
   const valueStyle = { fontSize: 12.5, color: t.text2 } as const;
 
@@ -35,6 +39,11 @@ export function About({ bridge }: PageContentProps) {
         </Row>
       </Card>
       <Card title={tr('settings_data_privacy')}>
+        <Row title={copy.terms} align="center"><a href={TERMS_URL} target="_blank" rel="noreferrer" style={valueStyle}>{tr('common_open')} ↗</a></Row>
+        {publicDesktop && <>
+          <Row title={copy.consent} desc={copy.revokeNote} align="center"><RevokeAiConsent /></Row>
+          <Row title={copy.report} align="center"><ReportButton kind="ai" /></Row>
+        </>}
         <Row title={tr('privacy_policy_link')} desc={tr('desktop_shell_privacy_desc')} align="center"><a href="https://lingxios.net/privacy" target="_blank" rel="noreferrer" style={valueStyle}>{tr('desktop_shell_read_policy')}</a></Row>
         <Row title={tr('privacy_deletion_link')} desc={tr('desktop_shell_deletion_desc')} align="center"><a href="https://lingxios.net/data-deletion" target="_blank" rel="noreferrer" style={valueStyle}>{tr('desktop_shell_read_deletion')}</a></Row>
         <Row title={tr('desktop_shell_privacy_contact')} align="center"><span style={valueStyle}>support.lingxi@gmail.com</span></Row>

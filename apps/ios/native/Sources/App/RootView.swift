@@ -138,6 +138,9 @@ struct RootView: View {
     @State private var source: any ConversationSource
     @State private var sessionHost: SessionHost
     @State private var sourceGeneration = UUID()
+    // The workspace excludes the 232 pt sidebar. At 768 pt, a 35% inspector
+    // leaves about 498 pt for the transcript, including on portrait iPads.
+    private static let minimumInspectorWidth: CGFloat = 768
     @State private var workspaceWidth: CGFloat = 0
     @State private var sessionInspectorOpen = false
     @State private var sessionDetailsSheetOpen = false
@@ -1173,7 +1176,7 @@ struct RootView: View {
                     HStack(spacing: 0) {
                         detailSurface.frame(minWidth: 0, maxWidth: .infinity)
                             .environment(\.openPlanDocument, { document, previous in
-                                guard workspaceWidth >= 840 else { return false }
+                                guard workspaceWidth >= Self.minimumInspectorWidth else { return false }
                                 if let previous {
                                     if selectedPlanDocument == previous { selectedPlanDocument = document }
                                 } else {
@@ -1183,7 +1186,7 @@ struct RootView: View {
                                 return true
                             })
                             .onChange(of: session.id) { _, _ in selectedPlanDocument = nil }
-                        if workspaceWidth >= 840 && sessionInspectorOpen {
+                        if workspaceWidth >= Self.minimumInspectorWidth && sessionInspectorOpen {
                             Divider()
                             VStack(spacing: 0) {
                                 HStack {
@@ -1268,7 +1271,7 @@ struct RootView: View {
           .onAppear { workspaceWidth = geometry.size.width }
           .onChange(of: geometry.size.width) { _, width in
               workspaceWidth = width
-              if width < 840 && sessionInspectorOpen {
+              if width < Self.minimumInspectorWidth && sessionInspectorOpen {
                   sessionInspectorOpen = false
                   navigation.openSessionDetails(sessionID: session.id)
               }
@@ -1576,10 +1579,16 @@ struct RootView: View {
             }
         return launchLifecycle
             .task { await LocalApps.initializeOnce() }
-            // The Teams data layer lives with the app, not with the Teams tab: its unread counts feed the tab badge.
-            .task { teamsWorkspace.start() }
-            // Friends likewise: its requests and unread counts feed the tab badge.
-            .task { friendsWorkspace.start() }
+            // Starting these workspaces can also replay a previous account's queued sends.
+            .task(id: SafetyConsent.shared.termsAccepted) {
+                if SafetyConsent.shared.termsAccepted {
+                    teamsWorkspace.start()
+                    friendsWorkspace.start()
+                } else {
+                    teamsWorkspace.stop()
+                    friendsWorkspace.stop()
+                }
+            }
             .task {
                 await consumePendingAppActions()
                 syncConversationBackgroundSurfaces()
@@ -1813,7 +1822,7 @@ struct RootView: View {
                 },
                 onOpenVoiceSettings: { navigation.showSettings(.voice, origin: .chats) },
                 onOpenSessionDetails: {
-                    if workspaceWidth >= 840 {
+                    if workspaceWidth >= Self.minimumInspectorWidth {
                         selectedPlanDocument = nil
                         sessionInspectorOpen = true
                     } else {
@@ -3447,6 +3456,10 @@ struct RootView: View {
                     }
                     guard userNavigation.isCurrent(navigationGeneration) else { throw CancellationError() }
                 }
+                // Switching between global conversations does not change cron scopes.
+                // Keep owner admission below, but don't block the new workspace on a
+                // second scheduler refresh after its session has been published.
+                let refreshCronScopes = scope != activeScope || scope != .global
                 if scope != activeScope {
                     rollback = try await projectStore.persistActiveForSwitch(projectId: scope.projectID)
                 }
@@ -3596,7 +3609,7 @@ struct RootView: View {
                     validation = nil
                 }
                 #endif
-                await cronRepository.refresh()
+                if refreshCronScopes { await cronRepository.refresh() }
             } catch {
                 #if canImport(harness_runtimeFFI)
                 if let entry = newlyRetained,

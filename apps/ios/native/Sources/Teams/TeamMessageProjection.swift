@@ -276,6 +276,12 @@ struct TeamMessageWindow {
 }
 
 struct TeamMessageIntent: Codable, Equatable, Identifiable, Sendable {
+    // Local journal only. The outbox worker can run before the directory
+    // loads, so it must not infer an absence of Bots from an empty cache.
+    var sharingDigest: String? = nil
+    var sharingEpoch: String? = nil
+    /// Frozen at queue time. A directory refresh must never enlarge this set.
+    var approvedAutoReplyBotIds: [String]? = nil
     var action = "mutate"
     let teamId: String
     let generation: Int
@@ -320,6 +326,10 @@ struct TeamMessageIntent: Codable, Equatable, Identifiable, Sendable {
         }
         if let replyTo { payload["replyTo"] = replyTo }
         if operation == "create", let channelMode { payload["channelMode"] = channelMode }
+        if operation == "create", targets.isEmpty, recoveryFiles?.contains(where: { $0.voiceMessage == true }) != true,
+           let approvedAutoReplyBotIds, !approvedAutoReplyBotIds.isEmpty {
+            payload["approvedAutoReplyBotIds"] = approvedAutoReplyBotIds
+        }
         if let mentionEntities { payload["mentionEntities"] = mentionEntities.map(\.json) }
         if operation == "create", !targets.isEmpty || !attachments.isEmpty {
             payload["targets"] = targets

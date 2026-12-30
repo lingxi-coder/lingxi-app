@@ -349,6 +349,7 @@ struct TeamRoomButton: View {
 private struct TeamRoomPanel: View {
     let auth: (Bool) async throws -> Data
     @StateObject private var call = TeamRoomCall()
+    @State private var callScope = UUID()
     @Environment(\.scenePhase) private var scene
     @Environment(\.dismiss) private var dismiss
     private var dismissible: Bool {
@@ -426,6 +427,18 @@ private struct TeamRoomPanel: View {
         } header: { Text(bot.name) }
     }
     private func choose(_ bot: RoomState.Bot, _ grant: RoomState.Grant, _ scope: String, _ allow: Bool) {
-        call.send("consent",["bot":bot.id,"version":grant.version,"scope":scope,"allow":allow])
+        guard allow else {
+            call.send("consent", ["bot": bot.id, "version": grant.version, "scope": scope, "allow": false])
+            return
+        }
+        Task { @MainActor in
+            let route = AISharingRoute(bots: [bot.name, bot.id], scope: callScope.uuidString,
+                                       purpose: scope == "raw" ? "roomAudio" : "roomText")
+            guard await SafetyConsent.shared.request(route), call.live,
+                  let current = call.state?.bots.first(where: { $0.id == bot.id }),
+                  current.consent?.version == grant.version,
+                  scope != "raw" || (current.rawAvailable && current.consent?.listening == true) else { return }
+            call.send("consent", ["bot": bot.id, "version": grant.version, "scope": scope, "allow": true])
+        }
     }
 }

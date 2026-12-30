@@ -34,6 +34,9 @@ class SystemTextToSpeechTts(private val context: Context) {
         maxPcmBytes: Int = Int.MAX_VALUE,
     ): Pair<ByteArray, Int> {
         if (text.isBlank()) return ByteArray(0) to defaultSampleRateHz
+        if (!com.lingxi.code.safety.SharingConsent.admit(target = com.lingxi.code.safety.SharingTarget.System)) {
+            throw AudioOperationException(DeviceAudioErrorKind.Unavailable, "Review system speech sharing before playback.")
+        }
         val wavFile = File(context.cacheDir, "tts/sys-${UUID.randomUUID()}.wav").also {
             it.parentFile?.mkdirs()
         }

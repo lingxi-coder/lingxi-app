@@ -3177,6 +3177,8 @@
   "teams_new_no_bots": "利用できる Bot はまだありません。Bot のメンテナーに共有を依頼するか、LingXi Desktop から自分の Bot を共有してください。",
   "teams_error_invalid_data": "このチームの一部のデータは未対応の形式のため表示できません。",
   "teams_error_sync_failed": "メッセージを同期できませんでした。接続を確認してもう一度お試しください。",
+  "teams_error_ai_consent_required": "AI の送信先を確認し、共有を許可してから再送信してください。",
+  "teams_error_content_blocked": "内容がブロックされました。編集してから再送信してください。",
   "teams_error_bot_access_changed": "Bot のアクセス権が変更されました。同期して選択した Bot を確認してから再送信してください。",
   "teams_conversation_details": "会話の詳細",
   "teams_conversation_menu": "会話のオプション",

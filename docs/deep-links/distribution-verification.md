@@ -9,6 +9,32 @@
 - Linux portable packages include executable `register-protocol.sh`. Run `./register-protocol.sh register`; remove its user registration with `./register-protocol.sh unregister` before moving or deleting the application. The helper writes only XDG user applications/configuration, quotes the executable path, restores the previous handler when available, and preserves unrelated MIME associations.
 - macOS package verification checks `CFBundleURLTypes` in the assembled app's actual `Info.plist`. Signed builds must still use `npm run package:mac:flare` and the wrapper's static/runtime verification.
 
+## Add the Play signing identity before a public bundle
+
+Obtain the public distribution certificate for `com.lingxi.code` from Play App Signing.
+Register its SHA-1 and SHA-256 in the matching production Firebase Android app,
+enable Google login, then refresh the app's `google-services.json`. The local
+upload key and Direct certificate do not establish the Play distribution identity.
+Store only the reviewed **public** DER certificate at
+`docs/deep-links/android-play-signing-cert.der`. From the product root, preview the
+merged association with this read-only command.
+
+```sh
+node apps/web/scripts/verify-deep-link-release.mjs --print-play \
+  --certificate com.lingxi.code.direct=docs/deep-links/android-direct-release-cert.pem \
+  --certificate com.lingxi.code=docs/deep-links/android-play-signing-cert.der
+```
+
+Review the printed associations and replace `apps/web/public/.well-known/assetlinks.json`
+with the approved JSON. Keep all still-valid rotation fingerprints and pass each
+corresponding public certificate using repeated `--certificate` arguments.
+Rebuild the site and repeat the command without `--print-play` to check the built
+files, AASA and both Android package identities. This step does not publish anything.
+Supply the absolute public certificate path as `-PlingxiPlaySigningCertificate`
+to Gradle together with the reviewed version name, code and previous code.
+After a separately authorized rollout, verify the live response and association
+on the actual Play-signed build.
+
 ## Local evidence, 2026-10-19 UTC
 
 - Shared corpus: 24 valid and 29 invalid inputs, checked by TypeScript and Rust tests. Covers every route family, session/message identity, prompts, multiline commands, import previews, duplicates, malformed encoding, nested credential fields, credential URLs with uppercase scheme, and pre-normalization path traversal.

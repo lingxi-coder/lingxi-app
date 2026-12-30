@@ -274,6 +274,8 @@ enum FriendsLogic {
         case "STALE_REQUEST": "friends_error_stale_request"
         case "SIGN_IN_REQUIRED", "INVALID_SESSION": "friends_error_session"
         case "SERVICE_UNAVAILABLE": "friends_error_network"
+        case "CONTENT_BLOCKED": "teams_error_content_blocked"
+        case "AI_CONSENT_REQUIRED": "teams_error_ai_consent_required"
         case "INVALID_INPUT", "INVALID_JSON": "friends_error_invalid_input"
         case "MEMBERSHIP_REQUIRED", "STALE_MEMBERSHIP", "CONVERSATION_REQUIRED": "friends_chat_unavailable"
         default: "friends_error_generic"

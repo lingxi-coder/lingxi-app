@@ -1,4 +1,5 @@
 import { batchDocumentReads } from './firestore-document-reads.mjs';
+import { contentPolicy } from './content-safety.mjs';
 import { createHash } from 'node:crypto';
 import { FieldPath, FieldValue } from 'firebase-admin/firestore';
 import { isMediaType, validTeamMedia } from './team-media-format.mjs';
@@ -132,6 +133,7 @@ export async function finalizeUpload(store, { tx, team, identity, command: { pay
   }
   if (text && readable) try { text.decode(); } catch { readable = false; }
   const code = length !== upload.byteLength || digest.digest('hex') !== upload.sha256 ? 'UPLOAD_DIGEST_MISMATCH'
+    : contentPolicy.blocksFile(upload.sha256) || contentPolicy.blocksText(upload.name) ? 'CONTENT_BLOCKED'
     : (media ? validTeamMedia(upload.mime, media) : text ? readable : typed(upload.mime, head)) ? null : 'UPLOAD_TYPE_MISMATCH';
   if (code) {
     retire(tx, ref, 'failed', now, { code });
@@ -160,6 +162,7 @@ export async function attachable(tx, team, identity, conversationId, uploadIds, 
   const refs = uploadIds.map(id => team.collection('uploads').doc(id)), uploads = (await tx.getAll(...refs)).map(doc => doc.data());
   for (const upload of uploads) {
     if (!upload || !sameMember(upload.uploader, identity) || upload.conversationId !== conversationId || upload.state !== 'verified') deny(409, 'ATTACHMENT_REQUIRED');
+    if (contentPolicy.blocksFile(upload.sha256) || contentPolicy.blocksText(upload.name)) deny(403, 'CONTENT_BLOCKED');
     if (upload.channelGeneration !== channelGeneration) deny(409, 'STALE_CHANNEL_MEMBERSHIP');
     if (upload.expiresAt <= now) deny(410, 'UPLOAD_EXPIRED');
   }
@@ -180,6 +183,7 @@ export async function readAttachmentParts(store, { tx, team, identity, command: 
   // A recalled message takes its files with it, however it was recalled.
   const file = message?.attachments?.find(file => file.attachmentId === p.attachmentId && !file.revoked);
   if (upload.state === 'revoked' || !file || message.recalled) deny(410, 'ATTACHMENT_REVOKED');
+  if (contentPolicy.blocksFile(upload.sha256)) deny(410, 'ATTACHMENT_REVOKED');
   if (upload.botVoice) await validateVoiceRead(store, reader, team, upload, message);
   if (p.metadataOnly || p.previewOnly) {
     if (file.sha256 !== upload.sha256 || file.byteLength !== upload.byteLength) deny(410, 'ATTACHMENT_REVOKED');

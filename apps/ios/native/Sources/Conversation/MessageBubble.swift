@@ -212,6 +212,10 @@ struct MessageBubble: View, Equatable {
                         )
                         .clipped()
                     HStack(spacing: 4) {
+                        SafetyReportButton(kind: .ai, reference: (message.transcriptUUID ?? message.id).uuidString)
+                            .labelStyle(.iconOnly)
+                            .foregroundStyle(.secondary)
+                            .frame(minWidth: 44, minHeight: 44)
                         if assistantIsCollapsible {
                             Button {
                                 withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) {

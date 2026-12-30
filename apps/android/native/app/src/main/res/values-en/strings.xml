@@ -2987,6 +2987,8 @@
     <string name="teams_new_no_bots">No Bots are available to you yet. Ask a Bot’s maintainer to share one, or share your own from LingXi Desktop.</string>
     <string name="teams_error_invalid_data">Some of this team’s data is in an unsupported format and cannot be shown.</string>
     <string name="teams_error_sync_failed">Could not sync messages. Check your connection and try again.</string>
+    <string name="teams_error_ai_consent_required">Review the AI recipient and authorize sharing before sending again.</string>
+    <string name="teams_error_content_blocked">Content was blocked. Edit it before sending again.</string>
     <string name="teams_error_bot_access_changed">Bot access changed. Sync and check the selected Bots before sending again.</string>
     <string name="teams_conversation_details">Conversation details</string>
     <string name="teams_conversation_menu">Conversation options</string>

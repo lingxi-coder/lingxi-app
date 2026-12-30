@@ -41,7 +41,7 @@ const roundData = async n => (await db.doc(`teams/${teamId}/replyRounds/${roundI
 const allTasks = async () => (await db.collection(`teams/${teamId}/tasks`).get()).docs.map(doc => doc.data());
 const rounds = async () => (await db.collection(`teams/${teamId}/replyRounds`).get()).docs.map(doc => doc.data());
 const said = (actor, n, text, more = {}) => messages.execute(actor, { action: 'mutate', teamId, generation: 1, conversationId: trip, messageId: messageId(n),
-  changeId: `chg_${String(n).padStart(4, '0')}`, operation: 'create', text, ...more });
+  changeId: `chg_${String(n).padStart(4, '0')}`, operation: 'create', approvedAutoReplyBotIds: ids, text, ...more });
 const say = (actor, n, text = asking, more = {}) => said(actor, n, text, more);
 const ask = (actor, n, targets, text = asking, more = {}) => execute('submit', { conversationId: trip, messageId: messageId(n), changeId: `chg_${String(n).padStart(4, '0')}`,
   text, targets: targets.map(b => b.id), ...more }, actor);
@@ -73,6 +73,20 @@ beforeEach(async () => {
   await settings(0);
 });
 after(async () => { await db?.terminate(); if (app) await deleteApp(app); });
+
+test('automatic replies never exceed the sender snapshot even if the directory changes while queued', options, async () => {
+  await say(member, 1, asking, { approvedAutoReplyBotIds: undefined });
+  assert.equal((await allTasks()).length, 0);
+  assert.equal((await chatRef(trip).collection('messages').doc(messageId(1)).get()).exists, true);
+  await say(member, 1); // No new tasks from an augmented retry.
+  assert.equal((await allTasks()).length, 0);
+  await settings(1, { targets: [beta.id, gamma.id] });
+  await say(member, 2, asking, { approvedAutoReplyBotIds: [alpha.id, beta.id] });
+  assert.deepEqual((await allTasks()).map(task => task.sharedBotId), [beta.id]);
+  await say(member, 3, asking, { approvedAutoReplyBotIds: [] });
+  assert.equal(await roundData(3), undefined);
+  assert.equal((await roundData(2)).state, 'voided');
+});
 
 test('a message nobody asked a Bot about opens a round, and a task of it does not start before the round has chosen it', options, async () => {
   await say(member, 1);

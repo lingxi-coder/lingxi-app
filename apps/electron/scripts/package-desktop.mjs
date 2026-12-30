@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 
 import { execFileSync, spawnSync } from 'node:child_process';
+import { directExecutables, portableSigningConfig, signWindows, verifyPortableDirect } from './portable-direct.mjs';
+import { TEAM_BINARIES, verifyTeamRuntimeSource } from './team-runtime.mjs';
 import { applyWindowsBrand } from './windows-brand.mjs';
 import {
   chmodSync,
@@ -21,6 +23,7 @@ import {
   assertPortableBinaryArchitecture,
   binaryArchitectures,
   macBinaryArchitecture,
+  macTargetTriple,
   bridgeClientFingerprint,
   commandAvailable,
   copyElectronApp,
@@ -139,7 +142,7 @@ function createArchive(paths) {
 async function assembleDarwin(paths, metadata, electronDist, sidecar, modCompiler) {
   if (process.env['LINGXI_CREDENTIAL_BROKER_TEST_MOCK'] !== '1') {
     throw new Error(
-      'generic macOS packaging is test-only; use npm run package:mac with an Apple signing identity and provisioning profile',
+      'generic macOS packaging is test-only; use npm run package:mac:flare for signed packages',
     );
   }
   const electronApp = join(electronDist, 'Electron.app');
@@ -164,7 +167,7 @@ async function assembleDarwin(paths, metadata, electronDist, sidecar, modCompile
   const brokerResourceRoot = join(resources, BROKER_RESOURCE_DIRNAME);
   buildCredentialBrokerResources(brokerResourceRoot, {
     version: metadata.version,
-    targetTriple: paths.arch === 'arm64' ? 'aarch64-apple-darwin' : 'x86_64-apple-darwin',
+    targetTriple: macTargetTriple(paths.arch),
     target: paths.arch,
   });
   copyFileSync(join(packageRoot, 'assets', 'icons', 'icon.icns'), join(resources, 'icon.icns'));
@@ -196,7 +199,7 @@ async function assembleDarwin(paths, metadata, electronDist, sidecar, modCompile
   return packagedSidecar;
 }
 
-async function assemblePortable(paths, metadata, electronDist, sidecar, modCompiler, gstreamerPlan) {
+async function assemblePortable(paths, metadata, electronDist, sidecar, modCompiler, gstreamerPlan, direct) {
   cpSync(electronDist, paths.payloadRoot, { recursive: true });
   const resources = join(paths.payloadRoot, 'resources');
   rmSync(join(resources, 'default_app.asar'), { force: true });
@@ -210,7 +213,12 @@ async function assemblePortable(paths, metadata, electronDist, sidecar, modCompi
   stageIm(resources);
   bundlePortableGStreamerRuntime(gstreamerPlan, resources);
   stageModBun(resources, modCompiler);
-  copyFileSync(join(packageRoot, 'INTERNAL_BETA.md'), join(resources, 'INTERNAL_BETA.md'));
+  if (direct) {
+    for (const name of TEAM_BINARIES) {
+      const file = name + (paths.platform === 'win32' ? '.exe' : '');
+      copyFileSync(join(dirname(sidecar), file), join(binDir, file));
+    }
+  } else copyFileSync(join(packageRoot, 'INTERNAL_BETA.md'), join(resources, 'INTERNAL_BETA.md'));
   copyFileSync(join(packageRoot, 'assets', 'icons', 'icon.png'), join(resources, 'icon.png'));
   copyFileSync(join(packageRoot, 'assets', 'icons', 'icon.ico'), join(resources, 'icon.ico'));
   const sourceExecutable = join(paths.payloadRoot, paths.platform === 'win32' ? 'electron.exe' : 'electron');
@@ -222,20 +230,29 @@ async function assemblePortable(paths, metadata, electronDist, sidecar, modCompi
     chmodSync(packagedSidecar, 0o755);
   }
   writeProtocolRegistration(paths.payloadRoot, paths.platform);
+  if (direct) {
+    for (const path of directExecutables(paths.payloadRoot, paths.platform)) {
+      assertBinaryArchitecture(path, paths, 'Direct Desktop runtime');
+      if (paths.platform === 'win32') signWindows(path, direct);
+    }
+  }
   assertBinaryArchitecture(executable, paths, `${APP_NAME} executable`);
   assertBinaryArchitecture(packagedSidecar, paths, 'packaged bridge-server sidecar');
   return packagedSidecar;
 }
 
 async function main() {
-  const target = parseDesktopTargetArgs(process.argv.slice(2));
-  assertNativeHost(target);
+  const release = process.argv[2] === '--direct';
+  const target = parseDesktopTargetArgs(process.argv.slice(release ? 3 : 2));
   const metadata = readJson(join(packageRoot, 'package.json'));
+  const direct = release ? portableSigningConfig(target.platform, metadata.version) : null;
+  assertNativeHost(target);
   const paths = desktopArtifactPaths(packageRoot, target.platform, target.arch);
   const electronDist = join(packageRoot, 'node_modules', 'electron', 'dist');
   // Rebuild the public bridge after the internal Electron tests. One Cargo
-  // invocation shares optimized dependencies and validates both executables.
-  prepareIm({ includeBridge: !process.env.LINGXI_BRIDGE_SERVER_BIN });
+  // invocation shares optimized dependencies and validates every requested executable.
+  if (direct) verifyTeamRuntimeSource();
+  prepareIm({ includeBridge: !process.env.LINGXI_BRIDGE_SERVER_BIN, includeTeam: release });
   const cargoTargetDir = resolve(repoRoot, process.env['CARGO_TARGET_DIR'] || 'target');
   const sidecar = resolve(
     process.env['LINGXI_BRIDGE_SERVER_BIN']
@@ -252,24 +269,26 @@ async function main() {
   scanTreeForForbiddenContent(sidecar);
 
   const expected = process.env.LINGXI_BRIDGE_CLIENT_FINGERPRINT;
-  if (!expected || expected !== bridgeClientFingerprint()) {
+  if (release || !expected || expected !== bridgeClientFingerprint()) {
     buildPackage(join(repoRoot, 'packages', 'bridge-client'));
   }
   buildPackage(packageRoot);
   resetDirectory(paths.stageRoot);
   unlinkIfPresent(paths.checksumPath);
   unlinkIfPresent(paths.metadataPath);
+  if (target.platform === 'linux') unlinkIfPresent(paths.artifactPath + '.asc');
 
   const packagedSidecar = target.platform === 'darwin'
     ? await assembleDarwin(paths, metadata, electronDist, sidecar, modCompiler)
-    : await assemblePortable(paths, metadata, electronDist, sidecar, modCompiler, portableGStreamerPlan);
+    : await assemblePortable(paths, metadata, electronDist, sidecar, modCompiler, portableGStreamerPlan, direct);
   assertBridgeEdition(packagedSidecar);
   scanTreeForForbiddenContent(paths.payloadRoot);
   normalizeTimestamps(paths.payloadRoot);
   createArchive(paths);
   const checksum = sha256File(paths.artifactPath);
   writeFileSync(paths.checksumPath, `${checksum}  ${paths.artifactName}\n`, 'utf8');
-  writeJson(paths.metadataPath, {
+  const build = {
+    distribution: release ? 'pending-verification' : 'test',
     app: APP_NAME,
     artifact: paths.artifactName,
     architecture: target.arch,
@@ -278,7 +297,17 @@ async function main() {
     sha256: checksum,
     sidecar: basename(packagedSidecar),
     version: metadata.version,
-  });
+  };
+  writeJson(paths.metadataPath, build);
+  if (direct) {
+    const args = ['--platform', target.platform, '--arch', target.arch];
+    for (const script of ['verify-desktop-package.mjs', 'packaged-sidecar-smoke.mjs']) {
+      execFileSync(process.execPath, [join(packageRoot, 'scripts', script), ...args], { stdio: 'inherit' });
+    }
+    verifyPortableDirect(paths, direct);
+    if (sha256File(paths.artifactPath) !== checksum) throw new Error('Archive changed during verification');
+    writeJson(paths.metadataPath, { ...build, distribution: 'direct', signer: direct.thumbprint ?? direct.fingerprint });
+  }
   log(`artifact: ${paths.artifactPath}`);
   log(`sha256: ${checksum}`);
 }

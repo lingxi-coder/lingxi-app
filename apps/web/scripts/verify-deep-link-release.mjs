@@ -8,6 +8,48 @@ const webRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const variantPackages = { play: 'com.lingxi.code', direct: 'com.lingxi.code.direct' };
 const productionPackages = Object.values(variantPackages);
 
+/** Produce a reviewable candidate only. This never writes to public/ or deploys.
+ * Existing signing keys are retained for clients installed before a rotation.
+ */
+export function preparePlayAssociations(entries, google, certificates) {
+  const play = variantPackages.play;
+  const clients = google?.client?.filter(c => c.client_info?.android_client_info?.package_name === play);
+  if (google?.project_info?.project_id !== 'lingxi-5e4b2' || clients?.length !== 1) {
+    throw new Error('Expected a single production Play registration in google-services.json.');
+  }
+  const oauth = clients[0].oauth_client ?? [];
+  const enrolled = new Set(oauth.filter(o => o.client_type === 1 && o.android_info?.package_name === play &&
+    o.client_id?.endsWith('.apps.googleusercontent.com')).map(o => o.android_info.certificate_hash?.toLowerCase()));
+  if (!certificates.length || !oauth.some(o => o.client_type === 3 && o.client_id?.endsWith('.apps.googleusercontent.com'))) {
+    throw new Error('Supply the Play App Signing public certificate and a Firebase web OAuth client.');
+  }
+  const result = structuredClone(entries);
+  let target = result.find(entry => entry.target?.package_name === play)?.target;
+  if (!target) {
+    target = { namespace: 'android_app', package_name: play, sha256_cert_fingerprints: [] };
+    result.push({ relation: ['delegate_permission/common.handle_all_urls'], target });
+  }
+  for (const certificate of certificates) {
+    if (!enrolled.has(certificate.fingerprint.replaceAll(':', '').toLowerCase())) {
+      throw new Error('This signing identity is not registered with Firebase for the Play package.');
+    }
+    if (!target.sha256_cert_fingerprints.includes(certificate.fingerprint256)) {
+      target.sha256_cert_fingerprints.push(certificate.fingerprint256);
+    }
+  }
+  return result;
+}
+
+function readPublicCertificate(path) {
+  const bytes = readFileSync(path);
+  if (bytes.includes('PRIVATE KEY')) throw new Error('Only public distribution certificates are accepted.');
+  const cert = new X509Certificate(bytes);
+  if (/Android Debug/i.test(cert.subject) || Date.parse(cert.validFrom) > Date.now() || Date.parse(cert.validTo) <= Date.now()) {
+    throw new Error('Expected a currently valid, non-debug distribution certificate.');
+  }
+  return cert;
+}
+
 /** Only fingerprints derived from supplied public production certificates count
  * as verified. Debug package variants are never production associations.
  */
@@ -34,8 +76,9 @@ export function validateAndroidReleaseAssociations(entries, verifiedCertificates
   }
 }
 
-export function verifyDeepLinkRelease(argv, root = webRoot) {
+function readCertificates(argv) {
   const certificates = new Map();
+  const play = [];
   let variant = 'all';
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === '--variant') {
@@ -48,10 +91,16 @@ export function verifyDeepLinkRelease(argv, root = webRoot) {
     const equal = value.indexOf('=');
     const name = value.slice(0, equal);
     if (equal <= 0 || !productionPackages.includes(name) || !value.slice(equal + 1)) throw new Error('Expected a configured production package and public certificate path.');
-    const fingerprint = new X509Certificate(readFileSync(value.slice(equal + 1))).fingerprint256;
+    const certificate = readPublicCertificate(value.slice(equal + 1));
+    if (name === variantPackages.play) play.push(certificate);
     if (!certificates.has(name)) certificates.set(name, new Set());
-    certificates.get(name).add(fingerprint);
+    certificates.get(name).add(certificate.fingerprint256);
   }
+  return { certificates, variant, play };
+}
+
+export function verifyDeepLinkRelease(argv, root = webRoot) {
+  const { certificates, variant } = readCertificates(argv);
   const files = ['apple-app-site-association', 'assetlinks.json'];
   const android = JSON.parse(readFileSync(resolve(root, 'public/.well-known/assetlinks.json'), 'utf8'));
   validateAndroidReleaseAssociations(android, certificates, variant);
@@ -69,8 +118,17 @@ export function verifyDeepLinkRelease(argv, root = webRoot) {
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
-    const variant = verifyDeepLinkRelease(process.argv.slice(2));
-    process.stdout.write(`Deep-link ${variant} association release preflight passed.\n`);
+    if (process.argv[2] === '--print-play') {
+      const { certificates, play } = readCertificates(process.argv.slice(3));
+      const prior = JSON.parse(readFileSync(resolve(webRoot, 'public/.well-known/assetlinks.json'), 'utf8'));
+      const google = JSON.parse(readFileSync(resolve(webRoot, '../android/native/app/google-services.json'), 'utf8'));
+      const next = preparePlayAssociations(prior, google, play);
+      validateAndroidReleaseAssociations(next, certificates);
+      process.stdout.write(JSON.stringify(next, null, 2) + '\n');
+    } else {
+      const variant = verifyDeepLinkRelease(process.argv.slice(2));
+      process.stdout.write(`Deep-link ${variant} association release preflight passed.\n`);
+    }
   } catch (error) {
     process.stderr.write(`Deep-link release gate: ${error.message}\n`);
     process.exitCode = 1;

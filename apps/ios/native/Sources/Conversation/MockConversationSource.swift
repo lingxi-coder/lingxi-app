@@ -59,7 +59,22 @@ final class MockConversationSource: ConversationSource {
             guard enabled else { return }
             if let sessionID, UUID(uuidString: sessionID) != nil { model.activeSessionId = sessionID }
             guard UUID(uuidString: model.activeSessionId) != nil else { return }
-            let workspace = cwd ?? LXISHGuestPaths.conversationWorkspace(for: model.sessionMode)
+            let defaultWorkspace = LXISHGuestPaths.conversationWorkspace(for: model.sessionMode)
+            let workspace = cwd ?? defaultWorkspace
+            // Mock sessions skip engine bootstrap. Only provision the SDK's own
+            // default directory, never a restored or user-supplied path.
+            #if targetEnvironment(simulator)
+            if workspace == defaultWorkspace, ProcessInfo.processInfo.environment["LINGXI_UI_TESTING"] == "1" {
+                let directories = MobileUserStorage.directories()
+                let host = model.sessionMode == .chat ? directories.chatCwd : directories.codeCwd
+                do {
+                    try FileManager.default.createDirectory(atPath: host, withIntermediateDirectories: true)
+                } catch {
+                    model.error = ConversationError(kind: .host, message: error.localizedDescription)
+                    return
+                }
+            }
+            #endif
             model.workspaceState = SessionWorkspaceState(sessionId: model.activeSessionId, cwd: workspace,
                 projectRoot: workspace, additionalDirectories: [],
                 transcriptPath: transcriptPath ?? "\(workspace)/ui-test-\(model.activeSessionId).jsonl")

@@ -1018,7 +1018,46 @@ final class TeamMessagingModel {
             }
         }
     }
+    private func botSharingRoute(_ intent: TeamMessageIntent) -> AISharingRoute? {
+        guard intent.operation != "recall" else { return nil }
+        let automatic = intent.approvedAutoReplyBotIds ?? []
+        var targets = Set(intent.targets ?? []).union(automatic)
+        if let wait = intent.waitId { targets.insert("wait/" + wait) }
+        guard !targets.isEmpty else { return nil }
+        let scope = AISharingRoute.hash([teamId, intent.conversationId] + automatic)
+        return AISharingRoute(bots: Array(targets), scope: scope, purpose: automatic.isEmpty ? "bots" : "autoReply")
+    }
+
+    private func authorizeBots(_ intent: TeamMessageIntent) async throws -> TeamMessageIntent {
+        var authorized = intent
+        if intent.operation == "create", intent.waitId == nil, (intent.targets ?? []).isEmpty,
+           intent.recoveryFiles?.contains(where: { $0.voiceMessage == true }) != true,
+           let policy = cache?.conversations.first(where: { $0.id == intent.conversationId })?.autoReply,
+           !policy.targets.isEmpty {
+            guard TeamExecutionContract.validAutoReplyApprovals(policy.targets) else {
+                throw TeamMessageFailure(code: "INVALID_INPUT")
+            }
+            authorized.approvedAutoReplyBotIds = policy.targets.sorted()
+        }
+        guard let route = botSharingRoute(authorized) else { return intent }
+        let revision = selectedRevision
+        guard await SafetyConsent.shared.request(route), admitsThread(intent.conversationId, revision: revision)
+        else { throw TeamMessageFailure(code: "AI_CONSENT_REQUIRED") }
+        authorized.sharingDigest = route.digest
+        authorized.sharingEpoch = SafetyConsent.shared.outboxEpoch
+        return authorized
+    }
+
+    private func validateQueuedConsent(_ intent: TeamMessageIntent) throws {
+        guard let route = botSharingRoute(intent) else { return }
+        guard let digest = intent.sharingDigest, digest == route.digest,
+              SafetyConsent.shared.permitsQueued(digest: digest, epoch: intent.sharingEpoch) else {
+            throw TeamMessageFailure(code: "AI_CONSENT_REQUIRED")
+        }
+    }
+
     private func drainCommands(life: Int) async throws {
+        guard SafetyConsent.shared.termsAccepted, FirebaseAccount.shared.user?.uid == uid else { return }
         let creationLease = Date().timeIntervalSince1970 * 1000 + 30000
         if cache?.creation != nil { try await commit { value in if value.creation?.error == nil, (value.creation?.leaseUntil ?? 0) <= Date().timeIntervalSince1970 * 1000 { value.creation?.leaseUntil = creationLease; value.creation?.attempted = true } } }
         if let creation = cache?.creation, creation.leaseUntil == creationLease {
@@ -1034,7 +1073,7 @@ final class TeamMessagingModel {
                 let code = (error as? TeamMessageFailure)?.code ?? "SERVICE_UNAVAILABLE"
                 if creation.invalidatesPair(after: code) { invalidate(); return }
                 if TeamsErrors.isMembershipLoss(code) { throw error }
-                let permanent = ["CONVERSATION_REQUIRED", "CONVERSATION_REJECTED", "PARTICIPANT_REQUIRED", "BOT_USE_REQUIRED", "INVALID_INPUT"].contains(code)
+                let permanent = TeamsErrors.isSafetyRefusal(code) || ["CONVERSATION_REQUIRED", "CONVERSATION_REJECTED", "PARTICIPANT_REQUIRED", "BOT_USE_REQUIRED", "INVALID_INPUT"].contains(code)
                 try await commit { value in value.creation?.leaseUntil = nil; if permanent { value.creation?.error = code } }
                 if !permanent { throw error }
             }
@@ -1059,11 +1098,12 @@ final class TeamMessagingModel {
                 continue
             }
             do {
-                let _: TeamMessageAck = try await call(intent.body, life: life)
+                try validateQueuedConsent(intent)
+                let _: TeamMessageAck = try await call(intent.body, life: life, sharing: botSharingRoute(intent))
             } catch {
                 let code = (error as? TeamMessageFailure)?.code ?? "SERVICE_UNAVAILABLE"
                 if code == "CONVERSATION_REQUIRED" { onConversationDenied?(intent) }
-                let permanent = ["CONVERSATION_REQUIRED", "MESSAGE_ID_CONFLICT", "MESSAGE_RECALLED", "MESSAGE_AUTHOR_REQUIRED", "REPLY_REQUIRED", "CHANNEL_POSTING_DENIED", "CHANNEL_POST_REQUIRED", "CHANNEL_MODE_CHANGED", "MENTION_TARGET_REQUIRED", "REQUEST_QUOTA_EXCEEDED", "CONVERSATION_POLICY_REQUIRED", "INPUT_GRANT_REQUIRED", "COMMAND_ID_CONFLICT", "BOT_USE_REQUIRED", "BOT_PARTICIPANT_REQUIRED", "BOT_MAINTAINER_CHANGED", "STALE_CHANNEL_MEMBERSHIP", "INVALID_BOT_TARGET", "INVALID_INPUT", "WAIT_REQUIRED", "WAIT_RECIPIENT_REQUIRED", "WAIT_CLOSED", "WAIT_KIND_MISMATCH", "TASK_REVOKED", "ARTIFACT_READ_REQUIRED", "ATTACHMENT_REQUIRED", "ATTACHMENT_LIMIT", "ATTACHMENT_TYPE", "UPLOAD_EXPIRED"].contains(code)
+                let permanent = TeamsErrors.isSafetyRefusal(code) || ["CONVERSATION_REQUIRED", "MESSAGE_ID_CONFLICT", "MESSAGE_RECALLED", "MESSAGE_AUTHOR_REQUIRED", "REPLY_REQUIRED", "CHANNEL_POSTING_DENIED", "CHANNEL_POST_REQUIRED", "CHANNEL_MODE_CHANGED", "MENTION_TARGET_REQUIRED", "REQUEST_QUOTA_EXCEEDED", "CONVERSATION_POLICY_REQUIRED", "INPUT_GRANT_REQUIRED", "COMMAND_ID_CONFLICT", "BOT_USE_REQUIRED", "BOT_PARTICIPANT_REQUIRED", "BOT_MAINTAINER_CHANGED", "STALE_CHANNEL_MEMBERSHIP", "INVALID_BOT_TARGET", "INVALID_INPUT", "WAIT_REQUIRED", "WAIT_RECIPIENT_REQUIRED", "WAIT_CLOSED", "WAIT_KIND_MISMATCH", "TASK_REVOKED", "ARTIFACT_READ_REQUIRED", "ATTACHMENT_REQUIRED", "ATTACHMENT_LIMIT", "ATTACHMENT_TYPE", "UPLOAD_EXPIRED"].contains(code)
                 try await commit { $0.recordSendFailure(intent.id, code: code, terminal: permanent) }
                 if TeamsErrors.isMembershipLoss(code) { throw error }
                 if !permanent { deferredConversations.insert(intent.conversationId) }
@@ -1088,7 +1128,7 @@ final class TeamMessagingModel {
                 botsDirty = true
             } catch {
                 let code = (error as? TeamMessageFailure)?.code ?? "SERVICE_UNAVAILABLE"
-                let permanent = ["INVALID_INPUT", "COMMAND_ID_CONFLICT", "BOT_REVISION_CONFLICT", "MAINTAINER_REQUIRED"].contains(code)
+                let permanent = TeamsErrors.isSafetyRefusal(code) || ["INVALID_INPUT", "COMMAND_ID_CONFLICT", "BOT_REVISION_CONFLICT", "MAINTAINER_REQUIRED"].contains(code)
                 try await commit { value in if let index = value.commands?.firstIndex(where: { $0.id == intentID }) {
                     value.commands?[index].leaseUntil = nil; if permanent { value.commands?[index].error = code }
                 } }
@@ -1113,11 +1153,22 @@ final class TeamMessagingModel {
     /// and whether a message that mentions only people is judged like any other (`judge`) or is for them alone (`quiet`); what is left out is left as it is.
     /// The listener brings the new setting.
     func setConversationAutoReply(_ conversationId: String, channelGeneration: Int?, expectedRevision: Int, targets: [String], maxReplies: Int? = nil, humanMentions: String? = nil) async throws {
+        let current = cache?.conversations.first { $0.id == conversationId }?.autoReply
+        var sharing: AISharingRoute?
+        if AISharingRoute.expandsAutoReply(previous: current?.targets ?? [], next: targets,
+                                           moreReplies: (maxReplies ?? 0) > (current?.maxReplies ?? 1),
+                                           newMentions: humanMentions == "judge" && current?.humanMentions != "judge") {
+            let route = AISharingRoute(bots: targets, scope: teamId + "/" + conversationId, purpose: "autoReply")
+            let life = lifecycle
+            guard await SafetyConsent.shared.request(route) else { throw CancellationError() }
+            try checkSession(life)
+            sharing = route
+        }
         var payload: [String: Any] = ["conversationId": conversationId, "expectedRevision": expectedRevision, "targets": targets]
         payload["channelGeneration"] = try checkedAdmission(conversationId, expected: channelGeneration)
         if let maxReplies { payload["maxReplies"] = maxReplies }
         if let humanMentions { payload["humanMentions"] = humanMentions }
-        let _: TeamAutoReplyAck = try await execute("setConversationAutoReply", payload: payload, life: lifecycle)
+        let _: TeamAutoReplyAck = try await execute("setConversationAutoReply", payload: payload, life: lifecycle, sharing: sharing)
     }
     /// Sets what one Bot of a Chat may use here, within what it published: `scope` is the whole narrowing, `nil` lifts it. `expectedRevision` is the revision
     /// of that Bot's entry in the Chat (0 when it has none), so a change someone else made meanwhile is not written over. The listener brings the new setting.
@@ -1143,12 +1194,27 @@ final class TeamMessagingModel {
     func decideWait(_ waitId: String, taskId: String, approve: Bool, ids: TeamDecisionIds,
                     conversationId: String, expectedChannelGeneration: Int?) async throws {
         guard selected == conversationId else { throw CancellationError() }
+        let life = lifecycle
+        var sharing: AISharingRoute?
+        if approve {
+            let revision = selectedRevision
+            guard let task = taskIndex().tasksByID[taskId], task.conversationId == conversationId,
+                  task.wait?.waitId == waitId, !task.sharedBotId.isEmpty else { throw TeamMessageFailure(code: "WAIT_CLOSED") }
+            let scope = AISharingRoute.hash([teamId, String(generation), conversationId, taskId, waitId])
+            let route = AISharingRoute(bots: [task.sharedBotId], scope: scope)
+            guard await SafetyConsent.shared.request(route) else { throw TeamMessageFailure(code: "AI_CONSENT_REQUIRED") }
+            guard admitsThread(conversationId, revision: revision),
+                  let current = taskIndex().tasksByID[taskId], current.sharedBotId == task.sharedBotId,
+                  current.wait?.waitId == waitId else { throw TeamMessageFailure(code: "WAIT_CLOSED") }
+            sharing = route
+        }
         let admission = try writingChannelGeneration(conversationId)
         guard admission == expectedChannelGeneration else { throw TeamMessageFailure(code: "STALE_CHANNEL_MEMBERSHIP") }
         var payload: [String: Any] = ["conversationId": selected, "waitId": waitId, "messageId": ids.messageId,
                                       "changeId": ids.changeId, "decision": approve ? "approve" : "deny"]
         payload["channelGeneration"] = admission
-        let _: TeamBotAck = try await execute("decideWait", payload: payload, commandId: ids.commandId, life: lifecycle)
+        let _: TeamBotAck = try await execute("decideWait", payload: payload, commandId: ids.commandId, life: life,
+                                                sourceConversation: conversationId, sharing: sharing)
         try await refreshTask(taskId)
     }
     /// What a task did outside the Chat. Only its requester and the Bot's maintainer may ask.
@@ -1194,6 +1260,16 @@ final class TeamMessagingModel {
         let revision = selectedRevision
         var payload = try chatSchedulePayload(schedule.conversationId, channelGeneration: channelGeneration, revision: revision)
         let life = lifecycle
+        var sharing: AISharingRoute?
+        if action == .update || action == .resume {
+            guard !schedule.sharedBotId.isEmpty else { throw TeamMessageFailure(code: "INVALID_DATA") }
+            let scope = AISharingRoute.hash([teamId, String(generation), schedule.conversationId, schedule.id])
+            let route = AISharingRoute(bots: [schedule.sharedBotId], scope: scope, scheduled: true)
+            guard await SafetyConsent.shared.request(route) else { throw TeamMessageFailure(code: "AI_CONSENT_REQUIRED") }
+            try checkSession(life)
+            payload = try chatSchedulePayload(schedule.conversationId, channelGeneration: channelGeneration, revision: revision)
+            sharing = route
+        }
         let fields = changes.filter { ["title", "prompt", "cron", "timeZone"].contains($0.key) }
         let change = TeamChatScheduleCommands.Change(conversationId: schedule.conversationId, channelGeneration: channelGeneration,
                                                      scheduleId: schedule.id, revision: schedule.revision, action: action, fields: fields)
@@ -1204,7 +1280,7 @@ final class TeamMessagingModel {
         for (key, value) in fields { payload[key] = value }
         do {
             let result: TeamChatScheduleResult = try await execute("changeChatSchedule", payload: payload, commandId: commandId, life: life,
-                                                                  sourceConversation: schedule.conversationId)
+                                                                  sourceConversation: schedule.conversationId, sharing: sharing)
             guard result.schedule.isDetail(id: schedule.id, conversationId: schedule.conversationId, afterRevision: schedule.revision) else {
                 throw TeamMessageFailure(code: "INVALID_DATA")
             }
@@ -1369,9 +1445,10 @@ final class TeamMessagingModel {
         guard admitsThread(id, revision: revision) else { throw CancellationError() }
         try answer.verify(task, viewer: .init(uid: uid, generation: generation), team: teamId,
                           conversation: selected, admission: writingChannelGeneration(id), pending: taskIndex().pendingWaits)
-        let intent = TeamMessageIntent(teamId: teamId, generation: generation, conversationId: id,
+        let draftIntent = TeamMessageIntent(teamId: teamId, generation: generation, conversationId: id,
             messageId: UUID().uuidString, changeId: UUID().uuidString, operation: "create", text: text,
             replyTo: answer.questionId, waitId: answer.waitId, formats: formats, channelGeneration: answer.channelGeneration)
+        let intent = try await authorizeBots(draftIntent)
         try await commit { value in
             guard !value.outbox.contains(where: { $0.waitId == answer.waitId && $0.error == nil })
             else { throw TeamMessageFailure(code: "MESSAGE_IN_FLIGHT") }
@@ -1404,13 +1481,14 @@ final class TeamMessagingModel {
             throw TeamMessageFailure(code: blocked == .quota_exhausted ? "REQUEST_QUOTA_EXCEEDED" : "HOST_UNAVAILABLE")
         }
         let channelMode = operation == "create" && conversation?.kind == "channel" ? expectedChannelMode ?? conversation?.channelPosting.mode : nil
-        let intent = TeamMessageIntent(teamId: teamId, generation: generation, conversationId: selected, messageId: messageId ?? UUID().uuidString, changeId: UUID().uuidString, operation: operation, text: carries && text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "" : text, replyTo: replyTo, targets: resolvedTargets ?? nil,
+        let draftIntent = TeamMessageIntent(teamId: teamId, generation: generation, conversationId: selected, messageId: messageId ?? UUID().uuidString, changeId: UUID().uuidString, operation: operation, text: carries && text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "" : text, replyTo: replyTo, targets: resolvedTargets ?? nil,
                                        attachments: carries ? files.map(\.uploadId) : nil, attachmentNames: carries ? files.map(\.name) : nil, mentionEntities: mentionEntities,
                                        formats: text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : formats,
                                        channelMode: channelMode, channelGeneration: admission,
                                        recoveryFiles: carries ? files.map { .init(uploadId: $0.uploadId, name: $0.name, mime: $0.mime,
                                                                                 voiceMessage: $0.voiceMessage ? true : nil) } : nil,
                                        timeZone: timeZone)
+        let intent = try await authorizeBots(draftIntent)
         try await commit { $0.outbox.append(intent) }; refresh()
     }
     func confirmChannelRetry(_ id: String, mode: String) async throws {
@@ -1619,6 +1697,8 @@ final class TeamMessagingModel {
     }
 
     func submitVoice(_ id: String, bot: String, text: String) async throws -> String {
+        let route = AISharingRoute(bots: [bot], scope: teamId + "/" + id)
+        guard await SafetyConsent.shared.request(route) else { throw CancellationError() }
         guard validCallText(text), !offline, !revoked, selected == id,
               let conversation = cache?.conversations.first(where: { $0.id == id && $0.kind == "bot_dm" }),
               conversation.participants.filter({ $0.hasPrefix("shared_bot:") }) == ["shared_bot:" + bot],
@@ -1626,7 +1706,7 @@ final class TeamMessagingModel {
         let key = UUID().uuidString
         let receipt: VoiceSubmission = try await execute("submit", payload: ["messageId": key, "changeId": key,
             "conversationId": id, "targets": [bot], "voiceTurn": true, "text": text.trimmingCharacters(in: .whitespacesAndNewlines)],
-            commandId: key, life: lifecycle, sourceConversation: id)
+            commandId: key, life: lifecycle, sourceConversation: id, sharing: route)
         guard receipt.tasks.count == 1, let task = receipt.tasks.first, !task.taskId.isEmpty else { throw CancellationError() }
         return task.taskId
     }
@@ -1654,10 +1734,15 @@ final class TeamMessagingModel {
         }
     }
 
-    func retryReplyVoice(taskId: String, changeId: String, conversationId: String) async throws {
-        guard selected == conversationId, !offline else { throw CancellationError() }
+    func retryReplyVoice(taskId: String, changeId: String, conversationId: String, sharedBotID: String?) async throws {
+        let revision = selectedRevision
+        guard selected == conversationId, !offline,
+              let bot = sharedBotID ?? taskIndex().tasksByID[taskId]?.sharedBotId else { throw CancellationError() }
+        let route = AISharingRoute(bots: [bot], scope: teamId + "/" + conversationId, purpose: "botSpeech")
+        guard await SafetyConsent.shared.request(route), admitsThread(conversationId, revision: revision), !offline
+        else { throw CancellationError() }
         let _: TeamBotAck = try await execute("retryReplyVoice", payload: ["taskId": taskId, "changeId": changeId],
-                                               life: lifecycle, sourceConversation: conversationId)
+                                               life: lifecycle, sourceConversation: conversationId, sharing: route)
     }
 
     func revokeAttachment(_ attachmentId: String, conversationId: String, expectedChannelGeneration: Int?) async throws {
@@ -1835,14 +1920,16 @@ final class TeamMessagingModel {
         retry = Task { [weak self] in do { try await Task.sleep(for: .seconds(delay)); self?.refresh() } catch {} }
     }
     private func execute<T: Decodable>(_ action: String, payload: [String: Any], commandId: String = UUID().uuidString, life: Int,
-                                       timeout: TimeInterval = 20, sourceConversation: String? = nil) async throws -> T {
+                                       timeout: TimeInterval = 20, sourceConversation: String? = nil,
+                                       sharing: AISharingRoute? = nil) async throws -> T {
         try await call(["schemaVersion": 1, "commandId": commandId, "action": action, "payload": payload], life: life, timeout: timeout,
-                       sourceConversation: sourceConversation)
+                       sourceConversation: sourceConversation, sharing: sharing)
     }
-    private func call<T: Decodable>(_ body: [String: Any], life: Int, timeout: TimeInterval = 20, sourceConversation: String? = nil) async throws -> T {
+    private func call<T: Decodable>(_ body: [String: Any], life: Int, timeout: TimeInterval = 20, sourceConversation: String? = nil,
+                                    sharing: AISharingRoute? = nil) async throws -> T {
         let revision = selectedRevision
         do {
-            return try JSONDecoder().decode(T.self, from: await response(body, life: life, timeout: timeout, sourceConversation: sourceConversation))
+            return try JSONDecoder().decode(T.self, from: await response(body, life: life, timeout: timeout, sourceConversation: sourceConversation, sharing: sharing))
         } catch let failure as TeamMessageFailure where failure.code == "CONVERSATION_REQUIRED" {
             let payload = (body["payload"] as? [String: Any]) ?? body
             if life == lifecycle, revision == selectedRevision, body["action"] as? String != "createConversation",
@@ -1945,7 +2032,8 @@ final class TeamMessagingModel {
     }
 
     private func response(_ body: [String: Any], life: Int, timeout: TimeInterval = 20, dataConversation: String? = nil, visualization: Bool = false,
-                          sourceConversation: String? = nil, received: ((HTTPURLResponse) -> Void)? = nil) async throws -> Data {
+                          sourceConversation: String? = nil, received: ((HTTPURLResponse) -> Void)? = nil,
+                          sharing: AISharingRoute? = nil) async throws -> Data {
         // A waiting `changes` check is held open by the server, so it has its own route and function.
         let binding = body["action"] as? String == "data" ? body["request"] as? [String: Any] : nil
         let watch = visualization && binding?["action"] as? String == "changes" && binding?["wait"] as? Bool == true
@@ -1955,7 +2043,7 @@ final class TeamMessagingModel {
                                   visualization: true, sourceConversation: sourceConversation, partLocator: locator) { bytes }
         }
         return try await post(action: body["action"] as? String, life: life, timeout: timeout, dataConversation: dataConversation,
-                       visualization: visualization, watch: watch, sourceConversation: sourceConversation, received: received) {
+                       visualization: visualization, watch: watch, sourceConversation: sourceConversation, received: received, sharing: sharing) {
             if visualization, let dataConversation, body.count == 5, body["action"] as? String == "putPart",
                let message = body["message"] as? String, let version = body["version"] as? String,
                let index = body["index"] as? Int, let data = body["data"] as? String {
@@ -1992,12 +2080,17 @@ final class TeamMessagingModel {
 
     private func post(action: String?, life: Int, timeout: TimeInterval, dataConversation: String? = nil,
                       visualization: Bool = false, watch: Bool = false, sourceConversation: String? = nil, room: Bool = false,
-                      partLocator: String? = nil, received: ((HTTPURLResponse) -> Void)? = nil,
+                      partLocator: String? = nil, received: ((HTTPURLResponse) -> Void)? = nil, sharing: AISharingRoute? = nil,
                       prepare: () async throws -> Data) async throws -> Data {
         guard active, life == lifecycle, let user = auth.currentUser, user.uid == uid else { throw TeamMessageFailure(code: "INVALID_SESSION") }
         let dataSelection = selectedRevision
-        func checkRequest() throws {
+        let sharingEpoch = SafetyConsent.shared.revocation
+        func checkRequest(beforeSending: Bool = false) throws {
             try checkSession(life)
+            if beforeSending, let sharing,
+               sharingEpoch != SafetyConsent.shared.revocation || !SafetyConsent.shared.permits(sharing) {
+                throw TeamMessageFailure(code: "AI_CONSENT_REQUIRED")
+            }
             if let source = sourceConversation ?? dataConversation,
                source != selected || dataSelection != selectedRevision {
                 if dataConversation == nil { throw CancellationError() }
@@ -2005,7 +2098,7 @@ final class TeamMessagingModel {
             }
         }
         let token = try await user.getIDToken()
-        try checkRequest()
+        try checkRequest(beforeSending: true)
         let endpoint = room ? apiRoot.deletingLastPathComponent().appendingPathComponent("voice") :
             dataConversation == nil ? apiRoot : apiRoot.deletingLastPathComponent().appendingPathComponent(
             visualization ? (watch ? "visualization-watch" : "visualizations") : "datasets")
@@ -2019,14 +2112,14 @@ final class TeamMessagingModel {
             request.setValue(TeamVisualizationTransfer.partType + ", application/json", forHTTPHeaderField: "Accept")
         }
         request.httpBody = try await prepare()
-        try checkRequest()
+        try checkRequest(beforeSending: true)
         var (data, response) = try await session.data(for: request)
         try checkRequest()
         // A rejected bearer can be refreshed without changing team membership. Keep the
         // original request, including the command ID, and never cross a session or selection.
         if (response as? HTTPURLResponse)?.statusCode == 401 {
             let refreshed = try await user.getIDToken(forcingRefresh: true)
-            try checkRequest()
+            try checkRequest(beforeSending: true)
             request.setValue("Bearer \(refreshed)", forHTTPHeaderField: "Authorization")
             (data, response) = try await session.data(for: request)
             try checkRequest()

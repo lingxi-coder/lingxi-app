@@ -1,5 +1,7 @@
 package com.lingxi.code.conversation
 
+import com.lingxi.code.safety.SharingConsent
+
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -1900,18 +1902,20 @@ class ChatViewModel(
 
     /**
      * Submit the answers for the parked questionnaire [requestId] and drop its
-     * card immediately (the engine's `AskUserQuestionResolved` then no-ops).
+     * card only after dispatch succeeds so denied answers stay editable.
      * [answers] maps each question's full text to the selected label(s)
      * comma-joined or the free-text entry — see `assembleAskAnswers`.
      */
     fun answerQuestion(requestId: ULong, answers: AskUserQuestionAnswersDto) {
-        if (sessionOwnerRejected) return
-        _state.update { s ->
-            s.copy(pendingQuestions = s.pendingQuestions.filterNot { it.requestId == requestId })
-        }
+        if (sessionOwnerRejected || !admitSharing()) return
+        val owner = source
         viewModelScope.launch {
             runCatching {
-                source.submitClientCommand(ClientCommand.AnswerAskUserQuestion(requestId, answers))
+                if (owner !== source || !admitSharing()) return@launch
+                owner.submitClientCommand(ClientCommand.AnswerAskUserQuestion(requestId, answers))
+                if (owner === source) _state.update { s ->
+                    s.copy(pendingQuestions = s.pendingQuestions.filterNot { it.requestId == requestId })
+                }
             }.onFailure { reportHostError(it.message ?: it::class.simpleName.orEmpty()) }
         }
     }
@@ -2064,7 +2068,7 @@ class ChatViewModel(
     /** Resume one paused workflow without creating a new conversation turn. */
     fun resumeWorkflow(taskId: String) {
         val task = _state.value.backgroundTasks[taskId] ?: return
-        if (!task.canResume || task.status != TaskStatusDto.PAUSED) return
+        if (!task.canResume || task.status != TaskStatusDto.PAUSED || !admitSharing()) return
         _state.update { it.copy(workflowResumeState = WorkflowResumeUiState.Resuming) }
         viewModelScope.launch {
             runCatching {
@@ -2523,7 +2527,7 @@ class ChatViewModel(
 
     suspend fun approvePermission(requestId: ULong, response: PermissionResponseDto) {
         check(!sessionOwnerRejected) { "Conversation owner was rejected" }
-        source.approvePermission(requestId, response)
+        if (admitSharing()) source.approvePermission(requestId, response)
     }
 
     suspend fun denyPermission(requestId: ULong) {
@@ -3128,8 +3132,11 @@ class ChatViewModel(
      * pending-message queue. The existing collector remains the sole owner of
      * reply events for the whole turn loop.
      */
+    private fun admitSharing() = (source as? RemoteConversationSource)?.admitSharing() ?: SharingConsent.admit()
+
     /** Synchronous composer admission keeps rejected side commands editable. */
     fun admitComposerSend(text: String, hasImages: Boolean): Boolean {
+        if (!admitSharing()) return false
         if (unavailableFusionCommand(text)) return false
         val current = _state.value
         if (sessionOwnerRejected || !current.sessionReady || current.sessionTransitioning) return false
@@ -3199,6 +3206,7 @@ class ChatViewModel(
         (source as? ExternalTurnConversationSource)?.let { external ->
             // No side chat, no local turn: the desktop validates the prompt and
             // is the only place a turn starts.
+            if (!admitSharing()) { onNotAdmitted?.invoke(); return }
             sendExternal(trimmed, text, images, external)
             return
         }

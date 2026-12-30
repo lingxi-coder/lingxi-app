@@ -48,7 +48,7 @@ test('channel auto-reply admission overlaps the four independent eligibility rea
   };
   const channel = { kind: 'channel', channelMemberGenerations: { 'user:owner': 1 }, participants: ['shared_bot:bot', 'user:owner'], autoReply: { targets: ['bot'] } };
   const read = new SharedBotsStore({}).optionalTasks(tx, team, channel, {
-    conversationId: 'channel_01', messageId: 'message_01', changeId: 'change_01', text: 'Hello everyone',
+    conversationId: 'channel_01', messageId: 'message_01', changeId: 'change_01', text: 'Hello everyone', approvedAutoReplyBotIds: ['bot'],
   }, { uid: 'owner', generation: 1 }, [], 1);
   await setImmediate();
   const inFlight = [...pending].sort();

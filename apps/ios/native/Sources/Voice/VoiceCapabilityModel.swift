@@ -256,7 +256,8 @@ final class VoiceCapabilityModel {
         defaults: UserDefaults = .standard,
         previewPlayback: VoicePreviewPlayback? = nil,
         modelStore: VoiceModelStore? = nil,
-        store: AudioConfigurationStore? = nil
+        store: AudioConfigurationStore? = nil,
+        initialSpeechInventory: SystemSpeechInventory? = nil
     ) {
         let configurationStore = store
             ?? (defaults === UserDefaults.standard ? .shared : AudioConfigurationStore(defaults: defaults))
@@ -280,7 +281,7 @@ final class VoiceCapabilityModel {
         microphonePermissionStatus = Self.resolveMicrophonePermissionStatus()
         microphoneGranted = microphonePermissionStatus == .granted
         let notificationCenter = NotificationCenter.default
-        speechInventory = IOSAudioService.shared.routingSpeechInventory()
+        speechInventory = initialSpeechInventory ?? IOSAudioService.shared.routingSpeechInventory()
         let modelObserver = notificationCenter.addObserver(
             forName: VoiceModelStore.didChangeNotification, object: nil, queue: .main
         ) { [weak self] notification in

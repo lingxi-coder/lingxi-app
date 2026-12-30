@@ -1099,25 +1099,36 @@ export class SessionRuntimeManager {
       if (typeof sessionId !== 'string' || typeof token !== 'string') return;
       return this.visualizations.unmount(sessionId, token);
     });
-    ipcMain.handle(CH_APPROVE, (event: IpcMainInvokeEvent, sessionId: unknown, requestId: unknown, response: unknown) => {
+    const approveWithConsent = (event: IpcMainInvokeEvent, sessionId: unknown, apply: (runtime: SessionRuntime) => void) => {
       this.assertSender(event);
-      this.requireById(sessionId).approvePermission(validateRequestId(requestId), response);
+      const runtime = this.requireById(sessionId);
+      if (!this.opts.consent) return apply(runtime);
+      return runtime.prepareAiConsent().then(() => {
+        this.assertSender(event);
+        if (this.requireById(sessionId) !== runtime) throw new Error('Approval session changed');
+        apply(runtime);
+      });
+    };
+    ipcMain.handle(CH_APPROVE, (event: IpcMainInvokeEvent, sessionId: unknown, requestId: unknown, response: unknown) => {
+      if ((response as { type?: string } | undefined)?.type === 'deny') {
+        this.assertSender(event);
+        return this.requireById(sessionId).approvePermission(validateRequestId(requestId), response);
+      }
+      return approveWithConsent(event, sessionId, runtime => runtime.approvePermission(validateRequestId(requestId), response));
     });
     ipcMain.handle(CH_DENY, (event: IpcMainInvokeEvent, sessionId: unknown, requestId: unknown) => {
       this.assertSender(event);
       this.requireById(sessionId).denyPermission(validateRequestId(requestId));
     });
     ipcMain.handle(CH_APPROVE_COMPUTER_ACCESS, (event: IpcMainInvokeEvent, sessionId: unknown, requestId: unknown, response: unknown) => {
-      this.assertSender(event);
-      this.requireById(sessionId).approveComputerAccess(validateRequestId(requestId), response);
+      return approveWithConsent(event, sessionId, runtime => runtime.approveComputerAccess(validateRequestId(requestId), response));
     });
     ipcMain.handle(CH_DENY_COMPUTER_ACCESS, (event: IpcMainInvokeEvent, sessionId: unknown, requestId: unknown) => {
       this.assertSender(event);
       this.requireById(sessionId).denyComputerAccess(validateRequestId(requestId));
     });
     ipcMain.handle(CH_ANSWER_ASK_USER_QUESTION, (event: IpcMainInvokeEvent, sessionId: unknown, requestId: unknown, answers: unknown) => {
-      this.assertSender(event);
-      this.requireById(sessionId).answerAskUserQuestion(validateRequestId(requestId), answers);
+      return approveWithConsent(event, sessionId, runtime => runtime.answerAskUserQuestion(validateRequestId(requestId), answers));
     });
     ipcMain.handle(CH_CANCEL_ASK_USER_QUESTION, (event: IpcMainInvokeEvent, sessionId: unknown, requestId: unknown) => {
       this.assertSender(event);

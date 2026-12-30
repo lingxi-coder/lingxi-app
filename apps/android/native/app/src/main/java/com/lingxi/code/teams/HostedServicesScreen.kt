@@ -1,5 +1,8 @@
 package com.lingxi.code.teams
 
+import com.lingxi.code.safety.ReportButton
+import com.lingxi.code.safety.ReportKind
+
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -406,6 +409,7 @@ private fun ServiceMessage(message: TeamMessage, service: HostedServiceView, can
                 TeamsBotText.rendersMarkdown(message.authorKind, message.recalled) -> AIText(markdown = message.text, modifier = Modifier.fillMaxWidth(), onOpenLink = rememberTeamBotLinkOpener())
                 else -> Text(message.text, style = MaterialTheme.typography.bodyLarge)
             }
+            if (bot && !message.recalled) ReportButton(ReportKind.AI, message.id)
             val artifactId = message.artifactId
             if (bot && !message.recalled && artifactId != null) {
                 TextButton(

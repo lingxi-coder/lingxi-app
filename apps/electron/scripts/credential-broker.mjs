@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -199,7 +200,7 @@ export function signTestElectronFrameworks(root) {
   }
 }
 
-export function readProvisioningProfile(path) {
+export function readProvisioningProfile(path, distribution = false) {
   const plist = execFileSync('/usr/bin/security', ['cms', '-D', '-i', path]);
   const scratch = mkdtempSync(join(tmpdir(), 'lingxi-profile-'));
   const decodedPath = join(scratch, 'profile.plist');
@@ -208,7 +209,18 @@ export function readProvisioningProfile(path) {
     const read = (key) => execFileSync('/usr/libexec/PlistBuddy', ['-c', `Print :${key}`, decodedPath], {
       encoding: 'utf8',
     }).trim();
+    let developerId;
+    if (distribution) {
+      const extract = key => execFileSync('/usr/bin/plutil', ['-extract', key, 'xml1', '-o', '-', decodedPath], { encoding: 'utf8' });
+      developerId = {
+        allDevices: extract('ProvisionsAllDevices').includes('<true/>'),
+        debugging: /<key>(?:com\.apple\.security\.)?get-task-allow<\/key>\s*<true\/>/.test(extract('Entitlements')),
+        certificateHashes: [...extract('DeveloperCertificates').matchAll(/<data>([\s\S]*?)<\/data>/g)]
+          .map(([, data]) => createHash('sha1').update(Buffer.from(data, 'base64')).digest('hex').toUpperCase()),
+      };
+    }
     return {
+      developerId,
       TeamIdentifier: [read('TeamIdentifier:0')],
       Platform: [read('Platform:0')],
       ExpirationDate: read('ExpirationDate'),
@@ -241,9 +253,18 @@ export function validateProvisioningProfileMetadata(profile, teamId, bundleId, n
   }
 }
 
+export function validateDeveloperIdProfile(profile, identity) {
+  if (!profile?.allDevices || profile.debugging !== false || !profile.certificateHashes.includes(identity?.toUpperCase())) {
+    throw new Error('Expected a non-debug Developer ID profile authorizing the selected signing certificate');
+  }
+}
+
 export function validateProvisioningProfile(profilePath, teamId, bundleId) {
   try {
-    validateProvisioningProfileMetadata(readProvisioningProfile(profilePath), teamId, bundleId);
+    const production = process.env.LINGXI_CREDENTIAL_BROKER_CHANNEL === 'production';
+    const profile = readProvisioningProfile(profilePath, production);
+    validateProvisioningProfileMetadata(profile, teamId, bundleId);
+    if (production) validateDeveloperIdProfile(profile.developerId, process.env.LINGXI_CODESIGN_IDENTITY);
   } catch (error) {
     throw new Error(`invalid provisioning profile ${profilePath}: ${formatError(error)}`);
   }
@@ -277,6 +298,7 @@ export function writeEntitlements(path, {
   teamId,
   bundleId,
   allowJit = false,
+  allowUnsignedMemory = allowJit,
   disableLibraryValidation = false,
   audioInput = false,
   camera = false, automation = false,
@@ -286,7 +308,7 @@ export function writeEntitlements(path, {
     ['com.apple.developer.team-identifier', teamId],
   ];
   if (allowJit) rows.push(['com.apple.security.cs.allow-jit', true]);
-  if (allowJit) rows.push(['com.apple.security.cs.allow-unsigned-executable-memory', true]);
+  if (allowUnsignedMemory) rows.push(['com.apple.security.cs.allow-unsigned-executable-memory', true]);
   if (disableLibraryValidation) rows.push(['com.apple.security.cs.disable-library-validation', true]);
   if (audioInput) rows.push(['com.apple.security.device.audio-input', true]);
   if(automation)rows.push(['com.apple.security.automation.apple-events', true]);
@@ -331,10 +353,10 @@ export function signAppBundle(path, identity, entitlementsPath) {
 export function verifyIdentifier(path, expectedIdentifier, expectedTeamId) {
   const result = spawnSync('/usr/bin/codesign', ['--display', '--verbose=4', path], { encoding: 'utf8' });
   const combined = `${result.stdout || ''}${result.stderr || ''}`;
-  if (!combined.includes(`Identifier=${expectedIdentifier}`)) {
+  if (result.status !== 0 || !combined.split(/\r?\n/).includes(`Identifier=${expectedIdentifier}`)) {
     throw new Error(`unexpected identifier for ${path}: expected ${expectedIdentifier}`);
   }
-  if (!combined.includes(`TeamIdentifier=${expectedTeamId}`)) {
+  if (!combined.split(/\r?\n/).includes(`TeamIdentifier=${expectedTeamId}`)) {
     throw new Error(`unexpected TeamIdentifier for ${path}: expected ${expectedTeamId}`);
   }
 }
@@ -345,7 +367,7 @@ export function verifyTeamIdentifier(path, expectedTeamId) {
   if (result.status !== 0) {
     throw new Error(`unable to read code signature for ${path}`);
   }
-  if (!combined.includes(`TeamIdentifier=${expectedTeamId}`)) {
+  if (!combined.split(/\r?\n/).includes(`TeamIdentifier=${expectedTeamId}`)) {
     throw new Error(`unexpected TeamIdentifier for ${path}: expected ${expectedTeamId}`);
   }
 }

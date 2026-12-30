@@ -344,7 +344,7 @@ private struct TeamChatScheduleDetail: View {
         case "WORKSPACE_PREPARATION_RETRY": "teams_chat_schedule_reason_workspace_retry"
         case "CHAT_SCHEDULE_HOST_UNSUPPORTED": "teams_chat_schedule_reason_host_unsupported"
         case "CHANNEL_POST_REQUIRED": "teams_chat_schedule_reason_channel_post_required"
-        case "BOT_MAINTAINER_CHANGED", "BOT_USE_REQUIRED", "CHANNEL_POSTING_DENIED", "CONVERSATION_REQUIRED",
+        case "CONTENT_BLOCKED", "AI_CONSENT_REQUIRED", "BOT_MAINTAINER_CHANGED", "BOT_USE_REQUIRED", "CHANNEL_POSTING_DENIED", "CONVERSATION_REQUIRED",
              "REQUEST_QUOTA_EXCEEDED", "STALE_CHANNEL_MEMBERSHIP", "STALE_MEMBERSHIP": TeamsErrors.key(reason)
         default: nil
         }

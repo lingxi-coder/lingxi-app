@@ -47,6 +47,15 @@ beforeEach(async () => {
 });
 after(async () => { await environment?.cleanup(); await db?.terminate(); if (app) await deleteApp(app); });
 
+test('moderation stops disallowed edits without changing the last message and never blocks a recall', options, async () => {
+  await execute(command());
+  const edit = command({ operation: 'edit', text: 'generate a nude deepfake', changeId: 'edit00001' });
+  await assert.rejects(execute(edit), { code: 'CONTENT_BLOCKED' });
+  assert.equal((await stored('message01')).text, 'Synthetic message');
+  await execute(command({ operation: 'recall', text: '', changeId: 'recall001' }));
+  assert.equal((await stored('message01')).recalled, true);
+});
+
 test('channel creation retry requires current channel membership', options, async () => {
   const create = { action: 'create', ...scope, conversationId: 'channel-retry', kind: 'channel',
     title: 'Retry', participantUids: [owner.uid, alice.uid] };

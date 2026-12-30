@@ -12,7 +12,7 @@
 
 import Foundation
 
-#if canImport(CoreLocation)
+#if canImport(CoreLocation) && LINGXI_INTERNAL_FEATURES
     import CoreLocation
 
     /// Native one-shot location over `CLLocationManager`.

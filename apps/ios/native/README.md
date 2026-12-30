@@ -8,6 +8,8 @@ surface drives the real in-process engine over UniFFI (M10-P3a) through a
 `ConversationSource` seam; the rest of the UI still renders the prototype's
 mock data (later milestones).
 
+See [iOS Store release checks](STORE_RELEASE.md) for the account configuration, privacy evidence and acceptance cases.
+
 ## Requirements
 
 - macOS with Xcode 27+ (iOS 27 SDK or newer; the app deployment target is iOS 26.0)

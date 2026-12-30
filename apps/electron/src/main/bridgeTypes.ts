@@ -107,6 +107,7 @@ export interface BridgeRuntimeVersions {
 }
 
 export interface BridgeManagerOptions {
+  consent?: import('./desktopSafety.js').DesktopConsent;
   /** Checked synchronously at admission, after any asynchronous preparation. */
   assertTurnStartAllowed?(workspace: string): void;
   sideChatStorage?: import('./sideChatStore.js').SideChatStorage;

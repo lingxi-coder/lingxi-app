@@ -178,6 +178,12 @@ struct PrivacyPage: View {
     @Environment(\.openURL) private var openURL
     var body: some View {
         VStack(spacing: 0) {
+            SettingsSection(label: SafetyText.value("permission"), footer: SafetyText.value("revokeInfo")) {
+                SettingsRow(label: SafetyText.value("terms"), onTap: { openURL(SafetyText.terms) })
+                SettingsRow(label: SafetyText.value("revoke"), isLast: true, onTap: { SafetyConsent.shared.revoke() })
+                    .disabled(!SafetyConsent.shared.hasGrants)
+                    .accessibilityIdentifier("safety.revoke")
+            }
             SettingsSection(label: String(localized: "settings_section_data"),
                             footer: String(localized: "privacy_data_summary")) {
                 SettingsRow(label: String(localized: "privacy_policy_link"), onTap: {

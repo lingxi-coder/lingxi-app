@@ -65,7 +65,10 @@ check_pattern() {
 check_pattern "Android self-update" 'REQUEST_INSTALL_PACKAGES|PackageInstaller|installPackage\(|DexClassLoader|PathClassLoader|InMemoryDexClassLoader|pm install'
 check_pattern "Android broad package visibility" 'QUERY_ALL_PACKAGES'
 if [[ "${mode}" == "play" ]]; then
-  check_pattern "Android privilege escalation" 'Shizuku|android\.permission\.BIND_ACCESSIBILITY_SERVICE|AccessibilityService|ACTION_MANAGE_OVERLAY_PERMISSION|SYSTEM_ALERT_WINDOW|FOREGROUND_SERVICE_MEDIA_PROJECTION'
+  check_pattern "Android privilege escalation" 'Shizuku|android\.permission\.BIND_ACCESSIBILITY_SERVICE|AccessibilityService|ACTION_MANAGE_OVERLAY_PERMISSION|SYSTEM_ALERT_WINDOW'
+  # The Play overlay must contain only exact removals, checked structurally below.
+  check_pattern "Android screen capture" 'FOREGROUND_SERVICE_MEDIA_PROJECTION' \
+    '--glob=!**/apps/android/native/app/src/play/AndroidManifest.xml'
 else
   check_pattern "Android forbidden privilege escalation" 'Shizuku|ACTION_MANAGE_OVERLAY_PERMISSION|SYSTEM_ALERT_WINDOW'
 fi

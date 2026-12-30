@@ -27,7 +27,8 @@ test('runtime disposal and metadata callbacks retain their current session owner
     plugins: [react()],
     resolve: {
       alias: { '@renderer': resolve(electronRoot, 'src/renderer') },
-      dedupe: ['react', 'react-dom'],
+      // Match the public renderer when shared Teams modules sit outside this Vite root.
+      dedupe: ['react', 'react-dom', 'firebase', 'qrcode-generator', 'livekit-client'],
     },
   });
   let child;

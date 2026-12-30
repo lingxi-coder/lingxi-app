@@ -1,3 +1,4 @@
+import { ReportButton } from './SafetyReport';
 import { computerPreview, LiveWorkPreview } from './LiveWorkPreview';
 import { tr } from '../i18n/locale';
 import { EMPTY_TRANSCRIPT_HISTORY, type TranscriptHistoryState } from '../../shared/sessionHistory';
@@ -1055,6 +1056,7 @@ export function Stage({ history = EMPTY_TRANSCRIPT_HISTORY, onLoadMoreHistory, o
                 </div>}
                 {user && item.visualizationContext && <VisualizationContextBadge chip={item.visualizationContext} />}
                 {narration}
+                {item.role === 'assistant' && item.text && <ReportButton key={sessionKey} compact kind="ai" excerpt={item.text} />}
                 {/*
                   Keyed by the SESSION, not just by the item: ids restart at `i1`
                   for every session, so switching straight from one resumed

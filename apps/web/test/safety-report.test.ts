@@ -1,0 +1,70 @@
+import assert from 'node:assert/strict';
+import { createElement } from 'react';
+import test from 'node:test';
+import { SafetyReportForm } from '../src/pages/SafetyReportForm';
+import { reactTestRenderer, textOf } from './support/workspacePage';
+
+const { create, act } = reactTestRenderer();
+
+test('guest reports send only the disclosed fields and preserve the report ID until the content changes', async context => {
+  let tree: any;
+  const submissions: Array<{ url: string; options: RequestInit; body: any }> = [];
+  context.mock.method(globalThis, 'fetch', async (url: string, options: RequestInit) => {
+    const body = JSON.parse(String(options.body));
+    submissions.push({ url, options, body });
+    if (submissions.length === 1) throw new Error('private backend detail');
+    if (submissions.length === 2) return Response.json({ ok: false }, { status: 429 });
+    if (submissions.length === 3) return Response.json({ ok: true, reportId: 'wrong' });
+    return Response.json({ ok: true, reportId: body.reportId });
+  });
+  await act(() => { tree = create(createElement(SafetyReportForm, { locale: 'en' })); });
+  context.after(() => act(() => tree.unmount()));
+  const submit = () => act(async () => { tree.root.findByType('form').props.onSubmit({ preventDefault() {} }); });
+  const describe = (value: string) => act(() => tree.root.findByType('textarea').props.onChange({ target: { value } }));
+  const disabled = () => tree.root.findByType('button').props.disabled;
+  assert.equal(disabled(), true);
+  await describe('  \n ');
+  assert.equal(disabled(), true);
+  await describe('a'.repeat(2001));
+  assert.equal(disabled(), true);
+  await submit();
+  assert.equal(submissions.length, 0);
+  const [kind, reason] = tree.root.findAllByType('select');
+  await act(() => { kind.props.onChange({ target: { value: 'bot' } }); reason.props.onChange({ target: { value: 'privacy' } }); });
+  await describe(' example report ');
+  assert.equal(disabled(), false);
+  await submit();
+  assert.match(textOf(tree.root), /Could not confirm delivery/u);
+  assert.doesNotMatch(textOf(tree.root), /private backend detail/u);
+  const { url, options, body } = submissions[0]!;
+  assert.equal(url, '/v1/safety/reports');
+  assert.equal(options.method, 'POST');
+  assert.equal(options.credentials, 'omit');
+  assert.equal(options.referrerPolicy, 'origin');
+  assert.equal(options.redirect, 'error');
+  assert.deepEqual(options.headers, { 'Content-Type': 'application/json' });
+  assert.match(body.reportId, /^[a-f0-9-]{36}$/u);
+  assert.deepEqual(body, { reportId: body.reportId, anonymous: true, kind: 'bot', reason: 'privacy', details: 'example report' });
+  await submit();
+  assert.match(textOf(tree.root), /limit reached/u);
+  assert.deepEqual(submissions[1]!.body, body);
+  await describe('edited report');
+  await submit();
+  assert.notEqual(submissions[2]!.body.reportId, body.reportId);
+  assert.match(textOf(tree.root), /Could not confirm delivery/u);
+  await submit();
+  assert.deepEqual(submissions[3]!.body, submissions[2]!.body);
+  assert.ok(textOf(tree.root).includes(submissions[3]!.body.reportId));
+  assert.equal(tree.root.findAllByType('textarea').length, 0);
+  await act(() => tree.root.findByType('button').props.onClick());
+  assert.equal(tree.root.findByType('textarea').props.value, '');
+});
+
+test('the Chinese report form labels guest limits and excludes automatic transcripts', async () => {
+  let tree: any;
+  await act(() => { tree = create(createElement(SafetyReportForm, { locale: 'zh' })); });
+  assert.match(textOf(tree.root), /无需登录/u);
+  assert.match(textOf(tree.root), /IP 地址/u);
+  assert.match(textOf(tree.root), /不附加账号、截图或对话记录/u);
+  await act(() => tree.unmount());
+});

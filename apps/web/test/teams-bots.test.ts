@@ -46,10 +46,22 @@ test('Retired projection and stale membership are discarded without replay or co
     const { fake, storage, model } = fixture(); context.after(() => model.close()); storage.records.set(projectionKey('alice', scope), old as unknown as PendingCommands); await model.start(); await model.refresh(); assert.equal(fake.commands.length, 0); assert.deepEqual(model.state.outbox, []); assert.equal(model.state.version, 2); model.close();
   }
 });
-test('Quota and host failures are permanent pending errors and never automatically resubmitted', async context => {
-  for (const code of ['REQUEST_QUOTA_EXCEEDED', 'HOST_UNAVAILABLE']) {
+test('Safety, quota and host failures are permanent pending errors and never automatically resubmitted', async context => {
+  for (const code of ['AI_CONSENT_REQUIRED', 'CONTENT_BLOCKED', 'REQUEST_QUOTA_EXCEEDED', 'HOST_UNAVAILABLE']) {
     const { fake, model } = fixture(); context.after(() => model.close()); let calls = 0; fake.messages = async () => { calls++; throw new Error(code); };
     await model.start(); model.select('test-chat'); await model.queue('create', 'Try once'); await until(() => !!model.state.outbox[0]?.error); const command = structuredClone(model.state.outbox[0]!.command); await model.refresh(); assert.equal(calls, 1); assert.deepEqual(model.state.outbox[0]!.command, command); assert.equal(model.state.outbox[0]!.error, code); model.close();
+  }
+});
+
+test('Teams and hosted services explain safety refusals in all supported locales', async () => {
+  const { messageErrorText } = await import('../../../packages/teams/errors');
+  const { serviceErrorText } = await import('../../../packages/teams/hosted-service');
+  for (const locale of ['en', 'zh-Hans', 'zh-Hant', 'ja', 'ko']) {
+    for (const code of ['AI_CONSENT_REQUIRED', 'CONTENT_BLOCKED']) {
+      assert.notEqual(messageErrorText(code, locale), messageErrorText('UNKNOWN', locale));
+      assert.notEqual(serviceErrorText(code, locale), code);
+      assert.equal(serviceErrorText(code, locale), messageErrorText(code, locale));
+    }
   }
 });
 

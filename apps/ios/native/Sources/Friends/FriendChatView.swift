@@ -22,6 +22,7 @@ struct FriendChatView: View {
     @State private var pending: Pending?
     @State private var removePairID: String?
     @State private var viewing = false
+    @State private var reportSubject: SafetyReportSubject?
     /// The Teams layer found no `friend_chat` for the viewer any more: the friendship is over.
     @State private var gone = false
 
@@ -38,6 +39,7 @@ struct FriendChatView: View {
             } message: { action in
                 Text(LocalizedStringKey(action == .remove ? "friends_remove_body" : "friends_block_body"))
             }
+            .sheet(item: $reportSubject) { SafetyReportPage(subject: $0) }
             .sheet(isPresented: $viewing) { FriendProfileSheet(uid: uid) }
             // The chat on screen counts as read in the list and the badge (D13); it stops counting when it is hidden or the app leaves.
             .onAppear {
@@ -108,6 +110,9 @@ struct FriendChatView: View {
         ToolbarItem(placement: .topBarTrailing) {
             Menu {
                 Button("friends_menu_view_profile", systemImage: "person.text.rectangle") { viewing = true }
+                Button(SafetyText.value("report.user"), systemImage: "flag") {
+                    reportSubject = SafetyReportSubject(kind: .user, reference: uid)
+                }
                 Button("friends_menu_remove", systemImage: "person.badge.minus", role: .destructive) { removePairID = friend.teamId; pending = .remove }
                 Button("friends_menu_block", systemImage: "hand.raised", role: .destructive) { pending = .block }
             } label: {

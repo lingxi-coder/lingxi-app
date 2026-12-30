@@ -1,5 +1,7 @@
 package com.lingxi.code.conversation
 
+import com.lingxi.code.safety.SharingConsent
+
 import com.lingxi.code.R
 import com.lingxi.code.bindings.android.RemoteImageFfi
 import com.lingxi.code.bindings.android.RemoteFfiException
@@ -118,7 +120,12 @@ class RemoteConversationSource(
     private val sessionId: String,
     private val thisDeviceName: String,
     private val strings: ConversationStrings = DefaultConversationStrings,
+    private val hostIdentity: String = "",
 ) : ConversationSource, ExternalTurnConversationSource {
+    internal fun admitSharing() = SharingConsent.admit(target = com.lingxi.code.safety.SharingTarget.remote(
+        hostIdentity, sessionId, modelState.value.active,
+    ))
+
     private val approvalOnly = isTeamApprovalSessionId(sessionId)
     private val mutableMeta = MutableStateFlow(RemoteSessionMeta())
     private val mutablePermission = MutableStateFlow<PermissionPromptState?>(null)
@@ -269,6 +276,7 @@ class RemoteConversationSource(
     }
 
     override suspend fun sendExternalPrompt(text: String, images: List<ImageRefDto>) {
+        check(admitSharing()) { "Review AI sharing before sending." }
         requireConversation()
         require(images.size <= REMOTE_MAX_PROMPT_IMAGES) { "at most $REMOTE_MAX_PROMPT_IMAGES images" }
         port.sendPrompt(
@@ -281,7 +289,7 @@ class RemoteConversationSource(
         )
     }
 
-    override suspend fun retryExternalPrompt(promptId: String) { requireConversation(); port.retryPrompt(promptId) }
+    override suspend fun retryExternalPrompt(promptId: String) { requireConversation(); check(admitSharing()); port.retryPrompt(promptId) }
 
     override suspend fun dismissExternalPrompt(promptId: String) { requireConversation(); port.dismissPrompt(promptId) }
 
@@ -290,7 +298,7 @@ class RemoteConversationSource(
     override suspend fun approvePermission(requestId: ULong, response: PermissionResponseDto) {
         // The desktop turns "always allow" down; never ask it to.
         require(response == PermissionResponseDto.ALLOW_ONCE) { "only allow once is available remotely" }
-        respondPermission(requestId, allow = true)
+        if (admitSharing()) respondPermission(requestId, allow = true)
     }
 
     override suspend fun denyPermission(requestId: ULong) {
@@ -319,6 +327,7 @@ class RemoteConversationSource(
 
     override suspend fun submitClientCommand(command: ClientCommand) {
         requireConversation()
+        if (requiresAiSharing(command)) check(admitSharing()) { "Review remote AI sharing before sending." }
         when (command) {
             is ClientCommand.AnswerAskUserQuestion -> port.answerQuestion(
                 command.requestId,

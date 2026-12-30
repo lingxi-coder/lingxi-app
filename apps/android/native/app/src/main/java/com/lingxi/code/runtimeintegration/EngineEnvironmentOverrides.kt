@@ -16,6 +16,6 @@ internal class EngineEnvironmentOverrides(
 internal fun resolveEngineEnvironmentOverrides(
     env: Map<String, String>,
 ): EngineEnvironmentOverrides = EngineEnvironmentOverrides(
-    apiBase = env["ANTHROPIC_BASE_URL"].orEmpty(),
-    model = env["LINGXI_MODEL"].orEmpty(),
+    apiBase = if (com.lingxi.code.BuildConfig.INTERNAL_FEATURES) env["ANTHROPIC_BASE_URL"].orEmpty() else "",
+    model = if (com.lingxi.code.BuildConfig.INTERNAL_FEATURES) env["LINGXI_MODEL"].orEmpty() else "",
 )

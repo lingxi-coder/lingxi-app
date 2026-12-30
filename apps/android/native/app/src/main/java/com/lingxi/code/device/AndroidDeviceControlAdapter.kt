@@ -100,6 +100,7 @@ object AndroidDeviceControlController {
     }
 
     suspend fun calendarJson(requestJson: String): String {
+        if (!com.lingxi.code.BuildConfig.HIGH_RISK_NATIVE_OFFLOADS) throw DeviceControlFfiException.Unavailable()
         val current = host ?: throw DeviceControlFfiException.Unavailable()
         val request = parseCalendarQuery(requestJson)
         current.permissions.ensurePermission(Manifest.permission.READ_CALENDAR, "calendar")
@@ -153,6 +154,7 @@ object AndroidDeviceControlController {
     }
 
     suspend fun contactsJson(requestJson: String): String {
+        if (!com.lingxi.code.BuildConfig.HIGH_RISK_NATIVE_OFFLOADS) throw DeviceControlFfiException.Unavailable()
         val current = host ?: throw DeviceControlFfiException.Unavailable()
         val request = JSONObject(requestJson)
         val query = request.getString("query").trim()

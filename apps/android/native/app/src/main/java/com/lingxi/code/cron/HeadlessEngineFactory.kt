@@ -1,5 +1,7 @@
 package com.lingxi.code.cron
 
+import com.lingxi.code.safety.SharingConsent
+
 import android.content.Context
 import android.util.Log
 import com.lingxi.code.bindings.runtime.MobileEngineHandle
@@ -38,6 +40,7 @@ object HeadlessEngineFactory {
         val appContext = context.applicationContext
         val environment = resolveEngineEnvironmentOverrides(System.getenv())
         val providerLaunch = ProviderSettingsRepository(appContext).engineLaunchConfig()
+        if (!SharingConsent.admit(prompt = false, launch = providerLaunch)) return null
         val mediaHost = AndroidNativeMediaHostProvider.get(appContext)
         return NativeEngineFactory.build(
             context = appContext,

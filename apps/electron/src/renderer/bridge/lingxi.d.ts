@@ -206,6 +206,7 @@ export interface LingxiApi {
   platform: NodeJS.Platform;
   isElectron: true;
   accountSkills: import('../../shared/accountSkills.js').AccountSkillsApi;
+  safety?: import('../../shared/desktopSafety.js').DesktopSafetyApi;
   account: AccountApi;
   inbox: DesktopInboxApi;
   teams: DesktopTeamsApi;

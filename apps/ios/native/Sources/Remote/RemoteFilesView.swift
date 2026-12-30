@@ -255,6 +255,8 @@ struct RemoteFilesView: View {
         busy = true
         operation = Task {
             defer { busy = false; manager.finishSessionRequest() }
+            let route = AISharingRoute(remoteHost: hostID, model: "")
+            guard await SafetyConsent.shared.request(route), ownerUID == manager.uid, !Task.isCancelled else { return }
             do { try await active.sendPromptWithFiles(sessionId: sessionID, text: file.name, images: [], fileRefs: [file.fileRef]) }
             catch { problem = error.localizedDescription }
         }

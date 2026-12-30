@@ -1,3 +1,8 @@
+import com.android.build.api.artifact.SingleArtifact
+import java.security.KeyStore
+import java.security.MessageDigest
+import java.security.cert.CertificateFactory
+import java.security.cert.X509Certificate
 import java.io.File
 import java.net.URI
 import java.util.Properties
@@ -89,7 +94,7 @@ kotlin {
 }
 
 // Local release credentials stay in the ignored .signing directory. CI may
-// supply this file separately; a checkout without it keeps release unsigned.
+// supply this file separately. Production packaging requires an upload key.
 val localReleaseSigningFile = rootProject.file(".signing/release-signing.properties")
 val localReleaseSigning = localReleaseSigningFile.takeIf { it.isFile }?.let { file ->
     Properties().apply { file.inputStream().use { load(it) } }
@@ -109,6 +114,8 @@ val mobileLinuxSdkRoot = providers.exec {
     commandLine("python3", rootProject.file("../../../scripts/lib/mobile_linux_source.py").absolutePath, "--root")
 }.standardOutput.asText.map { sdkPath -> File(sdkPath.trim()) }
 
+val releaseVersionCode = providers.gradleProperty("lingxiVersionCode").map(String::toInt).orNull
+val releaseVersionName = providers.gradleProperty("lingxiVersionName").orNull
 android {
     namespace = "com.lingxi.code"
     compileSdk = libs.versions.compileSdk.get().toInt()
@@ -120,9 +127,9 @@ android {
         // across versions). Required so the Android 13/14 foreground-service-type,
         // exact-alarm, and runtime-notification semantics the cron subsystem relies
         // on are actually enforced (and so the build is Play-uploadable).
-        targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        targetSdk = 36
+        versionCode = releaseVersionCode ?: 1
+        versionName = releaseVersionName ?: "0.1.0"
         buildConfigField("String", "MOBILE_LINUX_ABIS", groovy.json.JsonOutput.toJson(targetAbis.joinToString(",")))
         buildConfigField("String", "MOBILE_LINUX_SDK_VERSION", "\"$mobileLinuxSdkVersion\"")
         buildConfigField("boolean", "FUSION_AVAILABLE", fusionAvailable.toString())
@@ -257,6 +264,7 @@ android {
     }
 
     sourceSets {
+        if (!datasetQaRelease) getByName("release").manifest.srcFile("src/publicRelease/AndroidManifest.xml")
         if (inboxQa) getByName("play").res.srcDir("src/inboxQa/res")
         getByName("test").resources.srcDir(rootProject.file("../../../resources/voice"))
         // Shared mobile/Desktop vectors (mobile-team-bot-vectors.json,
@@ -288,6 +296,70 @@ android {
         // data); returning defaults for any stray android.jar stub keeps them
         // off an emulator. Instrumented (androidTest) UI tests need a device.
         unitTests.isReturnDefaultValues = true
+    }
+}
+
+
+// Validate the actual release variant, including indirect task invocations.
+// A Play upload key cannot establish the identity delivered by Play App Signing.
+androidComponents.onVariants(androidComponents.selector().withBuildType("release")) { variant ->
+    val suffix = variant.name.replaceFirstChar(Char::uppercaseChar)
+    if (datasetQaRelease) {
+        tasks.matching { it.name in setOf("bundle$suffix", "package${suffix}Bundle", "sign${suffix}Bundle") }
+            .configureEach { doFirst { error("Dataset QA is APK-only") } }
+    } else {
+        val play = variant.name == "playRelease"
+        val expectedId = if (play) "com.lingxi.code" else "com.lingxi.code.direct"
+        val actualId = variant.applicationId
+        val verifier = rootProject.file("../../../scripts/mobile-linux/verify_android_store.py")
+        val certPath = providers.gradleProperty("lingxiPlaySigningCertificate").orNull?.let { rootProject.file(it) }
+        val previousCode = providers.gradleProperty("lingxiPreviousVersionCode").map(String::toInt).orNull
+        val signingProperties = localReleaseSigningFile
+        val productionOrigin = teamsApiOrigin == "https://lingxios.net" && datasetBrowserOrigin.isEmpty()
+        val code = releaseVersionCode
+        val version = releaseVersionName
+        val verifyIdentity = tasks.register<Exec>("verify${suffix}Identity") {
+            group = "verification"
+            doFirst {
+                require(actualId.get() == expectedId && productionOrigin) { "Release requires production identity and origins" }
+                require(code != null && previousCode != null && previousCode >= 0 &&
+                    code in 1..2100000000 && code > previousCode &&
+                    !version.isNullOrBlank()) {
+                    "Set lingxiVersionName, lingxiVersionCode and lingxiPreviousVersionCode for this release"
+                }
+                require(signingProperties.isFile) { "Missing production signing configuration" }
+                val credentials = Properties().apply { signingProperties.inputStream().use { load(it) } }
+                val alias = credentials.getProperty("keyAlias")
+                val store = signingProperties.parentFile.resolve(credentials.getProperty("storeFile"))
+                require(store.isFile && !alias.equals("androiddebugkey", true)) { "Missing or debug signing key" }
+                val keys = KeyStore.getInstance("PKCS12")
+                store.inputStream().use { keys.load(it, credentials.getProperty("storePassword").toCharArray()) }
+                require(keys.isKeyEntry(alias)) { "Missing release key alias" }
+                val upload = keys.getCertificate(alias) as X509Certificate
+                val delivery = if (play) {
+                    requireNotNull(certPath) { "Set lingxiPlaySigningCertificate to the Play App Signing certificate" }
+                    certPath.inputStream().use { CertificateFactory.getInstance("X.509").generateCertificate(it) as X509Certificate }
+                } else upload
+                for (cert in listOf(upload, delivery)) {
+                    cert.checkValidity()
+                    require(!cert.subjectX500Principal.name.contains("Android Debug", ignoreCase = true)) {
+                        "Debug signing certificate cannot be used in production"
+                    }
+                }
+                fun digest(algorithm: String) = MessageDigest.getInstance(algorithm)
+                    .digest(delivery.encoded).joinToString("") { "%02x".format(it) }
+                commandLine("python3", verifier, expectedId, "--certificate-hashes", digest("SHA-1"), digest("SHA-256"))
+            }
+        }
+        val merged = variant.artifacts.get(SingleArtifact.MERGED_MANIFEST)
+        val verifyManifest = tasks.register<Exec>("verify${suffix}Manifest") {
+            group = "verification"
+            inputs.file(merged)
+            commandLine("python3", verifier, expectedId, "--manifest", merged.get().asFile)
+        }
+        tasks.matching { it.name == "pre${suffix}Build" }.configureEach { dependsOn(verifyIdentity) }
+        tasks.matching { it.name in setOf("package$suffix", "package${suffix}Bundle", "sign${suffix}Bundle",
+            "assemble$suffix", "bundle$suffix") }.configureEach { dependsOn(verifyIdentity, verifyManifest) }
     }
 }
 

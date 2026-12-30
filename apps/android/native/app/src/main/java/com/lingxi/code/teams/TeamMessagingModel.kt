@@ -1,5 +1,8 @@
 package com.lingxi.code.teams
 
+import com.lingxi.code.safety.SharingConsent
+import com.lingxi.code.safety.SharingTarget
+
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.Timestamp
 import com.google.firebase.firestore.FirebaseFirestore
@@ -41,6 +44,11 @@ import org.json.JSONObject
 import java.io.File
 import java.util.Base64
 import java.util.UUID
+
+// Journal metadata only, stripped before wire contract validation.
+private const val LOCAL_AI_GRANT = "localAiGrant"
+
+internal fun permanentSafetyFailure(code: String) = code == "CONTENT_BLOCKED" || code == "AI_CONSENT_REQUIRED"
 
 private const val DIRECTORY_LIMIT = 50L
 
@@ -998,7 +1006,7 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
                     catch (error: Exception) {
                         val code = (error as? TeamMessageFailure)?.code ?: "SERVICE_UNAVAILABLE"
                         if (losesMessagingWorkspace(code)) throw error
-                        val permanent = code in setOf("CONVERSATION_REQUIRED", "CONVERSATION_REJECTED", "PARTICIPANT_REQUIRED", "BOT_USE_REQUIRED", "INVALID_BOT_TARGET", "BOT_PARTICIPANT_REQUIRED", "INVALID_INPUT")
+                        val permanent = permanentSafetyFailure(code) || code in setOf("CONVERSATION_REQUIRED", "CONVERSATION_REJECTED", "PARTICIPANT_REQUIRED", "BOT_USE_REQUIRED", "INVALID_BOT_TARGET", "BOT_PARTICIPANT_REQUIRED", "INVALID_INPUT")
                         commit(life) { it.copy(creation = it.creation?.let { value -> JSONObject(value.toString()).also { item -> item.remove("leaseUntil"); if (permanent) item.put("error", code) } }) }
                         if (!permanent) retryFailure = error
                     }
@@ -1023,12 +1031,12 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
                     }
                     val intent = claimed
                     val body = JSONObject(intent.toString()).also { it.remove("error"); it.remove("leaseUntil"); it.remove("attempted"); it.remove("attachmentNames"); it.remove("attachmentDrafts") }
-                    try { call(body, life) }
+                    try { call(body, life, queuedDelivery = true) }
                     catch (error: CancellationException) { throw error }
                     catch (error: Exception) {
                         val code = (error as? TeamMessageFailure)?.code ?: "SERVICE_UNAVAILABLE"
                         if (losesMessagingWorkspace(code)) throw error
-                        val permanent = code in setOf("CONVERSATION_REQUIRED", "STALE_CHANNEL_MEMBERSHIP", "MESSAGE_ID_CONFLICT", "MESSAGE_RECALLED", "MESSAGE_AUTHOR_REQUIRED", "REPLY_REQUIRED", "CHANNEL_POSTING_DENIED", "CHANNEL_POST_REQUIRED", "CHANNEL_MODE_CHANGED", "MENTION_TARGET_REQUIRED", "REQUEST_QUOTA_EXCEEDED", "CONVERSATION_POLICY_REQUIRED", "INPUT_GRANT_REQUIRED", "COMMAND_ID_CONFLICT", "BOT_USE_REQUIRED", "INVALID_BOT_TARGET", "BOT_PARTICIPANT_REQUIRED", "INVALID_INPUT", "WAIT_REQUIRED", "WAIT_RECIPIENT_REQUIRED", "WAIT_CLOSED", "TASK_REVOKED", "ATTACHMENT_REQUIRED", "ATTACHMENT_LIMIT", "ATTACHMENT_TYPE", "UPLOAD_EXPIRED", "BOT_MAINTAINER_CHANGED")
+                        val permanent = permanentSafetyFailure(code) || code in setOf("CONVERSATION_REQUIRED", "STALE_CHANNEL_MEMBERSHIP", "MESSAGE_ID_CONFLICT", "MESSAGE_RECALLED", "MESSAGE_AUTHOR_REQUIRED", "REPLY_REQUIRED", "CHANNEL_POSTING_DENIED", "CHANNEL_POST_REQUIRED", "CHANNEL_MODE_CHANGED", "MENTION_TARGET_REQUIRED", "REQUEST_QUOTA_EXCEEDED", "CONVERSATION_POLICY_REQUIRED", "INPUT_GRANT_REQUIRED", "COMMAND_ID_CONFLICT", "BOT_USE_REQUIRED", "INVALID_BOT_TARGET", "BOT_PARTICIPANT_REQUIRED", "INVALID_INPUT", "WAIT_REQUIRED", "WAIT_RECIPIENT_REQUIRED", "WAIT_CLOSED", "TASK_REVOKED", "ATTACHMENT_REQUIRED", "ATTACHMENT_LIMIT", "ATTACHMENT_TYPE", "UPLOAD_EXPIRED", "BOT_MAINTAINER_CHANGED")
                         commit(life) { it.copy(outbox = it.outbox.map { value -> if ((value.optJSONObject("payload")?.getString("changeId") ?: value.getString("changeId")) == id) JSONObject(value.toString()).also { it.remove("leaseUntil"); if (permanent) it.put("error", code) } else value }) }
                         if (!permanent) {
                             blockedConversations.add(destination)
@@ -1064,7 +1072,7 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
                     } catch (error: CancellationException) { throw error }
                     catch (error: Exception) {
                         val code = (error as? TeamMessageFailure)?.code ?: "SERVICE_UNAVAILABLE"
-                        val permanent = code in setOf("INVALID_INPUT", "COMMAND_ID_CONFLICT", "BOT_REVISION_CONFLICT", "MAINTAINER_REQUIRED", "BOT_MAINTAINER_CHANGED")
+                        val permanent = permanentSafetyFailure(code) || code in setOf("INVALID_INPUT", "COMMAND_ID_CONFLICT", "BOT_REVISION_CONFLICT", "MAINTAINER_REQUIRED", "BOT_MAINTAINER_CHANGED")
                         commit(life) { it.copy(commands = it.commands.map { value -> if (value.getString("commandId") == commandId) JSONObject(value.toString()).also { item -> item.remove("leaseUntil"); if (permanent) item.put("error", code) } else value }) }
                         if (!permanent) retryFailure = error
                     }
@@ -1333,6 +1341,20 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
             ?: throw TeamMessageFailure("STALE_CHANNEL_MEMBERSHIP")
     }
 
+    private fun botTarget(id: String, explicit: List<String> = emptyList()): SharingTarget {
+        val chat = mutable.value.cache?.conversations?.find { it.id == id }
+        val recipients = if (chat?.kind == "bot_dm") chat.sharedBotIds else explicit
+        return SharingTarget.bot("$teamId/$generation", id, recipients)
+    }
+
+    fun automaticTarget(id: String, ids: List<String>): SharingTarget {
+        val bots = mutable.value.bots.associateBy { it.sharedBotId }
+        return SharingTarget.bot("$teamId/$generation", id, ids).copy(
+            audience = com.lingxi.code.safety.Audience.AUTO_REPLY,
+            label = ids.joinToString(", ") { bots[it]?.name ?: it },
+        )
+    }
+
     /** An answer is always a checked continuation, never a plain reply or a new Bot request. */
     fun queue(operation: String, text: String, messageId: String? = null, replyTo: String? = null, targets: List<String> = emptyList(),
               files: List<TeamDraftFile> = emptyList(), conversationId: String? = null,
@@ -1342,6 +1364,20 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
         val selection = selectionEpoch
         val life = lifecycle
         val conversation = mutable.value.cache?.conversations?.find { it.id == destination }
+        // A normal human message does not require AI permission. Only a separate,
+        // recipient-bound grant may opt it into automatic Bot replies.
+        val automatic = if (operation == "create" && answer == null && targets.isEmpty() && conversation != null)
+            autoReplyRecipients(conversation, mutable.value.bots, uid) else emptyList()
+        val explicit = operation == "create" && (answer != null || targets.isNotEmpty() || conversation?.kind == "bot_dm")
+        val aiGrant = when {
+            explicit -> {
+                val target = botTarget(destination, if (answer == null) targets else emptyList())
+                if (!SharingConsent.admit(target = target)) return
+                SharingConsent.grantId(target) ?: return
+            }
+            automatic.isNotEmpty() -> SharingConsent.grantId(automaticTarget(destination, automatic))
+            else -> null
+        }
         val expectedMode = conversation?.channelPosting?.mode?.takeIf { conversation.kind == "channel" && operation == "create" }
         mutable.update { it.copy(submitting = true) }
         launchOperation(onSettled = { mutable.update { it.copy(submitting = false) } }) {
@@ -1371,7 +1407,7 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
                 val payload = JSONObject().put("conversationId", destination).put("waitId", answer.waitId).put("messageId", UUID.randomUUID().toString()).put("changeId", changeId).put("text", text)
                 admission?.let { payload.put("channelGeneration", it) }
                 if (runs != null) payload.put("formats", runs)
-                commit(life) { it.copy(outbox = it.outbox + executionCommand("answerWait", payload, changeId)) }; onSuccess(); refresh()
+                commit(life) { it.copy(outbox = it.outbox + executionCommand("answerWait", payload, changeId).put(LOCAL_AI_GRANT, aiGrant)) }; onSuccess(); refresh()
                 return@launchOperation
             }
             val targetsForSubmit = if (operation == "create") {
@@ -1413,6 +1449,12 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
                     }
                 }
             } else intent
+            if (aiGrant != null) {
+                command.put(LOCAL_AI_GRANT, aiGrant)
+                if (!explicit && automatic.isNotEmpty()) {
+                    outboxPayload(command).put("approvedAutoReplyBotIds", JSONArray(automatic))
+                }
+            }
             commit(life, destination, if (admission == null) emptyList() else files) { it.copy(outbox = it.outbox + command) }; onSuccess(); refresh()
         }
     }
@@ -1643,6 +1685,7 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
     }
     /** Reuse verified local bytes only after the service confirms the same message, audience and file. */
     suspend fun submitVoice(id: String, bot: String, text: String): String = onModel {
+        if (!SharingConsent.admit(target = botTarget(id, listOf(bot)))) throw TeamMessageFailure("AI_CONSENT_REQUIRED")
         val state = mutable.value
         val conversation = state.cache?.conversations?.singleOrNull { it.id == id && it.kind == "bot_dm" }
         check(validCallText(text) && !state.offline && !state.revoked && state.selected == id &&
@@ -1676,6 +1719,7 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
 
     suspend fun retryReplyVoice(taskId: String, changeId: String, conversationId: String) = onModel {
         if (mutable.value.selected != conversationId || mutable.value.offline) throw TeamMessageFailure("INVALID_SESSION")
+        if (!SharingConsent.admit(target = botTarget(conversationId))) throw TeamMessageFailure("AI_CONSENT_REQUIRED")
         execute("retryReplyVoice", JSONObject().put("taskId", taskId).put("changeId", changeId), lifecycle)
         Unit
     }
@@ -1769,7 +1813,7 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
     }
 
     private suspend fun call(input: JSONObject, life: Long, seconds: Long = 20, dataConversation: String? = null,
-        visualization: Boolean = false, sourceConversation: String? = dataConversation, room: Boolean = false,
+        visualization: Boolean = false, sourceConversation: String? = dataConversation, room: Boolean = false, queuedDelivery: Boolean = false,
     ): JSONObject {
         val owner = uid
         val dataSelection = selectionEpoch
@@ -1778,7 +1822,26 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
         val token = requireNotNull(user.getIdToken(false).await().token)
         if (!active || life != lifecycle || auth.currentUser?.uid != owner) throw TeamMessageFailure("INVALID_SESSION")
         if (sourceConversation != null && !selectionCurrent(life, dataSelection, sourceConversation)) throw TeamMessageFailure("CONVERSATION_REQUIRED")
+        if (!SharingConsent.acceptedTerms()) throw TeamMessageFailure("AI_CONSENT_REQUIRED")
         val body = JSONObject(input.toString())
+        val action = body.optString("action")
+        val payload = outboxPayload(body)
+        val automatic = payload.optJSONArray("approvedAutoReplyBotIds")?.strings().orEmpty()
+        val grant = body.remove(LOCAL_AI_GRANT) as? String
+        val targets = payload.optJSONArray("targets")?.strings().orEmpty()
+        val needsAi = grant != null || action == "answerWait" ||
+            (action == "decideWait" && payload.optString("decision") == "approve") ||
+            (action == "changeChatSchedule" && payload.optString("action") in setOf("update", "resume")) ||
+            (action in setOf("setConversationAutoReply", "submit") && targets.isNotEmpty()) ||
+            automatic.isNotEmpty()
+        if (needsAi) {
+            val id = payload.optString("conversationId")
+            val target = if (automatic.isEmpty()) botTarget(id, targets) else automaticTarget(id, automatic)
+            val allowed = if (queuedDelivery) {
+                com.lingxi.code.safety.validQueuedGrant(grant, SharingConsent.grantId(target))
+            } else SharingConsent.admit(target = target)
+            if (!allowed) throw TeamMessageFailure("AI_CONSENT_REQUIRED")
+        }
         if (visualization) {
             body.put("teamId", teamId).put("generation", generation).put("conversationId", dataConversation)
         } else if (!room && dataConversation == null) {

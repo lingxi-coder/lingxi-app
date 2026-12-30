@@ -96,9 +96,9 @@ struct TabShell<Chats: View, Projects: View, Cron: View, Settings: View>: View {
         case .chats: chats()
         case .projects: projects()
         case .cron: cron()
-        case .bots: BotsTab()
-        case .friends: FriendsTab()
-        case .teams: TeamsTab()
+        case .bots: CommunityTerms(onDecline: { navigation.selectedTab = .chats }) { BotsTab() }
+        case .friends: CommunityTerms(onDecline: { navigation.selectedTab = .chats }) { FriendsTab() }
+        case .teams: CommunityTerms(onDecline: { navigation.selectedTab = .chats }) { TeamsTab() }
         case .notifications: NotificationsView(navigation: navigation)
         case .settings:
             settings().onChange(of: navigation.settingsPath) { old, new in

@@ -301,6 +301,7 @@ class MainActivity : ComponentActivity() {
                 }
                 enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
             }
+            if (!com.lingxi.code.safety.TermsGate(account.user?.uid) { finish() }) return@setContent
             // The app shell: four tabs (Chats / Bots / Teams / Settings) and what they ask of each
             // other. Links and shortcuts drive it; the terminal, onboarding and the import preview
             // stay overlays above it.
@@ -630,6 +631,7 @@ class MainActivity : ComponentActivity() {
                 if (inboxOpen) tabState.reportChatsChrome(0, drawerOpen = false, fullScreenOverlay = false)
             }
             LingXiTheme(darkTheme = darkTheme, accentId = prefs.accentId, messageFontSize = prefs.fontSize) {
+                com.lingxi.code.safety.SharingDialog(account.user?.uid)
                 Box(Modifier.fillMaxSize().background(LingXiTheme.palette.windowBg)) {
                     val voiceInput = remember { mutableStateOf(com.lingxi.code.settings.VoiceNoticeRoute()) }
                     val noticeDialogOpen = noticeLoading || noticeUnavailable || inboxNotice != null

@@ -1042,6 +1042,9 @@
     }
   ],
   "fieldOverrides": [
+    { "collectionGroup": "safetyReports", "fieldPath": "expiresAt", "ttl": true, "indexes": [] },
+    { "collectionGroup": "safetyReports", "fieldPath": "details", "indexes": [] },
+    { "collectionGroup": "safetyReportQuota", "fieldPath": "expiresAt", "ttl": true, "indexes": [] },
     { "collectionGroup": "datasetV2BotReads", "fieldPath": "expiresAt", "ttl": true, "indexes": [] },
     { "collectionGroup": "datasetBotProposals", "fieldPath": "expiresAt", "ttl": true, "indexes": [] },
     { "collectionGroup": "datasetAccessChanges", "fieldPath": "expiresAt", "ttl": true, "indexes": [] },

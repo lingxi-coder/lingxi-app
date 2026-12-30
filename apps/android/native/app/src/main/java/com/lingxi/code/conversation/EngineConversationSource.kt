@@ -1,5 +1,7 @@
 package com.lingxi.code.conversation
 
+import com.lingxi.code.safety.SharingConsent
+
 import android.content.Context
 import android.os.Build
 import com.lingxi.code.R
@@ -159,6 +161,7 @@ class EngineConversationSource internal constructor(
     private val authoringSessionBoundary: AuthoringSessionBoundary? = null,
     private val queuedTurns: QueuedConversationTurns = QueuedConversationTurns(durableTurns,
         { activeSession.value?.sessionId }, { session, ids -> queryQueuedAdmissions(handle, session, ids) }),
+    private val providerLaunch: com.lingxi.code.settings.ProviderEngineLaunchConfig? = null,
     private val pendingPriority: () -> String = { "later" },
     private val snapshotCapture: java.util.concurrent.atomic.AtomicReference<HeadlessSnapshotCapture?> = java.util.concurrent.atomic.AtomicReference(null),
 ) : ConversationSource, SlashCommandConversationSource, BackgroundRetainableConversationSource, DurableTranscriptSource, NativePromptReceiptSource {
@@ -346,7 +349,7 @@ class EngineConversationSource internal constructor(
                             recoverySpec, it.sessionId, it.turnId, selection.executorActive) }
                         queuedTurns.rejectionNotice(selection)?.let { eventRelay.send(it) }
                         val record = selection.record ?: run {
-                            selection.repairPendingId?.let { handle.submit(ClientCommand.ResumeTurn(it.toULong())) }
+                            selection.repairPendingId?.takeIf { SharingConsent.admit(prompt = false, launch = providerLaunch) }?.let { handle.submit(ClientCommand.ResumeTurn(it.toULong())) }
                             return@collect
                         }
                         if (canonicalSessionId(activated.sessionId) == canonicalSessionId(record.sessionId)) {
@@ -399,6 +402,7 @@ class EngineConversationSource internal constructor(
 
     override suspend fun submitQueuedPrompt(command: ClientCommand.SendPrompt, ownerTurnId: Long,
                                            tryBeginNative: () -> Boolean, onNotAdmitted: () -> Unit) {
+        if (!SharingConsent.admit(launch = providerLaunch)) { onNotAdmitted(); return }
         check(turnAdmissionReady) { "Authoring binding is not ready" }
         try {
             val priority = pendingPriority()
@@ -420,7 +424,7 @@ class EngineConversationSource internal constructor(
                 val selection = queuedTurns.recover(session)
                 queuedTurns.rejectionNotice(selection)?.let { eventRelay.send(it) }
                 val pending = selection.repairPendingId ?: return@withLock
-                handle.submit(ClientCommand.ResumeTurn(pending.toULong()))
+                if (SharingConsent.admit(prompt = false, launch = providerLaunch)) handle.submit(ClientCommand.ResumeTurn(pending.toULong()))
                 return@withLock
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
@@ -432,6 +436,10 @@ class EngineConversationSource internal constructor(
     }
 
     override suspend fun submitClientCommand(command: ClientCommand) {
+        if (command is ClientCommand.UpdatePromptSuggestionContext && !SharingConsent.admit(prompt = false, launch = providerLaunch)) return
+        if (requiresAiSharing(command)) {
+            check(SharingConsent.admit(launch = providerLaunch)) { "Review AI sharing before sending." }
+        }
         check(authoringSessionBoundary == null || (command !is ClientCommand.NewSession && command !is ClientCommand.ResumeSession &&
             command !is ClientCommand.ForkSession && command !== ClientCommand.ClearSession)) {
             "An authoring source cannot change its session"
@@ -465,7 +473,7 @@ class EngineConversationSource internal constructor(
         queuedTurns.rejectionNotice(selection)?.let { eventRelay.send(it) }
         val record = selection.record?.takeIf { canonicalSessionId(it.sessionId) == canonicalSessionId(activeId) }
             ?: retainedUiTranscript.turnRecord(recoverySpec.scopeKey, activeId)
-            ?: run { selection.repairPendingId?.let { handle.submit(ClientCommand.ResumeTurn(it.toULong())) }; return }
+            ?: run { selection.repairPendingId?.takeIf { SharingConsent.admit(prompt = false, launch = providerLaunch) }?.let { handle.submit(ClientCommand.ResumeTurn(it.toULong())) }; return }
         if (
             activeSession.value?.let { canonicalSessionId(it.sessionId) } ==
                 canonicalSessionId(record.sessionId)
@@ -536,7 +544,7 @@ class EngineConversationSource internal constructor(
             val needsResume = if (latest.queuedOwner) true else !knownLiveExecutor &&
                 if (forceAttach) shouldResumeDurableTurn(true, resumeForThisAttach)
                 else !ConversationHeadlessRecovery.hasLiveExecutor(recoverySpec.ownerKey, this)
-            if (needsResume) {
+            if (needsResume && SharingConsent.admit(prompt = false, launch = providerLaunch)) {
                 try {
                     handle.submit(ClientCommand.ResumeTurn(latest.turnId.toULong()))
                 } catch (error: Throwable) {
@@ -701,6 +709,7 @@ class EngineConversationSource internal constructor(
         requestId: ULong,
         response: PermissionResponseDto,
     ) {
+        if (!SharingConsent.admit(launch = providerLaunch)) return
         submitPermissionResolution {
             handle.submit(ClientCommand.ApprovePermission(requestId = requestId, response = response))
         }
@@ -808,6 +817,7 @@ class EngineConversationSource internal constructor(
                 try {
                     submitDurableTurn(
                         prepare = {
+                            check(SharingConsent.admit(launch = providerLaunch)) { "Review AI sharing and apply provider changes before sending." }
                             check(turnAdmissionReady) { "Authoring binding is not ready" }
                             awaitTurnTranscriptPath()
                             permissionIngress.beginTurn()
@@ -892,6 +902,7 @@ class EngineConversationSource internal constructor(
                 try {
                     submitDurableTurn(
                         prepare = {
+                            check(SharingConsent.admit(launch = providerLaunch)) { "Review AI sharing and apply provider changes before sending." }
                             check(turnAdmissionReady) { "Authoring binding is not ready" }
                             awaitTurnTranscriptPath()
                             permissionIngress.beginTurn()
@@ -1435,6 +1446,7 @@ class EngineConversationSource internal constructor(
             }
             val appContext = context.applicationContext
             val source = EngineConversationSource(
+                providerLaunch = providerLaunch,
                 handle = handle,
                 mediaHost = mediaHost,
                 mediaContextBindings = mediaContextBindings,

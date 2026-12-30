@@ -87,6 +87,7 @@ export function PublicLayout({
           <div><Brand compact /><p>{t('Your personal AI agent.', '你的个人辅助 Agent。')}</p></div>
           <div className="landing-footer-links">
             <RouteLink href="/privacy">{t('Privacy', '隐私政策')}</RouteLink>
+            <RouteLink href="/terms">{t('Terms', '使用条款')}</RouteLink>
             <RouteLink href="/data-deletion">{t('Data deletion', '数据删除')}</RouteLink>
             <RouteLink href="/download">{t('Download', '下载')}</RouteLink>
             <RouteLink href="/docs">{t('Docs', '文档')}</RouteLink>
@@ -156,6 +157,7 @@ export function PublicLayout({
         </div>
         <div className="footer-links">
           <RouteLink href="/privacy">{locale === 'zh' ? '隐私政策' : 'Privacy'}</RouteLink>
+          <RouteLink href="/terms">{locale === 'zh' ? '使用条款' : 'Terms'}</RouteLink>
           <RouteLink href="/data-deletion">{locale === 'zh' ? '数据删除' : 'Data deletion'}</RouteLink>
           <RouteLink href="/download">Download</RouteLink>
           <RouteLink href="/pricing">Pricing</RouteLink>

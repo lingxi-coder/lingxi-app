@@ -185,6 +185,7 @@ struct TeamMessageCell: View {
     @Environment(\.locale) private var locale
     @ScaledMetric(relativeTo: .body) private var percent: CGFloat = 100
     @State private var openedDataset = false
+    @State private var reportSubject: SafetyReportSubject?
     let message: TeamMessage
     let grouped: Bool
     let context: TeamConversationContext
@@ -232,6 +233,7 @@ struct TeamMessageCell: View {
         .padding(.horizontal, 12)
         .padding(.top, grouped ? 1 : 8)
         .padding(.bottom, 1)
+        .sheet(item: $reportSubject) { SafetyReportPage(subject: $0) }
         .sheet(isPresented: $openedDataset) {
             if DistributionFeatures.datasetManagement, !recalled, let reference = message.resourceRef, let grant = message.resourceGrant {
                 TeamDatasetSheet(reference: reference, grant: grant, conversation: context.conversation.id, model: context.model)
@@ -243,6 +245,21 @@ struct TeamMessageCell: View {
         .frame(maxWidth: .infinity)
         .contextMenu {
             if !recalled {
+                if !own {
+                    Button(SafetyText.value("report.message"), systemImage: "flag") {
+                        let reference = [context.team.id, context.conversation.id, message.id].joined(separator: " / ")
+                        reportSubject = SafetyReportSubject(kind: .message, reference: reference)
+                    }
+                    if message.author.kind == "user" {
+                        Button(SafetyText.value("report.user"), systemImage: "person.crop.circle.badge.exclamationmark") {
+                            reportSubject = SafetyReportSubject(kind: .user, reference: message.author.uid)
+                        }
+                    } else if let botID = message.author.sharedBotId {
+                        Button(SafetyText.value("report.bot"), systemImage: "flag") {
+                            reportSubject = SafetyReportSubject(kind: .bot, reference: botID)
+                        }
+                    }
+                }
                 if let onReply { Button("teams_message_reply", systemImage: "arrowshape.turn.up.left") { onReply(message) } }
                 if let onEdit { Button("teams_message_edit", systemImage: "pencil") { onEdit(message) } }
                 if !message.text.isEmpty { Button("chat_message_copy", systemImage: "doc.on.doc") { UIPasteboard.general.string = message.text } }
@@ -265,7 +282,7 @@ struct TeamMessageCell: View {
             if !recalled, message.author.kind == "shared_bot", let task = message.taskId, let voice = message.visibleVoice,
                voice.state == "pending" || voice.state == "failed" {
                 GridRow {
-                    TeamReplyVoiceStatus(voice: voice, taskId: task, changeId: message.changeId, context: context,
+                    TeamReplyVoiceStatus(voice: voice, sharedBotID: message.author.sharedBotId, taskId: task, changeId: message.changeId, context: context,
                         authorized: context.card(forKey: message.author.sharedBotId)?.maintainer == context.viewer
                             || context.model.taskIndex().tasksByID[task]?.requester == context.viewer)
                         .id(message.changeId)
@@ -609,6 +626,7 @@ struct TeamOutboxCell: View {
 
 private struct TeamReplyVoiceStatus: View {
     let voice: TeamMessage.VoiceReply
+    let sharedBotID: String?
     let taskId: String
     let changeId: String
     let context: TeamConversationContext
@@ -628,7 +646,7 @@ private struct TeamReplyVoiceStatus: View {
                 Button("teams_bot_voice_retry") {
                     busy = true
                     Task {
-                        do { try await context.model.retryReplyVoice(taskId: taskId, changeId: changeId, conversationId: context.conversation.id) }
+                        do { try await context.model.retryReplyVoice(taskId: taskId, changeId: changeId, conversationId: context.conversation.id, sharedBotID: sharedBotID) }
                         catch { busy = false; retryFailed = true }
                     }
                 }.disabled(context.model.offline || busy)

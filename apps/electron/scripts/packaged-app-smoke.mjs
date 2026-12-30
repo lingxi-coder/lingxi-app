@@ -193,6 +193,7 @@ export function createPackagedConversationSpaces({ workspace }) {
 }
 
 function writePackagedProfile(paths, workspace) {
+  assert.ok(!existsSync(join(paths.userDataDir, 'desktop-consent.json')), 'packaged smoke requires a fresh consent profile');
   writeJson(paths.settingsPath, createPackagedSettings({ workspace }));
   writeJson(join(paths.userDataDir, 'conversation-spaces.v2.json'), createPackagedConversationSpaces({ workspace }));
 }
@@ -282,6 +283,30 @@ async function waitFor(predicate, { timeoutMs = 20_000, intervalMs = 100, label 
     }
     await delay(intervalMs);
   }
+}
+
+// The public app presents a native dialog before creating a CDP page.
+// Observe only the fresh test profile. Never create consent, attach a
+// development account scope, or drive the native dialog from the verifier.
+export async function waitForOperatorTerms(child, userDataDir, timeoutMs = 300_000) {
+  const file = join(userDataDir, 'desktop-consent.json');
+  log('Waiting for the operator to review the native terms dialog in the isolated test profile.');
+  await waitFor(() => child.exitCode !== null || child.signalCode !== null || existsSync(file),
+    { timeoutMs, label: 'operator decision on Desktop terms' });
+  assert.ok(child.exitCode === null && child.signalCode === null, 'Desktop exited before terms acceptance');
+  assert.ok(lstatSync(file).isFile(), 'expected a regular consent record');
+  const state = JSON.parse(readFileSync(file, 'utf8'));
+  assert.ok(typeof state.version === 'string' && state.version && Number.isSafeInteger(state.acceptedAt) && state.acceptedAt > 0,
+    'missing terms acceptance in isolated profile');
+  assert.ok(Array.isArray(state.grants) && state.grants.length === 0, 'terms must not grant AI access');
+}
+
+export function assertOperatorAiGrant(userDataDir) {
+  const file = join(userDataDir, 'desktop-consent.json');
+  assert.ok(lstatSync(file).isFile(), 'expected a regular consent record');
+  const { grants } = JSON.parse(readFileSync(file, 'utf8'));
+  assert.ok(Array.isArray(grants) && grants.length && grants.every(key => typeof key === 'string' && /^[a-f0-9]{64}$/.test(key)),
+    'missing separate AI consent for the isolated provider');
 }
 
 export async function restartPackagedBridgeWhenIdle(page, sessionId, { timeoutMs = 60_000, intervalMs = 100 } = {}) {
@@ -1091,11 +1116,20 @@ async function bootoutTemporaryCredentialBroker(tempHome, channel, protectedProc
 
 // A unique, disposable profile exercises the signed Broker rather than mocking
 // Keychain. The server accepts only a synthetic test key and never leaves localhost.
-async function customProviderProbe() {
+async function customProviderProbe(publicProfile) {
   const providerId = `smoke-custom-${process.pid}-${Date.now()}`;
   const key = `test-only-${providerId}`;
   const requests = [];
   const server = createServer(async (request, response) => {
+    if (publicProfile) {
+      try { assertOperatorAiGrant(publicProfile); }
+      catch {
+        // Reject at arrival, even if a later operator decision could mask an early request.
+        requests.push({ authenticated: false, body: '' });
+        response.writeHead(403).end();
+        return;
+      }
+    }
     let body = '';
     for await (const chunk of request) body += chunk;
     requests.push({ authenticated: request.headers.authorization === `Bearer ${key}`, body });
@@ -1426,11 +1460,18 @@ export function assertCustomProviderTurn(events) {
   assert.equal(answer.includes('Custom provider verified.'), true, 'custom provider response must reach the client');
 }
 
-async function assertCustomProviderRequest(page, probe, sessionId) {
+async function assertCustomProviderRequest(page, probe, sessionId, firstPublicProfile) {
   const previousRequestCount = probe.requests.length;
   await evaluate(page, `window.lingxi.command(${JSON.stringify(sessionId)}, ${JSON.stringify({ type: 'set_model', model: `${probe.providerId}/smoke-model` })})`);
+  if (firstPublicProfile) {
+    await page.send('Page.bringToFront');
+    log('Review the native AI disclosure for the loopback test provider. Keep the test window focused for route changes.');
+  }
   await evaluate(page, `window.lingxi.sendPrompt(${JSON.stringify(sessionId)}, 'Reply briefly, without calling tools.')`);
-  await waitFor(() => probe.requests.length > previousRequestCount, { label: 'custom provider authenticated request' });
+  await waitFor(() => probe.requests.length > previousRequestCount, {
+    timeoutMs: firstPublicProfile ? 280_000 : 20_000, label: 'custom provider authenticated request',
+  });
+  if (firstPublicProfile) assertOperatorAiGrant(firstPublicProfile);
   assert.ok(probe.requests.every((request) => request.authenticated), 'custom model must resolve its own stored key');
   assert.equal(JSON.parse(probe.requests[0].body).model, 'smoke-model');
   await waitFor(() => evaluate(page, `window.__lingxiSmoke.events.some(e => e.type === 'turn_ended')`), { label: 'custom provider turn completion' });
@@ -1979,7 +2020,7 @@ export async function runPackagedCredentialStability(appPath) {
     HOME: home, CFFIXED_USER_HOME: home, __CFPREFERENCES_AVOID_DAEMON: '1', TMPDIR: temporary, LINGXI_CONFIG_DIR: join(home, '.lingxi'),
   });
   const port = await reserveLoopbackPort();
-  const probe = await customProviderProbe();
+  const probe = await customProviderProbe(runtime.userDataDir);
   const checks = [];
   let child, browser, page, output;
   const stopOwnedBroker = async () => {
@@ -2005,12 +2046,13 @@ export async function runPackagedCredentialStability(appPath) {
   try {
     for (let launch = 1; launch <= 3; launch++) {
       ({ child, output } = spawnPackagedApp(appPath, env, port, runtime.userDataDir));
+      if (launch === 1) await waitForOperatorTerms(child, runtime.userDataDir);
       ({ browser, page } = await connectToDebugger(port, rendererUrl));
       await page.send('Page.enable');
       await page.send('Runtime.enable');
       await waitFor(() => evaluate(page, 'window.lingxi?.bootstrap().then(b => b.connection?.status === "connected")'), { label: 'production credential bootstrap' });
       let sessionId = await prepareCustomProvider(page, probe, launch > 1);
-      await assertCustomProviderRequest(page, probe, sessionId);
+      await assertCustomProviderRequest(page, probe, sessionId, launch === 1 ? runtime.userDataDir : undefined);
       checks.push({ launch, type: 'launch', credentialConfigured: true, authenticatedRequest: true });
       for (let refresh = 1; refresh <= 5; refresh++) {
         const previousLoader = (await page.send('Page.getFrameTree')).frameTree.frame.loaderId;
@@ -2164,6 +2206,7 @@ export async function runPackagedAppSmoke(root = packageRoot, outputRoot = proce
     const launch = appLauncher.launch(cdpPort, runtimePaths.userDataDir);
     child = launch.child;
     output = launch.output;
+    if (brokerManifest.channel === 'production') await waitForOperatorTerms(child, runtimePaths.userDataDir);
     const debuggerConnection = await connectToDebugger(cdpPort, rendererUrl);
     browser = debuggerConnection.browser;
     page = debuggerConnection.page;
@@ -2185,12 +2228,13 @@ export async function runPackagedAppSmoke(root = packageRoot, outputRoot = proce
     await assertDesktopGit(page, workspace, tempRoot);
 
     log('checking credential and scheduled-task persistence');
-    customProbe = await customProviderProbe();
+    const publicProfile = brokerManifest.channel === 'production' ? runtimePaths.userDataDir : undefined;
+    customProbe = await customProviderProbe(publicProfile);
     coldSession = await prepareCustomProvider(page, customProbe);
     // Provider routes are assembled when the sidecar boots. This turn is now
     // exercised before the full app restart, so first load the saved route.
     await restartPackagedBridgeWhenIdle(page, coldSession);
-    await assertCustomProviderRequest(page, customProbe, coldSession);
+    await assertCustomProviderRequest(page, customProbe, coldSession, publicProfile);
     // Commit another foreground session so that only that session is restored
     // at relaunch. The earlier saved UUID must then take the true cold-open path.
     const otherSession = await prepareCustomProvider(page, customProbe, true);
@@ -2265,7 +2309,8 @@ export async function runPackagedAppSmoke(root = packageRoot, outputRoot = proce
       accountIsolation: { mode: accountVerificationMode, scope: appLauncher.scope, checks: accountChecks },
       notes: [
         'Automated: bundled renderer and sidecar, custom Provider Keychain persistence across app restart, authenticated localhost model request, credential deletion, live permission modes, security checks, and exact temp cleanup.',
-        'Manual-only: Gatekeeper transfer prompts, ad-hoc signature approval on a different Mac, full Developer ID notarization/stapling, and native workspace-trust dialog text on physical user interaction.',
+        ...(brokerManifest.channel === 'production' ? ['Observed separate operator decisions for terms and AI in the fresh profile.'] : []),
+        'Verify Gatekeeper transfer prompts and workspace trust dialogs on a clean Mac. The production wrapper checks notarization separately.',
       ],
     };
   } finally {

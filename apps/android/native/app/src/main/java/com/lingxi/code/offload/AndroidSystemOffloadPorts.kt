@@ -39,15 +39,16 @@ internal object AndroidSystemOffloadPorts {
         val audio = AndroidOffloadAudioService(app)
         return mapOf(
             "alarm" to AlarmPort(app),
-            "calendar" to CalendarPort(app),
-            "contacts" to ContactsPort(app),
-            "location" to LocationPort(app),
             "open" to OpenPort(app),
-            "photos" to PhotosPort(app),
             "player" to PlayerPort(audio),
             "speech" to SpeechPort(audio),
             "scheduled" to ScheduledPort(app),
-        )
+        ) + if (com.lingxi.code.BuildConfig.HIGH_RISK_NATIVE_OFFLOADS) mapOf(
+            "calendar" to CalendarPort(app),
+            "contacts" to ContactsPort(app),
+            "location" to LocationPort(app),
+            "photos" to PhotosPort(app),
+        ) else emptyMap()
     }
 }
 

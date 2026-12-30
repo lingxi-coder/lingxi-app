@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { copyFileSync, chmodSync, existsSync, mkdirSync, unlinkSync } from 'node:fs';
 import { join, relative, resolve, sep } from 'node:path';
+import { TEAM_BINARIES } from './team-runtime.mjs';
 import { buildCargoBinaries } from './cargo-binaries.mjs';
 import { repoRoot, readJson, scanTreeForForbiddenContent, walkTree } from './package-support.mjs';
 
@@ -27,9 +28,10 @@ const files = [
     'vendor/' + n + '/server.ts',
   ]),
 ];
-export function prepareIm({ includeBridge = false } = {}) {
+export function prepareIm({ includeBridge = false, includeTeam = false } = {}) {
   const args = ['build', '--locked', '--release', '-p', 'cli', '--bin', 'lingxi-cli'];
   if (includeBridge) args.push('-p', 'bridge-server', '--bin', 'bridge-server');
+  if (includeTeam) args.push(...TEAM_BINARIES.flatMap(name => ['--bin', name]));
   buildCargoBinaries(args, {
     cwd: repoRoot, directory: resolve(repoRoot, process.env.CARGO_TARGET_DIR || 'target', 'release'),
   });

@@ -1,5 +1,7 @@
 package com.lingxi.code.voice.audio
 
+import com.lingxi.code.safety.SharingConsent
+
 import android.content.Context
 import com.lingxi.code.bindings.android.buildAndroidSessionAudioProviderHost
 import com.lingxi.code.bindings.android.buildAndroidAudioProviderHost
@@ -218,6 +220,7 @@ internal class RustProviderAudioBridge(context: Context) : ProviderAudioBridge {
         val operation = operations[request.identity.id] ?: throw AudioOperationException(DeviceAudioErrorKind.InvalidRequest, "Provider transcription was not admitted.")
         val active = operation.host.handle
         return try {
+            if (!SharingConsent.admit()) throw AudioOperationException(DeviceAudioErrorKind.Unavailable, "Review AI sharing before sending.")
             val reply = JSONObject(active.transcribe(operation.json, capture.bytes, capture.mimeType))
             reply.throwIfError(operation.json)
             recordAccountBinding(request.owner, operation, reply.optJSONObject("usageContext"))
@@ -233,6 +236,7 @@ internal class RustProviderAudioBridge(context: Context) : ProviderAudioBridge {
         val operation = operations[request.identity.id] ?: throw AudioOperationException(DeviceAudioErrorKind.InvalidRequest, "Provider synthesis was not admitted.")
         val active = operation.host.handle
         return try {
+            if (!SharingConsent.admit()) throw AudioOperationException(DeviceAudioErrorKind.Unavailable, "Review AI sharing before sending.")
             val reply = JSONObject(active.synthesize(operation.json, text))
             reply.throwIfError(operation.json)
             recordAccountBinding(request.owner, operation, reply.optJSONObject("usageContext"))
@@ -260,7 +264,9 @@ internal class RustProviderAudioBridge(context: Context) : ProviderAudioBridge {
     override suspend fun openRealtime(request: DeviceAudioRequest, configuration: AudioConfigurationV4, onEvent: suspend (String) -> Unit): ProviderRealtimeSession {
         val operation = operations[request.identity.id] ?: throw AudioOperationException(DeviceAudioErrorKind.InvalidRequest, "Realtime audio was not admitted.")
         val engine = operation.engine ?: throw AudioOperationException(DeviceAudioErrorKind.Unavailable, "Open a current Agent session before starting realtime conversation.")
+        val admittedRevision = SharingConsent.revision.value
         val session = try {
+            if (!SharingConsent.admit()) throw AudioOperationException(DeviceAudioErrorKind.Unavailable, "Review AI sharing before sending.")
             com.lingxi.code.bindings.android.startAndroidRealtimeAudio(engine, operation.host.handle,
                 operation.json, object : com.lingxi.code.bindings.android.AndroidRealtimeAudioListener {
                     override suspend fun onEvent(eventJson: String) {
@@ -275,8 +281,14 @@ internal class RustProviderAudioBridge(context: Context) : ProviderAudioBridge {
         }
         val commands = Mutex()
         return object : ProviderRealtimeSession {
-            override suspend fun sendAudio(pcm: ByteArray) = commands.withLock { session.sendAudio(pcm) }
-            override suspend fun commitInput() = commands.withLock { session.commitInput() }
+            private suspend fun checkSharing() {
+                if (admittedRevision != SharingConsent.revision.value) {
+                    session.abort()
+                    throw AudioOperationException(DeviceAudioErrorKind.Unavailable, "Sharing permissions changed.")
+                }
+            }
+            override suspend fun sendAudio(pcm: ByteArray) = commands.withLock { checkSharing(); session.sendAudio(pcm) }
+            override suspend fun commitInput() = commands.withLock { checkSharing(); session.commitInput() }
             override suspend fun interrupt(itemId: String?, audioEndMs: UInt?) = commands.withLock { session.interrupt(itemId, audioEndMs) }
             override suspend fun playbackCompleted(itemId: String?) = commands.withLock { session.playbackCompleted(itemId) }
             override suspend fun close() = session.closeSession()

@@ -32,6 +32,8 @@ import {
   retainPackagedSmokeEvidence,
   sanitizePackagedAppEnvironment,
   waitForRendererCommit,
+  waitForOperatorTerms,
+  assertOperatorAiGrant,
   waitForPackagedAppExit,
   workspaceTrustFingerprint,
 } from '../scripts/packaged-app-smoke.mjs';
@@ -754,4 +756,25 @@ test('cold handshake propagates open failure without leaving listeners', async (
   api.openSession = async () => { throw new Error('open failed'); };
   await assert.rejects(observeColdHandshake(api, '/project', 'cold'), /open failed/);
   assert.deepEqual(bus.eventNames(), []);
+});
+
+test('public smoke only observes fresh terms and separate AI grants, never writes an acceptance', async () => {
+  const dir = temporaryDirectory();
+  const path = join(dir, 'desktop-consent.json');
+  const child = { exitCode: null, signalCode: null };
+  await assert.rejects(waitForOperatorTerms(child, dir, 0), /operator decision/);
+  await assert.rejects(waitForOperatorTerms({ ...child, exitCode: 0 }, dir), /exited before terms acceptance/);
+  assert.throws(() => readFileSync(path), { code: 'ENOENT' });
+  const state = { version: 'fixture', acceptedAt: Date.now(), grants: [] };
+  writeFileSync(path, JSON.stringify(state));
+  await waitForOperatorTerms(child, dir);
+  assert.throws(() => assertOperatorAiGrant(dir), /missing separate AI/);
+  assert.equal(readFileSync(path, 'utf8'), JSON.stringify(state));
+  const granted = JSON.stringify({ ...state, grants: ['a'.repeat(64)] });
+  writeFileSync(path, granted);
+  await assert.rejects(waitForOperatorTerms(child, dir), /must not grant AI/);
+  assertOperatorAiGrant(dir);
+  assert.equal(readFileSync(path, 'utf8'), granted);
+  writeFileSync(path, JSON.stringify({ ...state, acceptedAt: null }));
+  await assert.rejects(waitForOperatorTerms(child, dir), /missing terms acceptance/);
 });

@@ -2987,6 +2987,8 @@
     <string name="teams_new_no_bots">사용할 수 있는 Bot이 아직 없습니다. Bot 메인테이너에게 공유를 요청하거나 LingXi Desktop에서 내 Bot을 공유하세요.</string>
     <string name="teams_error_invalid_data">이 팀의 일부 데이터가 지원되지 않는 형식이라 표시할 수 없습니다.</string>
     <string name="teams_error_sync_failed">메시지를 동기화하지 못했습니다. 연결을 확인한 후 다시 시도하세요.</string>
+    <string name="teams_error_ai_consent_required">AI 수신자를 확인하고 공유를 허용한 후 다시 보내세요.</string>
+    <string name="teams_error_content_blocked">콘텐츠가 차단되었습니다. 수정 후 다시 보내세요.</string>
     <string name="teams_error_bot_access_changed">Bot 권한이 변경되었습니다. 동기화하고 선택한 Bot을 확인한 후 다시 보내세요.</string>
     <string name="teams_conversation_details">대화 상세 정보</string>
     <string name="teams_conversation_menu">대화 옵션</string>

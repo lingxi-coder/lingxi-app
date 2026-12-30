@@ -2,7 +2,7 @@ import { OpenLinkPage } from '../pages/OpenLinkPage';
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { hasTeamsCatalog } from '../../../../packages/teams/i18n';
 import { ConsoleLayout } from '../layouts/ConsoleLayout';
-import { PrivacyPage, DataDeletionPage } from '../pages/PrivacyPage';
+import { PrivacyPage, DataDeletionPage, TermsPage } from '../pages/PrivacyPage';
 import { LoginPage } from '../pages/LoginPage';
 import { DownloadPage, HomePage, PricingPage } from '../pages/PublicPages';
 import { IconMoon, IconSun } from '../components/Icons';
@@ -114,6 +114,7 @@ export function App() {
       document.title = locale === 'zh' ? '用量 — 灵犀 LingXi' : 'Usage — LingXi';
     } else if (!route.startsWith('/docs')) {
       document.title = route === '/privacy' ? (locale === 'zh' ? '隐私政策 — 灵犀 LingXi' : 'Privacy policy — LingXi')
+        : route === '/terms' ? (locale === 'zh' ? '使用条款与安全规范 — 灵犀 LingXi' : 'Terms and safety — LingXi')
         : route === '/data-deletion' ? (locale === 'zh' ? '数据与账号删除 — 灵犀 LingXi' : 'Data and account deletion — LingXi')
         : locale === 'zh' ? '灵犀 LingXi — 你的个人辅助 Agent' : 'LingXi — Your personal AI agent';
       const description = document.querySelector<HTMLMetaElement>('meta[name="description"]');
@@ -216,6 +217,8 @@ export function App() {
 
   const page = route === '/privacy'
     ? <PrivacyPage locale={locale} />
+    : route === '/terms'
+      ? <TermsPage locale={locale} />
     : route === '/data-deletion'
       ? <DataDeletionPage locale={locale} />
     : route === '/download'

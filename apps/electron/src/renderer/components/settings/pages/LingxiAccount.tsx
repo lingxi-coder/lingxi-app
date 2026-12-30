@@ -1,4 +1,5 @@
-import { tr } from '../../../i18n/locale';
+import { safetyCopy, TERMS_URL } from '../../../../shared/desktopSafety';
+import { currentLocale, tr } from '../../../i18n/locale';
 import { useContext, useEffect, useRef, useState, type CSSProperties } from 'react';
 import type { AccountCommand, AccountState } from '../../../../shared/account';
 import { AccountSignInContext, useAccountState } from '../../../bridge/useAccountState';
@@ -88,6 +89,8 @@ export function LingxiAccount({ standalone = false, onSignedIn }: { standalone?:
       {feedback && <p className="account-settings-feedback" role={state.error || readError ? 'alert' : 'status'} style={{ color: state.error || readError ? t.danger : t.text3 }}>{feedback}</p>}
       {state.persistence === 'session' && <p className="account-settings-feedback">{tr('desktop_shell_storage_unavailable')}</p>}
       <a className="account-settings-privacy" href="https://lingxios.net/privacy" target="_blank" rel="noreferrer">{tr('desktop_shell_privacy_link')}</a>
+      <a className="account-settings-privacy" href={TERMS_URL} target="_blank" rel="noreferrer">{safetyCopy[currentLocale()].terms}</a>
+      <a className="account-settings-privacy" href="https://lingxios.net/data-deletion" target="_blank" rel="noreferrer">{tr('privacy_deletion_link')}</a>
     </section>;
   }
   return <div style={{ marginBottom: standalone ? 0 : 28 }}>
@@ -104,7 +107,11 @@ export function LingxiAccount({ standalone = false, onSignedIn }: { standalone?:
         </form>
         <div style={{ textAlign: 'center', color: t.text3, fontSize: 12.5, lineHeight: 1.6 }}>{tr('desktop_shell_browser_login_desc')}</div>
       </>}
-      <a href="https://lingxios.net/privacy" target="_blank" rel="noreferrer" style={{ color: t.text3, fontSize: 12 }}>{tr('desktop_shell_privacy_link')}</a>
+      <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', fontSize: 12 }}>
+        <a href="https://lingxios.net/privacy" target="_blank" rel="noreferrer" style={{ color: t.text3 }}>{tr('desktop_shell_privacy_link')}</a>
+        <a href={TERMS_URL} target="_blank" rel="noreferrer" style={{ color: t.text3 }}>{safetyCopy[currentLocale()].terms}</a>
+        <a href="https://lingxios.net/data-deletion" target="_blank" rel="noreferrer" style={{ color: t.text3 }}>{tr('privacy_deletion_link')}</a>
+      </div>
       {busy && <div role="status">{tr('plugins_working')} <button type="button" style={ghostButtonStyle(t)} onClick={() => void run({ type: 'cancel' })}>{tr('desktop_shell_cancel_browser_login')}</button></div>}
       {(state?.error || readError || message) && <p role={state?.error || readError ? 'alert' : 'status'} style={{ margin: 0 }}>{state?.error || readError || message}</p>}
       {state?.persistence === 'session' && <small style={{ color: t.text3 }}>{tr('desktop_shell_storage_unavailable')}</small>}

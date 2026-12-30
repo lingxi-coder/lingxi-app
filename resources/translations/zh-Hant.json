@@ -3177,6 +3177,8 @@
   "teams_new_no_bots": "暫無可用的 Bot。請 Bot 的維護者共享，或在靈犀 Desktop 中共享你自己的 Bot。",
   "teams_error_invalid_data": "此團隊的部分資料格式不受支援，無法顯示。",
   "teams_error_sync_failed": "訊息同步未完成，請檢查網路後重試。",
+  "teams_error_ai_consent_required": "請檢查 AI 接收方並授權分享後重新傳送。",
+  "teams_error_content_blocked": "內容已被攔截，請修改後重新傳送。",
   "teams_error_bot_access_changed": "Bot 權限已變更，請同步並檢查所選 Bot 後重試。",
   "teams_conversation_details": "會話詳情",
   "teams_conversation_menu": "會話選項",

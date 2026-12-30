@@ -33,6 +33,7 @@ final class FirebaseAccount {
     }
     var connectOwner: ConnectOwner { ConnectOwner(uid: user?.uid, generation: loginGeneration) }
     private(set) var busy = false
+    private(set) var socialLoginEnabled = (Bundle.main.object(forInfoDictionaryKey: "LingxiSocialLoginEnabled") as? String) == "YES"
     private(set) var message: String?
     @ObservationIgnored private var listener: AuthStateDidChangeListenerHandle?
     @ObservationIgnored private var appleNonce: String?
@@ -74,7 +75,20 @@ final class FirebaseAccount {
             else { _ = try await Auth.auth().signIn(withEmail: email, password: password) }
         }
     }
+    private func signInWithProvider(_ credential: AuthCredential) async throws {
+        guard socialLoginEnabled else { throw AccountError.unavailable }
+        do { _ = try await Auth.auth().signIn(with: credential) }
+        catch {
+            let failure = error as NSError
+            if failure.domain == AuthErrorDomain && failure.code == AuthErrorCode.operationNotAllowed.rawValue {
+                socialLoginEnabled = false
+            }
+            throw error
+        }
+    }
+
     func google(presenting controller: UIViewController) {
+        guard socialLoginEnabled else { return }
         perform {
             guard let clientID = FirebaseApp.app()?.options.clientID, controller.view.window != nil else {
                 throw AccountError.unavailable
@@ -83,10 +97,11 @@ final class FirebaseAccount {
             let result = try await GIDSignIn.sharedInstance.signIn(withPresenting: controller)
             guard let token = result.user.idToken?.tokenString else { throw AccountError.unavailable }
             let credential = GoogleAuthProvider.credential(withIDToken: token, accessToken: result.user.accessToken.tokenString)
-            _ = try await Auth.auth().signIn(with: credential)
+            try await self.signInWithProvider(credential)
         }
     }
     func prepareApple(_ request: ASAuthorizationAppleIDRequest) {
+        guard socialLoginEnabled, !busy else { return }
         var generator = SystemRandomNumberGenerator()
         let nonce = (0..<32).map { _ in String(format: "%02x", UInt8.random(in: .min ... .max, using: &generator)) }.joined()
         let state = UUID().uuidString
@@ -99,6 +114,7 @@ final class FirebaseAccount {
         message = nil
     }
     func completeApple(_ result: Result<ASAuthorization, Error>) {
+        guard appleNonce != nil, appleState != nil else { return }
         let nonce = appleNonce
         let state = appleState
         appleNonce = nil
@@ -112,7 +128,7 @@ final class FirebaseAccount {
                 throw AccountError.unavailable
             }
             let credential = OAuthProvider.appleCredential(withIDToken: token, rawNonce: nonce, fullName: apple.fullName)
-            _ = try await Auth.auth().signIn(with: credential)
+            try await self.signInWithProvider(credential)
         }
     }
     func clearMessage() { message = nil }

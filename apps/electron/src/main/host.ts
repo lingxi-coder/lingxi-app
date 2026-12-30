@@ -11,6 +11,8 @@ import { ProviderVaultClient, ProviderVaultError, vaultIdForAccount, vaultInstal
 import { ProviderVaultLinks, VaultLinksError } from './provider-vault-links.js';
 import { CH_PROVIDER_VAULT, CH_PROVIDER_VAULT_SYNCED, parseProviderVaultCommand, type ProviderVaultCommand, type ProviderVaultPull, type ProviderVaultReply, type ProviderVaultSynced, type ProviderVaultSyncResult } from '../shared/providerVault.js';
 import type { VaultExport } from '../../../../packages/llm-vault/contracts';
+import { CH_SAFETY_REPORT, CH_AI_REVOKE } from '../shared/desktopSafety.js';
+import { submitSafetyReport, type DesktopConsent } from './desktopSafety.js';
 import { CH_ACCOUNT, CH_ACCOUNT_CHANGED } from '../shared/account.js';
 import { CH_IMAGE_SAVE } from '../shared/imageSave.js';
 import { registerImageSave } from './imageSave.js';
@@ -632,6 +634,8 @@ export class HostController {
       return context?.profileId === target.profileId && context.accountScope === target.accountScope &&
         context.sessionId === target.sessionId && (this.settings.getPublic().voiceRevision ?? 0) === target.revision;
     };
+    const cloud = config.conversation.cloud;
+    if (this.safety) await runtime.prepareAiConsent(cloud.binding === 'explicit_profile' ? cloud.profileId ?? undefined : runtime.audioSessionContext?.profileId, 'Audio');
     return { runtime, target, current, botName:saved.name, start(operationId) {
       if (!current() || runtime.turnActive) throw new Error('VOICE_UNAVAILABLE');
       runtime.startRealtimeAudio(JSON.stringify({ operationId, kind: 'realtime', cloud: config.conversation.cloud,
@@ -786,6 +790,9 @@ export class HostController {
 
   private accountSkills?: AccountSkillsService;
   attachAccountSkills(service: AccountSkillsService): void { this.accountSkills = service; }
+
+  private safety?: { consent: DesktopConsent; reporting: boolean };
+  attachSafety(consent: DesktopConsent, reporting: boolean) { this.safety = { consent, reporting }; }
 
   private account?: HostAccount;
   private offAccount?: () => void;
@@ -1096,6 +1103,17 @@ export class HostController {
       this.assertSender(event);
       return result;
     });
+    if (this.safety) {
+      this.ipc.handle(CH_AI_REVOKE, (event: IpcMainInvokeEvent) => {
+        this.assertSender(event);
+        this.safety!.consent.revoke();
+      });
+      this.ipc.handle(CH_SAFETY_REPORT, (event: IpcMainInvokeEvent, report: unknown, uid: unknown) => {
+        this.assertSender(event);
+        if (!this.safety?.reporting || !this.account) throw new Error('SAFETY_REPORT_UNAVAILABLE');
+        return submitSafetyReport(this.account, uid, report, () => this.assertSender(event));
+      });
+    }
     this.ipc.handle(CH_ACCOUNT, (event: IpcMainInvokeEvent, command: unknown) => {
       this.assertSender(event);
       if (!this.account) throw new Error('Account service is unavailable');
@@ -3126,6 +3144,10 @@ export class HostController {
     retained.expires = undefined;
     this.handoffs.set(requestId, controller);
     try {
+      if (this.safety && !retained.prepared) {
+        await runtime.prepareAiConsent();
+        if (!current()) { this.discardHandoff(requestId); return null; }
+      }
       const result = retained.prepared ?? await runtime.prepareSessionHandoff(requestId, target, controller.signal, retry);
       retained.prepared = { cutoff: result.cutoff, summary: result.summary };
       if (!current()) { this.discardHandoff(requestId); return null; }
@@ -4556,6 +4578,10 @@ export class HostController {
     this.accountSkills?.dispose();
     this.account?.dispose();
     this.ipc.removeHandler(IM_COMMAND);
+    if (this.safety) {
+      this.ipc.removeHandler(CH_SAFETY_REPORT);
+      this.ipc.removeHandler(CH_AI_REVOKE);
+    }
     this.ipc.removeHandler(CH_ACCOUNT);
     this.ipc.removeHandler(CH_SCHEDULED);
     for (const channel of this.remoteControlChannels) this.ipc.removeHandler(channel);

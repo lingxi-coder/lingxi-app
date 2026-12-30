@@ -40,6 +40,7 @@ export class DecisionHost {
   private readonly configurationListeners = new Set<() => void>();
   private readonly operations = new Map<string, { owner: number | string; abort: AbortController }>();
   constructor(private readonly options: { userData: string; isPackaged: boolean; resourcesPath: string; broker?: DecisionCredentials;
+    consent?: import('./desktopSafety.js').DesktopConsent;
     directory?: Pick<DesktopProviderAccounts, 'snapshot' | 'launchApiKeyAccount'>;
     providerSettings(): Promise<Record<string, unknown>>;
     changed(snapshot: DecisionSnapshot): void;
@@ -258,8 +259,9 @@ export class DecisionHost {
       abort.signal.addEventListener('abort', onAbort, { once: true });
     });
     const perform = async () => {
+      const checkOwner = this.options.consent?.captureOwner();
       const generation = this.providerGeneration;
-      let envelope: unknown;
+      let envelope: { endpoint: string; credential: string | null; protocol: string; request: unknown };
       if (binding) {
         envelope = await this.modelEnvelope(binding, input, abort.signal);
       } else {
@@ -273,6 +275,13 @@ export class DecisionHost {
         if (config.source !== 'custom' && !credential) throw new Error('Configure an API key for this Decision service');
         envelope = { endpoint: config.endpoint, protocol: config.protocol, credential: credential ?? null,
           request: { model: { backend: config.protocol, account: 'endpoint', model: config.model }, state_revision: 0, state: input.state, images: input.images ?? [], questions: input.questions } };
+      }
+      if (this.options.consent) {
+        const route = { service: 'Decision' as const, endpoint: envelope.endpoint, model: binding?.profileId };
+        checkOwner?.();
+        await this.options.consent.request(route);
+        checkOwner?.();
+        this.options.consent.assert(route);
       }
       if (abort.signal.aborted) throw new Error('Decision operation cancelled or timed out');
       if (binding && generation !== this.providerGeneration) throw new Error('Provider settings changed before dispatch.');

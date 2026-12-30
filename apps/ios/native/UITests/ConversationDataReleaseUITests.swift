@@ -11,6 +11,12 @@ final class ConversationDataReleaseUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments += ["-AppleLanguages", "(zh-Hans)"]
         app.launch()
+        // A fresh install displays the welcome screen before the inbox.
+        let welcome = app.buttons["onboarding.primaryAction"]
+        if welcome.waitForExistence(timeout: 5) {
+            welcome.tap()
+            XCTAssertTrue(welcome.waitForNonExistence(timeout: 10), app.debugDescription)
+        }
         // Public builds open the inbox, even with no existing conversation.
         let inbox = app.collectionViews["inbox.list"].firstMatch
         app.openMainNavigation(timeout: 40)

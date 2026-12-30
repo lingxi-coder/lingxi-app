@@ -1,4 +1,7 @@
-import { desktopFeatures } from '../shared/releaseFeatures.js';
+import { DesktopConsent } from './desktopSafety.js';
+import { safetyCopy, PRIVACY_URL, TERMS_URL, SAFETY_VERSION } from '../shared/desktopSafety.js';
+import { nativeLocale } from '../shared/nativeLocale.js';
+import { desktopFeatures, publicDesktop } from '../shared/releaseFeatures.js';
 import { TeamModelCatalog } from './teams/modelCatalog.js';
 import { desktopHost } from './bots/desktopHost.js';
 import { presentMainWindow, watchMacWindow } from './mainWindowRecovery.js';
@@ -480,6 +483,29 @@ const interfaceLocalePath = join(app.getPath('userData'), 'interface-language.js
 restoreInterfaceLocale(interfaceLocalePath);
 if (hasSingleInstanceLock) void app.whenReady().then(async () => {
   if (imDiagnostic) return offlineImWindow();
+  let safetyAccount: AccountService | undefined;
+  const consent = publicDesktop ? new DesktopConsent(join(app.getPath('userData'), 'desktop-consent.json'),
+    () => safetyAccount, async recipients => {
+      const parent = BrowserWindow.getFocusedWindow();
+      if (!parent || !mainWindows.has(parent) || !parent.isVisible()) return false;
+      const copy = safetyCopy[nativeLocale()];
+      const result = await dialog.showMessageBox(parent, {
+        type: 'question', buttons: [copy.deny, copy.accept], defaultId: 0, cancelId: 0, noLink: true,
+        message: copy.consent, detail: copy.disclosure + '\n\n' + recipients,
+      });
+      return result.response === 1 && !parent.isDestroyed();
+    }) : undefined;
+  if (consent && !await consent.acceptTerms(async () => {
+    const copy = safetyCopy[nativeLocale()];
+    for (;;) {
+      const { response } = await dialog.showMessageBox({
+        type: 'question', buttons: [copy.decline, copy.terms, copy.policy, copy.agree],
+        defaultId: 0, cancelId: 0, noLink: true, message: copy.terms + ' · ' + SAFETY_VERSION, detail: copy.conduct,
+      });
+      if (response === 1 || response === 2) await shell.openExternal(response === 1 ? TERMS_URL : PRIVACY_URL);
+      else return response === 3;
+    }
+  })) { app.quit(); return; }
   const refreshApplicationMenu = () => Menu.setApplicationMenu(Menu.buildFromTemplate(applicationMenuTemplate(process.platform, (action) => {
     if (action === 'open-link') { deepLinks.openClipboard(); return; }
     const window = getMainWindow() ?? createWindow();
@@ -575,6 +601,7 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
   };
   let providerAccounts: DesktopProviderAccounts | undefined;
   const providerAudio = new ProviderAudioHost({
+    consent, providerSettings: async () => (await sessionCatalog.providerSettings()).effective,
     resolveProviderAccounts: (signal, check) => providerAccounts?.launch(signal, check) ?? Promise.resolve(undefined),
     isPackaged: app.isPackaged,
     resourcesPath: process.resourcesPath,
@@ -739,6 +766,7 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
   });
   notifier.setPreferences(settings.getPublic().notifications);
   const decisionHost = new DecisionHost({
+    consent,
     userData, isPackaged: app.isPackaged, resourcesPath: process.resourcesPath,
     directory: providerAccounts,
     providerSettings: () => sessionCatalog.providerSettings().then(value => value.effective),
@@ -758,6 +786,7 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
     host?.sendToWindows('lingxi:usage:changed', undefined));
   dailyUsageStore = dailyUsage;
   bridge = new SessionRuntimeManager({
+    consent,
     assertTurnStartAllowed: workspace => git?.assertTurnStartAllowed(workspace),
     getPendingMessagePriority: (sessionId, flow) => host ? host.pendingMessagePriority(sessionId, flow) : settings.getPublic().pendingMessagePriority,
     onRendererVisibility: (sender, hiddenAndFocused) => visibilityObservers.get(sender)?.(hiddenAndFocused),
@@ -1016,6 +1045,10 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
       });
     });
   }
+  if (consent) {
+    void account.execute({ type: 'status' }).then(() => { safetyAccount = account; });
+    host.attachSafety(consent, !staged && accountConfig.projectId === 'lingxi-5e4b2');
+  }
   host.attachAccount(account, undefined, new ProviderVaultLinks(app.getPath('userData')));
   accountSkills = new AccountSkillsService(account, accountConfig.projectId, userData, (refreshRuntime, retryOnly) => {
     try { if (refreshRuntime) bridge?.refreshAccountSkills(retryOnly); }
@@ -1027,6 +1060,7 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
   });
   host.attachAccountSkills(accountSkills);
   const teamsService = new TeamsService(account, accountConfig, teamsOrigin);
+  if (consent) teamsService.attachConsent(consent);
   const callPeers = new PeerHost({
     createWindow: () => createRtcWindow({preload:join(moduleDirectory,'../preload/remoteRtc.cjs'),load:rendererPage('remote-rtc.html')}),
   });
@@ -1464,6 +1498,7 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
           probeModel: (binding, profiles, signal, context) =>
             providerAccounts?.probeTeamAccount(binding, profiles, signal, JSON.stringify([context.uid, context.epoch])) ?? Promise.resolve(false),
           modelAccounts: async (credentialId, bindingId, profiles, probeSignal) => {
+            const checkOwner = consent?.captureOwner();
             const accounts = await providerAccounts?.launch(probeSignal);
             probeSignal?.throwIfAborted();
             if (!accounts) return undefined;
@@ -1479,6 +1514,15 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
               return !health || health.status === 'ready' || health.status === 'cooling_down' && (health.cooldownUntilMs ?? Infinity) <= Date.now();
             });
             if (!usable) return undefined;
+            if (consent) {
+              const route = { service: 'Bot' as const, model: bindingId ?? credentialId, profiles,
+                directory: { ...accounts.providerAccounts, accounts: candidates } };
+              checkOwner?.();
+              await consent.request(route);
+              checkOwner?.();
+              probeSignal?.throwIfAborted();
+              consent.assert(route);
+            }
             const ids = new Set(candidates.map(account => account.accountId));
             return { ...accounts, providerAccountCredentials: Object.fromEntries(Object.entries(accounts.providerAccountCredentials).filter(([id]) => ids.has(id))) };
           },

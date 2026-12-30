@@ -1,3 +1,4 @@
+import { ReportButton } from './SafetyReport';
 import { useEffect, useState } from 'react';
 import { Icon } from '../../../../../packages/teams/ui';
 import './DesktopInboxPanel.css';
@@ -35,6 +36,7 @@ export function FriendsPage({ friends, locale, addFriendOpen, onAddFriend, onClo
   return <div className="friends-page">
     <DesktopTeamVoice><FriendsMain workspace={workspace} snapshot={snapshot} locale={locale}
       renderAvatar={renderTeamAvatar} renderMarkdown={renderTeamMarkdown} settingsInDialog covered={addFriendOpen} onAddFriend={onAddFriend} /></DesktopTeamVoice>
+    <ReportButton key={snapshot.uid} kind="user" excerpt={snapshot.chat?.handle} />
     {addFriendOpen ? <AddFriendDialog key={snapshot.uid} workspace={workspace} snapshot={snapshot} locale={locale} renderAvatar={renderTeamAvatar} onClose={onCloseAddFriend}
       onRequestSent={message => {
         onCloseAddFriend();

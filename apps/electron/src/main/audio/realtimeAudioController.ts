@@ -43,6 +43,8 @@ export interface RealtimeAudioRuntime {
   sessionId: string;
   realtimeAudioSupported: boolean;
   onRealtimeAudioEvent(callback: (eventJson: string) => void): () => void;
+  prepareAiConsent?(model: string | undefined, service: 'Audio'): Promise<void>;
+  audioSessionContext?: { profileId: string };
   startRealtimeAudio(requestJson: string, disconnected?: () => void): void;
   realtimeAudioInput(inputJson: string): void;
   stopRealtimeAudio(): void;
@@ -163,6 +165,11 @@ export class RealtimeAudioController {
     const stoppedGeneration = this.generation;
     await stopping;
     if (this.generation !== stoppedGeneration) return;
+    if (runtime.prepareAiConsent) {
+      const cloud = configuration.conversation.cloud;
+      await runtime.prepareAiConsent(cloud.binding === 'explicit_profile' ? cloud.profileId ?? undefined : runtime.audioSessionContext?.profileId, 'Audio');
+      if (this.generation !== stoppedGeneration) return;
+    }
     // Teardown may have waited on the previous microphone. Do not adopt a stale route.
     if (stillCurrent && !stillCurrent()) throw new Error('Realtime audio context changed');
     this.duplex = !recording && configuration.conversation.interaction === 'interruptible';

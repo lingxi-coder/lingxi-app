@@ -44,6 +44,10 @@ export function messageErrorText(code: string, locale: string): string {
       return t('tw_channel_mode_changed');
     case 'MENTION_TARGET_REQUIRED':
       return t('teams_error_mention_target');
+    case 'AI_CONSENT_REQUIRED':
+      return t('teams_error_ai_consent_required');
+    case 'CONTENT_BLOCKED':
+      return t('teams_error_content_blocked');
     case 'BOT_USE_REQUIRED':
     case 'BOT_PARTICIPANT_REQUIRED':
     case 'BOT_MAINTAINER_CHANGED':

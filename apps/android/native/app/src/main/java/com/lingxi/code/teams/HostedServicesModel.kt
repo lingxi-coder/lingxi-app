@@ -1,5 +1,7 @@
 package com.lingxi.code.teams
 
+import com.lingxi.code.safety.SharingConsent
+
 import com.google.firebase.auth.FirebaseAuth
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -191,10 +193,13 @@ internal class HostedServicesModel(
     suspend fun send(text: String): Boolean {
         val body = text.trim()
         val open = current.open ?: return false
+        val target = com.lingxi.code.safety.SharingTarget.bot(open.serviceId, open.sharedBotId)
+        if (!SharingConsent.admit(target = target)) return false
         val generation = open.generation ?: return false
         if (body.isEmpty()) return false
         return attempt {
             val id = current.session ?: makeSession(HostedService.sessionTitle(body))
+            check(SharingConsent.admit(target = target))
             call("/v1/teams/messages", HostedServiceCommands.send(open.serviceId, generation, open.sharedBotId, id, body, current.tasks, current.uid))
             read()
         }
@@ -204,6 +209,7 @@ internal class HostedServicesModel(
         val generation = open.generation ?: return
         val session = current.session ?: return
         val wait = current.approval?.wait ?: return
+        if (approve && !SharingConsent.admit(target = com.lingxi.code.safety.SharingTarget.bot(open.serviceId, open.sharedBotId))) return
         attempt {
             call("/v1/teams/messages", HostedServiceCommands.task(open.serviceId, generation, "decideWait", JSONObject().put("conversationId", session).put("waitId", wait.waitId)
                 .put("messageId", UUID.randomUUID().toString()).put("changeId", UUID.randomUUID().toString()).put("decision", if (approve) "approve" else "deny")))

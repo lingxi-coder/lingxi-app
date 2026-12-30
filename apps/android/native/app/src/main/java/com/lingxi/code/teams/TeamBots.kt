@@ -38,6 +38,13 @@ internal data class TeamBotCard(val sharedBotId: String, val name: String, val d
     }
 }
 /** Which Bots of a Chat judge for themselves whether to answer its messages. Any person in a group, channel or Bot DM may change it. */
+internal fun autoReplyRecipients(chat: TeamMessageConversation, cards: List<TeamBotCard>, uid: String): List<String> {
+    if (!TeamAutoReply.hasRounds(chat)) return emptyList()
+    return TeamAutoReply.bots(chat, cards, uid).on.distinct().sorted().takeIf { ids ->
+        ids.size <= 8 && ids.all { id -> id in chat.sharedBotIds && id.matches(Regex("^[A-Za-z0-9_-]{8,64}$")) }
+    }.orEmpty()
+}
+
 internal object TeamAutoReply {
     /** The Chats with Bots that a person in them can set up: whether the Bots answer on their own, and what they may use. */
     val kinds = setOf("group", "channel", "bot_dm")
@@ -432,7 +439,11 @@ internal object TeamExecutionContract {
             }
             "submit" -> {
                 // A message that asks Bots, carries files, or both.
-                shape(setOf("conversationId", "messageId", "changeId", "text", "targets"), setOf("replyTo", "attachments", "formats", "mentionEntities", "channelMode", "channelGeneration", "timeZone", "voiceTurn"))
+                shape(setOf("conversationId", "messageId", "changeId", "text", "targets"), setOf("replyTo", "attachments", "formats", "mentionEntities", "channelMode", "channelGeneration", "timeZone", "voiceTurn", "approvedAutoReplyBotIds"))
+                if (p.has("approvedAutoReplyBotIds")) {
+                    ids("approvedAutoReplyBotIds")
+                    if (p.optJSONArray("targets")?.length() != 0 || p.has("voiceTurn")) fail()
+                }
                 if (p.has("voiceTurn") && (p.length() != 6 || p.opt("voiceTurn") != true ||
                         p.optJSONArray("targets")?.length() != 1 || !validCallText(p.optString("text")))) fail()
                 listOf("conversationId", "messageId", "changeId").forEach(::requireId)

@@ -214,6 +214,9 @@ final class TabNavigationUITests: XCTestCase {
 
     func testSettingsAccountDraftSurvivesSidebarNavigation() throws {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad)
+        // Nested editors have no drawer gesture. These paths require a persistent sidebar.
+        try XCTSkipUnless(min(app.windows.firstMatch.frame.width, app.windows.firstMatch.frame.height) >= 840,
+                          "Run this sidebar scenario on a 13-inch iPad in portrait")
         app.selectTab(.settings)
         let account = app.buttons["settings.page.account"].firstMatch
         XCTAssertTrue(account.waitForExistence(timeout: 8))
@@ -231,6 +234,9 @@ final class TabNavigationUITests: XCTestCase {
 
     func testCronShortcutKeepsTheEditedTaskUntilDiscardIsConfirmed() throws {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad)
+        // Nested editors have no drawer gesture. These paths require a persistent sidebar.
+        try XCTSkipUnless(min(app.windows.firstMatch.frame.width, app.windows.firstMatch.frame.height) >= 840,
+                          "Run this sidebar scenario on a 13-inch iPad in portrait")
         let name = app.textFields["任务名称"]
         app.selectTab(.cron)
         app.buttons["cron.add"].tap()

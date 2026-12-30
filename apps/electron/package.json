@@ -23,6 +23,7 @@
     "dev:fast": "npm --prefix ../../packages/bridge-client run build && node scripts/team-runtime.mjs --fast --dev",
     "build:team-runtime": "node scripts/team-runtime.mjs",
     "build:data-host": "node scripts/data-host.mjs",
+    "package:desktop:direct": "node scripts/package-desktop.mjs --direct",
     "package:desktop": "node scripts/package-desktop.mjs",
     "verify:desktop-package": "node scripts/verify-desktop-package.mjs",
     "verify:desktop-sidecar": "node scripts/packaged-sidecar-smoke.mjs",

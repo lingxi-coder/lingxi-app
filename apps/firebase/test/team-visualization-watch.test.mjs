@@ -22,6 +22,18 @@ function markers(initial = true) {
   };
 }
 
+test('a short-lived gateway closes the shared listener only when its last caller exits', async () => {
+  const source = markers();
+  const wait = createDatasetChangeWaiter({ keepSubscribedMs: 0 });
+  const pending = Promise.withResolvers();
+  const first = wait(source, [], () => pending.promise);
+  await wait(source, [], async () => ({ changed: true }));
+  assert.equal(source.listeners(), 1);
+  pending.resolve({ changed: true });
+  await first;
+  assert.equal(source.listeners(), 0);
+});
+
 test('a cold snapshot before the authorized read is covered by the first check', async () => {
   const source = markers(false);
   const wait = createDatasetChangeWaiter({ waitMs: 85 });

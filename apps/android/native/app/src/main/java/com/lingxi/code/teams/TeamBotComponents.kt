@@ -1,5 +1,8 @@
 package com.lingxi.code.teams
 
+import com.lingxi.code.safety.ReportButton
+import com.lingxi.code.safety.ReportKind
+
 import android.icu.text.CompactDecimalFormat
 import android.icu.text.RelativeDateTimeFormatter
 import android.icu.util.ULocale
@@ -362,6 +365,7 @@ internal fun TeamBotMemberInfo(bot: TeamBotCard, enabled: Boolean, bots: List<Te
         // Read only: whom the Bot takes requests from and whom it may ask is chosen where it is published, on Desktop; [bots] name them.
         TeamBotEntry.delegation(bot, bots).takeIf { it.isNotEmpty() }?.let { Text(teamBotLine(it), style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("teams.bot.delegation.${bot.sharedBotId}")) }
         // With a Chat, what that Chat leaves of what the Bot's maintainer shared; without one, all of it.
+        ReportButton(ReportKind.BOT, bot.sharedBotId)
         TeamBotScopeSummary(bot, conversation)
         if (onExample != null && bot.examples.isNotEmpty()) {
             // What a tap on an example does, in the words Desktop and Web use: it fills the draft and never sends.

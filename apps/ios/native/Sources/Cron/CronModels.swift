@@ -676,6 +676,7 @@ extension CronStoreProviding {
 }
 
 protocol CronTaskExecuting: Sendable {
+    @MainActor func requestSharing(model: String?) async throws
     func runTaskNow(scope: CronScope, task: CronTaskRecord) async throws -> CronExecutionOutcome
     func runTaskNow(scope: CronScope, task: CronTaskRecord, scheduledAtMs: UInt64) async throws -> CronExecutionOutcome
     func runTaskIfDue(
@@ -686,6 +687,8 @@ protocol CronTaskExecuting: Sendable {
 }
 
 extension CronTaskExecuting {
+    @MainActor func requestSharing(model: String?) async throws {}
+
     func runTaskNow(scope: CronScope, task: CronTaskRecord, scheduledAtMs: UInt64) async throws -> CronExecutionOutcome {
         try await runTaskNow(scope: scope, task: task)
     }

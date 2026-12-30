@@ -1,3 +1,4 @@
+import AuthenticationServices
 import SwiftUI
 
 /// Account authentication owns its native form; model-provider credentials live
@@ -48,6 +49,10 @@ struct LingxiAccountSection: View {
                 }
                 .accessibilityIdentifier("account.signout")
                 .disabled(account.busy)
+                Link(destination: SafetyText.deletion) {
+                    Label("privacy_deletion_link", systemImage: "person.crop.circle.badge.minus").foregroundStyle(.red)
+                }
+                .accessibilityIdentifier("account.delete")
             }
             Section {
                 Link(destination: Self.privacyURL) {
@@ -175,7 +180,23 @@ private struct AccountSignInView: View {
 
                 Divider()
 
-                googleButton
+                if account.socialLoginEnabled {
+                    SignInWithAppleButton(.continue, onRequest: account.prepareApple, onCompletion: account.completeApple)
+                        .signInWithAppleButtonStyle(colorScheme == .dark ? .white : .black)
+                        .frame(height: 50)
+                        .disabled(account.busy)
+                        .accessibilityIdentifier("account.apple")
+                    googleButton
+                } else {
+                    Text(SafetyText.value("recovery")).font(.footnote).foregroundStyle(.secondary)
+                    Button("account_forgot_password") {
+                        register = false
+                        if hasEmail { account.resetPassword(email: email) } else { focus = .email }
+                    }
+                    .disabled(account.busy)
+                    .accessibilityIdentifier("account.recover")
+                }
+                Link(SafetyText.value("terms"), destination: SafetyText.terms).font(.footnote)
                 VStack(spacing: 0) {
                     Text("account_local_use_note")
                         .font(.footnote).foregroundStyle(.secondary)

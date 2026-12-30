@@ -1,0 +1,248 @@
+.lx-notification-center {
+  --notice-surface: var(--teams-surface);
+  --notice-title-size: .9375rem;
+  --notice-meta-size: .8125rem;
+  --notice-inset: .75rem;
+  --notice-icon: 2.25rem;
+  --notice-gap: .75rem;
+  container: notifications / inline-size;
+  box-sizing: border-box;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-block-size: 0;
+  min-inline-size: 0;
+  inline-size: 100%;
+  max-inline-size: 46rem;
+  margin-inline: auto;
+  padding: 0 clamp(.25rem, 2vw, 1.5rem) 1.5rem;
+  overflow: auto;
+  scroll-padding-block-start: 4.5rem;
+  color: var(--teams-fg);
+  overflow-wrap: anywhere;
+}
+
+.lx-notification-center > * { flex: none; }
+.lx-notification-center h1 {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 1;
+  margin: 0;
+  padding: 1.125rem var(--notice-inset);
+  background: var(--notice-surface);
+  font-size: 1.25rem;
+  font-weight: 600;
+  line-height: 1.2;
+  letter-spacing: -.02em;
+}
+@media (prefers-reduced-transparency: no-preference) and (prefers-contrast: no-preference) {
+  @supports (backdrop-filter: blur(1px)) {
+    .lx-notification-center h1 {
+      background: color-mix(in srgb, var(--notice-surface) 88%, transparent);
+      backdrop-filter: saturate(140%) blur(16px);
+    }
+  }
+}
+
+.lx-notification-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.lx-notification-list > li + li::before {
+  content: "";
+  display: block;
+  margin-inline: calc(var(--notice-inset) + var(--notice-icon) + var(--notice-gap)) var(--notice-inset);
+  border-block-start: 1px solid var(--teams-line);
+}
+
+.lx-notification-row,
+.lx-notification-group > summary {
+  display: flex;
+  align-items: center;
+  box-sizing: border-box;
+  inline-size: 100%;
+  min-block-size: 44px;
+  gap: var(--notice-gap);
+  padding: .875rem var(--notice-inset);
+  border: 0;
+  border-radius: .625rem;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  text-decoration: none;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.lx-notification-group > summary::-webkit-details-marker { display: none; }
+.lx-notification-group > ul {
+  --notice-icon: 1.875rem;
+  padding-inline-start: 1.25rem;
+}
+.lx-notification-group .lx-notification-row { padding-block: .6875rem; }
+.lx-notification-chevron {
+  flex: none;
+  color: var(--teams-muted);
+}
+.lx-notification-group[open] .lx-notification-chevron { transform: rotate(90deg); }
+
+.lx-notification-icon {
+  position: relative;
+  display: grid;
+  place-items: center;
+  flex: none;
+  inline-size: var(--notice-icon);
+  block-size: var(--notice-icon);
+  border-radius: 50%;
+  color: var(--teams-accent-text);
+  background: color-mix(in srgb, currentColor 10%, transparent);
+}
+.lx-notification-icon svg {
+  inline-size: 55%;
+  block-size: 55%;
+}
+.lx-notification-icon[data-tone='success'] { color: var(--teams-online); }
+.lx-notification-icon[data-tone='danger'] { color: var(--teams-danger); }
+.lx-notification-icon[data-tone='waiting'] { color: var(--warning, light-dark(#815500, #ffb95c)); }
+.lx-notification-icon[data-tone='neutral'] { color: var(--teams-muted); }
+.lx-notification-dot {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline-end: 0;
+  inline-size: .5rem;
+  block-size: .5rem;
+  border-radius: 50%;
+  background: var(--teams-accent-text);
+  box-shadow: 0 0 0 2px var(--notice-surface);
+}
+
+.lx-notification-text {
+  flex: 1;
+  min-inline-size: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: .1875rem .75rem;
+  overflow-wrap: anywhere;
+  color: var(--teams-muted);
+  font-size: var(--notice-meta-size);
+  line-height: 1.4;
+}
+.lx-notification-text strong {
+  font-size: var(--notice-title-size);
+  font-weight: 500;
+  color: var(--teams-fg);
+  line-height: 1.35;
+}
+.lx-notification-text strong[data-unread] { font-weight: 650; }
+.lx-notification-text time {
+  font-size: .75rem;
+  font-variant-numeric: tabular-nums;
+}
+.lx-notification-text > span { grid-column: 1 / -1; }
+@container notifications (max-width: 20rem) {
+  .lx-notification-list { --notice-inset: .5rem; --notice-gap: .625rem; }
+  .lx-notification-icon { align-self: start; }
+  .lx-notification-text { grid-template-columns: minmax(0, 1fr); }
+  .lx-notification-text time { order: 1; }
+}
+
+.lx-notification-empty {
+  display: grid;
+  justify-items: center;
+  gap: .75rem;
+  margin: auto 0;
+  padding-block: 1.5rem;
+  text-align: center;
+  color: var(--teams-muted);
+  font-size: .875rem;
+  font-weight: 500;
+  line-height: 1.5;
+}
+.lx-notification-empty-icon {
+  display: grid;
+  place-items: center;
+  inline-size: 3.25rem;
+  block-size: 3.25rem;
+  border-radius: 1rem;
+  background: var(--teams-hover);
+}
+
+.lx-notification-feedback {
+  margin: 0 0 .75rem;
+  padding: .625rem .75rem;
+  border-radius: .625rem;
+  background: var(--teams-hover);
+  color: var(--teams-muted);
+  font-size: .875rem;
+  line-height: 1.5;
+}
+.lx-notification-feedback[role='alert'] { color: var(--teams-danger); }
+.lx-notification-center > article {
+  padding: 1rem;
+  border-radius: .75rem;
+  background: var(--teams-hover);
+  line-height: 1.5;
+}
+.lx-notification-center > article h2 {
+  margin: 0;
+  font-size: 1.0625rem;
+  line-height: 1.3;
+  font-weight: 600;
+  letter-spacing: -.015em;
+}
+.lx-notification-center > article p { margin: .375rem 0 0; color: var(--teams-muted); }
+.lx-notification-center > article h2 + p { font-size: var(--notice-meta-size); }
+.lx-notification-center > article p[role='status'] { margin-block-start: .75rem; font-size: .875rem; color: var(--teams-fg); }
+.lx-notification-center > article button,
+.lx-notification-more {
+  min-block-size: 44px;
+  padding: .5rem .875rem;
+  border: 0;
+  border-radius: .5rem;
+  background: var(--teams-surface);
+  color: var(--teams-accent-text);
+  font: inherit;
+  font-size: .875rem;
+  font-weight: 500;
+  cursor: pointer;
+}
+.lx-notification-center > article button { margin: .75rem .5rem 0 0; }
+.lx-notification-more {
+  align-self: center;
+  margin-block-start: 1rem;
+  background: var(--teams-selected);
+}
+.lx-notification-center button:disabled { opacity: .55; cursor: default; }
+
+@media (hover: hover) {
+  .lx-notification-center :is(.lx-notification-row:enabled, summary, .lx-notification-more:enabled):hover {
+    background: var(--teams-hover);
+  }
+  .lx-notification-center > article button:enabled:hover { background: var(--teams-selected); }
+}
+.lx-notification-center :is(.lx-notification-row:enabled, summary):is(:active, :focus-visible) {
+  outline: none;
+  background: var(--teams-selected);
+}
+.lx-notification-center :is(.lx-notification-more:enabled, article button:enabled):is(:active, :focus-visible) {
+  outline: none;
+  background: var(--teams-accent);
+  color: var(--teams-accent-fg);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .lx-notification-center :is(button, summary):not(:active) { transition: background-color 130ms ease; }
+  .lx-notification-chevron { transition: transform 160ms ease-out; }
+}
+@media (prefers-contrast: more), (forced-colors: active) {
+  .lx-notification-list > li + li::before { border-color: currentColor; }
+  .lx-notification-text { color: inherit; }
+  .lx-notification-center :is(summary, button:enabled):focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+}
+@media (forced-colors: active) {
+  .lx-notification-dot { background: Highlight; forced-color-adjust: none; }
+}

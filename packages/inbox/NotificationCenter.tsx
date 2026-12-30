@@ -1,9 +1,11 @@
 import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { intlTag, tk, useTeamsText, type TeamsText } from '../teams/i18n.js';
-import { useIsoLayoutEffect } from '../teams/ui.js';
+import { formatListTime } from '../teams/stream.js';
+import { Icon, useIsoLayoutEffect, type IconName } from '../teams/ui.js';
 import type { InboxNotice, LocalNotificationSession } from './contracts.js';
 import { NotificationsContext } from './notification-context.js';
 import { emptyNotifications, groupNotices, type NotificationsController, type OpenedNotification } from './notifications.js';
+import './notifications.css';
 
 const noop = () => () => {};
 const empty = () => emptyNotifications;
@@ -50,30 +52,55 @@ function reconcileGroups(controller: NotificationsController, items: readonly In
   return { controller, items, groups, nextKey };
 }
 
-function NotificationGroup({ items, locale, row }: {
+// Keep memoized rows in sync across midnight, with a single timer for the whole list.
+function useNoticeDates(locale: string) {
+  const [today, setToday] = useState(() => new Date().setHours(0, 0, 0, 0));
+  useEffect(() => {
+    const tomorrow = new Date(today).setHours(24, 0, 0, 0);
+    const timer = setTimeout(() => setToday(new Date().setHours(0, 0, 0, 0)), tomorrow - Date.now());
+    return () => clearTimeout(timer);
+  }, [today]);
+  return useMemo(() => {
+    const tag = intlTag(locale);
+    const full = new Intl.DateTimeFormat(tag, { dateStyle: 'medium', timeStyle: 'short' });
+    return { tag, full, today };
+  }, [locale, today]);
+}
+
+function NotificationGroup({ items, t, date, row }: {
   items: InboxNotice[];
-  locale: string;
+  t: TeamsText;
+  date: ReturnType<typeof useNoticeDates>;
   row: (notice: InboxNotice) => ReactNode;
 }) {
-  const t = useTeamsText(locale);
   const [expanded, setExpanded] = useState(false);
   const first = items[0]!;
   if (items.length === 1) return row(first);
   return (
     <li>
       <details className="lx-notification-group" open={expanded} onToggle={event => setExpanded(event.currentTarget.open)}>
-        <summary><strong>{first.title}</strong> <span>{t('notifications_messages_fmt', items.length)}</span></summary>
+        <summary>
+          <NotificationContent notice={first} t={t} date={date} grouped
+            unread={items.some(item => item.seenAt === null)}
+            label={[first.sourceLabel, t('notifications_messages_fmt', items.length)].filter(Boolean).join(' · ')} />
+          <Icon name="chevronRight" className="lx-notification-chevron" />
+        </summary>
         {expanded ? <ul className="lx-notification-list">{items.map(row)}</ul> : null}
       </details>
     </li>
   );
 }
 
-const kinds: Record<string, ReturnType<typeof tk>> = {
-  invite: tk('notifications_invite'), mention: tk('notifications_mention'),
-  reply: tk('notifications_reply'), dm: tk('teams_label_direct'), message: tk('notifications_message'),
-  approval: tk('teams_task_waiting_approval'), input: tk('teams_task_waiting'),
-  completion: tk('inbox_preview_task_completed'), failure: tk('inbox_preview_task_failed'),
+const kinds: Record<string, { label: ReturnType<typeof tk>; icon: IconName }> = {
+  invite: { label: tk('notifications_invite'), icon: 'users' },
+  mention: { label: tk('notifications_mention'), icon: 'at' },
+  reply: { label: tk('notifications_reply'), icon: 'reply' },
+  dm: { label: tk('teams_label_direct'), icon: 'envelope' },
+  message: { label: tk('notifications_message'), icon: 'comment' },
+  approval: { label: tk('teams_task_waiting_approval'), icon: 'shieldCheck' },
+  input: { label: tk('teams_task_waiting'), icon: 'help' },
+  completion: { label: tk('inbox_preview_task_completed'), icon: 'check' },
+  failure: { label: tk('inbox_preview_task_failed'), icon: 'alert' },
 };
 const results: Record<string, ReturnType<typeof tk>> = {
   accepted: tk('notifications_accepted'), approved: tk('teams_approval_reply_approved'),
@@ -83,33 +110,69 @@ const results: Record<string, ReturnType<typeof tk>> = {
 
 const readSession: LocalNotificationSession = { unread: false, pending: [] };
 
-function noticeLabel(notice: InboxNotice, t: TeamsText) {
-  return [notice.sourceLabel, kinds[notice.kind] ? t(kinds[notice.kind]!) : '',
-    notice.result && results[notice.result] ? t(results[notice.result]!) : ''].filter(Boolean).join(' · ');
+function noticeLabel(notice: InboxNotice, t: TeamsText, pending: string[] = []) {
+  const result = notice.result && results[notice.result];
+  const kind = result && notice.kind === 'approval' ? tk('teams_approval_tag')
+    : result && notice.kind === 'input' ? tk('services_question') : kinds[notice.kind]?.label;
+  // Another request in the same session can still be pending after this one was resolved.
+  const outstanding = pending.flatMap(key => {
+    const label = kinds[key]?.label;
+    return label && label !== kind ? [t(label)] : [];
+  });
+  return [notice.sourceLabel, kind && t(kind), result && t(result), ...outstanding].filter(Boolean).join(' · ');
+}
+
+function notificationTone({ kind, result }: InboxNotice) {
+  if (result === 'approved' || result === 'accepted') return 'success';
+  if (result && result !== 'pending') return 'neutral';
+  if (kind === 'approval' || kind === 'input') return 'waiting';
+  if (kind === 'completion') return 'success';
+  if (kind === 'failure') return 'danger';
+}
+
+function NotificationContent({ notice, t, date, label, unread, otherUnread, grouped }: {
+  notice: InboxNotice;
+  t: TeamsText;
+  date: ReturnType<typeof useNoticeDates>;
+  label: string;
+  unread: boolean;
+  otherUnread?: boolean;
+  grouped?: boolean;
+}) {
+  const dotLabel = otherUnread ? t('tw_notification_other_unseen') : t('notifications_unseen');
+  const iso = notice.lastActivityAt > 0 ? new Date(notice.lastActivityAt).toISOString() : undefined;
+  const fullTime = iso && date.full.format(notice.lastActivityAt);
+  return <>
+    <span className="lx-notification-icon" data-tone={notificationTone(notice)}>
+      <Icon name={grouped ? 'messages' : kinds[notice.kind]?.icon ?? 'bell'} size={19} />
+      {unread ? <span className="lx-notification-dot" role="img" aria-label={dotLabel} title={dotLabel} /> : null}
+    </span>
+    <span className="lx-notification-text">
+      <strong data-unread={unread || undefined}>{notice.title.trim() || t('inbox_notice')}</strong>
+      {iso ? <time dateTime={iso} title={fullTime} aria-label={fullTime}>
+        {formatListTime(iso, date.today, date.tag)}
+      </time> : null}
+      <span>{label}</span>
+      {otherUnread ? <span aria-hidden="true">{dotLabel}</span> : null}
+    </span>
+  </>;
 }
 
 const NotificationRow = memo(function NotificationRow({ notice, session, date, t, opening, open }: {
   notice: InboxNotice;
   session?: LocalNotificationSession;
-  date: Intl.DateTimeFormat;
+  date: ReturnType<typeof useNoticeDates>;
   t: TeamsText;
   opening: boolean;
   open: (id: string) => Promise<void>;
 }) {
   const otherUnread = session?.unread && notice.seenAt !== null && notice.seenAt > 0;
-  const dotLabel = otherUnread ? t('tw_notification_other_unseen') : t('notifications_unseen');
   return (
     <li>
-      <button type="button" className="lx-notification-row" disabled={opening} onClick={() => { void open(notice.id); }}>
-        <span className="lx-notification-text">
-          <strong>{notice.title}</strong>
-          <span>{[noticeLabel(notice, t), ...(session?.pending ?? []).flatMap(kind =>
-            kind !== notice.kind && kinds[kind] ? [t(kinds[kind]!)] : [],
-          )].filter(Boolean).join(' · ')}</span>
-          {otherUnread ? <span aria-hidden="true">{dotLabel}</span> : null}
-        </span>
-        <time dateTime={new Date(notice.lastActivityAt).toISOString()}>{date.format(notice.lastActivityAt)}</time>
-        {(session?.unread ?? notice.seenAt === null) ? <span className="lx-notification-dot" role="img" aria-label={dotLabel} title={dotLabel} /> : null}
+      <button type="button" className="lx-notification-row" disabled={opening} aria-busy={opening}
+        onClick={() => { void open(notice.id); }}>
+        <NotificationContent notice={notice} t={t} date={date} unread={session?.unread ?? notice.seenAt === null}
+          otherUnread={otherUnread} label={noticeLabel(notice, t, session?.pending)} />
       </button>
     </li>
   );
@@ -165,10 +228,7 @@ export function NotificationCenter({ controller, locale, onOpen, includeRoute, f
   useEffect(() => {
     if (focusId) void open(focusId, true);
   }, [focusId, open]);
-  const date = useMemo(
-    () => new Intl.DateTimeFormat(intlTag(locale), { dateStyle: 'medium', timeStyle: 'short' }),
-    [locale],
-  );
+  const date = useNoticeDates(locale);
   const row = (notice: InboxNotice, session?: LocalNotificationSession) => (
     <NotificationRow key={session ? notice.key : notice.id} notice={notice} session={session}
       date={date} t={t} opening={opening === notice.id} open={open} />
@@ -187,7 +247,7 @@ export function NotificationCenter({ controller, locale, onOpen, includeRoute, f
       <h1>{t('settings_notifications')}</h1>
       {error ? <p className="lx-notification-feedback" role="alert">{t('tw_notification_open_failed')}</p> : null}
       {cachedItem ? <article aria-label={t('inbox_notice')}>
-        <h2>{cachedItem.title}</h2><p>{noticeLabel(cachedItem, t)}</p>
+        <h2>{cachedItem.title.trim() || t('inbox_notice')}</h2><p>{noticeLabel(cachedItem, t)}</p>
         <p role="status">{t('tw_notification_cached')}</p>
         <button type="button" disabled={!!opening} onClick={() => void open(cachedItem.id, cached.replace)}>{t('common_retry')}</button>
         <button type="button" onClick={() => { intent.current++; setCached(undefined); setOpening(undefined); }}>{t('common_close')}</button>
@@ -195,16 +255,16 @@ export function NotificationCenter({ controller, locale, onOpen, includeRoute, f
         {snapshot.loadError ? <p className="lx-notification-feedback" role="alert">{t('tw_notifications_load_failed')}</p> : null}
         {snapshot.offline ? <p className="lx-notification-feedback" role="status">{t('remote_offline')}</p> : null}
         {!snapshot.loaded && !snapshot.loadError && !snapshot.offline ? <p className="lx-notification-feedback" role="status">{t('teams_loading')}</p> : null}
-        {!groups.length && snapshot.loaded && !snapshot.busy && !snapshot.loadError && !snapshot.offline ? (
-          <p className="lx-notification-empty">
-            {emptyIcon ? <span className="lx-notification-empty-icon" aria-hidden="true">{emptyIcon}</span> : null}
+        {!groups.length && snapshot.loaded && !snapshot.busy && !snapshot.hasMore && !snapshot.loadError && !snapshot.offline ? (
+          <p className="lx-notification-empty" role="status">
+            <span className="lx-notification-empty-icon" aria-hidden="true">{emptyIcon ?? <Icon name="bell" size={26} />}</span>
             {t('notifications_empty')}
           </p>
         ) : null}
         {groups.length ? <ul className="lx-notification-list">
           {groups.map(group => {
             const notice = group.items[0]!;
-            if (!sessions || notice.offerId) return <NotificationGroup key={group.key} items={group.items} locale={locale} row={notice => row(notice)} />;
+            if (!sessions || notice.offerId) return <NotificationGroup key={group.key} items={group.items} t={t} date={date} row={notice => row(notice)} />;
             if (seenSessions.has(notice.key)) return null;
             seenSessions.add(notice.key);
             return row(notice, sessions[notice.key] ?? (snapshot.sessionSummaryPending ? undefined : readSession));

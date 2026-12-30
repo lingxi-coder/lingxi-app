@@ -378,6 +378,38 @@ final class InboxContractTests: XCTestCase {
         XCTAssertEqual(rows.filter { $0.seenAt == nil }.count, scenario.initialCount)
     }
 
+    func testNotificationGroupKeepsLatestTimeAndReflectsUnseenChildren() {
+        var latest = fixtureNotice(1), older = fixtureNotice(2)
+        latest.seenAt = 1000
+        let group = NotificationGroup(id: "room", rows: [latest, older])
+        let summary = NotificationSummary(latest, group: group)
+        XCTAssertTrue(summary.unread)
+        XCTAssertEqual(summary.lastActivityAt, latest.lastActivityAt)
+        XCTAssertEqual(summary.subtitle, "Team · " + String(localized: "notifications_messages \(group.rows.count)"))
+        XCTAssertFalse(NotificationSummary(latest).unread)
+        older.seenAt = 0 // Local optimistic receipt.
+        XCTAssertFalse(NotificationSummary(latest, group: .init(id: "room", rows: [latest, older])).unread)
+    }
+
+    func testResolvedNotificationsReplacePendingInstructions() {
+        var action = NotificationRow(id: "a", key: ref.key, generation: ref.generation, through: 1,
+                                     kind: "approval", title: "Deploy", sourceLabel: "", lastActivityAt: 1,
+                                     result: "pending")
+        XCTAssertEqual(NotificationSummary(action).tone, .pending)
+        XCTAssertEqual(NotificationSummary(action).subtitle, String(localized: "notifications_kind_approval"))
+        action.result = "approved"
+        XCTAssertEqual(NotificationSummary(action).tone, .positive)
+        XCTAssertEqual(NotificationSummary(action).subtitle,
+                       String(localized: "teams_approval_tag") + " · " + String(localized: "notifications_result_approved"))
+        action.result = "unavailable"
+        XCTAssertEqual(NotificationSummary(action).tone, .neutral)
+        let input = NotificationRow(id: "b", key: ref.key, generation: ref.generation, through: 2,
+                                    kind: "input", title: "Deploy", sourceLabel: "Project", lastActivityAt: 3,
+                                    result: "processed")
+        XCTAssertEqual(NotificationSummary(input).subtitle, ["Project", String(localized: "services_question"),
+                                                              String(localized: "notifications_result_processed")].joined(separator: " · "))
+    }
+
     func testAssistantTwoCommittedResultsSeenOutOfOrderAdvanceOnlyContiguously() {
         let first = UUID()
         let second = UUID()

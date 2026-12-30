@@ -6,7 +6,7 @@ import { createElement } from 'react';
 import { groupNotices, NotificationsController, type NotificationStorage } from '../../../packages/inbox/notifications';
 import type { InboxCommand, InboxNotice, InboxRequest } from '../../../packages/inbox/contracts';
 import { loadTeamsModule } from './support/loadTeamsModule';
-import { reactTestRenderer } from './support/workspacePage';
+import { reactTestRenderer, textOf } from './support/workspacePage';
 
 const key = 'team:team01:channel01';
 const scenario = JSON.parse(readFileSync(new URL('../../../packages/inbox/fixtures/notification-vectors.json', import.meta.url), 'utf8'));
@@ -73,6 +73,83 @@ test('collapsed notification groups skip child rows and keep expansion when a ne
   assert.equal(titleReads, readsAfterExpansion, 'new head and badge updates reuse the unchanged row');
   await act(() => details().props.onToggle({ currentTarget: { open: false } }));
   assert.equal(rows().length, 0);
+});
+
+test('a group reports unseen messages beneath a seen head without opening notices on expansion', async context => {
+  const { NotificationCenter } = loadTeamsModule<typeof import('../../../packages/inbox/NotificationCenter')>('../inbox/NotificationCenter');
+  const { act, create } = reactTestRenderer();
+  const head = { ...row(2), seenAt: 3 }, older = row(1);
+  let state = { items: [head, older], loaded: true };
+  const listeners = new Set<() => void>();
+  const opened: string[] = [];
+  const controller = {
+    getSnapshot: () => state, setActive() {},
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    async open(id: string) { opened.push(id); return older; },
+  } as unknown as NotificationsController;
+  const screen = create(createElement(NotificationCenter, { controller, locale: 'en', onOpen() {} }));
+  context.after(() => screen.unmount());
+  await act(() => {});
+  const summary = () => screen.root.findByType('summary');
+  const dots = () => summary().findAllByProps({ className: 'lx-notification-dot' });
+  const rows = () => screen.root.findAllByProps({ className: 'lx-notification-row' });
+  const toggle = (open: boolean) => act(() => screen.root.findByType('details').props.onToggle({ currentTarget: { open } }));
+  assert.equal(rows().length, 0);
+  assert.equal(dots().length, 1);
+  assert.match(textOf(summary()), /Team/);
+  assert.match(textOf(summary()), /2 messages/);
+  assert.equal(summary().findByType('time').props.dateTime, new Date(head.lastActivityAt).toISOString());
+  await toggle(true);
+  assert.equal(rows().length, 2);
+  assert.equal(rows()[0].findAllByProps({ className: 'lx-notification-dot' }).length, 0);
+  assert.equal(rows()[1].findAllByProps({ className: 'lx-notification-dot' }).length, 1);
+  await toggle(false);
+  assert.deepEqual(opened, []);
+  assert.equal(dots().length, 1);
+  await act(() => {
+    state = { ...state, items: [head, { ...older, seenAt: 4 }] };
+    for (const listener of listeners) listener();
+  });
+  assert.equal(dots().length, 0);
+});
+
+test('resolved actions only show waiting text when another action in the session is pending', async context => {
+  const { NotificationCenter } = loadTeamsModule<typeof import('../../../packages/inbox/NotificationCenter')>('../inbox/NotificationCenter');
+  const { act, create } = reactTestRenderer();
+  const approval = { ...row(2, 'approval', 'assistant:host:one'), result: 'approved', seenAt: 3 };
+  const input = { ...row(1, 'input', 'assistant:host:two'), result: 'processed', seenAt: 3 };
+  const snapshot = (pending: boolean) => ({
+    loaded: true, items: [approval, input],
+    sessions: {
+      [approval.key]: { unread: false, pending: pending ? ['approval'] : [] },
+      [input.key]: { unread: false, pending: pending ? ['input'] : [] },
+    },
+  });
+  let state = snapshot(false);
+  const listeners = new Set<() => void>();
+  const controller = {
+    getSnapshot: () => state, setActive() {},
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+  } as unknown as NotificationsController;
+  const screen = create(createElement(NotificationCenter, { controller, locale: 'en', onOpen() {} }));
+  context.after(() => screen.unmount());
+  await act(() => {});
+  const rows = () => screen.root.findAllByProps({ className: 'lx-notification-row' }).map(textOf);
+  assert.match(rows()[0], /Approved/);
+  assert.match(rows()[1], /Resolved/);
+  assert.doesNotMatch(textOf(screen.root), /Waiting for/);
+  await act(() => {
+    state = snapshot(true);
+    for (const listener of listeners) listener();
+  });
+  assert.match(rows()[0], /Waiting for approval/);
+  assert.match(rows()[1], /Waiting for a reply/);
 });
 
 test('local sessions show the latest notice and retain a pending action after reading', async context => {
@@ -335,7 +412,11 @@ test('the center separates loading, failure and empty, and opens an offline firs
   await update({ loadError: '', loaded: true, error: 'CACHE_FAILED' });
   assert.doesNotMatch(body(), /通知を読み込めませんでした/);
   assert.match(body(), /通知はありません/);
-  await update({ items: [notice], count: 1, offline: true });
+  await update({ hasMore: true });
+  assert.doesNotMatch(body(), /通知はありません/, 'more history is available even though the visible page is empty');
+  assert.equal(screen.root.findAllByProps({ className: 'lx-notification-more' }).length, 1);
+  await update({ items: [{ ...notice, lastActivityAt: 0 }], count: 1, hasMore: false, offline: true });
+  assert.equal(screen.root.findAllByType('time').length, 0, 'a missing timestamp must not render as a date in 1970');
   await act(() => screen.root.findByProps({ className: 'lx-notification-row' }).props.onClick());
   assert.equal(screen.root.findByType('article').findByType('h2').children.join(''), 'Cached first open');
   assert.match(body(), /保存済みの通知です/);

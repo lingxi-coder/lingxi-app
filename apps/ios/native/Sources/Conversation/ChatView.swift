@@ -179,6 +179,7 @@ struct ChatView: View {
     let voiceInteraction: VoiceInteractionController
     private let voiceEventsManagedByHost: Bool
     var onOpenVoiceSettings: () -> Void = {}
+    var onOpenCommandSettings: ((SettingsPage) -> Void)?
     private let cameraCapture = CameraCapture()
     @State private var composerFocused = false
 
@@ -214,6 +215,7 @@ struct ChatView: View {
          onArchive: @escaping () -> Void = {},
          onNewChat: (() -> Void)? = nil,
          onOpenVoiceSettings: @escaping () -> Void = {},
+         onOpenCommandSettings: ((SettingsPage) -> Void)? = nil,
          onOpenSessionDetails: @escaping () -> Void = {},
          onOpenShellTask: ((ConversationShellLaunchRequest) -> Void)? = nil,
          onRetryAuthoringBinding: @escaping () -> Void = {},
@@ -245,6 +247,7 @@ struct ChatView: View {
         self.source = source
         self.attachmentBinding = attachmentBinding
         self.onOpenVoiceSettings = onOpenVoiceSettings
+        self.onOpenCommandSettings = onOpenCommandSettings
         self.onOpenSessionDetails = onOpenSessionDetails
         self.onOpenShellTask = onOpenShellTask
         self.onRetryAuthoringBinding = onRetryAuthoringBinding
@@ -621,10 +624,7 @@ struct ChatView: View {
             .presentationDragIndicator(.visible)
             .accessibilityIdentifier("conversation.agent-detail-sheet")
         }
-        // The chat is the detail column of RootView's split view. Its chrome is
-        // the system navigation bar so that the leading item stays the system's
-        // sidebar affordance — the only thing that both opens the sidebar and
-        // advertises the back-swipe. Nothing here may hide that bar.
+        // Leave the leading item and back gesture to the enclosing navigation stack.
         .navigationTitle(sessionTitle)
         .navigationBarTitleDisplayMode(.inline)
         #if canImport(harness_runtimeFFI)
@@ -641,12 +641,11 @@ struct ChatView: View {
                         HStack(spacing: 4) {
                             Text(sessionTitle)
                                 .font(.headline)
-                                .foregroundStyle(t.text)
                                 .lineLimit(1)
                                 .truncationMode(.tail)
                             Image(systemName: "chevron.down")
-                                .font(.system(size: 10, weight: .semibold))
-                                .foregroundStyle(t.text3)
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.secondary)
                         }
                         .frame(minHeight: 44)
                         .contentShape(.rect)
@@ -654,39 +653,16 @@ struct ChatView: View {
                     .buttonStyle(.plain)
                     .accessibilityLabel(sessionTitle)
                     .accessibilityHint(String(localized: "chat_session_panel_a11y"))
-                    .accessibilityValue("\(sessionTitle), \(displayedSessionMode.title) · \(workspaceName)")
+                    .accessibilityValue("\(displayedSessionMode.title) · \(workspaceName)")
                     .accessibilityIdentifier("conversation.project-context")
                 }
                 ToolbarItemGroup(placement: .topBarTrailing) {
-                    #if canImport(harness_runtimeFFI)
-                    if let engine = source as? EngineConversationSource, !engine.isSideChat {
-                        Button { sideChatSheetOpen = true } label: {
-                            toolbarIcon("bubble.left.and.bubble.right", label: String(localized: "side_chats_title"))
-                        }
-                        .tint(t.text)
-                        .accessibilityIdentifier("conversation.side-chats")
-                    }
-                    #endif
-                    Button(action: newChat) {
-                        toolbarIcon("square.and.pencil", label: String(localized: "chat_new_chat"))
-                    }
-                    .tint(t.text)
-                    .accessibilityIdentifier("conversation.new-chat")
-                    summaryMenu
+                    Button("chat_new_chat", systemImage: "square.and.pencil", action: newChat)
+                        .accessibilityIdentifier("conversation.new-chat")
+                    conversationMenu
                 }
             }
         }
-    }
-
-    private func toolbarIcon(_ symbol: String, label: String) -> some View {
-        // The native toolbar supplies its touch target and optical sizing.
-        // A resizable symbol inside another 44pt frame enlarges the system
-        // chrome and takes space away from the conversation name.
-        Label(label, systemImage: symbol)
-            .labelStyle(.iconOnly)
-            .font(.system(size: 17, weight: .regular))
-            .imageScale(.medium)
-            .foregroundStyle(t.text)
     }
 
     // MARK: session panel
@@ -739,10 +715,19 @@ struct ChatView: View {
         }
     }
 
-    private var summaryMenu: some View {
+    private var conversationMenu: some View {
         Menu {
+            #if canImport(harness_runtimeFFI)
+            if let engine = source as? EngineConversationSource, !engine.isSideChat {
+                Button("side_chats_title", systemImage: "bubble.left.and.bubble.right") {
+                    sideChatSheetOpen = true
+                }
+                .accessibilityIdentifier("conversation.side-chats")
+            }
+            #endif
             Button(action: onOpenFiles) { Label(FilesStrings.text("files"), systemImage: "folder") }
                 .accessibilityIdentifier("conversation.files")
+            Divider()
             ForEach(summaryCategories) { category in
                 Button {
                     summaryDetent = .medium
@@ -752,13 +737,17 @@ struct ChatView: View {
                 }
                 .accessibilityIdentifier("conversation.summary.category.\(category.rawValue)")
             }
+            if let onOpenCommandSettings {
+                Divider()
+                Button("settings_title_main", systemImage: "gearshape") {
+                    onOpenCommandSettings(.main)
+                }
+                .accessibilityIdentifier("settings.gear")
+            }
         } label: {
-            toolbarIcon("ellipsis", label: String(localized: "chat_open_summary"))
+            Image(systemName: "ellipsis")
         }
-        .menuStyle(.automatic)
-        .buttonStyle(.automatic)
-        .tint(t.text)
-        .accessibilityLabel(String(localized: "chat_open_summary"))
+        .accessibilityLabel(Text("chat_summary_more"))
         .accessibilityIdentifier("conversation.summary-menu")
     }
 

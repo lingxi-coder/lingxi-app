@@ -54,6 +54,7 @@ class SideChatSheetUiTest {
                     }
                 }
             }
+            rule.onNodeWithTag("conversation.more").performClick()
             rule.onNodeWithTag("conversation.side-chats").performClick()
             rule.waitUntil(15_000) { vm.sideChats.chats.value.size == 1 && vm.sideChats.visible.value }
             val first = vm.sideChats.selected.value!!
@@ -112,6 +113,7 @@ class SideChatSheetUiTest {
             androidx.test.espresso.Espresso.closeSoftKeyboard()
             rule.waitUntil(10_000) { rule.onAllNodesWithTag("side-chat.hide").fetchSemanticsNodes().isNotEmpty() }
             rule.onNodeWithTag("side-chat.hide").performClick()
+            rule.onNodeWithTag("conversation.more").performClick()
             rule.onNodeWithTag("conversation.side-chats").performClick()
             input.assertIsDisplayed().assertTextContains("First side draft")
             rule.runOnIdle {

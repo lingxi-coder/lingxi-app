@@ -79,9 +79,9 @@ final class LingxiCodeUITests: XCTestCase {
         app.terminate()
         app.launchEnvironment["LINGXI_UI_TEST_SIDE_CHAT"] = "1"
         app.launch()
-        let sideButton = app.buttons["conversation.side-chats"]
-        XCTAssertTrue(sideButton.waitForExistence(timeout: 15), app.debugDescription)
-        sideButton.tap()
+        XCTAssertTrue(app.buttons["conversation.summary-menu"].waitForExistence(timeout: 15), app.debugDescription)
+        XCTAssertFalse(app.navigationBars.buttons["conversation.side-chats"].exists)
+        app.selectChatMenuAction("conversation.side-chats")
         let hide = app.buttons["side-chat.hide"]
         XCTAssertTrue(hide.waitForExistence(timeout: 10), app.debugDescription)
         let input = app.otherElements["side-chat.sheet"].textViews["composer.input"]
@@ -94,8 +94,7 @@ final class LingxiCodeUITests: XCTestCase {
         screenshot.lifetime = .keepAlways
         add(screenshot)
         hide.tap()
-        XCTAssertTrue(sideButton.waitForExistence(timeout: 5))
-        sideButton.tap()
+        app.selectChatMenuAction("conversation.side-chats")
         XCTAssertTrue(input.waitForExistence(timeout: 10))
         XCTAssertEqual(input.value as? String, "First side draft")
         app.buttons["side-chat.create"].tap()
@@ -1059,9 +1058,6 @@ final class LingxiCodeUITests: XCTestCase {
         XCTAssertTrue(app.buttons["tab.cron"].firstMatch.exists, app.debugDescription)
     }
 
-    /// The chat's top bar keeps the summary menu and a new-chat button; the
-    /// theme toggle moved into Appearance and the session details into the
-    /// session panel that the title opens.
     func testChatTopBarUsesSessionNameEvenForAnEmptyNamedSession() {
         app.terminate()
         let title = "修复 iOS 导航栏与会话标题同步"
@@ -1070,8 +1066,13 @@ final class LingxiCodeUITests: XCTestCase {
         let header = app.buttons["conversation.project-context"]
         XCTAssertTrue(header.waitForExistence(timeout: 12), app.debugDescription)
         XCTAssertTrue(header.wait(for: \.label, toEqual: title, timeout: 8), app.debugDescription)
-        XCTAssertTrue(app.buttons["conversation.new-chat"].isHittable)
-        XCTAssertTrue(app.buttons["conversation.summary-menu"].isHittable)
+        let newChat = app.navigationBars.buttons["conversation.new-chat"]
+        let menu = app.navigationBars.buttons["conversation.summary-menu"]
+        XCTAssertTrue(header.isHittable)
+        XCTAssertTrue(newChat.isHittable)
+        XCTAssertTrue(menu.isHittable)
+        XCTAssertGreaterThanOrEqual(header.frame.width, 44)
+        XCTAssertLessThanOrEqual(header.frame.maxX, min(newChat.frame.minX, menu.frame.minX) + 1)
         let screenshot = XCTAttachment(screenshot: app.screenshot())
         screenshot.name = "Chat-Session-Title"
         screenshot.lifetime = .keepAlways
@@ -1082,15 +1083,17 @@ final class LingxiCodeUITests: XCTestCase {
         XCTAssertTrue(panel.staticTexts[title].exists, app.debugDescription)
     }
 
-    func testChatTopBarHasNewChatAndTitleButOnlySummariesInTheMenu() {
+    func testChatTopBarKeepsNewChatAndTitleWithSettingsAndSummariesInMenu() {
         let menu = app.buttons["conversation.summary-menu"]
         XCTAssertTrue(menu.waitForExistence(timeout: 8), app.debugDescription)
         XCTAssertGreaterThanOrEqual(menu.frame.width, 28)
         XCTAssertGreaterThanOrEqual(menu.frame.height, 32)
         XCTAssertTrue(app.buttons["conversation.new-chat"].exists, app.debugDescription)
         XCTAssertTrue(app.buttons["conversation.project-context"].exists, app.debugDescription)
+        XCTAssertFalse(app.navigationBars.buttons["settings.gear"].exists)
 
         menu.tap()
+        XCTAssertTrue(app.buttons["settings.gear"].waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertTrue(
             app.buttons["conversation.summary.category.tools"].waitForExistence(timeout: 5),
             app.debugDescription

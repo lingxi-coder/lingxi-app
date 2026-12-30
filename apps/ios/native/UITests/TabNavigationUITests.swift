@@ -44,21 +44,36 @@ extension XCUIApplication {
         return button
     }
 
+    func selectChatMenuAction(_ identifier: String, timeout: TimeInterval = 12, file: StaticString = #filePath, line: UInt = #line) {
+        let menu = buttons["conversation.summary-menu"].firstMatch
+        XCTAssertTrue(menu.wait(for: \.isHittable, toEqual: true, timeout: timeout), debugDescription, file: file, line: line)
+        menu.tap()
+        let action = buttons[identifier].firstMatch
+        XCTAssertTrue(action.wait(for: \.isHittable, toEqual: true, timeout: timeout), debugDescription, file: file, line: line)
+        action.tap()
+    }
+
     func openSettingsTab(timeout: TimeInterval = 12, file: StaticString = #filePath, line: UInt = #line) {
+        let chatMenu = buttons["conversation.summary-menu"].firstMatch
         let gear = buttons["settings.gear"].firstMatch
         // The offscreen drawer already contains tab.settings during launch.
         // Wait for an actionable entry on the actual foreground screen.
         let drawer = buttons["navigation.open"].firstMatch
         let settings = buttons[ShellTab.settings.identifier].firstMatch
         let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            [gear, drawer, settings].contains { $0.exists && $0.isHittable }
+            [chatMenu, gear, drawer, settings].contains { $0.exists && $0.isHittable }
         }, object: nil)
         guard XCTWaiter.wait(for: [ready], timeout: timeout) == .completed else {
             XCTFail("Settings entry did not appear. " + debugDescription, file: file, line: line)
             return
         }
-        if gear.exists && gear.isHittable { gear.tap() }
-        else { selectTab(.settings, timeout: timeout, file: file, line: line) }
+        if chatMenu.exists && chatMenu.isHittable {
+            selectChatMenuAction("settings.gear", timeout: timeout, file: file, line: line)
+        } else if gear.exists && gear.isHittable {
+            gear.tap()
+        } else {
+            selectTab(.settings, timeout: timeout, file: file, line: line)
+        }
     }
 
     func settingsPageBackButton() -> XCUIElement {
@@ -203,7 +218,7 @@ final class TabNavigationUITests: XCTestCase {
         XCTAssertTrue(input.waitForExistence(timeout: 15))
         input.tap()
         input.typeText("drawer draft")
-        app.buttons["settings.gear"].tap()
+        app.selectChatMenuAction("settings.gear")
         app.buttons["settings.done"].tap()
         XCTAssertEqual(input.value as? String, "drawer draft")
     }

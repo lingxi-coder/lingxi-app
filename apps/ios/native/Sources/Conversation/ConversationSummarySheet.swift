@@ -26,10 +26,10 @@ enum ConversationSummaryCategory: String, Identifiable {
     var systemImage: String {
         switch self {
         case .tools: return "wrench.and.screwdriver"
-        case .changes: return "arrow.triangle.2.circlepath"
+        case .changes: return "doc.text"
         case .agents: return "person.2"
-        case .resources: return "shippingbox"
-        case .plan: return "list.bullet.clipboard"
+        case .resources: return "paperclip"
+        case .plan: return "checklist"
         }
     }
 }

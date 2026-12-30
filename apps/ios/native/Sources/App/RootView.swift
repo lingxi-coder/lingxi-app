@@ -1206,13 +1206,6 @@ struct RootView: View {
                             .background(theme.windowBg)
                         }
                     }
-                    .toolbar {
-                        ToolbarItemGroup(placement: .topBarTrailing) {
-                            Button("settings_title_main", systemImage: "gearshape") {
-                                navigation.showSettings(.main, origin: navigation.tabs.sessionTab)
-                            }.accessibilityIdentifier("settings.gear")
-                        }
-                    }
                     .id(localization.language)
             #if DEBUG
             if ProcessInfo.processInfo.environment["LINGXI_UI_TEST_GATE_PROBE"] == "1" {
@@ -1819,6 +1812,7 @@ struct RootView: View {
                     startNewChat(in: .global, mode: activeMode)
                 },
                 onOpenVoiceSettings: { navigation.showSettings(.voice, origin: navigation.tabs.sessionTab) },
+                onOpenCommandSettings: { navigation.showSettings($0, origin: navigation.tabs.sessionTab) },
                 onOpenSessionDetails: {
                     if workspaceWidth >= Self.minimumInspectorWidth {
                         selectedPlanDocument = nil

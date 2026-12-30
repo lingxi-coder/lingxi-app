@@ -5,7 +5,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.MoreHoriz
+import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -19,10 +19,10 @@ import com.lingxi.code.components.LXIconName
 
 internal enum class ConversationSummaryCategory(val title: Int, val empty: Int, val icon: LXIconName) {
     Changes(R.string.chat_summary_changes, R.string.chat_summary_changes_empty, LXIconName.Edit),
-    Tools(R.string.chat_summary_tools, R.string.chat_summary_tools_empty, LXIconName.Cog),
+    Tools(R.string.chat_summary_tools, R.string.chat_summary_tools_empty, LXIconName.AppBuilder),
     Agents(R.string.chat_summary_agents, R.string.chat_summary_agents_empty, LXIconName.Workflow),
     Resources(R.string.chat_summary_resources, R.string.chat_summary_resources_empty, LXIconName.Paperclip),
-    Plan(R.string.chat_summary_plan, R.string.chat_summary_plan_empty, LXIconName.Book),
+    Plan(R.string.chat_summary_plan, R.string.chat_summary_plan_empty, LXIconName.ListChecks),
 }
 
 /** Latest state wins for a tool use shared by the transcript and live run. */
@@ -42,33 +42,37 @@ internal fun ConversationSummaryMenu(
     onToggleToolCall: (String) -> Unit = {},
     onOpenFiles: (() -> Unit)? = null,
     onOpenComputerUseSettings: (() -> Unit)? = null,
+    onOpenSideChats: (() -> Unit)? = null,
+    onOpenSettings: (() -> Unit)? = null,
 ) {
     var expanded by remember { mutableStateOf(false) }
     var selected by rememberSaveable(state.session.id) { mutableStateOf<ConversationSummaryCategory?>(null) }
     val detail = LocalConversationDetail.current
     Box {
         IconButton(onClick = { expanded = true }, modifier = Modifier.testTag("conversation.more")) {
-            Icon(Icons.Outlined.MoreHoriz, contentDescription = stringResource(R.string.chat_summary_more),
-                modifier = Modifier.size(22.dp), tint = MaterialTheme.colorScheme.onSurface)
+            Icon(Icons.Outlined.MoreVert, contentDescription = stringResource(R.string.chat_summary_more))
         }
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-            onOpenFiles?.let { open -> DropdownMenuItem(text = { Text(stringResource(R.string.files_files)) },
-                leadingIcon = { LXIcon(LXIconName.Folder) }, modifier = Modifier.testTag("conversation.files"),
-                onClick = { expanded = false; open() }) }
-            onOpenComputerUseSettings?.let { open ->
+            @Composable
+            fun entry(label: Int, icon: LXIconName, tag: String, action: () -> Unit) {
                 DropdownMenuItem(
-                    text = { Text(stringResource(R.string.settings_title_computer_use)) },
-                    leadingIcon = { LXIcon(LXIconName.Computer) },
-                    modifier = Modifier.testTag("conversation.computer-use"),
-                    onClick = { expanded = false; open() },
+                    text = { Text(stringResource(label)) },
+                    leadingIcon = { LXIcon(icon) },
+                    modifier = Modifier.testTag(tag),
+                    onClick = { expanded = false; action() },
                 )
             }
+            onOpenSideChats?.let { entry(R.string.side_chats_title, LXIconName.SideChat, "conversation.side-chats", it) }
+            onOpenFiles?.let { entry(R.string.files_files, LXIconName.Folder, "conversation.files", it) }
+            if (onOpenSideChats != null || onOpenFiles != null) HorizontalDivider()
             ConversationSummaryCategory.entries.forEach { category ->
-                DropdownMenuItem(text = { Text(stringResource(category.title)) },
-                    leadingIcon = { LXIcon(category.icon) },
-                    modifier = Modifier.testTag("conversation.summary.${category.name}"),
-                    onClick = { expanded = false; selected = category })
+                entry(category.title, category.icon, "conversation.summary.${category.name}") { selected = category }
             }
+            if (onOpenComputerUseSettings != null || onOpenSettings != null) HorizontalDivider()
+            onOpenComputerUseSettings?.let {
+                entry(R.string.settings_title_computer_use, LXIconName.Computer, "conversation.computer-use", it)
+            }
+            onOpenSettings?.let { entry(R.string.settings_title_main, LXIconName.Cog, "settings.gear", it) }
         }
     }
     selected?.let { category ->

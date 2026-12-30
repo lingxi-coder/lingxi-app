@@ -38,7 +38,9 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AddComment
 import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.SheetValue
@@ -47,7 +49,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.CompositionLocalProvider
@@ -92,20 +93,21 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.lingxi.code.R
 import com.lingxi.code.bindings.client.AskUserQuestionAnswersDto
 import com.lingxi.code.components.LXIcon
 import com.lingxi.code.components.LXIconName
-import com.lingxi.code.components.modeColor
+import com.lingxi.code.components.PageTopBar
 import com.lingxi.code.model.SessionMode
 import com.lingxi.code.components.UiTags
 import com.lingxi.code.connectivity.OfflineBanner
@@ -119,14 +121,14 @@ import kotlinx.coroutines.flow.collectLatest
 /**
  * The conversation surface — the Android analog of the iOS `ChatView`.
  *
- * Composes the top bar (menu / title with a 「模式 · 工作区」 subtitle / new-chat), a scrolling
+ * Composes the top bar (back / session title / new chat / more), a scrolling
  * message list (with the live execution trace and the new-chat empty state),
  * and the [Composer]. The conversation itself is owned by [state]; user
  * intents are hoisted to the caller's [ChatViewModel] via the callbacks.
  *
  * @param isDark current appearance (drives inline visualization theming).
- * @param sessionMode / [workspaceName] the conversation's mode and workspace, shown
- *   under the title and used by the new-chat mode bar.
+ * @param sessionMode / [workspaceName] the context announced with the title and shown
+ *   in the new-chat mode bar.
  * @param onOpenSessionPanel opens the merged session panel; the title is only
  *   tappable when this is non-null.
  * @param onMicClick a plain mic tap (reserved; the future short-press action).
@@ -461,23 +463,31 @@ fun ChatScreen(
             }
             if (showTopBar) CompositionLocalProvider(LocalAppCardHost provides localAppCardLinks,
                 LocalVisualizationContext provides visualizationContext) {
-                TopBar(
-                    title = state.session.title,
-                    subtitle = listOf(sessionModeLabel(sessionMode), workspaceName)
-                        .filter(String::isNotBlank)
-                        .joinToString(" · "),
-                    subtitleColor = t.modeColor(sessionMode),
+                PageTopBar(
+                    title = {
+                        ConversationTitle(
+                            title = state.session.title,
+                            context = listOf(sessionModeLabel(sessionMode), workspaceName)
+                                .filter(String::isNotBlank).joinToString(" · "),
+                            onClick = onOpenSessionPanel?.takeIf { !isNewChat && state.session.id != "new" },
+                        )
+                    },
                     onBack = onBack,
-                    onOpenSettings = onOpenSettings,
-                    onTitleClick = onOpenSessionPanel?.takeIf { !isNewChat && state.session.id != "new" },
-                    onNewChat = onNewChat,
-                    onOpenSideChats = onOpenSideChats,
-                    onOpenFiles = onOpenFiles,
-                    onOpenComputerUseSettings = onOpenComputerUseSettings,
-                    state = state,
-                    onResumeWorkflow = onResumeWorkflow,
-                    onToggleToolCall = onToggleToolCall,
-                )
+                    backModifier = Modifier.testTag(UiTags.CONVERSATION_BACK),
+                ) {
+                    IconButton(onClick = onNewChat) {
+                        Icon(Icons.Outlined.AddComment, contentDescription = stringResource(R.string.chat_new_chat))
+                    }
+                    ConversationSummaryMenu(
+                        state = state,
+                        onResumeWorkflow = onResumeWorkflow,
+                        onToggleToolCall = onToggleToolCall,
+                        onOpenFiles = onOpenFiles,
+                        onOpenComputerUseSettings = onOpenComputerUseSettings,
+                        onOpenSideChats = onOpenSideChats,
+                        onOpenSettings = onOpenSettings,
+                    )
+                }
             }
             OfflineBanner(visible = showOfflineBanner, onDismiss = onDismissOffline, onRetry = onRetryOffline)
             Box(modifier = Modifier.weight(1f)) {
@@ -725,69 +735,23 @@ data class ComputerUseSetupStatus(
         }.joinToString("、")
 }
 
-@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
-private fun TopBar(
-    title: String, subtitle: String, subtitleColor: Color,
-    onTitleClick: (() -> Unit)?, onNewChat: () -> Unit,
-    onOpenSideChats: (() -> Unit)?,
-    onBack: (() -> Unit)?,
-    onOpenSettings: (() -> Unit)?,
-    onOpenFiles: (() -> Unit)?,
-    onOpenComputerUseSettings: (() -> Unit)?,
-    state: ChatState,
-    onResumeWorkflow: (String) -> Unit,
-    onToggleToolCall: (String) -> Unit,
-) {
-    val t = LingXiTheme.palette
-    val sessionPanelLabel = stringResource(R.string.chat_session_panel_a11y)
-    androidx.compose.material3.TopAppBar(
-        title = {
-            Column(Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                .then(if (onTitleClick != null) Modifier.testTag(UiTags.SESSION_TITLE)
-                    .semantics { contentDescription = sessionPanelLabel }.clickable(onClick = onTitleClick) else Modifier),
-                verticalArrangement = Arrangement.Center) {
-                Text(title, color = t.text, style = androidx.compose.material3.MaterialTheme.typography.titleMedium,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis)
-                if (subtitle.isNotBlank()) Text(subtitle, color = subtitleColor,
-                    style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-        },
-        navigationIcon = {
-            onBack?.let { back -> androidx.compose.material3.IconButton(onClick = back, modifier = Modifier.testTag(UiTags.CONVERSATION_BACK)) {
-                androidx.compose.material3.Icon(androidx.compose.material.icons.Icons.AutoMirrored.Filled.ArrowBack,
-                    stringResource(R.string.onboarding_back))
-            } }
-        },
-        actions = {
-            onOpenSideChats?.let { open ->
-                IconButton(LXIconName.SideChat, t.text, 22.dp, open,
-                    stringResource(R.string.side_chats_title), Modifier.testTag("conversation.side-chats"))
-            }
-            IconButton(LXIconName.Edit, t.text, 22.dp, onNewChat, stringResource(R.string.chat_new_chat))
-            ConversationSummaryMenu(state, onResumeWorkflow, onToggleToolCall, onOpenFiles, onOpenComputerUseSettings)
-            onOpenSettings?.let { open ->
-                IconButton(LXIconName.Cog, t.text, 22.dp, open,
-                    stringResource(R.string.settings_title_main), Modifier.testTag("settings.gear"))
-            }
-        },
-        colors = androidx.compose.material3.TopAppBarDefaults.topAppBarColors(
-            containerColor = t.windowBg, scrolledContainerColor = t.windowBg,
-        ),
-        expandedHeight = maxOf(64.dp, (48 * androidx.compose.ui.platform.LocalDensity.current.fontScale).dp),
-        windowInsets = androidx.compose.foundation.layout.WindowInsets(0, 0, 0, 0),
-    )
-}
-
-/** Material supplies press feedback, semantics and a 48dp touch target. */
-@Composable
-private fun IconButton(
-    name: LXIconName, color: Color, size: Dp, onClick: () -> Unit,
-    contentDescription: String? = null, modifier: Modifier = Modifier,
-) {
-    androidx.compose.material3.IconButton(onClick = onClick, modifier = modifier) {
-        LXIcon(name = name, size = size, color = color, contentDescription = contentDescription)
+private fun ConversationTitle(title: String, context: String, onClick: (() -> Unit)?) {
+    val action = if (onClick == null) Modifier else Modifier
+        .testTag(UiTags.SESSION_TITLE)
+        .clickable(role = Role.Button, onClickLabel = stringResource(R.string.chat_session_panel_a11y), onClick = onClick)
+    Row(
+        modifier = Modifier.heightIn(min = 48.dp).widthIn(min = 48.dp)
+            .semantics(mergeDescendants = true) { heading(); stateDescription = context }
+            .then(action),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Text(title, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.titleMedium,
+            maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (onClick != null) {
+            Icon(Icons.Outlined.KeyboardArrowDown, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
     }
 }
 

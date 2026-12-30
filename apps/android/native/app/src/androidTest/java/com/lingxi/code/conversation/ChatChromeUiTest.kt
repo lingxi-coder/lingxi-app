@@ -13,6 +13,7 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.lingxi.code.R
 import com.lingxi.code.components.UiTags
 import com.lingxi.code.model.*
 import com.lingxi.code.theme.LingXiTheme
@@ -35,6 +36,57 @@ class ChatChromeUiTest {
         }
     }
     private fun state() = ChatState(SessionRef("new", "新对话"), emptyList(), isNew = true, model = EngineModelCatalog.pending)
+
+    @Test fun longSessionTitleKeepsPrimaryActionsVisibleAndSecondaryActionsInMenu() {
+        val title = "检查移动端聊天界面的会话标题和导航按钮"
+        val chat = ChatState(SessionRef("saved", title), listOf(Message(Role.User, "检查项目进度")), model = EngineModelCatalog.pending)
+        val compact = mutableStateOf(false)
+        val actions = mutableListOf<String>()
+        rule.setContent {
+            LingXiTheme(compact.value) {
+                val density = LocalDensity.current
+                val width = if (compact.value) Modifier.width(320.dp) else Modifier.fillMaxWidth()
+                CompositionLocalProvider(LocalDensity provides Density(density.density, if (compact.value) 2f else 1f)) {
+                    Surface(width.systemBarsPadding()) {
+                        ChatScreen(
+                            state = chat, onSend = {}, onSelectModel = {}, isDark = compact.value,
+                            onBack = { actions += "back" }, onOpenSessionPanel = { actions += "title" },
+                            onNewChat = { actions += "new" }, onOpenSideChats = { actions += "side" },
+                            onOpenSettings = { actions += "settings" }, onOpenFiles = {}, onOpenComputerUseSettings = {},
+                        )
+                    }
+                }
+            }
+        }
+        val back = rule.onNodeWithTag(UiTags.CONVERSATION_BACK)
+        val header = rule.onNodeWithTag(UiTags.SESSION_TITLE)
+        val create = rule.onNodeWithContentDescription(context.getString(R.string.chat_new_chat))
+        val more = rule.onNodeWithTag("conversation.more")
+        for (narrow in listOf(false, true)) {
+            rule.runOnIdle { compact.value = narrow }
+            header.assertTextContains(title)
+            val bounds = listOf(back, header, create, more).map { it.assertIsDisplayed().fetchSemanticsNode().boundsInRoot }
+            bounds.zipWithNext().forEach { (left, right) ->
+                assertTrue(left.right <= right.left)
+                assertEquals(left.center.y, right.center.y, 1f)
+            }
+            rule.onNodeWithTag("conversation.side-chats").assertDoesNotExist()
+            rule.onNodeWithTag("settings.gear").assertDoesNotExist()
+            snapshot(if (narrow) "top-bar-large-text" else "top-bar")
+            header.performClick()
+            create.performClick()
+            back.performClick()
+            more.performClick()
+            if (!narrow) snapshot("top-bar-menu")
+            rule.onNodeWithTag("conversation.side-chats").assertIsDisplayed().performClick()
+            more.performClick()
+            rule.onNodeWithTag("settings.gear").performScrollTo().assertIsDisplayed().performClick()
+            rule.runOnIdle {
+                assertEquals(listOf("title", "new", "back", "side", "settings"), actions)
+                actions.clear()
+            }
+        }
+    }
 
     @Test fun runningToolGroupRevealsCallsOnlyAfterTapInBothThemes() {
         val dark = mutableStateOf(false)

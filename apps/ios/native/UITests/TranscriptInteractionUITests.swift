@@ -49,7 +49,7 @@ final class TranscriptInteractionUITests: XCTestCase {
         startStreaming()
         let before = tail.label
         XCTAssertTrue(app.buttons["composer.stop"].exists)
-        app.buttons["settings.gear"].tap()
+        app.selectChatMenuAction("settings.gear")
         let done = app.buttons["settings.done"]
         XCTAssertTrue(done.waitForExistence(timeout: 8))
         done.tap()

@@ -2,15 +2,10 @@ package com.lingxi.code.conversation
 
 import com.lingxi.code.R
 import com.lingxi.code.bindings.client.ClientEvent
-import com.lingxi.code.bindings.client.TurnRecoverySnapshotDto
 import com.lingxi.code.bindings.client.TurnRecoveryStateDto
 import com.lingxi.code.model.SessionRef
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -129,7 +124,7 @@ class DurableRecoveryRoutingTest {
 
         vm.cancel()
         runCurrent()
-        vm.reduceClientEvent(ClientEvent.TurnRecoveryState(snapshot(TurnRecoveryStateDto.CANCELLED)))
+        vm.reduceClientEvent(ClientEvent.TurnRecoveryState(recoverySnapshot(TurnRecoveryStateDto.CANCELLED)))
         assertFalse(vm.state.value.durableRecoveryBlocked)
         val errorAfterTerminal = vm.state.value.error
 
@@ -265,7 +260,7 @@ class DurableRecoveryRoutingTest {
 
         // AttachTurn: terminal state first ...
         vm.reduceClientEvent(
-            ClientEvent.TurnRecoveryState(snapshot(TurnRecoveryStateDto.COMPLETED)),
+            ClientEvent.TurnRecoveryState(recoverySnapshot(TurnRecoveryStateDto.COMPLETED)),
         )
         // ... then the retained suffix it announced.
         vm.reduceClientEvent(
@@ -293,74 +288,5 @@ class DurableRecoveryRoutingTest {
             vm.state.value.messages.any { it.text.contains("real output") } ||
                 vm.state.value.streamingMessage?.text?.contains("real output") == true,
         )
-    }
-
-    // --- harness ----------------------------------------------------------
-
-    /** Records every resource id the ViewModel resolves, then returns the fallback. */
-    private fun recordingStrings(ids: MutableList<Int>) = ConversationStrings { id, fallback, args ->
-        ids += id
-        if (args.isEmpty()) {
-            fallback
-        } else {
-            String.format(java.util.Locale.ROOT, fallback, *args)
-        }
-    }
-
-    /** A ViewModel holding one inactive `WaitingForUser` checkpoint on `session-a`/turn 93. */
-    private fun parkedViewModel(source: ParkedTurnSource, ids: MutableList<Int>): ChatViewModel {
-        val vm = ChatViewModel(source, strings = recordingStrings(ids))
-        vm.applyActivatedSession(
-            ActivatedSession("session-a", emptyList(), SessionActivationKind.Started, com.lingxi.code.model.SessionMode.Code),
-        )
-        // Attach's snapshot arms the recovered token; ResumeTurn's repeat is what
-        // marks the checkpoint inactive-and-parked.
-        vm.reduceClientEvent(
-            ClientEvent.TurnRecoveryState(snapshot(TurnRecoveryStateDto.WAITING_FOR_USER)),
-        )
-        vm.reduceClientEvent(
-            ClientEvent.TurnRecoveryState(snapshot(TurnRecoveryStateDto.WAITING_FOR_USER)),
-        )
-        ids.clear()
-        return vm
-    }
-
-    private fun snapshot(state: TurnRecoveryStateDto) = TurnRecoverySnapshotDto(
-        sessionId = "session-a",
-        turnId = 93u,
-        state = state,
-        firstSequence = 0u,
-        lastSequence = 1u,
-        safeToResume = false,
-        reason = null,
-    )
-
-    private class ParkedTurnSource(
-        private val discardError: Throwable? = null,
-    ) : ConversationSource {
-        val active = MutableStateFlow<ActivatedSession?>(null)
-        val submitted = mutableListOf<String>()
-        val discarded = mutableListOf<Long>()
-        val sessionOperations = mutableListOf<String>()
-
-        override val activeSessionState = active.asStateFlow()
-
-        override fun submit(text: String): Flow<ReplyEvent> {
-            submitted += text
-            return emptyFlow()
-        }
-
-        override suspend fun discardDurableTurn(turnId: Long) {
-            discarded += turnId
-            discardError?.let { throw it }
-        }
-
-        override suspend fun resumeSession(uuid: String) {
-            sessionOperations += "resume:$uuid"
-        }
-
-        override suspend fun newSession() {
-            sessionOperations += "new"
-        }
     }
 }

@@ -40,17 +40,16 @@ class PermissionPromptMapperTest {
         autoModePrompt = autoModePrompt,
     )
 
+    private fun toolConfirmation(name: String, input: String) =
+        PermissionKindDto.ToolUseConfirm(toolName = name, toolInputJson = input, defaultAllow = false)
+
     // --- tool_use_confirm (the only live-sourced kind) --------------------
 
     @Test
     fun toolUseConfirm_titleNamesTool_correlatorPreserved() {
         val prompt = permissionRequestToPrompt(
             request(
-                kind = PermissionKindDto.ToolUseConfirm(
-                    toolName = "Bash",
-                    toolInputJson = """{"command":"rm -rf build"}""",
-                    defaultAllow = false,
-                ),
+                kind = toolConfirmation("Bash", """{"command":"rm -rf build"}"""),
                 requestId = 42uL,
             ),
         )
@@ -65,11 +64,7 @@ class PermissionPromptMapperTest {
     fun suppressedRequest_isPropagatedToPromptState() {
         val prompt = permissionRequestToPrompt(
             request(
-                kind = PermissionKindDto.ToolUseConfirm(
-                    toolName = "Bash",
-                    toolInputJson = "{}",
-                    defaultAllow = false,
-                ),
+                kind = toolConfirmation("Bash", "{}"),
                 suppressAlwaysAllowRule = true,
             ),
         )
@@ -81,11 +76,7 @@ class PermissionPromptMapperTest {
     fun autoModePrompt_isPropagatedToPromptState() {
         val prompt = permissionRequestToPrompt(
             request(
-                kind = PermissionKindDto.ToolUseConfirm(
-                    toolName = "Bash",
-                    toolInputJson = "{}",
-                    defaultAllow = false,
-                ),
+                kind = toolConfirmation("Bash", "{}"),
                 autoModePrompt = AutoModePromptDto.WORKFLOW_BASH,
             ),
         )
@@ -95,82 +86,40 @@ class PermissionPromptMapperTest {
 
     @Test
     fun toolUseConfirm_preservesContentAlongsideFilePath() {
-        val prompt = permissionRequestToPrompt(
-            request(
-                PermissionKindDto.ToolUseConfirm(
-                    toolName = "Write",
-                    toolInputJson = """{"file_path":"/tmp/x.txt","content":"hi"}""",
-                    defaultAllow = false,
-                ),
-            ),
-        )
+        val prompt = permissionRequestToPrompt(request(toolConfirmation("Write", """{"file_path":"/tmp/x.txt","content":"hi"}""")))
         assertEquals("""{"file_path":"/tmp/x.txt","content":"hi"}""", prompt.detail)
     }
 
     @Test
     fun toolUseConfirm_rawJsonFallback_whenNoSalientField() {
         val raw = """{"foo":1,"bar":2}"""
-        val prompt = permissionRequestToPrompt(
-            request(
-                PermissionKindDto.ToolUseConfirm(
-                    toolName = "X",
-                    toolInputJson = raw,
-                    defaultAllow = false,
-                ),
-            ),
-        )
+        val prompt = permissionRequestToPrompt(request(toolConfirmation("X", raw)))
         assertEquals(raw, prompt.detail)
     }
 
     @Test
     fun toolUseConfirm_emptyInput_emptyDetail_doesNotThrow() {
-        val prompt = permissionRequestToPrompt(
-            request(
-                PermissionKindDto.ToolUseConfirm(
-                    toolName = "X",
-                    toolInputJson = "",
-                    defaultAllow = false,
-                ),
-            ),
-        )
+        val prompt = permissionRequestToPrompt(request(toolConfirmation("X", "")))
         assertEquals("", prompt.detail)
     }
 
     @Test
     fun toolUseConfirm_preservesEscapedInput() {
-        val prompt = permissionRequestToPrompt(
-            request(
-                PermissionKindDto.ToolUseConfirm(
-                    toolName = "Bash",
-                    toolInputJson = """{"command":"echo \"hi\"\nls"}""",
-                    defaultAllow = false,
-                ),
-            ),
-        )
+        val prompt = permissionRequestToPrompt(request(toolConfirmation("Bash", """{"command":"echo \"hi\"\nls"}""")))
         assertEquals("""{"command":"echo \"hi\"\nls"}""", prompt.detail)
     }
 
     @Test
     fun toolUseConfirm_malformedJson_fallsBackToRaw_doesNotThrow() {
         val raw = "{not json"
-        val prompt = permissionRequestToPrompt(
-            request(
-                PermissionKindDto.ToolUseConfirm(
-                    toolName = "X",
-                    toolInputJson = raw,
-                    defaultAllow = false,
-                ),
-            ),
-        )
+        val prompt = permissionRequestToPrompt(request(toolConfirmation("X", raw)))
         assertEquals(raw, prompt.detail)
     }
 
     @Test
     fun toolUseConfirm_preservesEveryExecutionFieldAndNestedInput() {
         val raw = """{"file_path":"/tmp/report.txt","script":"echo script","command":"echo command","code":"echo code","metadata":{"path":"nested"}}"""
-        val prompt = permissionRequestToPrompt(request(PermissionKindDto.ToolUseConfirm(
-            toolName = "CustomTool", toolInputJson = raw, defaultAllow = false,
-        )))
+        val prompt = permissionRequestToPrompt(request(toolConfirmation("CustomTool", raw)))
         assertEquals(raw, prompt.detail)
     }
 
@@ -200,11 +149,7 @@ class PermissionPromptMapperTest {
     fun worker_isMappedThrough_whenPresent() {
         val prompt = permissionRequestToPrompt(
             request(
-                kind = PermissionKindDto.ToolUseConfirm(
-                    toolName = "Bash",
-                    toolInputJson = "{}",
-                    defaultAllow = false,
-                ),
+                kind = toolConfirmation("Bash", "{}"),
                 worker = WorkerInfoDto(name = "scout", color = "#ff8800", team = "alpha"),
             ),
         )
@@ -217,11 +162,7 @@ class PermissionPromptMapperTest {
     fun worker_nullTeam_isTolerated() {
         val prompt = permissionRequestToPrompt(
             request(
-                kind = PermissionKindDto.ToolUseConfirm(
-                    toolName = "Bash",
-                    toolInputJson = "{}",
-                    defaultAllow = false,
-                ),
+                kind = toolConfirmation("Bash", "{}"),
                 worker = WorkerInfoDto(name = "scout", color = "#fff", team = null),
             ),
         )
@@ -233,11 +174,7 @@ class PermissionPromptMapperTest {
     fun ownerAttributesChildAndPreservesImmutableSession() {
         val prompt = permissionRequestToPrompt(
             request(
-                kind = PermissionKindDto.ToolUseConfirm(
-                    toolName = "Bash",
-                    toolInputJson = "{}",
-                    defaultAllow = false,
-                ),
+                kind = toolConfirmation("Bash", "{}"),
                 owner = PermissionOwnerDto(
                     sessionId = "session-a",
                     turnId = null,

@@ -1,24 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { BridgeClient } from '../src/client.js';
+import { wire } from './request-wire.js';
 import { validateSessionWorkspaceState, validateSetWorkingDirectoryResult } from '../src/workspace.js';
-import type { Frame } from '../src/protocol.js';
-
-function wire(reply?: unknown) {
-  const client = new BridgeClient();
-  const internal = client as unknown as {
-    ws: unknown; onMessage(data: Buffer): void; onClose(code: number, reason: string): void;
-    pendingResponses: Map<number, unknown>;
-  };
-  let sent: Extract<Frame, { type: 'request' }> | undefined;
-  internal.ws = { readyState: 1, send(value: string) {
-    sent = JSON.parse(value);
-    if (reply !== undefined) internal.onMessage(Buffer.from(JSON.stringify({
-      type: 'response', payload: { id: sent!.payload.id, result: reply },
-    })));
-  } };
-  return { client, internal, sent: () => sent };
-}
 
 test('set_cwd preserves canonical trust echo and validates the native result union', async () => {
   const request = { path: '../目录', trust_accepted: true, trusted_directory: '/目录' };

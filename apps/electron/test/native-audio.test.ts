@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { DiagnosticBuffer } from '../src/main/host-utils';
-import { NativeAudioManager } from '../src/main/audio/nativeAudioManager';
+import { NativeAudioManager, type NativeAudioManagerOptions } from '../src/main/audio/nativeAudioManager';
 import { audioConfigurationDefaults } from '../src/shared/generatedAudioConfiguration';
 import {
   defaultNativeAudioSnapshot,
@@ -30,6 +30,33 @@ class FakeHelperProcess extends EventEmitter {
       try { currentFakeHelperWrites.push(JSON.parse(Buffer.from(chunk).toString('utf8'))); } catch { /* malformed writes are tested elsewhere */ }
       return true;
     }) as typeof this.stdin.write;
+  }
+
+  createManager(overrides: Partial<NativeAudioManagerOptions> = {}) {
+    return new NativeAudioManager({
+      isPackaged: false,
+      resourcesPath: '/resources',
+      userDataPath: '/tmp/lingxi-audio-tests',
+      helperPath: '/tmp/LingXiAudioHelper',
+      diagnostics: new DiagnosticBuffer(),
+      spawnHelper: () => this as any,
+      ...overrides,
+    });
+  }
+
+  createPackagedManager(overrides: Partial<NativeAudioManagerOptions>) {
+    return this.createManager({
+      isPackaged: true,
+      helperPath: '/resources/LingXiAudioHelper.app/Contents/MacOS/LingXiAudioHelper',
+      verifyPackagedHelper: () => {},
+      ...overrides,
+    });
+  }
+
+  endStreams() {
+    this.stdin.end();
+    this.stdout.end();
+    this.stderr.end();
   }
 
   kill(): boolean {
@@ -151,10 +178,8 @@ async function nextEnvelope(process: FakeHelperProcess): Promise<{ id: string; k
 test('snapshot previews forward the saved language or a UI override without changing saved preferences', async () => {
   const helper = new FakeHelperProcess();
   const saved = { ...audioConfigurationDefaults(), language: 'zh-CN' };
-  const manager = new NativeAudioManager({
-    isPackaged: false, resourcesPath: '/resources', userDataPath: '/tmp/lingxi-audio-tests',
-    helperPath: '/tmp/LingXiAudioHelper', diagnostics: new DiagnosticBuffer(),
-    spawnHelper: () => helper as any, getAudioConfiguration: () => saved,
+  const manager = helper.createManager({
+    getAudioConfiguration: () => saved,
   });
   try {
     for (const override of [undefined, { ...saved, language: 'en-US' }, undefined]) {
@@ -171,20 +196,13 @@ test('snapshot previews forward the saved language or a UI override without chan
       assert.equal(saved.language, 'zh-CN');
     }
   } finally {
-    await manager.dispose(); helper.stdin.end(); helper.stdout.end(); helper.stderr.end();
+    await manager.dispose(); helper.endStreams();
   }
 });
 
 test('snapshot requests start the helper and return its real capabilities', async () => {
   const helper = new FakeHelperProcess();
-  const manager = new NativeAudioManager({
-    isPackaged: false,
-    resourcesPath: '/resources',
-    userDataPath: '/tmp/lingxi-audio-tests',
-    helperPath: '/tmp/LingXiAudioHelper',
-    diagnostics: new DiagnosticBuffer(),
-    spawnHelper: () => helper as any,
-  });
+  const manager = helper.createManager();
   try {
     const responsePromise = manager.request({ type: 'get_snapshot' });
     const envelope = await nextEnvelope(helper);
@@ -199,22 +217,13 @@ test('snapshot requests start the helper and return its real capabilities', asyn
     assert.equal(response.snapshot.recognizerAvailable, true);
   } finally {
     await manager.dispose();
-    helper.stdin.end();
-    helper.stdout.end();
-    helper.stderr.end();
+    helper.endStreams();
   }
 });
 
 test('media session modes follow the native helper snapshot independently of legacy audio operations', async () => {
   const helper = new FakeHelperProcess();
-  const manager = new NativeAudioManager({
-    isPackaged: false,
-    resourcesPath: '/resources',
-    userDataPath: '/tmp/lingxi-audio-tests',
-    helperPath: '/tmp/LingXiAudioHelper',
-    diagnostics: new DiagnosticBuffer(),
-    spawnHelper: () => helper as any,
-  });
+  const manager = helper.createManager();
   const observed: string[][] = [];
   const unsubscribe = manager.onEvent((event) => {
     if (event.type === 'snapshot_changed' && event.snapshot) {
@@ -236,9 +245,7 @@ test('media session modes follow the native helper snapshot independently of leg
   } finally {
     unsubscribe();
     await manager.dispose();
-    helper.stdin.end();
-    helper.stdout.end();
-    helper.stderr.end();
+    helper.endStreams();
   }
 });
 
@@ -270,9 +277,7 @@ for (const failure of ['verification', 'spawn'] as const) {
       assert.equal((await retry).type, 'snapshot');
     } finally {
       await manager.dispose();
-      helper.stdin.end();
-      helper.stdout.end();
-      helper.stderr.end();
+      helper.endStreams();
     }
   });
 }
@@ -312,9 +317,7 @@ for (const failure of ['exit', 'input-error'] as const) {
       assert.equal(manager.getSnapshot().helper.state, 'failed');
     } finally {
       await manager.dispose();
-      helper.stdin.end();
-      helper.stdout.end();
-      helper.stderr.end();
+      helper.endStreams();
     }
   });
 }
@@ -330,14 +333,7 @@ test('a broken audio helper input pipe rejects requests without crashing the hos
     });
     return false;
   }) as typeof helper.stdin.write;
-  const manager = new NativeAudioManager({
-    isPackaged: false,
-    resourcesPath: '/resources',
-    userDataPath: '/tmp/lingxi-audio-tests',
-    helperPath: '/tmp/LingXiAudioHelper',
-    diagnostics: new DiagnosticBuffer(),
-    spawnHelper: () => helper as any,
-  });
+  const manager = helper.createManager();
   try {
     const response = await manager.request({ type: 'get_snapshot' });
     assert.equal(response.type, 'error');
@@ -346,22 +342,13 @@ test('a broken audio helper input pipe rejects requests without crashing the hos
     assert.equal(manager.getSnapshot().helper.state, 'failed');
   } finally {
     await manager.dispose();
-    helper.stdin.end();
-    helper.stdout.end();
-    helper.stderr.end();
+    helper.endStreams();
   }
 });
 
 test('an invalid audio helper envelope fails the helper instead of escaping its stdout handler', async () => {
   const helper = new FakeHelperProcess();
-  const manager = new NativeAudioManager({
-    isPackaged: false,
-    resourcesPath: '/resources',
-    userDataPath: '/tmp/lingxi-audio-tests',
-    helperPath: '/tmp/LingXiAudioHelper',
-    diagnostics: new DiagnosticBuffer(),
-    spawnHelper: () => helper as any,
-  });
+  const manager = helper.createManager();
   try {
     const responsePromise = manager.request({ type: 'get_snapshot' });
     await nextEnvelope(helper);
@@ -372,9 +359,7 @@ test('an invalid audio helper envelope fails the helper instead of escaping its 
     assert.equal(manager.getSnapshot().helper.state, 'failed');
   } finally {
     await manager.dispose();
-    helper.stdin.end();
-    helper.stdout.end();
-    helper.stderr.end();
+    helper.endStreams();
   }
 });
 
@@ -418,14 +403,7 @@ test('audio operation telemetry preserves bounded payload-free trace and resourc
 
 test('native audio manager forwards input levels without replacing the capability snapshot', async () => {
   const helper = new FakeHelperProcess();
-  const manager = new NativeAudioManager({
-    isPackaged: false,
-    resourcesPath: '/resources',
-    userDataPath: '/tmp/lingxi-audio-tests',
-    helperPath: '/tmp/LingXiAudioHelper',
-    diagnostics: new DiagnosticBuffer(),
-    spawnHelper: () => helper as any,
-  });
+  const manager = helper.createManager();
   try {
     const responsePromise = manager.request({ type: 'get_snapshot' });
     const envelope = await nextEnvelope(helper);
@@ -476,9 +454,7 @@ test('native audio manager forwards input levels without replacing the capabilit
     assert.deepEqual(manager.getSnapshot(), currentSnapshot);
   } finally {
     await manager.dispose();
-    helper.stdin.end();
-    helper.stdout.end();
-    helper.stderr.end();
+    helper.endStreams();
   }
 });
 
@@ -486,14 +462,7 @@ test('packaged permissions use the outer app for microphone and foreground helpe
   const helper = new FakeHelperProcess();
   const launches: Array<{ appPath: string; permissions: string[] }> = [];
   const microphoneRequests: string[] = [];
-  const manager = new NativeAudioManager({
-    isPackaged: true,
-    resourcesPath: '/resources',
-    userDataPath: '/tmp/lingxi-audio-tests',
-    helperPath: '/resources/LingXiAudioHelper.app/Contents/MacOS/LingXiAudioHelper',
-    diagnostics: new DiagnosticBuffer(),
-    spawnHelper: () => helper as any,
-    verifyPackagedHelper: () => {},
+  const manager = helper.createPackagedManager({
     requestMicrophoneAccess: async () => {
       microphoneRequests.push('microphone');
       return 'granted';
@@ -535,23 +504,14 @@ test('packaged permissions use the outer app for microphone and foreground helpe
     assert.equal(helper.writes.length, 2, 'the background JSONL helper must not request TCC permission itself');
   } finally {
     await manager.dispose();
-    helper.stdin.end();
-    helper.stdout.end();
-    helper.stderr.end();
+    helper.endStreams();
   }
 });
 
 test('packaged microphone authorization also requests the helper app TCC grant when needed', async () => {
   const helper = new FakeHelperProcess();
   const launches: string[][] = [];
-  const manager = new NativeAudioManager({
-    isPackaged: true,
-    resourcesPath: '/resources',
-    userDataPath: '/tmp/lingxi-audio-tests',
-    helperPath: '/resources/LingXiAudioHelper.app/Contents/MacOS/LingXiAudioHelper',
-    diagnostics: new DiagnosticBuffer(),
-    spawnHelper: () => helper as any,
-    verifyPackagedHelper: () => {},
+  const manager = helper.createPackagedManager({
     requestMicrophoneAccess: async () => 'granted',
     launchPermissionHelper: async (_appPath: string, permissions: string[]) => {
       launches.push(permissions);
@@ -588,9 +548,7 @@ test('packaged microphone authorization also requests the helper app TCC grant w
     assert.deepEqual(launches, [['microphone']]);
   } finally {
     await manager.dispose();
-    helper.stdin.end();
-    helper.stdout.end();
-    helper.stderr.end();
+    helper.endStreams();
   }
 });
 
@@ -599,14 +557,7 @@ test('packaged Listen requests Speech only for automatic/system recognition and 
     const helper = new FakeHelperProcess();
     const launches: string[][] = [];
     const microphoneRequests: string[] = [];
-    const manager = new NativeAudioManager({
-      isPackaged: true,
-      resourcesPath: '/resources',
-      userDataPath: '/tmp/lingxi-audio-tests',
-      helperPath: '/resources/LingXiAudioHelper.app/Contents/MacOS/LingXiAudioHelper',
-      diagnostics: new DiagnosticBuffer(),
-      spawnHelper: () => helper as any,
-      verifyPackagedHelper: () => {},
+    const manager = helper.createPackagedManager({
       requestMicrophoneAccess: async () => {
         microphoneRequests.push('microphone');
         return 'granted';
@@ -704,9 +655,7 @@ test('packaged Listen requests Speech only for automatic/system recognition and 
       return { launches, result };
     } finally {
       await manager.dispose();
-      helper.stdin.end();
-      helper.stdout.end();
-      helper.stderr.end();
+      helper.endStreams();
     }
   };
 
@@ -729,10 +678,7 @@ for (const outcome of ['granted', 'microphone denied', 'speech denied', 'offline
   test(`first desktop dictation asks in order before opening the microphone: ${outcome}`, async () => {
     const helper = new FakeHelperProcess();
     const prompts: string[] = [];
-    const manager = new NativeAudioManager({
-      isPackaged: true, resourcesPath: '/resources', userDataPath: '/tmp/lingxi-audio-tests',
-      helperPath: '/resources/LingXiAudioHelper.app/Contents/MacOS/LingXiAudioHelper',
-      diagnostics: new DiagnosticBuffer(), spawnHelper: () => helper as any, verifyPackagedHelper: () => {},
+    const manager = helper.createPackagedManager({
       requestMicrophoneAccess: async () => {
         prompts.push('microphone');
         return outcome === 'microphone denied' ? 'denied' : 'granted';
@@ -782,10 +728,7 @@ for (const outcome of ['granted', 'microphone denied', 'speech denied', 'offline
 
 test('development dictation asks the helper for only the outstanding permission', async () => {
   const helper = new FakeHelperProcess();
-  const manager = new NativeAudioManager({
-    isPackaged: false, resourcesPath: '/resources', userDataPath: '/tmp/lingxi-audio-tests',
-    helperPath: '/tmp/LingXiAudioHelper', diagnostics: new DiagnosticBuffer(), spawnHelper: () => helper as any,
-  });
+  const manager = helper.createManager();
   try {
     const listen = manager.executeUiAudioOperation({ type: 'listen', language: 'en-US' }, 'composer');
     const initial = await envelopeAt(helper, 0);
@@ -809,14 +752,7 @@ test('cancellation while packaged Speech permission is pending prevents later na
   let finishSpeechPermission!: () => void;
   let speechPermissionStarted!: () => void;
   const started = new Promise<void>((resolve) => { speechPermissionStarted = resolve; });
-  const manager = new NativeAudioManager({
-    isPackaged: true,
-    resourcesPath: '/resources',
-    userDataPath: '/tmp/lingxi-audio-tests',
-    helperPath: '/resources/LingXiAudioHelper.app/Contents/MacOS/LingXiAudioHelper',
-    diagnostics: new DiagnosticBuffer(),
-    spawnHelper: () => helper as any,
-    verifyPackagedHelper: () => {},
+  const manager = helper.createPackagedManager({
     requestMicrophoneAccess: async () => 'granted',
     launchPermissionHelper: async () => {
       speechPermissionStarted();
@@ -866,9 +802,7 @@ test('cancellation while packaged Speech permission is pending prevents later na
     assert.equal(helper.writes.length, 3, 'a late Speech grant must not refresh/admit a native Listen request');
   } finally {
     await manager.dispose();
-    helper.stdin.end();
-    helper.stdout.end();
-    helper.stderr.end();
+    helper.endStreams();
   }
 });
 
@@ -877,14 +811,7 @@ test('Listen deadline includes packaged microphone permission and prevents late 
   let finishPermission!: (value: 'granted') => void;
   let permissionStarted!: () => void;
   const started = new Promise<void>((resolve) => { permissionStarted = resolve; });
-  const manager = new NativeAudioManager({
-    isPackaged: true,
-    resourcesPath: '/resources',
-    userDataPath: '/tmp/lingxi-audio-tests',
-    helperPath: '/resources/LingXiAudioHelper.app/Contents/MacOS/LingXiAudioHelper',
-    diagnostics: new DiagnosticBuffer(),
-    spawnHelper: () => helper as any,
-    verifyPackagedHelper: () => {},
+  const manager = helper.createPackagedManager({
     requestMicrophoneAccess: () => {
       permissionStarted();
       return new Promise((resolve) => { finishPermission = resolve; });
@@ -918,9 +845,7 @@ test('Listen deadline includes packaged microphone permission and prevents late 
     assert.equal(helper.writes.length, 1, 'a late permission grant must not trigger helper snapshot or native operation requests');
   } finally {
     await manager.dispose();
-    helper.stdin.end();
-    helper.stdout.end();
-    helper.stderr.end();
+    helper.endStreams();
   }
 });
 
@@ -945,14 +870,7 @@ async function primeEngineCapabilities(manager: NativeAudioManager, helper: Fake
 
 test('first UI audio use initializes helper capabilities before minting its operation identity', async () => {
   const helper = new FakeHelperProcess();
-  const manager = new NativeAudioManager({
-    isPackaged: false,
-    resourcesPath: '/resources',
-    userDataPath: '/tmp/lingxi-audio-tests',
-    helperPath: '/tmp/LingXiAudioHelper',
-    diagnostics: new DiagnosticBuffer(),
-    spawnHelper: () => helper as any,
-  });
+  const manager = helper.createManager();
   try {
     const operation = manager.executeUiAudioOperation({ type: 'synthesize', text: 'first use' }, 'voice-panel');
     const capabilitiesRequest = await envelopeAt(helper, 0);
@@ -989,9 +907,7 @@ test('first UI audio use initializes helper capabilities before minting its oper
     assert.equal((await operation).result.type, 'synthesized');
   } finally {
     await manager.dispose();
-    helper.stdin.end();
-    helper.stdout.end();
-    helper.stderr.end();
+    helper.endStreams();
   }
 });
 
@@ -1036,20 +952,13 @@ test('Local App voice uses its own foreground window and never inherits the sele
     assert.equal(helper.writes.length, 3);
   } finally {
     await manager.dispose();
-    helper.stdin.end(); helper.stdout.end(); helper.stderr.end();
+    helper.endStreams();
   }
 });
 
 test('UI cancellation during initial capability refresh prevents later operation admission', async () => {
   const helper = new FakeHelperProcess();
-  const manager = new NativeAudioManager({
-    isPackaged: false,
-    resourcesPath: '/resources',
-    userDataPath: '/tmp/lingxi-audio-tests',
-    helperPath: '/tmp/LingXiAudioHelper',
-    diagnostics: new DiagnosticBuffer(),
-    spawnHelper: () => helper as any,
-  });
+  const manager = helper.createManager();
   try {
     const operation = manager.executeUiAudioOperation({ type: 'synthesize', text: 'must be cancelled' }, 'voice-panel');
     const capabilityRequest = await envelopeAt(helper, 0);
@@ -1087,9 +996,7 @@ test('UI cancellation during initial capability refresh prevents later operation
     assert.equal(helper.writes.length, 2, 'only capability refresh and owner teardown reach the helper');
   } finally {
     await manager.dispose();
-    helper.stdin.end();
-    helper.stdout.end();
-    helper.stderr.end();
+    helper.endStreams();
   }
 });
 
@@ -1113,22 +1020,13 @@ test('cancelling idle UI audio does not start the helper', async () => {
     assert.equal(helper.writes.length, 0);
   } finally {
     await manager.dispose();
-    helper.stdin.end();
-    helper.stdout.end();
-    helper.stderr.end();
+    helper.endStreams();
   }
 });
 
 test('engine cancellation during initial capability refresh tombstones identity before native admission', async () => {
   const helper = new FakeHelperProcess();
-  const manager = new NativeAudioManager({
-    isPackaged: false,
-    resourcesPath: '/resources',
-    userDataPath: '/tmp/lingxi-audio-tests',
-    helperPath: '/tmp/LingXiAudioHelper',
-    diagnostics: new DiagnosticBuffer(),
-    spawnHelper: () => helper as any,
-  });
+  const manager = helper.createManager();
   const request = {
     identity: { id: '00000000-0000-4000-8000-000000000018', generation: 1, service_epoch: 9 },
     owner: { type: 'session', session_id: 'cancel-during-capabilities' },
@@ -1154,9 +1052,7 @@ test('engine cancellation during initial capability refresh tombstones identity 
     assert.equal(helper.writes.length, 1, 'the cancelled listen must not be sent to the helper');
   } finally {
     await manager.dispose();
-    helper.stdin.end();
-    helper.stdout.end();
-    helper.stderr.end();
+    helper.endStreams();
   }
 });
 
@@ -1187,9 +1083,7 @@ test('engine cancellation arriving before its request prevents helper startup', 
     assert.deepEqual(helper.writes, []);
   } finally {
     await manager.dispose();
-    helper.stdin.end();
-    helper.stdout.end();
-    helper.stderr.end();
+    helper.endStreams();
   }
 });
 
@@ -1231,10 +1125,8 @@ test('offline Agent carries scoped final segment identities without changing ord
   config.recognition.source = 'offline';
   config.recognition.offlineModelId = 'sherpa.zipformer-zh-14m-mobile';
   config.conversation.mode = 'agent';
-  const manager = new NativeAudioManager({
-    isPackaged: false, resourcesPath: '/resources', userDataPath: '/tmp/lingxi-audio-tests',
-    helperPath: '/tmp/LingXiAudioHelper', diagnostics: new DiagnosticBuffer(),
-    spawnHelper: () => helper as any, getAudioConfiguration: () => config,
+  const manager = helper.createManager({
+    getAudioConfiguration: () => config,
   });
   const flowStreamID = '98361e99-53a6-483c-a0a6-af3edbd91e63';
   const live = snapshot({ capabilities: AUDIO_CAPABILITIES });
@@ -1262,20 +1154,13 @@ test('offline Agent carries scoped final segment identities without changing ord
     await ordinary;
   } finally {
     off();
-    await manager.dispose(); helper.stdin.end(); helper.stdout.end(); helper.stderr.end();
+    await manager.dispose(); helper.endStreams();
   }
 });
 
 test('finish requested during capability startup is latched and sent after listen admission', async () => {
   const helper = new FakeHelperProcess();
-  const manager = new NativeAudioManager({
-    isPackaged: false,
-    resourcesPath: '/resources',
-    userDataPath: '/tmp/lingxi-audio-tests',
-    helperPath: '/tmp/LingXiAudioHelper',
-    diagnostics: new DiagnosticBuffer(),
-    spawnHelper: () => helper as any,
-  });
+  const manager = helper.createManager();
   try {
     const listen = manager.executeUiAudioOperation({ type: 'listen', language: 'en-US' }, 'voice-panel');
     const capabilityRequest = await envelopeAt(helper, 0);
@@ -1320,9 +1205,7 @@ test('finish requested during capability startup is latched and sent after liste
     assert.deepEqual((await listen).result, { type: 'transcript', text: 'finished transcript', language: 'en-US' });
   } finally {
     await manager.dispose();
-    helper.stdin.end();
-    helper.stdout.end();
-    helper.stderr.end();
+    helper.endStreams();
   }
 });
 
@@ -1331,14 +1214,7 @@ test('finish requested during packaged microphone permission targets the pending
   let finishPermission!: (value: 'granted') => void;
   let permissionStarted!: () => void;
   const started = new Promise<void>((resolve) => { permissionStarted = resolve; });
-  const manager = new NativeAudioManager({
-    isPackaged: true,
-    resourcesPath: '/resources',
-    userDataPath: '/tmp/lingxi-audio-tests',
-    helperPath: '/resources/LingXiAudioHelper.app/Contents/MacOS/LingXiAudioHelper',
-    diagnostics: new DiagnosticBuffer(),
-    spawnHelper: () => helper as any,
-    verifyPackagedHelper: () => {},
+  const manager = helper.createPackagedManager({
     requestMicrophoneAccess: () => {
       permissionStarted();
       return new Promise((resolve) => { finishPermission = resolve; });
@@ -1393,22 +1269,13 @@ test('finish requested during packaged microphone permission targets the pending
     assert.equal((await listen).result.type, 'transcript');
   } finally {
     await manager.dispose();
-    helper.stdin.end();
-    helper.stdout.end();
-    helper.stderr.end();
+    helper.endStreams();
   }
 });
 
 test('overlapping UI listens retain their identities so finish can drain each in order', async () => {
   const helper = new FakeHelperProcess();
-  const manager = new NativeAudioManager({
-    isPackaged: false,
-    resourcesPath: '/resources',
-    userDataPath: '/tmp/lingxi-audio-tests',
-    helperPath: '/tmp/LingXiAudioHelper',
-    diagnostics: new DiagnosticBuffer(),
-    spawnHelper: () => helper as any,
-  });
+  const manager = helper.createManager();
   try {
     await primeEngineCapabilities(manager, helper);
     const olderListen = manager.executeUiAudioOperation({ type: 'listen', language: 'en-US' }, 'voice-panel');
@@ -1493,22 +1360,13 @@ test('overlapping UI listens retain their identities so finish can drain each in
     assert.equal((await newerListen).result.type, 'transcript');
   } finally {
     await manager.dispose();
-    helper.stdin.end();
-    helper.stdout.end();
-    helper.stderr.end();
+    helper.endStreams();
   }
 });
 
 test('a helper busy result for a second listen leaves the first listen finishable', async () => {
   const helper = new FakeHelperProcess();
-  const manager = new NativeAudioManager({
-    isPackaged: false,
-    resourcesPath: '/resources',
-    userDataPath: '/tmp/lingxi-audio-tests',
-    helperPath: '/tmp/LingXiAudioHelper',
-    diagnostics: new DiagnosticBuffer(),
-    spawnHelper: () => helper as any,
-  });
+  const manager = helper.createManager();
   try {
     await primeEngineCapabilities(manager, helper);
     const firstListen = manager.executeUiAudioOperation({ type: 'listen', language: 'en-US' }, 'voice-panel');
@@ -1568,22 +1426,13 @@ test('a helper busy result for a second listen leaves the first listen finishabl
     assert.equal((await firstListen).result.type, 'transcript');
   } finally {
     await manager.dispose();
-    helper.stdin.end();
-    helper.stdout.end();
-    helper.stderr.end();
+    helper.endStreams();
   }
 });
 
 test('a finish sent for an older UI listen cannot target or clear a subsequent generation', async () => {
   const helper = new FakeHelperProcess();
-  const manager = new NativeAudioManager({
-    isPackaged: false,
-    resourcesPath: '/resources',
-    userDataPath: '/tmp/lingxi-audio-tests',
-    helperPath: '/tmp/LingXiAudioHelper',
-    diagnostics: new DiagnosticBuffer(),
-    spawnHelper: () => helper as any,
-  });
+  const manager = helper.createManager();
   try {
     await primeEngineCapabilities(manager, helper);
     const olderListen = manager.executeUiAudioOperation({ type: 'listen', language: 'en-US' }, 'voice-panel');
@@ -1670,22 +1519,13 @@ test('a finish sent for an older UI listen cannot target or clear a subsequent g
     assert.equal((await newerListen).result.type, 'transcript');
   } finally {
     await manager.dispose();
-    helper.stdin.end();
-    helper.stdout.end();
-    helper.stderr.end();
+    helper.endStreams();
   }
 });
 
 test('an active UI listen propagates helper finish failures and allows retry', async () => {
   const helper = new FakeHelperProcess();
-  const manager = new NativeAudioManager({
-    isPackaged: false,
-    resourcesPath: '/resources',
-    userDataPath: '/tmp/lingxi-audio-tests',
-    helperPath: '/tmp/LingXiAudioHelper',
-    diagnostics: new DiagnosticBuffer(),
-    spawnHelper: () => helper as any,
-  });
+  const manager = helper.createManager();
   try {
     await primeEngineCapabilities(manager, helper);
     const listen = manager.executeUiAudioOperation({ type: 'listen', language: 'en-US' }, 'voice-panel');
@@ -1730,9 +1570,7 @@ test('an active UI listen propagates helper finish failures and allows retry', a
     assert.deepEqual((await listen).result, { type: 'transcript', text: 'retry transcript', language: 'en-US' });
   } finally {
     await manager.dispose();
-    helper.stdin.end();
-    helper.stdout.end();
-    helper.stderr.end();
+    helper.endStreams();
   }
 });
 
@@ -1815,37 +1653,36 @@ test('helper restart refreshes capabilities and rejects a request carrying the o
   }
 });
 
+async function publishSpeakingOwner(
+  manager: NativeAudioManager, helper: FakeHelperProcess,
+  owner: { type: 'ui'; instance_id: string }, identity: { id: string; generation: number; service_epoch: number },
+) {
+  const readSnapshot = manager.request({ type: 'get_snapshot' });
+  const snapshotRequest = await envelopeAt(helper, 1);
+  helper.stdout.write(`${JSON.stringify({
+    id: snapshotRequest.id,
+    type: 'response',
+    result: {
+      type: 'snapshot',
+      snapshot: snapshot({
+        owner: { kind: 'ui', id: owner.instance_id },
+        activity: 'speaking',
+        capabilities: AUDIO_CAPABILITIES,
+        currentOperation: { identity, owner },
+      }),
+    },
+  })}\n`);
+  await readSnapshot;
+}
+
 test('window suspension tears down the active structured owner with end_owner', async () => {
   const helper = new FakeHelperProcess();
-  const manager = new NativeAudioManager({
-    isPackaged: false,
-    resourcesPath: '/resources',
-    userDataPath: '/tmp/lingxi-audio-tests',
-    helperPath: '/tmp/LingXiAudioHelper',
-    diagnostics: new DiagnosticBuffer(),
-    spawnHelper: () => helper as any,
-  });
+  const manager = helper.createManager();
   try {
     await primeEngineCapabilities(manager, helper);
     const owner = { type: 'ui', instance_id: 'voice-panel' } as const;
     const identity = { id: '00000000-0000-4000-8000-000000000012', generation: 4, service_epoch: 9 } as const;
-    const readSnapshot = manager.request({ type: 'get_snapshot' });
-    const snapshotRequest = await envelopeAt(helper, 1);
-    helper.stdout.write(`${JSON.stringify({
-      id: snapshotRequest.id,
-      type: 'response',
-      result: {
-        type: 'snapshot',
-        snapshot: snapshot({
-          owner: { kind: 'ui', id: owner.instance_id },
-          activity: 'speaking',
-          capabilities: AUDIO_CAPABILITIES,
-          currentOperation: { identity, owner },
-        }),
-      },
-    })}\n`);
-    await readSnapshot;
-
+    await publishSpeakingOwner(manager, helper, owner, identity);
     const suspended = manager.suspend('window-hidden');
     const teardown = await envelopeAt(helper, 2) as {
       id: string;
@@ -1868,43 +1705,18 @@ test('window suspension tears down the active structured owner with end_owner', 
     assert.equal(manager.getSnapshot().owner, null);
   } finally {
     await manager.dispose();
-    helper.stdin.end();
-    helper.stdout.end();
-    helper.stderr.end();
+    helper.endStreams();
   }
 });
 
 test('window suspension stops the helper when native owner teardown fails', async () => {
   const helper = new FakeHelperProcess();
-  const manager = new NativeAudioManager({
-    isPackaged: false,
-    resourcesPath: '/resources',
-    userDataPath: '/tmp/lingxi-audio-tests',
-    helperPath: '/tmp/LingXiAudioHelper',
-    diagnostics: new DiagnosticBuffer(),
-    spawnHelper: () => helper as any,
-  });
+  const manager = helper.createManager();
   try {
     await primeEngineCapabilities(manager, helper);
     const owner = { type: 'ui', instance_id: 'hidden-owner' } as const;
     const identity = { id: '00000000-0000-4000-8000-000000000078', generation: 1, service_epoch: 9 } as const;
-    const readSnapshot = manager.request({ type: 'get_snapshot' });
-    const snapshotRequest = await envelopeAt(helper, 1);
-    helper.stdout.write(`${JSON.stringify({
-      id: snapshotRequest.id,
-      type: 'response',
-      result: {
-        type: 'snapshot',
-        snapshot: snapshot({
-          owner: { kind: 'ui', id: owner.instance_id },
-          activity: 'speaking',
-          capabilities: AUDIO_CAPABILITIES,
-          currentOperation: { identity, owner },
-        }),
-      },
-    })}\n`);
-    await readSnapshot;
-
+    await publishSpeakingOwner(manager, helper, owner, identity);
     const suspended = manager.suspend('window-hidden');
     const teardown = await envelopeAt(helper, 2) as {
       id: string;
@@ -1924,21 +1736,13 @@ test('window suspension stops the helper when native owner teardown fails', asyn
     assert.equal(helper.killCount, 1);
   } finally {
     await manager.dispose();
-    helper.stdin.end();
-    helper.stdout.end();
-    helper.stderr.end();
+    helper.endStreams();
   }
 });
 
 test('window suspension bounds an unresponsive cancellation command', async () => {
   const helper = new FakeHelperProcess();
-  const manager = new NativeAudioManager({
-    isPackaged: false,
-    resourcesPath: '/resources',
-    userDataPath: '/tmp/lingxi-audio-tests',
-    helperPath: '/tmp/LingXiAudioHelper',
-    diagnostics: new DiagnosticBuffer(),
-    spawnHelper: () => helper as any,
+  const manager = helper.createManager({
     suspendTeardownTimeoutMs: 30,
   });
   try {
@@ -1961,22 +1765,13 @@ test('window suspension bounds an unresponsive cancellation command', async () =
     assert.equal((await operation).type, 'failed');
   } finally {
     await manager.dispose();
-    helper.stdin.end();
-    helper.stdout.end();
-    helper.stderr.end();
+    helper.endStreams();
   }
 });
 
 test('suspension cancels a request waiting for helper capabilities before native admission', async () => {
   const helper = new FakeHelperProcess();
-  const manager = new NativeAudioManager({
-    isPackaged: false,
-    resourcesPath: '/resources',
-    userDataPath: '/tmp/lingxi-audio-tests',
-    helperPath: '/tmp/LingXiAudioHelper',
-    diagnostics: new DiagnosticBuffer(),
-    spawnHelper: () => helper as any,
-  });
+  const manager = helper.createManager();
   try {
     const result = manager.executeAudioRequest({
       identity: { id: '00000000-0000-4000-8000-000000000080', generation: 1, service_epoch: 9 },
@@ -1995,22 +1790,13 @@ test('suspension cancels a request waiting for helper capabilities before native
     assert.equal(helper.writes.length, 1, 'the hidden window must not admit the queued operation');
   } finally {
     await manager.dispose();
-    helper.stdin.end();
-    helper.stdout.end();
-    helper.stderr.end();
+    helper.endStreams();
   }
 });
 
 test('window suspension cancels pending owners and tears down owners beyond a stale helper snapshot', async () => {
   const helper = new FakeHelperProcess();
-  const manager = new NativeAudioManager({
-    isPackaged: false,
-    resourcesPath: '/resources',
-    userDataPath: '/tmp/lingxi-audio-tests',
-    helperPath: '/tmp/LingXiAudioHelper',
-    diagnostics: new DiagnosticBuffer(),
-    spawnHelper: () => helper as any,
-  });
+  const manager = helper.createManager();
   try {
     await primeEngineCapabilities(manager, helper);
     const ownerA = { type: 'ui', instance_id: 'owner-a' } as const;
@@ -2094,9 +1880,7 @@ test('window suspension cancels pending owners and tears down owners beyond a st
     assert.equal(helper.killCount, 1, 'an ACK and owner response do not prove native cleanup');
   } finally {
     await manager.dispose();
-    helper.stdin.end();
-    helper.stdout.end();
-    helper.stderr.end();
+    helper.endStreams();
   }
 });
 
@@ -2114,13 +1898,7 @@ test('a UI preview uses its normalized configuration override without pinning sa
     language: 'zh-CN',
     rate: 1.25,
   } as const;
-  const manager = new NativeAudioManager({
-    isPackaged: false,
-    resourcesPath: '/resources',
-    userDataPath: '/tmp/lingxi-audio-tests',
-    helperPath: '/tmp/LingXiAudioHelper',
-    diagnostics: new DiagnosticBuffer(),
-    spawnHelper: () => helper as any,
+  const manager = helper.createManager({
     getAudioConfiguration: () => {
       savedConfigurationReads += 1;
       return savedConfiguration;
@@ -2197,22 +1975,13 @@ test('a UI preview uses its normalized configuration override without pinning sa
     assert.equal(savedConfigurationReads, readsBeforePreview + 1, 'a later Flow operation still reads saved settings');
   } finally {
     await manager.dispose();
-    helper.stdin.end();
-    helper.stdout.end();
-    helper.stderr.end();
+    helper.endStreams();
   }
 });
 
 test('UI speech keeps a long native response window without an engine timeout budget', async () => {
   const helper = new FakeHelperProcess();
-  const manager = new NativeAudioManager({
-    isPackaged: false,
-    resourcesPath: '/resources',
-    userDataPath: '/tmp/lingxi-audio-tests',
-    helperPath: '/tmp/LingXiAudioHelper',
-    diagnostics: new DiagnosticBuffer(),
-    spawnHelper: () => helper as any,
-  });
+  const manager = helper.createManager();
   try {
     await primeEngineCapabilities(manager, helper);
     const speech = manager.executeUiAudioOperation({ type: 'speak', text: 'long response' }, 'voice-panel');
@@ -2231,22 +2000,13 @@ test('UI speech keeps a long native response window without an engine timeout bu
     assert.equal((await speech).result.type, 'playback_completed');
   } finally {
     await manager.dispose();
-    helper.stdin.end();
-    helper.stdout.end();
-    helper.stderr.end();
+    helper.endStreams();
   }
 });
 
 test('native audio manager dispatches a protocol v17 request through helper jsonl', async () => {
   const helper = new FakeHelperProcess();
-  const manager = new NativeAudioManager({
-    isPackaged: false,
-    resourcesPath: '/resources',
-    userDataPath: '/tmp/lingxi-audio-tests',
-    helperPath: '/tmp/LingXiAudioHelper',
-    diagnostics: new DiagnosticBuffer(),
-    spawnHelper: () => helper as any,
-  });
+  const manager = helper.createManager();
   try {
     await primeEngineCapabilities(manager, helper);
     const request = {
@@ -2278,9 +2038,7 @@ test('native audio manager dispatches a protocol v17 request through helper json
     assert.equal(manager.getSnapshot().localeTag, 'fr-FR', 'engine responses must retain the helper capability snapshot');
   } finally {
     await manager.dispose();
-    helper.stdin.end();
-    helper.stdout.end();
-    helper.stderr.end();
+    helper.endStreams();
   }
 });
 
@@ -2315,22 +2073,34 @@ test('zero audio deadline expires before helper startup or microphone permission
     assert.deepEqual(helper.writes, []);
   } finally {
     await manager.dispose();
-    helper.stdin.end();
-    helper.stdout.end();
-    helper.stderr.end();
+    helper.endStreams();
   }
 });
 
+async function assertDeadlineCancellation(
+  helper: FakeHelperProcess, resultPromise: Promise<unknown>, identity: { id: string; generation: number; service_epoch: number },
+) {
+  assert.deepEqual(await resultPromise, {
+    type: 'failed',
+    error: { kind: 'timeout', message: 'the audio operation deadline expired after native admission' },
+  });
+  const cancellation = await envelopeAt(helper, 2) as {
+    id: string;
+    command?: { type?: string; identity?: unknown };
+  };
+  assert.equal(cancellation.command?.type, 'cancel_operation');
+  assert.deepEqual(cancellation.command?.identity, identity);
+  helper.stdout.write(`${JSON.stringify({
+    id: cancellation.id,
+    type: 'response',
+    result: { type: 'close_receipt', snapshot: snapshot({ capabilities: AUDIO_CAPABILITIES }), closeReceipt: unknownClose(cancellation) },
+  })}\n`);
+  await new Promise((resolve) => setImmediate(resolve));
+}
+
 test('an audio deadline after native admission cancels the helper operation with the remaining budget', async () => {
   const helper = new FakeHelperProcess();
-  const manager = new NativeAudioManager({
-    isPackaged: false,
-    resourcesPath: '/resources',
-    userDataPath: '/tmp/lingxi-audio-tests',
-    helperPath: '/tmp/LingXiAudioHelper',
-    diagnostics: new DiagnosticBuffer(),
-    spawnHelper: () => helper as any,
-  });
+  const manager = helper.createManager();
   try {
     await primeEngineCapabilities(manager, helper);
     const identity = { id: '00000000-0000-4000-8000-000000000013', generation: 1, service_epoch: 9 } as const;
@@ -2351,40 +2121,16 @@ test('an audio deadline after native admission cancels the helper operation with
     assert.ok(admitted.request.timeout_budget_ms! > 0 && admitted.request.timeout_budget_ms! <= request.timeout_budget_ms,
       'the helper receives only the request budget remaining at native admission');
 
-    assert.deepEqual(await resultPromise, {
-      type: 'failed',
-      error: { kind: 'timeout', message: 'the audio operation deadline expired after native admission' },
-    });
-    const cancellation = await envelopeAt(helper, 2) as {
-      id: string;
-      command?: { type?: string; identity?: unknown };
-    };
-    assert.equal(cancellation.command?.type, 'cancel_operation');
-    assert.deepEqual(cancellation.command?.identity, identity);
-    helper.stdout.write(`${JSON.stringify({
-      id: cancellation.id,
-      type: 'response',
-      result: { type: 'close_receipt', snapshot: snapshot({ capabilities: AUDIO_CAPABILITIES }), closeReceipt: unknownClose(cancellation) },
-    })}\n`);
-    await new Promise((resolve) => setImmediate(resolve));
+    await assertDeadlineCancellation(helper, resultPromise, identity);
   } finally {
     await manager.dispose();
-    helper.stdin.end();
-    helper.stdout.end();
-    helper.stderr.end();
+    helper.endStreams();
   }
 });
 
 test('an inner helper timeout that wins first still sends targeted operation cancellation', async () => {
   const helper = new FakeHelperProcess();
-  const manager = new NativeAudioManager({
-    isPackaged: false,
-    resourcesPath: '/resources',
-    userDataPath: '/tmp/lingxi-audio-tests',
-    helperPath: '/tmp/LingXiAudioHelper',
-    diagnostics: new DiagnosticBuffer(),
-    spawnHelper: () => helper as any,
-  });
+  const manager = helper.createManager();
   try {
     await primeEngineCapabilities(manager, helper);
     const identity = { id: '00000000-0000-4000-8000-000000000016', generation: 1, service_epoch: 9 } as const;
@@ -2409,27 +2155,10 @@ test('an inner helper timeout that wins first still sends targeted operation can
       globalThis.setTimeout = originalSetTimeout;
     }
 
-    assert.deepEqual(await resultPromise, {
-      type: 'failed',
-      error: { kind: 'timeout', message: 'the audio operation deadline expired after native admission' },
-    });
-    const cancellation = await envelopeAt(helper, 2) as {
-      id: string;
-      command?: { type?: string; identity?: unknown };
-    };
-    assert.equal(cancellation.command?.type, 'cancel_operation');
-    assert.deepEqual(cancellation.command?.identity, identity);
-    helper.stdout.write(`${JSON.stringify({
-      id: cancellation.id,
-      type: 'response',
-      result: { type: 'close_receipt', snapshot: snapshot({ capabilities: AUDIO_CAPABILITIES }), closeReceipt: unknownClose(cancellation) },
-    })}\n`);
-    await new Promise((resolve) => setImmediate(resolve));
+    await assertDeadlineCancellation(helper, resultPromise, identity);
   } finally {
     await manager.dispose();
-    helper.stdin.end();
-    helper.stdout.end();
-    helper.stderr.end();
+    helper.endStreams();
   }
 });
 
@@ -2437,13 +2166,7 @@ test('stopping a committed recording does not need a fresh saved configuration r
   const helper = new FakeHelperProcess();
   let configurationUnavailable = false;
   let configurationReads = 0;
-  const manager = new NativeAudioManager({
-    isPackaged: false,
-    resourcesPath: '/resources',
-    userDataPath: '/tmp/lingxi-audio-tests',
-    helperPath: '/tmp/LingXiAudioHelper',
-    diagnostics: new DiagnosticBuffer(),
-    spawnHelper: () => helper as any,
+  const manager = helper.createManager({
     getAudioConfiguration: () => {
       configurationReads += 1;
       if (configurationUnavailable) throw new Error('saved settings are unavailable');
@@ -2511,22 +2234,13 @@ test('stopping a committed recording does not need a fresh saved configuration r
     assert.equal(configurationReads, readsBeforeRecording + 1, 'stop must not consult settings after the recording is committed');
   } finally {
     await manager.dispose();
-    helper.stdin.end();
-    helper.stdout.end();
-    helper.stderr.end();
+    helper.endStreams();
   }
 });
 
 test('failed completed-recording cancellation retains the owner and fences retry', async () => {
   const helper = new FakeHelperProcess();
-  const manager = new NativeAudioManager({
-    isPackaged: false,
-    resourcesPath: '/resources',
-    userDataPath: '/tmp/lingxi-audio-tests',
-    helperPath: '/tmp/LingXiAudioHelper',
-    diagnostics: new DiagnosticBuffer(),
-    spawnHelper: () => helper as any,
-  });
+  const manager = helper.createManager();
   try {
     await primeEngineCapabilities(manager, helper);
     const owner = { type: 'session', session_id: 'recording-owner' } as const;
@@ -2566,22 +2280,13 @@ test('failed completed-recording cancellation retains the owner and fences retry
     await assert.rejects(retry, /remains unconfirmed/);
   } finally {
     await manager.dispose();
-    helper.stdin.end();
-    helper.stdout.end();
-    helper.stderr.end();
+    helper.endStreams();
   }
 });
 
 test('failed public owner teardown stops the helper and reports failure', async () => {
   const helper = new FakeHelperProcess();
-  const manager = new NativeAudioManager({
-    isPackaged: false,
-    resourcesPath: '/resources',
-    userDataPath: '/tmp/lingxi-audio-tests',
-    helperPath: '/tmp/LingXiAudioHelper',
-    diagnostics: new DiagnosticBuffer(),
-    spawnHelper: () => helper as any,
-  });
+  const manager = helper.createManager();
   try {
     await primeEngineCapabilities(manager, helper);
     const ending = manager.endAudioOwner({ type: 'session', session_id: 'closing-session' });
@@ -2599,9 +2304,7 @@ test('failed public owner teardown stops the helper and reports failure', async 
     assert.equal(helper.killCount, 1);
   } finally {
     await manager.dispose();
-    helper.stdin.end();
-    helper.stdout.end();
-    helper.stderr.end();
+    helper.endStreams();
   }
 });
 
@@ -2626,7 +2329,7 @@ test('an admitted identity cancellation keeps the same owner fenced despite a la
     assert.equal(currentStart.type, 'failed_without_resource'); if (currentStart.type === 'failed_without_resource') assert.match(currentStart.error.message, /remains unconfirmed/);
     helper.stdout.write(`${JSON.stringify({ id: oldEnvelope.id, type: 'response', result: { type: 'engine_result', snapshot: snapshot({ activity: 'listening' }), result: { type: 'recording_started', handle: 'old-handle' } } })}\n`);
     assert.equal(helper.writes.length, 3);
-  } finally { await manager.dispose(); helper.stdin.end(); helper.stdout.end(); helper.stderr.end(); }
+  } finally { await manager.dispose(); helper.endStreams(); }
 });
 
 test('cancellation while packaged permission is pending prevents later native admission', async () => {
@@ -2634,14 +2337,7 @@ test('cancellation while packaged permission is pending prevents later native ad
   let finishPermission!: (value: 'granted') => void;
   let permissionStarted!: () => void;
   const started = new Promise<void>((resolve) => { permissionStarted = resolve; });
-  const manager = new NativeAudioManager({
-    isPackaged: true,
-    resourcesPath: '/resources',
-    userDataPath: '/tmp/lingxi-audio-tests',
-    helperPath: '/resources/LingXiAudioHelper.app/Contents/MacOS/LingXiAudioHelper',
-    diagnostics: new DiagnosticBuffer(),
-    spawnHelper: () => helper as any,
-    verifyPackagedHelper: () => {},
+  const manager = helper.createPackagedManager({
     requestMicrophoneAccess: () => {
       permissionStarted();
       return new Promise((resolve) => { finishPermission = resolve; });
@@ -2668,22 +2364,13 @@ test('cancellation while packaged permission is pending prevents later native ad
       'a delayed permission callback must not make further helper requests after targeted cancellation');
   } finally {
     await manager.dispose();
-    helper.stdin.end();
-    helper.stdout.end();
-    helper.stderr.end();
+    helper.endStreams();
   }
 });
 
 test('unknown model ids are rejected before helper dispatch', async () => {
   const helper = new FakeHelperProcess();
-  const manager = new NativeAudioManager({
-    isPackaged: false,
-    resourcesPath: '/resources',
-    userDataPath: '/tmp/lingxi-audio-tests',
-    helperPath: '/tmp/LingXiAudioHelper',
-    diagnostics: new DiagnosticBuffer(),
-    spawnHelper: () => helper as any,
-  });
+  const manager = helper.createManager();
   try {
     const response = await manager.request({ type: 'install_model', modelId: 'not-a-real-model' });
     assert.deepEqual(response, {
@@ -2694,9 +2381,7 @@ test('unknown model ids are rejected before helper dispatch', async () => {
     assert.equal(helper.writes.length, 0, 'unknown model ids must be rejected before helper dispatch');
   } finally {
     await manager.dispose();
-    helper.stdin.end();
-    helper.stdout.end();
-    helper.stderr.end();
+    helper.endStreams();
   }
 });
 
@@ -2731,7 +2416,7 @@ for (const error of [undefined, null, {}, { message: 7 }]) {
       if (response.type === 'error') assert.match(response.error.message, /invalid error response/);
     } finally {
       await manager.dispose();
-      helper.stdin.end(); helper.stdout.end(); helper.stderr.end();
+      helper.endStreams();
     }
   });
 }
@@ -2767,17 +2452,14 @@ for (const budgets of [[1000, 10], [10, 1000]]) {
       } })}\n`);
       assert.equal((await long).type, 'status');
     } finally {
-      await manager.dispose(); helper.stdin.end(); helper.stdout.end(); helper.stderr.end();
+      await manager.dispose(); helper.endStreams();
     }
   });
 }
 
 test('helper stdout preserves UTF-8 characters split across byte chunks', async () => {
   const helper = new FakeHelperProcess();
-  const manager = new NativeAudioManager({
-    isPackaged: false, resourcesPath: '/resources', userDataPath: '/tmp/lingxi-audio-tests',
-    helperPath: '/tmp/LingXiAudioHelper', diagnostics: new DiagnosticBuffer(), spawnHelper: () => helper as any,
-  });
+  const manager = helper.createManager();
   try {
     const responsePromise = manager.request({ type: 'get_snapshot' });
     const envelope = await nextEnvelope(helper);
@@ -2789,7 +2471,7 @@ test('helper stdout preserves UTF-8 characters split across byte chunks', async 
     assert.equal((await responsePromise).snapshot.helper.message, message);
   } finally {
     await manager.dispose();
-    helper.stdin.end(); helper.stdout.end(); helper.stderr.end();
+    helper.endStreams();
   }
 });
 
@@ -2865,9 +2547,7 @@ test('host-local policy rejects Provider and Automatic-plus-Provider-voice snaps
       assert.equal(helper.writes.length, 0);
     } finally {
       await manager.dispose();
-      helper.stdin.end();
-      helper.stdout.end();
-      helper.stderr.end();
+      helper.endStreams();
     }
   }
 });
@@ -2929,9 +2609,7 @@ test('host-local policy validates and executes against one frozen native setting
     assert.equal((await operation).type, 'synthesized');
   } finally {
     await manager.dispose();
-    helper.stdin.end();
-    helper.stdout.end();
-    helper.stderr.end();
+    helper.endStreams();
   }
 });
 
@@ -2973,10 +2651,7 @@ test('obsolete owner commands are rejected before helper dispatch', () => {
 test('helper events preserve audio destination only while the account still matches', async () => {
   const helper = new FakeHelperProcess();
   const session = { sessionId: 'session', profileId: 'p', accountScope: 'account' };
-  const manager = new NativeAudioManager({
-    isPackaged: false, resourcesPath: '/resources', userDataPath: '/tmp/lingxi-audio-tests',
-    helperPath: '/tmp/LingXiAudioHelper', diagnostics: new DiagnosticBuffer(),
-    spawnHelper: () => helper as any,
+  const manager = helper.createManager({
     getAudioSessionContext: () => ({ ...session }),
     providerAudio: { capabilities: async () => ({ sessionContext: { ...session } }) } as any,
   });
@@ -3001,7 +2676,7 @@ test('helper events preserve audio destination only while the account still matc
     assert.equal(scopes.at(-1), undefined);
   } finally {
     await manager.dispose();
-    helper.stdin.end(); helper.stdout.end(); helper.stderr.end();
+    helper.endStreams();
   }
 });
 

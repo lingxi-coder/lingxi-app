@@ -15,7 +15,8 @@ import {
   initialProviderSelection,
   ProviderCredentials,
 } from '../src/renderer/components/settings/pages/ProviderCredentials';
-import { rowState, type SettingsSnapshot } from '../src/renderer/components/settings/useEngineSettings';
+import { settingsSnapshot as snap } from './support/settings-snapshot';
+import { rowState } from '../src/renderer/components/settings/useEngineSettings';
 import { Theme } from '../src/renderer/theme/ThemeContext';
 import { tokens } from '../src/renderer/theme/tokens';
 import { ProviderEditorFields } from '../src/renderer/components/settings/pages/ProviderEditorFields';
@@ -32,29 +33,6 @@ after(() => {
   if (originalLanguageStorage) Object.defineProperty(globalThis, 'localStorage', originalLanguageStorage);
   else delete (globalThis as { localStorage?: unknown }).localStorage;
 });
-
-
-/**
- * A fully-typed `SettingsSnapshot`, the same helper every other new settings
- * test file in this branch uses. The fixtures here used to be bare object
- * literals, and they had already drifted: all six were missing `mergedKeys`,
- * which `providersFromLayer`/`routingFromLayer` never read — but `rowState`,
- * handed the same fixture, throws on `snapshot.mergedKeys.includes(key)`.
- * `apps/electron/test/` is not part of `npm run typecheck`, so nothing
- * said so.
- */
-function snap(overrides: Partial<SettingsSnapshot> = {}): SettingsSnapshot {
-  return {
-    files: [],
-    effective: {},
-    active: {},
-    provenance: {},
-    locked: [],
-    layers: {},
-    mergedKeys: [],
-    ...overrides,
-  };
-}
 
 // ---------------------------------------------------------------------------
 // CustomProviders: the write-time gate this task exists for.
@@ -162,7 +140,7 @@ test('custom provider editing accepts account credentials and exposes no environ
   assert.doesNotMatch(markup, /aria-label="连接 1 apiKeyEnv"/);
 });
 
-test('provider detail shows an honest zero-visible state when every catalog model is hidden', () => {
+function renderOpenAiProvider(visibility: { visibleModelIds: string[]; showInModelPicker?: boolean }) {
   const bridge = {
     activeSession: { projectPath: '/test/project', sessionId: 'session-a' },
     bootstrap: {
@@ -170,7 +148,7 @@ test('provider detail shows an honest zero-visible state when every catalog mode
         version: 1,
         projects: [],
         pinnedSessions: [],
-        modelPickerVisibility: { openai: { visibleModelIds: [] } },
+        modelPickerVisibility: { openai: visibility },
       },
       workspace: { path: '/test/project', trusted: true },
       providerAccountSnapshot: fixtureAccountSnapshot(['openai']),
@@ -194,7 +172,7 @@ test('provider detail shows an honest zero-visible state when every catalog mode
     setApiBaseUrl: async () => undefined,
     setModel: async () => undefined,
   };
-  const markup = renderToStaticMarkup(React.createElement(
+  return renderToStaticMarkup(React.createElement(
     Theme.Provider,
     { value: tokens(false) },
     React.createElement(ProviderCredentials, {
@@ -209,6 +187,10 @@ test('provider detail shows an honest zero-visible state when every catalog mode
       onJumpToLayer: () => undefined,
     }),
   ));
+}
+
+test('provider detail shows an honest zero-visible state when every catalog model is hidden', () => {
+  const markup = renderOpenAiProvider({ visibleModelIds: [] });
 
   assert.match(markup, /0 \/ 2 个模型可见/);
   assert.match(markup, /当前没有可显示模型，这个 Provider 会从对话模型列表隐藏。/);
@@ -219,57 +201,7 @@ test('provider detail shows an honest zero-visible state when every catalog mode
 });
 
 test('provider detail keeps stored checks and suppresses the zero-visible warning when the provider is hidden', () => {
-  const bridge = {
-    activeSession: { projectPath: '/test/project', sessionId: 'session-a' },
-    bootstrap: {
-      settings: {
-        version: 1,
-        projects: [],
-        pinnedSessions: [],
-        modelPickerVisibility: {
-          openai: {
-            showInModelPicker: false,
-            visibleModelIds: ['gpt-5.7-preview'],
-          },
-        },
-      },
-      workspace: { path: '/test/project', trusted: true },
-      providerAccountSnapshot: fixtureAccountSnapshot(['openai']),
-    },
-    desktop: {
-      currentModel: 'openai/gpt-5.7-preview',
-      providerModelCatalog: [{
-        provider_id: 'openai',
-        provider_label: 'OpenAI',
-        models: [
-          { reference: 'openai/gpt-5.6-sol', model_id: 'gpt-5.6-sol', display_name: 'GPT 5.6 Sol' },
-          { reference: 'openai/gpt-5.7-preview', model_id: 'gpt-5.7-preview', display_name: 'GPT 5.7 Preview' },
-        ],
-      }],
-    },
-    connected: true,
-    running: false,
-    openSession: async () => undefined,
-    restartBridge: async () => undefined,
-    refreshProviderCredential: async () => undefined,
-    setApiBaseUrl: async () => undefined,
-    setModel: async () => undefined,
-  };
-  const markup = renderToStaticMarkup(React.createElement(
-    Theme.Provider,
-    { value: tokens(false) },
-    React.createElement(ProviderCredentials, {
-      bridge: bridge as any,
-      initialProviderId: 'openai',
-      snapshot: null,
-      editingLayer: 'user',
-      theme: 'light',
-      onTheme: () => undefined,
-      onNavigate: () => undefined,
-      onClose: () => undefined,
-      onJumpToLayer: () => undefined,
-    }),
-  ));
+  const markup = renderOpenAiProvider({ showInModelPicker: false, visibleModelIds: ['gpt-5.7-preview'] });
 
   assert.match(markup, /1 \/ 2 个模型可见/);
   assert.match(markup, /GPT 5\.7 Preview/);

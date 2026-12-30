@@ -4,7 +4,7 @@ import test from 'node:test';
 import vectors from '../../../packages/teams/contracts/execution-vectors.json';
 import { BID_TIERS, executionCommand, HUMAN_MENTION_MODES, MAX_REPLIES_LIMIT, ROUND_OUTCOMES } from '../../../packages/teams/execution';
 import { isMemberExecutionCommand } from '../../../packages/teams/execution-validation';
-import { watchFirestoreMessages } from '../../../packages/teams/firestore';
+import { watchTeamDirectory } from './support/teamDirectory';
 import { emptyProjection, mergeConversation, mergeDirectory, type MessageSnapshot, type TeamConversation } from '../../../packages/teams/messages';
 
 const scope = { teamId: 'test-team', generation: 1 }, uid = 'alice';
@@ -49,26 +49,8 @@ test('conversation merge: a changed setting replaces the row, an unchanged one k
   assert.equal(mergeDirectory(state, [{ ...set, autoReply: { ...set.autoReply } }], true), state);
 });
 
-type Listener = { path: string; next(snapshot: unknown): void };
-function watch() {
-  const listeners: Listener[] = [];
-  const target = (kind: string, path: unknown[]) => ({ kind, path: path.filter(part => typeof part === 'string').join('/') });
-  const sdk = {
-    collection: (_db: unknown, ...path: string[]) => target('collection', path), doc: (_db: unknown, ...path: string[]) => target('doc', path),
-    query: (source: { path: string }) => ({ ...source, kind: 'query' }), where: () => ({}), limit: () => ({}), orderBy: () => ({}),
-    onSnapshot: (source: { kind: string; path: string }, _options: unknown, next: (snapshot: unknown) => void) => { listeners.push({ path: `${source.kind}:${source.path}`, next }); return () => {}; },
-  } as unknown as typeof import('firebase/firestore');
-  const received: MessageSnapshot[] = [];
-  const stop = watchFirestoreMessages(sdk, {} as never, uid, scope, '', value => received.push(value), () => true);
-  const on = (path: string) => listeners.find(value => value.path === path)!;
-  on('doc:teams/test-team/members/alice').next({ data: () => ({ generation: 1 }), metadata: { fromCache: false } });
-  const document = (id: string, value: Record<string, unknown>) => ({ id, data: () => ({ kind: 'group', title: id, participants: ['user:alice'], lastSeq: 2, lastChangeSeq: 2, lastMessage: null, ...value }) });
-  const directory = (docs: unknown[]) => on('query:teams/test-team/conversations').next({ metadata: { fromCache: false }, docChanges: () => [], docs });
-  return { received, directory, document, stop };
-}
-
 test('Firestore listener: a Chat row carries the two settings its document holds, and leaves out one this version cannot read without hiding the Chat', () => {
-  const { received, directory, document, stop } = watch();
+  const { received, directory, document, stop } = watchTeamDirectory(uid, scope);
   directory([
     document('both', { autoReply: { revision: 3, targets: ['bot_one'], maxReplies: 2, humanMentions: 'judge' } }),
     document('maximum', { autoReply: { revision: 1, targets: [], maxReplies: MAX_REPLIES_LIMIT, humanMentions: 'quiet' } }),

@@ -1,6 +1,7 @@
 package com.lingxi.code.conversation
 
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -33,6 +34,19 @@ class DurableSubmissionTest {
         assertEquals(1, restored)
     }
 
+    private fun CoroutineScope.beginStop(
+        owner: Any,
+        submission: NativePromptSubmission,
+        stop: suspend () -> Unit = {},
+        onClear: () -> Unit,
+    ) = async(start = CoroutineStart.UNDISPATCHED) {
+        stopWithSubmissionReceipt(
+            stop = stop, submission = submission, owner = owner,
+            identity = NativePromptIdentity("session-a"), turnId = 42L, timeoutMs = 100,
+            clearCheckpoint = { onClear(); true },
+        )
+    }
+
     @Test fun rejectedReceiptBeforeCancelAckWaitsForExactStop() = runTest {
         val owner = Any()
         val cancelAck = CompletableDeferred<Unit>()
@@ -40,13 +54,7 @@ class DurableSubmissionTest {
         var cleared = 0
         val gate = NativeSubmissionGate { restored++ }.apply { assertTrue(enter()) }
         val submission = NativePromptSubmission(owner, 42L, gate).apply { assertTrue(bindIdentity(owner, NativePromptIdentity("session-a"), 42L)) }
-        val stop = async(start = CoroutineStart.UNDISPATCHED) {
-            stopWithSubmissionReceipt(
-                stop = { cancelAck.await() }, submission = submission, owner = owner,
-                identity = NativePromptIdentity("session-a"), turnId = 42L, timeoutMs = 100,
-                clearCheckpoint = { cleared++; true },
-            )
-        }
+        val stop = beginStop(owner, submission, stop = { cancelAck.await() }) { cleared++ }
         val result = runCatching {
             submitWithReceipt(
                 submit = { throw ClientException.Rejected(cancelledBeforeAdmission) },
@@ -71,13 +79,7 @@ class DurableSubmissionTest {
         var cleared = 0
         val gate = NativeSubmissionGate { restored++ }.apply { assertTrue(enter()) }
         val submission = NativePromptSubmission(owner, 42L, gate).apply { assertTrue(bindIdentity(owner, NativePromptIdentity("session-a"), 42L)) }
-        val stop = async(start = CoroutineStart.UNDISPATCHED) {
-            stopWithSubmissionReceipt(
-                stop = {}, submission = submission, owner = owner,
-                identity = NativePromptIdentity("session-a"), turnId = 42L, timeoutMs = 100,
-                clearCheckpoint = { cleared++; true },
-            )
-        }
+        val stop = beginStop(owner, submission) { cleared++ }
         assertEquals(0, restored)
         submission.record(Result.failure(ClientException.Rejected(cancelledBeforeAdmission)))
         assertTrue(stop.await())
@@ -92,13 +94,7 @@ class DurableSubmissionTest {
         var cleared = 0
         val gate = NativeSubmissionGate { restored++ }.apply { assertTrue(enter()) }
         val submission = NativePromptSubmission(owner, 42L, gate).apply { assertTrue(bindIdentity(owner, NativePromptIdentity("session-a"), 42L)) }
-        val stop = async(start = CoroutineStart.UNDISPATCHED) {
-            stopWithSubmissionReceipt(
-                stop = {}, submission = submission, owner = owner,
-                identity = NativePromptIdentity("session-a"), turnId = 42L, timeoutMs = 100,
-                clearCheckpoint = { cleared++; true },
-            )
-        }
+        val stop = beginStop(owner, submission) { cleared++ }
         advanceTimeBy(101)
         runCurrent()
         assertTrue(!stop.await())

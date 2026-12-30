@@ -1,24 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { BridgeClient } from '../src/client.js';
+import { wire } from './request-wire.js';
 import { validatePermissionScope } from '../src/validation.js';
-import type { Frame } from '../src/protocol.js';
-
-function wire(reply: unknown) {
-  const client = new BridgeClient();
-  const internal = client as unknown as {
-    ws: unknown; onMessage(data: Buffer): void; onClose(code: number, reason: string): void;
-    pendingResponses: Map<number, unknown>;
-  };
-  let sent: Extract<Frame, { type: 'request' }> | undefined;
-  internal.ws = { readyState: 1, send(value: string) {
-    sent = JSON.parse(value);
-    if (reply !== undefined) internal.onMessage(Buffer.from(JSON.stringify({
-      type: 'response', payload: { id: sent!.payload.id, result: reply },
-    })));
-  } };
-  return { client, internal, sent: () => sent };
-}
 
 test('permission scope uses a correlated product RPC and validates foreground/background', async () => {
   for (const background_owned of [false, true]) {

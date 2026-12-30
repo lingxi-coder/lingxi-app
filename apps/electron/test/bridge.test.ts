@@ -1115,10 +1115,9 @@ test('closeProject removes runtimes from routing before asynchronous disposal', 
   }
 });
 
-test('restart exposes an explicit restarting state and structured connection diagnostics', async () => {
-  const diagnostics = new DiagnosticBuffer();
+function runtimeWithStateLog(diagnostics?: DiagnosticBuffer) {
   const manager = new SessionRuntime({
-    diagnostics,
+    ...(diagnostics ? { diagnostics } : {}),
     launchConfig: () => ({ workspace: '/workspace', trusted: true }),
   });
   const states: string[] = [];
@@ -1127,6 +1126,12 @@ test('restart exposes an explicit restarting state and structured connection dia
     if (payload?.status) states.push(payload.status);
   };
   (manager as any).stopBridge = async () => undefined;
+  return { manager, states };
+}
+
+test('restart exposes an explicit restarting state and structured connection diagnostics', async () => {
+  const diagnostics = new DiagnosticBuffer();
+  const { manager, states } = runtimeWithStateLog(diagnostics);
   (manager as any).startInternal = async () => {
     (manager as any).setState({ status: 'connected' });
   };
@@ -1142,15 +1147,7 @@ test('restart exposes an explicit restarting state and structured connection dia
 });
 
 test('stop disconnects the active project and returns the bridge to idle', async () => {
-  const manager = new SessionRuntime({
-    launchConfig: () => ({ workspace: '/workspace', trusted: true }),
-  });
-  const states: string[] = [];
-  (manager as any).registerIpc = () => undefined;
-  (manager as any).broadcast = (_channel: string, payload: { status?: string }) => {
-    if (payload?.status) states.push(payload.status);
-  };
-  (manager as any).stopBridge = async () => undefined;
+  const { manager, states } = runtimeWithStateLog();
 
   await manager.stop();
 
@@ -1160,16 +1157,7 @@ test('stop disconnects the active project and returns the bridge to idle', async
 
 test('restart surfaces launch failures instead of remaining stuck in restarting', async () => {
   const diagnostics = new DiagnosticBuffer();
-  const manager = new SessionRuntime({
-    diagnostics,
-    launchConfig: () => ({ workspace: '/workspace', trusted: true }),
-  });
-  const states: string[] = [];
-  (manager as any).registerIpc = () => undefined;
-  (manager as any).broadcast = (_channel: string, payload: { status?: string }) => {
-    if (payload?.status) states.push(payload.status);
-  };
-  (manager as any).stopBridge = async () => undefined;
+  const { manager, states } = runtimeWithStateLog(diagnostics);
   (manager as any).startInternal = async () => {
     throw new Error('macOS login keychain is locked or access is denied (deepseek)');
   };
@@ -1776,9 +1764,10 @@ test('old bridge generations cannot repopulate turn or permission state', async 
   assert.deepEqual(broadcasts, []);
 });
 
-test('turn terminal owns release and rejects late interactive or tool events', async () => {
+function runtimeWithForegroundPrompts(diagnostics?: DiagnosticBuffer) {
   const manager = new SessionRuntime({
     launchConfig: () => ({ workspace: '/workspace', trusted: true }),
+    ...(diagnostics ? { diagnostics } : {}),
   });
   const broadcasts: Array<{ channel: string; payload: any }> = [];
   (manager as any).broadcast = (channel: string, payload: unknown) => broadcasts.push({ channel, payload });
@@ -1790,6 +1779,11 @@ test('turn terminal owns release and rejects late interactive or tool events', a
 
   (manager as any).client = fakeClient;
   (manager as any).wireClient(fakeClient, 0);
+  return { manager, handlers, broadcasts };
+}
+
+test('turn terminal owns release and rejects late interactive or tool events', async () => {
+  const { manager, handlers, broadcasts } = runtimeWithForegroundPrompts();
   handlers.get('event')!({ type: 'turn_started', turn_id: 7 });
   await handlers.get('permission')!({ request_id: 4, kind: { type: 'exit_plan_mode' } });
   handlers.get('event')!({ type: 'error', kind: { type: 'internal' }, message: 'non-terminal command error' });
@@ -1820,19 +1814,7 @@ test('turn terminal owns release and rejects late interactive or tool events', a
 });
 
 test('cancelling turn rejects late interactions but keeps turn events flowing', async () => {
-  const manager = new SessionRuntime({
-    launchConfig: () => ({ workspace: '/workspace', trusted: true }),
-  });
-  const broadcasts: Array<{ channel: string; payload: any }> = [];
-  (manager as any).broadcast = (channel: string, payload: unknown) => broadcasts.push({ channel, payload });
-  const handlers = new Map<string, (...args: unknown[]) => void>();
-  const fakeClient = {
-    requestPermissionScope: async (id: number) => ({ request_id: id, background_owned: false }),
-    on: (event: string, handler: (...args: unknown[]) => void) => { handlers.set(event, handler); return fakeClient; },
-  };
-
-  (manager as any).client = fakeClient;
-  (manager as any).wireClient(fakeClient, 0);
+  const { manager, handlers, broadcasts } = runtimeWithForegroundPrompts();
   handlers.get('event')!({ type: 'turn_started', turn_id: 8 });
   (manager as any).cancellingTurn = true;
   await handlers.get('permission')!({ request_id: 8, kind: { type: 'exit_plan_mode' } });
@@ -1856,20 +1838,7 @@ test('cancelling turn rejects late interactions but keeps turn events flowing', 
 
 test('an engine-initiated turn re-arms the host and its permission prompts reach the user', async () => {
   const diagnostics = new DiagnosticBuffer();
-  const manager = new SessionRuntime({
-    launchConfig: () => ({ workspace: '/workspace', trusted: true }),
-    diagnostics,
-  });
-  const broadcasts: Array<{ channel: string; payload: any }> = [];
-  (manager as any).broadcast = (channel: string, payload: unknown) => broadcasts.push({ channel, payload });
-  const handlers = new Map<string, (...args: unknown[]) => void>();
-  const fakeClient = {
-    requestPermissionScope: async (id: number) => ({ request_id: id, background_owned: false }),
-    on: (event: string, handler: (...args: unknown[]) => void) => { handlers.set(event, handler); return fakeClient; },
-  };
-
-  (manager as any).client = fakeClient;
-  (manager as any).wireClient(fakeClient, 0);
+  const { manager, handlers, broadcasts } = runtimeWithForegroundPrompts(diagnostics);
   handlers.get('event')!({ type: 'turn_started', turn_id: 3 });
   handlers.get('event')!({
     type: 'turn_ended',
@@ -2974,8 +2943,7 @@ test('Mod UI requests and event frames stay bound to their session and request i
     'private UI results/frames do not enter the general sequenced event stream');
 });
 
-test('Mod UI requests beyond the outstanding window wait in order for earlier results', async () => {
-  const sessionId = '33333333-4444-4555-8666-777777777777';
+function modUiRuntime(sessionId: string) {
   const runtime = new SessionRuntime({
     launchConfig: () => ({ workspace: '/workspace', sessionId, trusted: true }),
     sessionId,
@@ -2990,6 +2958,12 @@ test('Mod UI requests beyond the outstanding window wait in order for earlier re
   (runtime as any).activeWorkspaceTrusted = true;
   (runtime as any).generation = 1;
   (runtime as any).wireClient(client, 1);
+  return { runtime, client, commands };
+}
+
+test('Mod UI requests beyond the outstanding window wait in order for earlier results', async () => {
+  const sessionId = '33333333-4444-4555-8666-777777777777';
+  const { runtime, client, commands } = modUiRuntime(sessionId);
   // A long transcript mounts a render site per tool row at once.
   const pending = Array.from({ length: 40 }, (_, index) => runtime.dispatchModUiControl({
     subtype: 'ui_render', surface: 'desktop', component: 'ToolResult', instance_id: `tool-result:${index}`,
@@ -3014,20 +2988,7 @@ test('Mod UI requests beyond the outstanding window wait in order for earlier re
 
 test('Mod UI render accepts only the no-host null-tree fallback without metadata', async () => {
   const sessionId = '44444444-5555-4666-8777-888888888888';
-  const runtime = new SessionRuntime({
-    launchConfig: () => ({ workspace: '/workspace', sessionId, trusted: true }),
-    sessionId,
-    projectPath: '/workspace',
-    envelopeEvents: true,
-  });
-  const commands: any[] = [];
-  const client = new EventEmitter() as EventEmitter & { sendCommand(command: any): void };
-  client.sendCommand = (command) => { commands.push(command); };
-  (runtime as any).client = client;
-  (runtime as any).activeWorkspace = '/workspace';
-  (runtime as any).activeWorkspaceTrusted = true;
-  (runtime as any).generation = 1;
-  (runtime as any).wireClient(client, 1);
+  const { runtime, client, commands } = modUiRuntime(sessionId);
 
   const request = {
     subtype: 'ui_render', surface: 'desktop', component: 'AbovePrompt', instance_id: 'no-host', props: {},

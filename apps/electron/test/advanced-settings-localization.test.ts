@@ -14,23 +14,10 @@ import { Diagnostics } from '../src/renderer/components/settings/pages/Diagnosti
 import { McpServers } from '../src/renderer/components/settings/pages/McpServers';
 import { Plugins } from '../src/renderer/components/settings/pages/Plugins';
 import { publicExtensionItems } from '../src/shared/publicExtensionDirectory';
-import { DESKTOP_LOCALES, LANGUAGE_STORAGE_KEY, translate, type DesktopLocale } from '../src/renderer/i18n/locale';
-import { Theme } from '../src/renderer/theme/ThemeContext';
-import { tokens } from '../src/renderer/theme/tokens';
+import { DESKTOP_LOCALES, translate } from '../src/renderer/i18n/locale';
+import { renderInLocale } from './support/render-in-locale';
 
 (globalThis as { React?: typeof React }).React = React;
-
-function renderInLocale(locale: DesktopLocale, element: React.ReactElement): string {
-  const previous = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
-  Object.defineProperty(globalThis, 'localStorage', {
-    configurable: true, value: { getItem: (key: string) => key === LANGUAGE_STORAGE_KEY ? locale : null },
-  });
-  try { return renderToStaticMarkup(React.createElement(Theme.Provider, { value: tokens(true) }, element)); }
-  finally {
-    if (previous) Object.defineProperty(globalThis, 'localStorage', previous);
-    else Reflect.deleteProperty(globalThis, 'localStorage');
-  }
-}
 
 test('advanced settings render all supported languages while preserving profile IDs and user descriptions', () => {
   const snapshot = { files: [], effective: {}, active: {}, provenance: {}, locked: [], layers: { user: {} }, mergedKeys: [] };

@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { withDesktopLocale as inLocale } from './support/language';
 import * as React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { audioFeatureGate, audioSetupGuidance, realtimeAudioGuidance } from '../src/renderer/audio/audioFeatureGate';
 import { AudioSetupGuide } from '../src/renderer/components/AudioSetupGuide';
-import { DESKTOP_LOCALES, LANGUAGE_STORAGE_KEY, translate, type DesktopLocale } from '../src/renderer/i18n/locale';
+import { DESKTOP_LOCALES, translate } from '../src/renderer/i18n/locale';
 import { Theme } from '../src/renderer/theme/ThemeContext';
 import { tokens } from '../src/renderer/theme/tokens';
 import { audioConfigurationDefaults } from '../src/shared/generatedAudioConfiguration';
@@ -13,19 +14,6 @@ import { audioAccountMessages } from '../src/shared/audioAccountIssue';
 import { voiceFlowDetail } from '../src/renderer/audio/flow/controller';
 
 (globalThis as { React?: typeof React }).React = React;
-
-function inLocale<T>(locale: DesktopLocale, action: () => T): T {
-  const previous = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
-  Object.defineProperty(globalThis, 'localStorage', {
-    configurable: true,
-    value: { getItem: (key: string) => key === LANGUAGE_STORAGE_KEY ? locale : null },
-  });
-  try { return action(); }
-  finally {
-    if (previous) Object.defineProperty(globalThis, 'localStorage', previous);
-    else Reflect.deleteProperty(globalThis, 'localStorage');
-  }
-}
 
 function textHTML(text: string): string {
   return renderToStaticMarkup(React.createElement(React.Fragment, null, text));

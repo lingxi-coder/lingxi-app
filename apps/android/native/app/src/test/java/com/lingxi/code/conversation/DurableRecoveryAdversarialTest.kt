@@ -1,16 +1,9 @@
 package com.lingxi.code.conversation
 
 import com.lingxi.code.R
-import com.lingxi.code.bindings.client.ClientEvent
-import com.lingxi.code.bindings.client.TurnRecoverySnapshotDto
-import com.lingxi.code.bindings.client.TurnRecoveryStateDto
 import com.lingxi.code.model.SessionRef
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -50,7 +43,7 @@ class DurableRecoveryAdversarialTest {
     @Test
     fun aWatchdogArmedBeforeRoutingAwayCannotFireOnTheDestinationSession() = runTest(dispatcher) {
         val ids = mutableListOf<Int>()
-        val source = FakeSource()
+        val source = ParkedTurnSource()
         val vm = parkedViewModel(source, ids)
 
         vm.cancel() // submits the discard, arms the watchdog
@@ -89,7 +82,7 @@ class DurableRecoveryAdversarialTest {
     @Test
     fun aCollidingTurnIdOnAnotherSessionStillRoutes() = runTest(dispatcher) {
         val ids = mutableListOf<Int>()
-        val source = FakeSource()
+        val source = ParkedTurnSource()
         val vm = parkedViewModel(source, ids) // parked on session-a / turn 93
 
         val routed = vm.openSessionFromNotification(SessionRef("session-b", ""), turnId = 93L)
@@ -115,7 +108,7 @@ class DurableRecoveryAdversarialTest {
     @Test
     fun theNotificationRouteRaisesNoRefusalBanner() = runTest(dispatcher) {
         val ids = mutableListOf<Int>()
-        val source = FakeSource()
+        val source = ParkedTurnSource()
         val vm = parkedViewModel(source, ids)
 
         vm.openSessionFromNotification(SessionRef("session-b", ""), turnId = 77L)
@@ -131,12 +124,12 @@ class DurableRecoveryAdversarialTest {
     @Test
     fun aParkedRecoveryKeepsItsOwnerDuringReconnect() = runTest(dispatcher) {
         val ids = mutableListOf<Int>()
-        val source = FakeSource()
+        val source = ParkedTurnSource()
         val vm = parkedViewModel(source, ids)
 
         // Rebuilding a parked owner could abandon its admitted turn. The
         // reconnect therefore waits instead of constructing another engine.
-        val replacement = FakeSource()
+        val replacement = ParkedTurnSource()
         var constructed = false
         vm.ensureSource(generation = 1) { constructed = true; replacement }
         runCurrent()
@@ -179,63 +172,5 @@ class DurableRecoveryAdversarialTest {
                 """{"type":"turn_ended","stop_reason":"end_turn","outcome":{"type":"end_turn"}}""",
             ),
         )
-    }
-
-    // --- harness ----------------------------------------------------------
-
-    private fun recordingStrings(ids: MutableList<Int>) = ConversationStrings { id, fallback, args ->
-        ids += id
-        if (args.isEmpty()) fallback else String.format(java.util.Locale.ROOT, fallback, *args)
-    }
-
-    private fun parkedViewModel(source: FakeSource, ids: MutableList<Int>): ChatViewModel {
-        val vm = ChatViewModel(source, strings = recordingStrings(ids))
-        vm.applyActivatedSession(
-            ActivatedSession("session-a", emptyList(), SessionActivationKind.Started, com.lingxi.code.model.SessionMode.Code),
-        )
-        vm.reduceClientEvent(
-            ClientEvent.TurnRecoveryState(snapshot(TurnRecoveryStateDto.WAITING_FOR_USER)),
-        )
-        vm.reduceClientEvent(
-            ClientEvent.TurnRecoveryState(snapshot(TurnRecoveryStateDto.WAITING_FOR_USER)),
-        )
-        ids.clear()
-        return vm
-    }
-
-    private fun snapshot(state: TurnRecoveryStateDto) = TurnRecoverySnapshotDto(
-        sessionId = "session-a",
-        turnId = 93u,
-        state = state,
-        firstSequence = 0u,
-        lastSequence = 1u,
-        safeToResume = false,
-        reason = null,
-    )
-
-    private class FakeSource : ConversationSource {
-        val active = MutableStateFlow<ActivatedSession?>(null)
-        val submitted = mutableListOf<String>()
-        val discarded = mutableListOf<Long>()
-        val sessionOperations = mutableListOf<String>()
-
-        override val activeSessionState = active.asStateFlow()
-
-        override fun submit(text: String): Flow<ReplyEvent> {
-            submitted += text
-            return emptyFlow()
-        }
-
-        override suspend fun discardDurableTurn(turnId: Long) {
-            discarded += turnId
-        }
-
-        override suspend fun resumeSession(uuid: String) {
-            sessionOperations += "resume:$uuid"
-        }
-
-        override suspend fun newSession() {
-            sessionOperations += "new"
-        }
     }
 }

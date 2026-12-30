@@ -6,9 +6,8 @@ import { registerHooks } from 'node:module';
 import { MentionMenu } from '../src/renderer/components/MentionMenu';
 import { FileMentionPreview } from '../src/renderer/components/FileMentionPreview';
 import { navigationCatalog } from '../src/renderer/i18n/navigationCatalog';
-import { DESKTOP_LOCALES, LANGUAGE_STORAGE_KEY, translate, type DesktopLocale } from '../src/renderer/i18n/locale';
-import { Theme } from '../src/renderer/theme/ThemeContext';
-import { tokens } from '../src/renderer/theme/tokens';
+import { DESKTOP_LOCALES, translate } from '../src/renderer/i18n/locale';
+import { renderInLocale } from './support/render-in-locale';
 
 (globalThis as { React?: typeof React }).React = React;
 const cssHook = registerHooks({ load(url, context, nextLoad) {
@@ -19,15 +18,6 @@ const { DateTimePicker } = await import('../src/renderer/components/ui/DateTimeP
 cssHook.deregister();
 const noop = () => {};
 const escaped = (text: string) => renderToStaticMarkup(React.createElement(React.Fragment, null, text));
-function renderInLocale(locale: DesktopLocale, element: React.ReactElement): string {
-  const previous = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
-  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: { getItem: (key: string) => key === LANGUAGE_STORAGE_KEY ? locale : null } });
-  try { return renderToStaticMarkup(React.createElement(Theme.Provider, { value: tokens(true) }, element)); }
-  finally {
-    if (previous) Object.defineProperty(globalThis, 'localStorage', previous);
-    else Reflect.deleteProperty(globalThis, 'localStorage');
-  }
-}
 
 test('side chat and reference surfaces translate controls without changing user content', () => {
   const side: any = { id: 'side-1', queued: [], draft: 'User draft', images: [], permissions: [], questions: [],

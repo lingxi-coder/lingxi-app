@@ -37,20 +37,7 @@ import { adminRecordCommand } from '../src/renderer/components/settings/pages/co
 import { parseJsonObjectInput } from '../src/renderer/components/settings/jsonInput';
 import { hooksPageModel } from '../src/renderer/components/settings/pages/Hooks';
 import { SETTINGS_NAV } from '../src/renderer/components/settings/nav';
-import type { SettingsSnapshot } from '../src/renderer/components/settings/useEngineSettings';
-
-function snap(overrides: Partial<SettingsSnapshot> = {}): SettingsSnapshot {
-  return {
-    files: [],
-    effective: {},
-    active: {},
-    provenance: {},
-    locked: [],
-    layers: {},
-    mergedKeys: [],
-    ...overrides,
-  };
-}
+import { settingsSnapshot as snap } from './support/settings-snapshot';
 
 test('recommended packages require the verified source before opening an install target', () => {
   const item = publicExtensionItems.find((entry) => entry.id === 'document-skills')!;

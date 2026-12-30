@@ -91,6 +91,29 @@ test('only viewers with explicit media handler declarations can register routes'
   );
 });
 
+async function openPlaybackRoute(channel: RecordingChannel) {
+  const routes = new RemoteMediaRoutes();
+  const approvedViewer = viewer({ account_uid: 'account-1', media_capabilities: CAPABILITIES });
+  const routeId = await routes.registerViewer(approvedViewer, channel);
+  const sessionId = OFFER.session_id;
+  routes.allowSession(routeId, sessionId);
+  const genericOffer = {
+    request_id: 'AAAAAAAAAAAAAAAAAAAAAA',
+    connection_id: routeId,
+    session_id: sessionId,
+    media_session_ref: { id: OFFER.media_session_ref },
+    operation_id: { id: 'operation-1', generation: 7, service_epoch: 1 },
+    owner: { type: 'session', session_id: sessionId },
+    mode: 'audio',
+    intent: 'conversation',
+    audio_source: { id: remoteMediaSourceRef(routeId, 'microphone') },
+    video_source: null,
+    description: { kind: 'offer', sdp: OFFER.offer_sdp },
+  } as const;
+  const answer = await routes.handleConnectionRequest(genericOffer);
+  return { routes, approvedViewer, routeId, answer };
+}
+
 test('control barriers return actual monotonic playback delta even when receipts arrive first', async () => {
   class BarrierChannel extends RecordingChannel {
     async request(method: 'media.offer' | 'media.control', params: unknown): Promise<unknown> {
@@ -112,26 +135,7 @@ test('control barriers return actual monotonic playback delta even when receipts
     }
   }
 
-  const routes = new RemoteMediaRoutes();
-  const approvedViewer = viewer({ account_uid: 'account-1', media_capabilities: CAPABILITIES });
-  const channel = new BarrierChannel();
-  const routeId = await routes.registerViewer(approvedViewer, channel);
-  const sessionId = OFFER.session_id;
-  routes.allowSession(routeId, sessionId);
-  const genericOffer = {
-    request_id: 'AAAAAAAAAAAAAAAAAAAAAA',
-    connection_id: routeId,
-    session_id: sessionId,
-    media_session_ref: { id: OFFER.media_session_ref },
-    operation_id: { id: 'operation-1', generation: 7, service_epoch: 1 },
-    owner: { type: 'session', session_id: sessionId },
-    mode: 'audio',
-    intent: 'conversation',
-    audio_source: { id: remoteMediaSourceRef(routeId, 'microphone') },
-    video_source: null,
-    description: { kind: 'offer', sdp: OFFER.offer_sdp },
-  } as const;
-  const answer = await routes.handleConnectionRequest(genericOffer);
+  const { routes, approvedViewer, routeId, answer } = await openPlaybackRoute(new BarrierChannel());
   assert.equal(answer.description?.kind, 'answer');
   assert.equal(answer.error, undefined);
 
@@ -191,26 +195,7 @@ test('interrupt acknowledges while an older flush is pending and suppresses the 
     }
   }
 
-  const routes = new RemoteMediaRoutes();
-  const approvedViewer = viewer({ account_uid: 'account-1', media_capabilities: CAPABILITIES });
-  const channel = new BargeInChannel();
-  const routeId = await routes.registerViewer(approvedViewer, channel);
-  const sessionId = OFFER.session_id;
-  routes.allowSession(routeId, sessionId);
-  const genericOffer = {
-    request_id: 'AAAAAAAAAAAAAAAAAAAAAA',
-    connection_id: routeId,
-    session_id: sessionId,
-    media_session_ref: { id: OFFER.media_session_ref },
-    operation_id: { id: 'operation-1', generation: 7, service_epoch: 1 },
-    owner: { type: 'session', session_id: sessionId },
-    mode: 'audio',
-    intent: 'conversation',
-    audio_source: { id: remoteMediaSourceRef(routeId, 'microphone') },
-    video_source: null,
-    description: { kind: 'offer', sdp: OFFER.offer_sdp },
-  } as const;
-  await routes.handleConnectionRequest(genericOffer);
+  const { routes, routeId } = await openPlaybackRoute(new BargeInChannel());
 
   const pendingFlush = routes.handleControlEvent({
     request_id: 'BBBBBBBBBBBBBBBBBBBBBB', connection_id: routeId,

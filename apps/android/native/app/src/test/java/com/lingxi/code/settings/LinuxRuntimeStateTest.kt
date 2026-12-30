@@ -49,19 +49,21 @@ class LinuxRuntimeStateTest {
         }
     }
 
+    private fun availableCapability() = MobileLinuxCapabilityFfi(
+        available = true,
+        backend = "android-proot",
+        mode = MobileLinuxRuntimeModeFfi.MOBILE_LINUX,
+        reason = null,
+        streamingOutput = true,
+        backgroundProcesses = true,
+        pty = true,
+        bindMounts = true,
+        rootfsIntegrity = true,
+    )
+
     @Test
     fun missing_mobile_linux_rootfs_exposes_install_without_terminal() {
-        val capability = MobileLinuxCapabilityFfi(
-            available = true,
-            backend = "android-proot",
-            mode = MobileLinuxRuntimeModeFfi.MOBILE_LINUX,
-            reason = null,
-            streamingOutput = true,
-            backgroundProcesses = true,
-            pty = true,
-            bindMounts = true,
-            rootfsIntegrity = true,
-        )
+        val capability = availableCapability()
         val status = MobileLinuxStatusFfi(
             state = MobileLinuxRootfsStateFfi.MISSING,
             backend = "android-proot",
@@ -153,17 +155,7 @@ class LinuxRuntimeStateTest {
 
     @Test
     fun running_task_snapshots_are_lowered_into_ui_rows() {
-        val capability = MobileLinuxCapabilityFfi(
-            available = true,
-            backend = "android-proot",
-            mode = MobileLinuxRuntimeModeFfi.MOBILE_LINUX,
-            reason = null,
-            streamingOutput = true,
-            backgroundProcesses = true,
-            pty = true,
-            bindMounts = true,
-            rootfsIntegrity = true,
-        )
+        val capability = availableCapability()
         val status = MobileLinuxStatusFfi(
             state = MobileLinuxRootfsStateFfi.READY,
             backend = "android-proot",

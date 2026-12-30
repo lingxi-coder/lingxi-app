@@ -1,32 +1,17 @@
 import assert from 'node:assert/strict';
 import test, { before } from 'node:test';
 import * as React from 'react';
-import { renderToStaticMarkup } from 'react-dom/server';
 import { McpServers } from '../src/renderer/components/settings/pages/McpServers';
 import { Skills } from '../src/renderer/components/settings/pages/Skills';
 import { Plugins } from '../src/renderer/components/settings/pages/Plugins';
 import { permissionModeOptions, PERMISSION_MODE_OPTIONS } from '../src/renderer/model/permissionModes';
 import { chatCatalog } from '../src/renderer/i18n/chatCatalog';
 import { extensionCatalog } from '../src/renderer/i18n/extensionCatalog';
-import { DESKTOP_LOCALES, LANGUAGE_STORAGE_KEY, loadLocaleCatalog, translate, type DesktopLocale } from '../src/renderer/i18n/locale';
-import { Theme } from '../src/renderer/theme/ThemeContext';
-import { tokens } from '../src/renderer/theme/tokens';
+import { DESKTOP_LOCALES, loadLocaleCatalog, translate } from '../src/renderer/i18n/locale';
+import { renderInLocale } from './support/render-in-locale';
 
 (globalThis as { React?: typeof React }).React = React;
 before(async () => { await Promise.all(DESKTOP_LOCALES.map(loadLocaleCatalog)); });
-
-function renderInLocale(locale: DesktopLocale, element: React.ReactElement): string {
-  const previous = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
-  Object.defineProperty(globalThis, 'localStorage', {
-    configurable: true,
-    value: { getItem: (key: string) => key === LANGUAGE_STORAGE_KEY ? locale : null },
-  });
-  try { return renderToStaticMarkup(React.createElement(Theme.Provider, { value: tokens(true) }, element)); }
-  finally {
-    if (previous) Object.defineProperty(globalThis, 'localStorage', previous);
-    else Reflect.deleteProperty(globalThis, 'localStorage');
-  }
-}
 
 test('extension management screens render the selected language and preserve catalog content', () => {
   const props: any = {

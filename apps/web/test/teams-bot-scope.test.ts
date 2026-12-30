@@ -5,7 +5,7 @@ import executionVectors from '../../../packages/teams/contracts/execution-vector
 import { decodeBotScopes, effectiveBotScope, emptyBotScope, sameBotScopes, BOT_SCOPE_ENTRIES, type BotScopeEntry, type BotScopeNarrowing, type PublishedBotScope } from '../../../packages/teams/bot-scope';
 import { executionCommand } from '../../../packages/teams/execution';
 import { isBotScopeNarrowing, isMemberExecutionCommand, isPublishedBotScope } from '../../../packages/teams/execution-validation';
-import { watchFirestoreMessages } from '../../../packages/teams/firestore';
+import { watchTeamDirectory } from './support/teamDirectory';
 import { emptyProjection, mergeConversation, mergeDirectory, type MessageSnapshot, type TeamConversation } from '../../../packages/teams/messages';
 
 const scope = { teamId: 'test-team', generation: 1 }, uid = 'alice';
@@ -97,26 +97,8 @@ test('conversation merge: an unchanged narrowing keeps the row, a changed one re
   assert.equal(mergeDirectory(state, [{ ...narrowed, botScopes: { bot_one: { revision: 1, localApps: ['notes'] } } }], true), state);
 });
 
-type Listener = { path: string; next(snapshot: unknown): void };
-function watch() {
-  const listeners: Listener[] = [];
-  const target = (kind: string, path: unknown[]) => ({ kind, path: path.filter(part => typeof part === 'string').join('/') });
-  const sdk = {
-    collection: (_db: unknown, ...path: string[]) => target('collection', path), doc: (_db: unknown, ...path: string[]) => target('doc', path),
-    query: (source: { path: string }) => ({ ...source, kind: 'query' }), where: () => ({}), limit: () => ({}), orderBy: () => ({}),
-    onSnapshot: (source: { kind: string; path: string }, _options: unknown, next: (snapshot: unknown) => void) => { listeners.push({ path: `${source.kind}:${source.path}`, next }); return () => {}; },
-  } as unknown as typeof import('firebase/firestore');
-  const received: MessageSnapshot[] = [];
-  const stop = watchFirestoreMessages(sdk, {} as never, uid, scope, '', value => received.push(value), () => true);
-  const on = (path: string) => listeners.find(value => value.path === path)!;
-  on('doc:teams/test-team/members/alice').next({ data: () => ({ generation: 1 }), metadata: { fromCache: false } });
-  const document = (id: string, value: Record<string, unknown>) => ({ id, data: () => ({ kind: 'group', title: id, participants: ['user:alice'], lastSeq: 2, lastChangeSeq: 2, lastMessage: null, ...value }) });
-  const directory = (docs: unknown[]) => on('query:teams/test-team/conversations').next({ metadata: { fromCache: false }, docChanges: () => [], docs });
-  return { received, directory, document, stop };
-}
-
 test('Firestore listener: each Chat row carries the narrowings the document holds, as plain ids, and a Chat without any has no key', () => {
-  const { received, directory, document, stop } = watch();
+  const { received, directory, document, stop } = watchTeamDirectory(uid, scope);
   directory([
     document('narrowed', { botScopes: { bot_one: { revision: 3, localApps: ['notes'], datasets: [{ dataset: 'dataset_02' }] }, bot_two: { revision: 1 }, broken: { revision: 0 } } }),
     document('plain', {}), document('junk', { botScopes: 'oops' }),

@@ -1,29 +1,17 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { withDesktopLocale as inLocale } from './support/language';
 import * as React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { ToolGroup } from '../src/renderer/components/ToolGroup';
 import { AskUserQuestionSummary } from '../src/renderer/components/AskUserQuestionSummary';
 import { CompactionStatus } from '../src/renderer/components/CompactionStatus';
-import { DESKTOP_LOCALES, LANGUAGE_STORAGE_KEY, translate, type DesktopLocale } from '../src/renderer/i18n/locale';
+import { DESKTOP_LOCALES, translate } from '../src/renderer/i18n/locale';
 import type { ToolRunItem } from '../src/renderer/model/runItem';
 import { Theme } from '../src/renderer/theme/ThemeContext';
 import { tokens } from '../src/renderer/theme/tokens';
 
 (globalThis as { React?: typeof React }).React = React;
-
-function inLocale<T>(locale: DesktopLocale, action: () => T): T {
-  const previous = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
-  Object.defineProperty(globalThis, 'localStorage', {
-    configurable: true,
-    value: { getItem: (key: string) => key === LANGUAGE_STORAGE_KEY ? locale : null },
-  });
-  try { return action(); }
-  finally {
-    if (previous) Object.defineProperty(globalThis, 'localStorage', previous);
-    else Reflect.deleteProperty(globalThis, 'localStorage');
-  }
-}
 
 const textHTML = (text: string) => renderToStaticMarkup(React.createElement(React.Fragment, null, text));
 const render = (element: React.ReactElement) => renderToStaticMarkup(React.createElement(Theme.Provider, { value: tokens(true) }, element));

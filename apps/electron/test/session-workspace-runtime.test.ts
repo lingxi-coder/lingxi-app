@@ -870,19 +870,23 @@ test('a workspace lease prevents runtime disposal and cache eviction until it is
   assert.equal(manager.get(secondId), newer);
 });
 
-test('a dispatched slash keeps its source through a space switch until its turn ends', async (t) => {
+async function slashSession(t: TestContext, client = new WorkspaceClient()) {
   const manager = new SessionRuntimeManager({ maxCachedRuntimes: 1,
     launchConfig: ref => ({ workspace: ref.projectPath, sessionId: ref.sessionId, trusted: true }) });
   t.after(() => manager.dispose());
   const source = { projectPath: '/project', sessionId }, target = { projectPath: '/next', sessionId: secondId };
   const runtime = await manager.ensure(source, false);
-  const client = new WorkspaceClient();
   const internal = runtime as any;
   internal.activeWorkspace = source.projectPath;
   internal.activeWorkspaceTrusted = true;
   internal.wireClient(client, internal.generation);
   internal.setState({ status: 'connected' });
   manager.activateSession(source);
+  return { manager, runtime, client, target };
+}
+
+test('a dispatched slash keeps its source through a space switch until its turn ends', async (t) => {
+  const { manager, runtime, client, target } = await slashSession(t);
   await runtime.dispatchCommand({ type: 'run_slash_command', raw: '/loop 5m /babysit-prs', images: [], turn_id: 71 });
   assert.equal(runtime.hasActiveWork, true);
   const newer = await manager.ensure(target, false);
@@ -903,18 +907,7 @@ test('a dispatched slash keeps its source through a space switch until its turn 
 });
 
 test('display-only slash results settle only their matching cache leases', async (t) => {
-  const manager = new SessionRuntimeManager({ maxCachedRuntimes: 1,
-    launchConfig: ref => ({ workspace: ref.projectPath, sessionId: ref.sessionId, trusted: true }) });
-  t.after(() => manager.dispose());
-  const source = { projectPath: '/project', sessionId }, target = { projectPath: '/next', sessionId: secondId };
-  const runtime = await manager.ensure(source, false);
-  const client = new WorkspaceClient();
-  const internal = runtime as any;
-  internal.activeWorkspace = source.projectPath;
-  internal.activeWorkspaceTrusted = true;
-  internal.wireClient(client, internal.generation);
-  internal.setState({ status: 'connected' });
-  manager.activateSession(source);
+  const { manager, runtime, client, target } = await slashSession(t);
   await runtime.dispatchCommand({ type: 'run_slash_command', raw: '/status', images: [] });
   await runtime.dispatchCommand({ type: 'run_slash_command', raw: '/help', images: [], turn_id: 82 });
   const first = (client.calls[0] as any[])[1].turn_id;
@@ -930,18 +923,9 @@ test('display-only slash results settle only their matching cache leases', async
 });
 
 test('a slash that cannot be sent releases its cache lease', async (t) => {
-  const manager = new SessionRuntimeManager({ maxCachedRuntimes: 1,
-    launchConfig: ref => ({ workspace: ref.projectPath, sessionId: ref.sessionId, trusted: true }) });
-  t.after(() => manager.dispose());
-  const source = { projectPath: '/project', sessionId }, target = { projectPath: '/next', sessionId: secondId };
-  const runtime = await manager.ensure(source, false);
   const client = new WorkspaceClient();
   client.sendCommand = () => { throw new Error('connection closed before send'); };
-  const internal = runtime as any;
-  Object.assign(internal, { activeWorkspace: source.projectPath, activeWorkspaceTrusted: true });
-  internal.wireClient(client, internal.generation);
-  internal.setState({ status: 'connected' });
-  manager.activateSession(source);
+  const { manager, runtime, target } = await slashSession(t, client);
   await assert.rejects(runtime.dispatchCommand({ type: 'run_slash_command', raw: '/status', images: [], turn_id: 89 }), /before send/);
   assert.equal(runtime.hasActiveWork, false);
   await manager.ensure(target, false);

@@ -212,18 +212,8 @@ test('export rejects linked files/directories, private fields, changed revisions
     /directory links/,
   );
 });
-function installer(
-  f: Awaited<ReturnType<typeof fixture>>,
-  state: {
-    downloads: number;
-    confirmations: number;
-    changed?: () => void;
-    account?: string;
-    corrupt?: boolean;
-  },
-) {
-  const p = f.prepared;
-  const release = {
+function botRelease(p: Awaited<ReturnType<typeof fixture>>['prepared']) {
+  return {
     id: 'release1',
     appId: 'listing1',
     resourceKind: 'bot',
@@ -236,6 +226,20 @@ function installer(
     sizeBytes: p.archive.length,
     downloadPath: '/api/v3/bots/listing1/versions/release1/download',
   };
+}
+
+function installer(
+  f: Awaited<ReturnType<typeof fixture>>,
+  state: {
+    downloads: number;
+    confirmations: number;
+    changed?: () => void;
+    account?: string;
+    corrupt?: boolean;
+  },
+) {
+  const p = f.prepared;
+  const release = botRelease(p);
   const fetcher = (async (input: URL | RequestInfo, init?: RequestInit) => {
     const path = String(input);
     assert.equal(
@@ -405,19 +409,7 @@ test('Bot and application deep links remain separate and reject credentials/fore
 for (const loss of ['before commit', 'after commit'] as const) test(`Desktop handoff resumes when the ACK is lost ${loss}`, async (t) => {
   const f = await fixture(t),
     p = f.prepared;
-  const release = {
-    id: 'release1',
-    appId: 'listing1',
-    resourceKind: 'bot',
-    schema: 3,
-    manifest: p.preview.manifest,
-    files: p.inventory,
-    dependencies: [],
-    releaseDigest: p.preview.digest,
-    sha256: sha256(p.archive),
-    sizeBytes: p.archive.length,
-    downloadPath: '/api/v3/bots/listing1/versions/release1/download',
-  };
+  const release = botRelease(p);
   let completed: { instanceId: string; releaseDigest: string } | undefined,
     attempted: { instanceId: string; releaseDigest: string } | undefined,
     loseAck = true, started = false, claimId: string | undefined, downloads = 0;
@@ -553,19 +545,7 @@ test(
   async (t) => {
     const f = await fixture(t),
       p = f.prepared;
-    const release = {
-      id: 'release1',
-      appId: 'listing1',
-      resourceKind: 'bot',
-      schema: 3,
-      manifest: p.preview.manifest,
-      files: p.inventory,
-      dependencies: [],
-      releaseDigest: p.preview.digest,
-      sha256: sha256(p.archive),
-      sizeBytes: p.archive.length,
-      downloadPath: '/api/v3/bots/listing1/versions/release1/download',
-    };
+    const release = botRelease(p);
     const receipts = new Map<
       string,
       { instanceId: string; releaseDigest: string }

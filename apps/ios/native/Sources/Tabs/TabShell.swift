@@ -30,7 +30,7 @@ struct TabShell<Chat: View, Code: View, Cron: View, Settings: View>: View {
     let navigation: AppNavigationModel
     /// Scheduled results that finished since the page was last opened.
     let newCronResults: Int
-    /// Opens a conversation of the Friends list, whose rows come from the unified inbox.
+    /// Opens a conversation from Messages.
     let openInboxRow: (InboxRow) -> Void
     @ViewBuilder let chat: () -> Chat
     @ViewBuilder let code: () -> Code
@@ -100,7 +100,12 @@ struct TabShell<Chat: View, Code: View, Cron: View, Settings: View>: View {
         case .code: code()
         case .cron: cron()
         case .bots: CommunityTerms(onDecline: { navigation.userSelectedTab(.chat) }) { BotsTab() }
-        case .friends: CommunityTerms(onDecline: { navigation.userSelectedTab(.chat) }) { FriendsTab(openConversation: openInboxRow) }
+        case .messages, .friends:
+            if navigation.tabs.friendsSection == tab {
+                CommunityTerms(onDecline: { navigation.userSelectedTab(.chat) }) {
+                    FriendsTab(tab: tab, openConversation: openInboxRow)
+                }
+            }
         case .teams: CommunityTerms(onDecline: { navigation.userSelectedTab(.chat) }) { TeamsTab() }
         case .notifications: NotificationsView(navigation: navigation)
         case .settings:
@@ -233,8 +238,8 @@ struct TabShell<Chat: View, Code: View, Cron: View, Settings: View>: View {
 
     private func badge(_ tab: AppTab) -> Int? {
         switch tab {
-        // Unread private chats, plus the requests and invitations waiting for an answer.
-        case .friends: FirebaseAccount.shared.user == nil ? nil : inbox.unreadBadge + friends.badge
+        case .messages: FirebaseAccount.shared.user == nil ? nil : inbox.unreadBadge
+        case .friends: FirebaseAccount.shared.user == nil ? nil : friends.badge
         case .bots: FirebaseAccount.shared.user == nil ? nil : botsBadge.count
         case .cron: newCronResults
         default: nil
@@ -308,6 +313,7 @@ extension AppTab {
         switch self {
         case .chat: "session_mode_chat"
         case .code: "session_mode_code"
+        case .messages: "session_details_messages"
         case .friends: "friends_title"
         case .bots: "drawer_remote_controllers"
         case .cron: "settings_title_cron"
@@ -320,6 +326,7 @@ extension AppTab {
         switch self {
         case .chat: "bubble.left"
         case .code: "chevron.left.forwardslash.chevron.right"
+        case .messages: "bubble.left.and.bubble.right"
         case .friends: "person.crop.circle"
         case .bots: "desktopcomputer"
         case .cron: "clock"

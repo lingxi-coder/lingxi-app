@@ -63,6 +63,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.lingxi.code.R
+import com.lingxi.code.tabs.MainDrawerTitle
 import com.lingxi.code.teams.TeamsListLogic
 import com.lingxi.code.teams.TeamsMessageState
 import com.lingxi.code.teams.ConversationListRow
@@ -76,9 +77,8 @@ import com.lingxi.code.theme.rememberReduceMotion
 import com.lingxi.code.theme.lingxiOutlinedColors
 
 /**
- * The contacts page of Friends (docs/FRIENDS-CLIENTS.md D3, D4, D5, D27): header, the name banner, the Team invitations and Requests sections, the filter
-
- * and the friends. [onClose] is null beside the conversation list (wide). A change of [scrollToRequests] brings the top of the requests area into view (the `friend/requests` link and push): the Team
+ * The Friends root and the contacts page pushed from Messages (docs/FRIENDS-CLIENTS.md D3, D4, D5, D27).
+ * A change of [scrollToRequests] brings the top of the requests area into view (the `friend/requests` link and push): the Team
  * invitations when there are any, else the Requests. An invitation reads as live or expired against [FriendsState.nowMs].
  */
 @Composable
@@ -86,6 +86,7 @@ internal fun FriendsListScreen(
     state: FriendsState,
     uid: String,
     onClose: (() -> Unit)?,
+    isRoot: Boolean = false,
     listState: LazyListState,
     scrollToRequests: Int,
     focusedOffer: String? = null,
@@ -143,9 +144,13 @@ internal fun FriendsListScreen(
                 )
                 IconButton(onClick = { searching = false; query = "" }) { Icon(Icons.Outlined.Close, stringResource(R.string.common_close)) }
             } else {
-                if (onClose != null) IconButton(onClick = onClose) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, stringResource(R.string.onboarding_back)) }
-                Text(stringResource(R.string.friends_contacts), Modifier.weight(1f).padding(start = 8.dp).semantics { heading() },
-                    style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (isRoot) {
+                    MainDrawerTitle(stringResource(R.string.friends_title), Modifier.weight(1f))
+                } else {
+                    if (onClose != null) IconButton(onClick = onClose) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, stringResource(R.string.onboarding_back)) }
+                    Text(stringResource(R.string.friends_contacts), Modifier.weight(1f).padding(start = 8.dp).semantics { heading() },
+                        style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
                 IconButton(onClick = { searching = true }, modifier = Modifier.testTag(FriendsTags.SEARCH)) { Icon(Icons.Outlined.Search, stringResource(R.string.friends_filter_placeholder)) }
                 IconButton(onClick = onAdd, modifier = Modifier.testTag(FriendsTags.ADD)) { Icon(Icons.Outlined.PersonAdd, stringResource(R.string.friends_add)) }
                 Box {

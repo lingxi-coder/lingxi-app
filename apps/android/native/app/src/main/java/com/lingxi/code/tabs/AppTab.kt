@@ -20,6 +20,7 @@ enum class AppTab(val key: String, @StringRes val titleRes: Int) {
     Notifications("notifications", R.string.notifications_title),
     Bots("bots", R.string.drawer_remote_controllers),
     Teams("teams", R.string.teams_title),
+    Messages("messages", R.string.session_details_messages),
     Friends("friends", R.string.friends_title),
     Settings("settings", R.string.settings_title_main);
 
@@ -41,7 +42,7 @@ enum class AppTab(val key: String, @StringRes val titleRes: Int) {
 /** The drawer's groups. Settings and Notifications are in its footer. */
 enum class AppTabGroup(@StringRes val titleRes: Int, val tabs: List<AppTab>) {
     Ai(R.string.drawer_group_ai, listOf(AppTab.Chat, AppTab.Code, AppTab.Cron)),
-    Contacts(R.string.drawer_group_contacts, listOf(AppTab.Friends, AppTab.Teams)),
+    Contacts(R.string.drawer_group_contacts, listOf(AppTab.Messages, AppTab.Friends, AppTab.Teams)),
     Devices(R.string.drawer_group_devices, listOf(AppTab.Bots)),
 }
 
@@ -62,7 +63,7 @@ interface TabHost {
     /** Pushed screens above [tab]'s root; 0 = on the root. The bar is only shown on roots. */
     fun reportDepth(tab: AppTab, depth: Int)
 
-    /** Select Friends and act on [link] there once: confirm an Add, show the Requests, or open a friend's chat. */
+    /** Open a friend link in Friends or an inbox conversation in Messages. */
     fun requestFriends(link: FriendLink)
 }
 
@@ -74,8 +75,10 @@ data class SettingsJump(val id: Long, val route: String, val origin: AppTab?)
 /** A request to open a computer, or one of its sessions, in the Bots tab; consumed once through `onRequestHandled(id)`. */
 data class BotsRequest(val id: Long, val hostId: String, val sessionId: String?)
 
-/** A request to act on a Friends link in the Friends tab; consumed once through `onFriendsRequestHandled(id)`. */
-data class FriendsRequest(val id: Long, val link: FriendLink)
+/** Only inbox rows and notifications carry the expected pair team. Keep Back in their own section. */
+data class FriendsRequest(val id: Long, val link: FriendLink) {
+    val tab: AppTab get() = if (link is FriendLink.Chat && link.expectedTeam != null) AppTab.Messages else AppTab.Friends
+}
 
 /** The user tapped the already selected tab; [depth] is how many screens were pushed on it at that moment. */
 data class TabReselect(val tab: AppTab, val depth: Int)

@@ -270,7 +270,10 @@ struct TeamConversationView: View {
         let visible: Bool
     }
 
-    private var selectedTabIsVisible: Bool { sectionActive && navigation.tabs.selected == (workspace.pair == nil ? .teams : .friends) }
+    private var selectedTabIsVisible: Bool {
+        let selected = navigation.tabs.selected
+        return sectionActive && (workspace.pair == nil ? selected == .teams : selected.usesFriendsWorkspace)
+    }
 
     private var activeInboxRef: InboxRef? {
         guard selectedTabIsVisible, !sourceCovered, !sourceCoverage.isCovered,

@@ -22,19 +22,19 @@ import org.junit.Test
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class TabShellStateTest {
-    @Test fun drawerTeamsResetsPendingTargetsAndPreservesTheFriendsShortcut() {
+    @Test fun drawerTeamsResetsPendingTargetsAndPreservesTheMessagesShortcut() {
         val state = TabShellState()
         state.requestTeams("INVITE")
         state.openTeamsHome()
         assertEquals(AppTab.Teams, state.selected)
         assertNull(state.teamsJoinCode)
         assertTrue(state.teamsHomeRequested)
-        assertFalse(state.teamsFromFriends)
-        state.openTeamsHome(fromFriends = true)
-        assertTrue(state.teamsFromFriends)
+        assertFalse(state.teamsFromMessages)
+        state.openTeamsHome(fromMessages = true)
+        assertTrue(state.teamsFromMessages)
         state.openTeamLink(com.lingxi.code.teams.TeamShareLinks.Request.Conversation("team", "conversation"))
         assertFalse(state.teamsHomeRequested)
-        assertFalse(state.teamsFromFriends)
+        assertFalse(state.teamsFromMessages)
     }
 
     @Test
@@ -402,6 +402,23 @@ class TabShellStateTest {
         assertEquals(second, state.friendsRequest)
         state.onFriendsRequestHandled(second.id)
         assertNull(state.friendsRequest)
+    }
+
+    @Test
+    fun inboxChatsBelongToMessagesAndFriendLinksBelongToFriends() {
+        val state = TabShellState()
+        state.requestFriends(FriendLink.Chat("peer", "pair", 7, "friend_chat"))
+        assertEquals(AppTab.Messages, state.selected)
+        val inbox = state.friendsRequest!!
+        state.select(AppTab.Friends)
+        assertEquals(AppTab.Messages, inbox.tab)
+        state.requestFriends(FriendLink.Chat("peer"))
+        state.onFriendsRequestHandled(inbox.id)
+        assertEquals(AppTab.Friends, state.friendsRequest?.tab)
+        state.requestFriends(FriendLink.Offer("team"))
+        assertEquals(AppTab.Friends, state.selected)
+        state.openInboxTeam("team", "channel", 7)
+        assertTrue(state.teamsFromMessages)
     }
 
     @Test

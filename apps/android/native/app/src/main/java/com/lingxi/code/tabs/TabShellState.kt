@@ -29,7 +29,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 class TabShellState(
     selected: AppTab = AppTab.Chat,
     settingsOrigin: AppTab? = null,
-    fromFriends: Boolean = false,
+    fromMessages: Boolean = false,
     sessionTab: AppTab = AppTab.Chat,
     conversationTab: AppTab? = null,
     chatProject: String? = null,
@@ -219,13 +219,13 @@ class TabShellState(
     var botsRequest: BotsRequest? by mutableStateOf(null)
         private set
 
-    var teamsFromFriends by mutableStateOf(fromFriends)
+    var teamsFromMessages by mutableStateOf(fromMessages)
         private set
     var teamsHomeRequested by mutableStateOf(false)
         private set
 
-    fun openTeamsHome(fromFriends: Boolean = false) {
-        teamsFromFriends = fromFriends
+    fun openTeamsHome(fromMessages: Boolean = false) {
+        teamsFromMessages = fromMessages
         channelInvite = null
         teamsJoinCode = null
         inboxTeamRequest = null
@@ -242,8 +242,8 @@ class TabShellState(
     internal var channelInvite: com.lingxi.code.teams.ChannelInviteIntent? by mutableStateOf(null)
         private set
 
-    internal fun selectTeamRoute(fromFriends: Boolean = false) {
-        teamsFromFriends = fromFriends
+    internal fun selectTeamRoute(fromMessages: Boolean = false) {
+        teamsFromMessages = fromMessages
         teamsHomeRequested = false
         selected = AppTab.Teams
     }
@@ -277,7 +277,7 @@ class TabShellState(
 
     internal fun openInboxTeam(teamId: String, conversationId: String, generation: Long, messageId: String? = null) {
         inboxTeamRequest = InboxTeamRequest(nextId(), teamId, conversationId, generation, messageId)
-        selectTeamRoute(fromFriends = true)
+        selectTeamRoute(fromMessages = true)
     }
 
     internal fun onInboxTeamHandled(id: Long) {
@@ -308,8 +308,9 @@ class TabShellState(
         private set
 
     override fun requestFriends(link: FriendLink) {
-        friendsRequest = FriendsRequest(nextId(), link)
-        selected = AppTab.Friends
+        val request = FriendsRequest(nextId(), link)
+        friendsRequest = request
+        selected = request.tab
     }
 
     fun onFriendsRequestHandled(id: Long) {
@@ -356,14 +357,14 @@ class TabShellState(
         val Saver: Saver<TabShellState, Any> = listSaver<TabShellState, String>(
             save = { state ->
                 listOf(
-                    state.selected.key, state.settingsNav.origin?.key.orEmpty(), if (state.teamsFromFriends) "1" else "",
+                    state.selected.key, state.settingsNav.origin?.key.orEmpty(), if (state.teamsFromMessages) "1" else "",
                     state.sessionTab.key, state.conversationTab?.key.orEmpty(),
                     state.chatProject.orEmpty(), state.codeProject.orEmpty(), state.conversationOrigin?.key.orEmpty(),
                 )
             },
             restore = {
                 TabShellState(
-                    selected = AppTab.fromKey(it[0]) ?: AppTab.Chat, settingsOrigin = AppTab.fromKey(it[1]), fromFriends = it[2].isNotEmpty(),
+                    selected = AppTab.fromKey(it[0]) ?: AppTab.Chat, settingsOrigin = AppTab.fromKey(it[1]), fromMessages = it[2].isNotEmpty(),
                     sessionTab = AppTab.fromKey(it[3]) ?: AppTab.Chat, conversationTab = AppTab.fromKey(it[4]),
                     chatProject = it[5].ifEmpty { null }, codeProject = it[6].ifEmpty { null }, conversationOrigin = AppTab.fromKey(it[7]),
                 )

@@ -10,6 +10,7 @@ struct FriendsListView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// Increase when `friend/requests` was opened.
     var scrollToRequests = 0
+    var scrollToTop = 0
     let onOpen: (String) -> Void
     let onAdd: () -> Void
     let onMe: () -> Void
@@ -24,6 +25,7 @@ struct FriendsListView: View {
     @State private var showAllSent = false
     /// `friend/requests` was opened: scroll to the team invitations or the requests as soon as there are any.
     @State private var scrollPending = false
+    private static let topID = "friends.list.top"
     private static let offersID = "friends.list.offers"
     private static let requestsID = "friends.list.requests"
 
@@ -34,7 +36,7 @@ struct FriendsListView: View {
         let strings = TeamsListStrings.current
         return ScrollViewReader { proxy in
             List {
-                if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { meRow }
+                if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { meRow.id(Self.topID) }
                 if friends.profile?.displayName == FriendsLogic.placeholderName { namePrompt }
                 // The empty state also waits for the offers: they are a listener of their own, and an invitation is something to show.
                 if friends.loading || (friends.list.isEmpty && !friends.cardsFailed && !friends.offersAnswered) {
@@ -80,6 +82,11 @@ struct FriendsListView: View {
                 guard request > 0 else { return }
                 scrollPending = true
                 scrollToRequestsIfReady(proxy)
+            }
+            .onChange(of: scrollToTop) { _, _ in
+                let filtering = !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                let target = filtering ? shown.first?.id : Self.topID
+                if let target { withAnimation(.lxMotion(reduceMotion)) { proxy.scrollTo(target, anchor: .top) } }
             }
             .onChange(of: friends.cardsLoaded) { _, _ in scrollToRequestsIfReady(proxy) }
             .onChange(of: friends.offersAnswered) { _, _ in scrollToRequestsIfReady(proxy) }

@@ -8,7 +8,9 @@ struct TeamInboxRoute: Equatable {
 
 /// Stable restoration and route keys.
 enum AppTab: String, CaseIterable, Hashable, Sendable {
-    case chat, code, friends, bots, cron, notifications, settings, teams
+    case chat, code, messages, friends, bots, cron, notifications, settings, teams
+
+    var usesFriendsWorkspace: Bool { self == .messages || self == .friends }
 
     /// The section that lists and opens sessions of `mode`.
     init(mode: SessionMode) { self = mode == .chat ? .chat : .code }
@@ -18,7 +20,7 @@ enum AppTab: String, CaseIterable, Hashable, Sendable {
         switch self {
         case .chat: .chat
         case .code: .code
-        case .friends, .bots, .cron, .notifications, .settings, .teams: nil
+        case .messages, .friends, .bots, .cron, .notifications, .settings, .teams: nil
         }
     }
 }
@@ -30,7 +32,7 @@ enum AppTabGroup: String, CaseIterable, Sendable {
     var tabs: [AppTab] {
         switch self {
         case .ai: [.chat, .code, .cron]
-        case .contacts: [.friends, .teams]
+        case .contacts: [.messages, .friends, .teams]
         case .devices: [.bots]
         }
     }
@@ -41,7 +43,7 @@ extension EnvironmentValues {
     @Entry var isWideLayout = false
 }
 
-/// A request to open a computer, or one of its chats, in the Bots tab (deep link, push notification).
+/// A private conversation opened from Messages or a notification.
 struct FriendsInboxRoute: Equatable {
     let ref: InboxRef
     let peer: String
@@ -49,6 +51,7 @@ struct FriendsInboxRoute: Equatable {
     let request = UUID()
 }
 
+/// A request to open a computer, or one of its chats, in the Bots tab (deep link, push notification).
 struct BotsRequest: Equatable {
     var hostID: String
     var sessionID: String?
@@ -65,10 +68,18 @@ final class TabCoordinator {
         didSet {
             if selected != oldValue { selectionRevision &+= 1 }
             if selected.mode != nil { sessionTab = selected }
+            if selected.usesFriendsWorkspace, selected != friendsSection {
+                // Only one stack can own the active friendship and its pending routes.
+                depth[friendsSection] = 0
+                if selected == .messages { friendsRequest = nil } else { friendsInboxRequest = nil }
+                friendsSection = selected
+            }
         }
     }
     /// The Chat or Code section used last: where session pages (terminal, apps, details) open from elsewhere.
     private(set) var sessionTab: AppTab = .chat
+    /// Keep the current friendship stack mounted across jumps to Settings or another section.
+    private(set) var friendsSection: AppTab = .friends
     /// Pushed screens above each tab's root, as the tab reports them (`reportDepth`). The Chat, Code and
     /// Settings stacks live in `AppNavigationModel`, which answers for them (`depth(of:)`).
     var depth: [AppTab: Int] = [:]

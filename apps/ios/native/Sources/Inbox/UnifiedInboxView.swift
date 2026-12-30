@@ -74,7 +74,7 @@ struct UnifiedInboxView: View {
             if let first = inbox.visible.first { withAnimation(.lxMotion(reduceMotion)) { proxy.scrollTo(first.id, anchor: .top) } }
         }
         }
-        .navigationTitle(AppTab.friends.title)
+        .navigationTitle(AppTab.messages.title)
         .navigationSubtitle(viewSubtitle)
         .refreshable { inbox.refreshNow() }
         .toolbar {
@@ -159,7 +159,7 @@ struct UnifiedInboxView: View {
                 Button("common_retry", action: retry)
             }
         } else {
-            ContentUnavailableView("inbox_empty", systemImage: inbox.showArchived ? "archivebox" : AppTab.friends.symbol)
+            ContentUnavailableView("inbox_empty", systemImage: inbox.showArchived ? "archivebox" : AppTab.messages.symbol)
                 .accessibilityIdentifier("inbox.empty")
                 .allowsHitTesting(false)
         }

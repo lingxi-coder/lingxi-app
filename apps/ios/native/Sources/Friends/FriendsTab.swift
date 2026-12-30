@@ -43,7 +43,7 @@ private enum FriendsSheet: Identifiable {
     }
 }
 
-/// The Friends tab (docs/FRIENDS-CLIENTS.md D1, D3): the private chats, the contacts (invitations, requests and friends), Add friend, Profile
+/// Messages opens private chats and Friends opens contacts (invitations, requests and friends). Both support Add friend, Profile
 /// settings, Blocked people, and a friend's chat with its Bots. It reads the shell state from the environment:
 /// `TabCoordinator` (the `friend/*` link hand-off, depth, re-tap requests), `AppNavigationModel` (the sign-in jump to
 /// Settings/Account, which remembers this tab as the way back), the app-level `FriendsWorkspace` (data; started by the
@@ -61,6 +61,7 @@ struct FriendsTab: View {
     @Environment(\.isWideLayout) private var wide
     @Environment(\.scenePhase) private var scenePhase
 
+    let tab: AppTab
     /// Opens a row of the conversation list.
     let openConversation: (InboxRow) -> Void
 
@@ -77,24 +78,25 @@ struct FriendsTab: View {
             .sheet(item: $sheet) { sheetContent($0) }
             // The profile is read on the first open per account (D2): it names the viewer's friend link and tells whether the name is still `Member`.
             .task(id: friends.uid) { if friends.uid != nil { await friends.loadProfile() } }
-            .onChange(of: tabs.friendsInboxRequest, initial: true) { _, _ in consumeInbox() }
-            .onChange(of: tabs.friendsRequest, initial: true) { _, _ in consume() }
+            .onChange(of: tabs.selected, initial: true) { _, _ in consumePending() }
+            .onChange(of: tabs.friendsInboxRequest) { _, _ in consumePending() }
+            .onChange(of: tabs.friendsRequest) { _, _ in consumePending() }
             .onChange(of: friends.uid) { _, uid in
                 resetNavigation()
                 sheet = nil
-                if uid != nil { consume() }
+                scrollToRequests = 0
+                if uid != nil { consumePending() }
             }
-            .onChange(of: friends.cardsLoaded) { _, _ in consume(); consumeInbox() }
-            .onChange(of: friends.cardsFailed) { _, _ in consume(); consumeInbox() }
+            .onChange(of: friends.cardsLoaded) { _, _ in consumePending() }
+            .onChange(of: friends.cardsFailed) { _, _ in consumePending() }
             .onChange(of: path) { _, _ in
                 reportDepth()
                 syncChat()
             }
             .onChange(of: pane) { _, _ in syncChat() }
             .onChange(of: wide, initial: true) { _, isWide in adopt(wide: isWide) }
-            .onChange(of: tabs.popToRootRequests[.friends]) { _, _ in path = [] }
-            .onChange(of: tabs.scrollToTopRequests[.friends]) { _, _ in scrollToTop += 1 }
-            .onChange(of: contactsShown) { _, shown in if !shown { scrollToRequests = 0 } }
+            .onChange(of: tabs.popToRootRequests[tab]) { _, _ in resetNavigation() }
+            .onChange(of: tabs.scrollToTopRequests[tab]) { _, _ in scrollToTop += 1 }
             .onChange(of: scenePhase) { _, phase in
                 if phase == .active { friends.foregrounded() }
             }
@@ -109,8 +111,8 @@ struct FriendsTab: View {
         } else {
             NavigationStack(path: $path) {
                 root
-                    .navigationTitle(AppTab.friends.title)
-                    .mainDrawerToolbar(.friends)
+                    .navigationTitle(tab.title)
+                    .mainDrawerToolbar(tab)
                     .navigationDestination(for: FriendsRoute.self) { destination($0) }
             }
         }
@@ -119,8 +121,10 @@ struct FriendsTab: View {
     /// The root of the phone stack: the list, or the reason there is none.
     @ViewBuilder
     private var root: some View {
-        if friends.uid != nil || InboxStore.showsFixtureRows {
+        if tab == .messages && (friends.uid != nil || InboxStore.showsFixtureRows) {
             conversations
+        } else if friends.uid != nil {
+            contacts
         } else {
             signedOutView
         }
@@ -129,7 +133,7 @@ struct FriendsTab: View {
     private var widePanes: some View {
         HStack(spacing: 0) {
             NavigationStack {
-                conversations
+                root.navigationTitle(tab.title)
             }
             .frame(width: 360)
             Divider()
@@ -145,17 +149,15 @@ struct FriendsTab: View {
         }
     }
 
-    /// The root: private chats by latest activity.
+    /// Contacts opened from Messages remain a child page so Back returns to the conversation list.
     private var conversations: some View {
         UnifiedInboxView(requests: friends.badge, scrollToTop: scrollToTop, open: openConversation,
                          openContacts: { open(.contacts) }, addFriend: { open(.add) })
     }
 
-    private var contactsShown: Bool { wide ? pane == .contacts : path.contains(.contacts) }
-
     private var contacts: some View {
         FriendsListView(
-            scrollToRequests: scrollToRequests,
+            scrollToRequests: scrollToRequests, scrollToTop: tab == .friends ? scrollToTop : 0,
             onOpen: { open(.chat($0)) }, onAdd: { open(.add) }, onMe: { open(.me) }, onProfile: { open(.profile) }, onBlocked: { open(.blocked) },
             onJoined: joined)
     }
@@ -191,12 +193,12 @@ struct FriendsTab: View {
     }
 
     private var signedOutView: some View {
-        TeamsStateView(systemImage: "person.crop.circle", title: "remote_signed_out_title", message: "friends_signin") {
-            Button("remote_sign_in") { navigation.showSettings(.account, origin: .friends) }
+        TeamsStateView(systemImage: tab.symbol, title: "remote_signed_out_title", message: "friends_signin") {
+            Button("remote_sign_in") { navigation.showSettings(.account, origin: tab) }
                 .buttonStyle(.borderedProminent)
-                .accessibilityIdentifier("friends.signin")
+                .accessibilityIdentifier(tab.rawValue + ".signin")
         }
-        .accessibilityIdentifier("friends.signedout")
+        .accessibilityIdentifier(tab.rawValue + ".signedout")
     }
 
     @ViewBuilder
@@ -255,7 +257,8 @@ struct FriendsTab: View {
     }
 
     private func reportDepth() {
-        tabs.reportDepth(.friends, wide ? 0 : path.count)
+        guard tabs.friendsSection == tab else { return }
+        tabs.reportDepth(tab, wide ? 0 : path.count)
     }
 
     /// Another account: what was open belonged to the old one.
@@ -280,11 +283,15 @@ struct FriendsTab: View {
 
     /// A friend's chat keeps its listeners for as long as its screen is on the stack, visible or not; leaving it stops them.
     private func syncChat() {
+        guard tabs.friendsSection == tab else { return }
         friends.openChat(wide ? pane?.chatUID : path.compactMap(\.chatUID).first)
     }
 
-    /// A `friend/*` link or push, once someone is signed in (D8, D16). It never redeems by itself: `friend/add` only
-    /// opens the confirmation.
+    private func consumePending() {
+        guard tabs.selected == tab else { return }
+        if tab == .messages { consumeInbox() } else { consume() }
+    }
+
     private func consumeInbox() {
         guard friends.uid != nil, friends.cardsLoaded || friends.cardsFailed, let request = tabs.friendsInboxRequest else { return }
         tabs.friendsInboxRequest = nil
@@ -300,6 +307,7 @@ struct FriendsTab: View {
         }
     }
 
+    /// A `friend/*` link or push (D8, D16). `friend/add` only opens the confirmation.
     private func consume() {
         guard friends.uid != nil, let request = tabs.friendsRequest else { return }
         switch request {
@@ -311,13 +319,11 @@ struct FriendsTab: View {
             friends.focusedOffer = nil
             tabs.friendsRequest = nil
             resetNavigation()
-            open(.contacts)
             scrollToRequests += 1
         case let .offer(teamID):
             tabs.friendsRequest = nil
             resetNavigation()
             friends.focusedOffer = teamID
-            open(.contacts)
             scrollToRequests += 1
         case let .pair(teamID):
             guard friends.cardsLoaded || friends.cardsFailed else { return }

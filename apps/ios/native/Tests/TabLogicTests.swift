@@ -34,7 +34,10 @@ final class TabLogicTests: XCTestCase {
     }
 
     func testEverySectionIsInOneDrawerGroupOrTheFooter() {
-        XCTAssertEqual(AppTabGroup.allCases.map(\.tabs), [[.chat, .code, .cron], [.friends, .teams], [.bots]])
+        XCTAssertEqual(AppTabGroup.allCases.map(\.tabs), [[.chat, .code, .cron], [.messages, .friends, .teams], [.bots]])
+        XCTAssertEqual(AppTab(rawValue: "messages"), .messages)
+        XCTAssertNil(AppTab.messages.mode)
+        XCTAssertEqual(AppTab.allCases.filter(\.usesFriendsWorkspace), [.messages, .friends])
         XCTAssertEqual(Set(AppTab.allCases).subtracting(AppTabGroup.allCases.flatMap(\.tabs)), [.settings, .notifications])
         XCTAssertNil(AppTab(rawValue: "chats"))
     }

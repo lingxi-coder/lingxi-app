@@ -4,7 +4,7 @@ import com.google.firebase.FirebaseApp
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
-/** Incoming requests and live invitations appear on Friends. The drawer adds the unread private chats. */
+/** Friends shows incoming requests and live invitations. Messages shows unread private chats. */
 object FriendsBadge {
     val count: StateFlow<Int>
         get() = runCatching { FriendsWorkspace.get(FirebaseApp.getInstance().applicationContext).requestsBadge }.getOrElse { silent }

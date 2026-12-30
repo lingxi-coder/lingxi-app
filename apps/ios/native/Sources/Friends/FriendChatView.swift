@@ -6,6 +6,7 @@ import SwiftUI
 /// (View profile, Remove, Block), the Bots button (D21), the notice, and the unavailable state once the friendship has ended.
 struct FriendChatView: View {
     @Environment(FriendsWorkspace.self) private var friends
+    @Environment(\.mainSectionIsActive) private var sectionActive
     @Environment(\.scenePhase) private var scenePhase
     let uid: String
     var notification: FriendsInboxRoute?
@@ -56,7 +57,7 @@ struct FriendChatView: View {
             .task(id: friends.friend(uid)?.uid) { await friends.refreshProfile(of: uid) }
     }
 
-    private var sourceVisible: Bool { scenePhase == .active && !viewing && pending == nil }
+    private var sourceVisible: Bool { sectionActive && scenePhase == .active && !viewing && pending == nil }
 
     /// What the screen shows: the chat, the wait for it, or the end of the friendship.
     private enum Phase {

@@ -34,8 +34,10 @@ Shared test vectors, loaded by every client's unit tests and never adjusted per 
 | --- | --- |
 | Desktop | Rail mode `friends` after `teams`, before `apps`. `SidebarMode` and `AppPage` gain `friends`; `pageForMode`, `reconcileSidebarMode` and `restoredSidebarMode` treat it like `teams`. The sidebar is the Friends root (D3); the main area is a chat or one page (Add friend, My card, Profile settings, Blocked people). |
 | Web | `/friends` (list and chat) and `/friends/add`. Both belong to the `teams` security zone (`securityZone`, `firebase.json` headers and CSP, exactly as `/teams`). |
-| iOS | `AppTab.friends` in the drawer group `.contacts`, before `.teams`, titled "Friends" / "好友". Its root is the list of private chats (`UnifiedInboxView`); D3 is the contacts page, opened from the root. |
-| Android | `AppTab.Friends` in the drawer group `Contacts`, before `Teams`, same title. Its root is the list of private chats (`InboxScreen`); D3 is the contacts page, opened from the root. |
+| iOS | The `.contacts` group lists `.messages`, `.friends`, then `.teams`. Messages opens private chats in `UnifiedInboxView`. Friends opens the contacts list (D3). |
+| Android | The `Contacts` group lists `Messages`, `Friends`, then `Teams`. Messages opens private chats in `InboxScreen`. Friends opens the contacts list (D3). |
+
+On mobile, opening a private chat from Messages or a notification returns to Messages on Back. The contacts shortcut in Messages opens D3 as a child page. Friend links and invitations open in Friends.
 
 **D2 Account and data sources.**
 - Friends uses the Teams Firebase account. Signed out, Friends shows the Teams signed-out state with `friends_signin`.
@@ -57,7 +59,7 @@ Wire types are in appendix A.
 
 ### Screens
 
-**D3 Friends root** (on iOS and Android: the contacts page, titled `friends_contacts`). Header: `friends_title`, an Add friend button (`friends_add`) and a "more" menu with exactly two
+**D3 Friends root** (titled `friends_contacts` when opened from Messages on mobile). The header includes `friends_title`, an Add friend button (`friends_add`) and a "more" menu with exactly two
 items, `friends_profile_title` and `friends_blocked_title` (these two screens are reached only from here, on every
 client). Body, top to bottom:
 1. Name banner when `profile.displayName` is `Member` (the backend fallback): `friends_name_prompt` with the action
@@ -241,8 +243,9 @@ is missing or empty show `Member` (the existing `teams_member` string). Nothing 
 **D14 Badge** (vectors `badge`, `offers.badge`). `incoming request count + sum of the D13 unread over the friends cards +
 the number of live team offers (D28)`, rendered by the client's existing tab-badge rule (nothing at 0, the number up to 99, `99+` from 100). Outgoing requests add
 nothing. Shown on the Desktop rail button (accessibility label `desktop_friends_rail_unread`, in Desktop's
-`navigationCatalog.ts`, parallel to `desktop_teams_rail_unread`), on the iOS and Android Friends tab (accessibility
-`tabs_badge_unread`) and, on Web, in the page header and document title. Counted only while signed in.
+`navigationCatalog.ts`, parallel to `desktop_teams_rail_unread`) and, on Web, in the page header and document title.
+On iOS and Android, Messages shows unread private chats and Friends counts incoming requests and live team offers.
+Counted only while signed in.
 
 **D15 Add friend from a Team member.** Each human member except me gets an Add friend action (`friends_add`) in the
 Team member list (Desktop and Web drawer members tab, iOS `TeamDetailsPage`, Android `TeamDetailsScreens`); Bots have

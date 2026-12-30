@@ -15,11 +15,11 @@ final class UnifiedInboxUITests: XCTestCase {
         app.launchEnvironment["LINGXI_UI_TEST_INBOX_LOADING"] = "1"
         app.launchArguments += ["-AppleLanguages", "(en)"]
         app.launch()
-        app.selectTab(.friends, timeout: 20)
+        app.selectTab(.messages, timeout: 20)
 
         let progress = app.descendants(matching: .any)["inbox.loading"].firstMatch
         XCTAssertTrue(progress.waitForExistence(timeout: 20), app.debugDescription)
-        let bar = app.navigationBars["Friends"]
+        let bar = app.navigationBars["Messages"]
         XCTAssertTrue(bar.waitForExistence(timeout: 5), app.debugDescription)
         let options = bar.buttons["inbox.options"]
         XCTAssertTrue(options.isHittable)
@@ -32,7 +32,7 @@ final class UnifiedInboxUITests: XCTestCase {
         XCTAssertFalse(app.descendants(matching: .any)["inbox.connection"].firstMatch.exists)
         if app.windows.firstMatch.frame.width < 840 {
             let drawer = bar.buttons["navigation.open"]
-            let title = bar.staticTexts["Friends"].firstMatch
+            let title = bar.staticTexts["Messages"].firstMatch
             XCTAssertTrue(drawer.isHittable)
             XCTAssertTrue(title.exists)
             XCTAssertLessThan(drawer.frame.maxX, title.frame.minX)
@@ -52,7 +52,7 @@ final class UnifiedInboxUITests: XCTestCase {
             app.launchEnvironment["LINGXI_UI_TEST_INBOX_ONLINE"] = online ? "1" : "0"
             app.launchArguments = ["-AppleLanguages", "(en)", "-theme", online ? "light" : "dark"]
             app.launch()
-            app.selectTab(.friends, timeout: 20)
+            app.selectTab(.messages, timeout: 20)
 
             let status = app.descendants(matching: .any)["inbox.connection"].firstMatch
             let firstChat = app.buttons["inbox.row.team:qa-alpha:friend_chat"]
@@ -68,14 +68,14 @@ final class UnifiedInboxUITests: XCTestCase {
         }
     }
 
-    func testFriendsListsPrivateChatsAndLeadsToContacts() {
+    func testMessagesListsPrivateChatsAndLeadsToContacts() {
         let app = XCUIApplication()
         app.launchEnvironment["LINGXI_UI_TESTING"] = "1"
         app.launchEnvironment["LINGXI_UI_TEST_INBOX"] = "1"
         app.launchEnvironment["LINGXI_ISOLATED_SIM_TEST"] = "1"
         app.launchEnvironment["LINGXI_UI_TEST_INBOX_SEARCH"] = "1"
         app.launch()
-        app.selectTab(.friends, timeout: 20)
+        app.selectTab(.messages, timeout: 20)
 
         let alpha = app.buttons["inbox.row.team:qa-alpha:friend_chat"]
         let beta = app.buttons["inbox.row.team:qa-beta:friend_chat"]
@@ -94,5 +94,15 @@ final class UnifiedInboxUITests: XCTestCase {
         XCTAssertFalse(app.buttons["inbox.workspace"].exists)
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9)).tap()
         XCTAssertTrue(app.buttons["friends.contacts"].waitForExistence(timeout: 5))
+        app.buttons["friends.contacts"].tap()
+        XCTAssertTrue(app.collectionViews["friends.list"].waitForExistence(timeout: 5))
+        app.navigationBars.buttons["BackButton"].firstMatch.tap()
+        XCTAssertTrue(alpha.waitForExistence(timeout: 5))
+
+        app.selectTab(.friends)
+        XCTAssertTrue(app.descendants(matching: .any)["friends.signedout"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertFalse(alpha.exists)
+        app.selectTab(.messages)
+        XCTAssertTrue(alpha.waitForExistence(timeout: 5))
     }
 }

@@ -11,16 +11,16 @@ final class ConversationDataReleaseUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments += ["-AppleLanguages", "(zh-Hans)"]
         app.launch()
-        // A fresh install displays the welcome screen before the inbox.
+        // A fresh install displays the welcome screen before Chat.
         let welcome = app.buttons["onboarding.primaryAction"]
         if welcome.waitForExistence(timeout: 5) {
             welcome.tap()
             XCTAssertTrue(welcome.waitForNonExistence(timeout: 10), app.debugDescription)
         }
-        // Public builds open the inbox, even with no existing conversation.
-        let inbox = app.collectionViews["inbox.list"].firstMatch
         app.openMainNavigation(timeout: 40)
         XCTAssertTrue(app.buttons["tab.bots"].firstMatch.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["tab.messages"].firstMatch.exists)
+        XCTAssertTrue(app.buttons["tab.friends"].firstMatch.exists)
         XCTAssertTrue(app.buttons["tab.teams"].firstMatch.exists)
         XCTAssertFalse(app.buttons["tab.apps"].exists)
         XCTAssertFalse(app.buttons["tab.datasets"].exists)

@@ -65,14 +65,14 @@ class TabLogicTest {
 
     @Test fun everySectionIsInOneDrawerGroupOrTheFooter() {
         assertEquals(
-            listOf(listOf(AppTab.Chat, AppTab.Code, AppTab.Cron), listOf(AppTab.Friends, AppTab.Teams), listOf(AppTab.Bots)),
+            listOf(listOf(AppTab.Chat, AppTab.Code, AppTab.Cron), listOf(AppTab.Messages, AppTab.Friends, AppTab.Teams), listOf(AppTab.Bots)),
             AppTabGroup.entries.map { it.tabs },
         )
         assertEquals(setOf(AppTab.Settings, AppTab.Notifications), AppTab.entries.toSet() - AppTabGroup.entries.flatMap { it.tabs }.toSet())
     }
 
     @Test fun tabKeysAreTheSavedStateAndTagNames() {
-        assertEquals(listOf("chat", "code", "cron", "notifications", "bots", "teams", "friends", "settings"), AppTab.entries.map { it.key })
+        assertEquals(listOf("chat", "code", "cron", "notifications", "bots", "teams", "messages", "friends", "settings"), AppTab.entries.map { it.key })
         assertEquals(AppTab.Teams, AppTab.fromKey("teams"))
         AppTab.entries.forEach { assertEquals(it, AppTab.fromKey(it.key)) }
         assertNull(AppTab.fromKey("chats"))

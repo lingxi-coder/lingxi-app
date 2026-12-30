@@ -151,14 +151,14 @@ final class AppNavigationModel {
     var settingsOpen: Bool { tabs.selected == .settings }
 
     /// Pushed screens above `tab`'s root (§2.2). Chat, Code and Settings are answered from the stacks this
-    /// model owns, so the answer is current in the same update as the push itself; Bots, Teams and Friends report.
+    /// model owns, so the answer is current in the same update as the push itself. Other sections report their depths.
     func depth(of tab: AppTab) -> Int {
         switch tab {
         case .chat: chatPath.count
         case .code: codePath.count
         case .cron: tabs.depth[.cron] ?? 0
         case .settings: settingsPath.count
-        case .notifications, .bots, .teams, .friends: tabs.depth[tab] ?? 0
+        case .notifications, .bots, .teams, .messages, .friends: tabs.depth[tab] ?? 0
         }
     }
 
@@ -314,7 +314,7 @@ final class AppNavigationModel {
         case .cron: break // The editor owns its unsaved draft.
         case .settings:
             if settingsPath.isEmpty { tabs.requestScrollToTop(.settings) } else { resetSettings() }
-        case .notifications, .bots, .teams, .friends:
+        case .notifications, .bots, .teams, .messages, .friends:
             tabs.reselect(tab)
         }
     }

@@ -9,7 +9,7 @@ import XCTest
 final class TabNavigationModelTests: XCTestCase {
 
     func testLeavingChatRejectsLateAppPresentationEvenAfterReturning() {
-        for tab in [AppTab.bots, .teams, .friends, .settings] {
+        for tab in [AppTab.bots, .teams, .messages, .friends, .settings] {
             let navigation = AppNavigationModel()
             navigation.openApps()
             let revision = navigation.presentationRevision
@@ -180,7 +180,7 @@ final class TabNavigationModelTests: XCTestCase {
     }
 
     func testReTapOnTheStackTabsPopsOnlyWhenTheTabReportedDepth() {
-        for tab in [AppTab.bots, .teams, .friends] {
+        for tab in [AppTab.bots, .teams, .messages, .friends] {
             let navigation = AppNavigationModel()
             navigation.tabs.select(tab)
 
@@ -194,6 +194,36 @@ final class TabNavigationModelTests: XCTestCase {
             XCTAssertEqual(navigation.tabs.popToRootRequests[tab], 1, "\(tab)")
             XCTAssertEqual(navigation.tabs.scrollToTopRequests[tab], 1, "\(tab)")
         }
+    }
+
+    func testMessagesAndFriendsReplaceOnlyTheOtherFriendshipStackAndPendingRoute() {
+        let nav = AppNavigationModel()
+        nav.restoreSection(.messages, teamsFromMessages: false)
+        let ref = InboxRef(kind: .team, sourceId: "f_pair", conversationId: FriendsLogic.chatConversationID, generation: 1)
+        let request = FriendsInboxRoute(ref: ref, peer: "peer", verifiedMessageID: nil)
+        nav.tabs.friendsInboxRequest = request
+        nav.tabs.reportDepth(.messages, 1)
+        nav.showSettings(.account, origin: .messages)
+        XCTAssertEqual(nav.tabs.friendsSection, .messages)
+        nav.leaveSettings(to: nav.settingsOrigin)
+        XCTAssertEqual(nav.selectedTab, .messages)
+        XCTAssertEqual(nav.depth(of: .messages), 1)
+        XCTAssertEqual(nav.tabs.friendsInboxRequest, request)
+
+        nav.tabs.friendsRequest = .requests
+        nav.tabs.select(.friends)
+        XCTAssertEqual(nav.tabs.friendsSection, .friends)
+        XCTAssertEqual(nav.depth(of: .messages), 0)
+        XCTAssertNil(nav.tabs.friendsInboxRequest)
+        XCTAssertEqual(nav.tabs.friendsRequest, .requests)
+
+        nav.tabs.reportDepth(.friends, 2)
+        nav.tabs.friendsInboxRequest = request
+        nav.tabs.select(.messages)
+        XCTAssertEqual(nav.tabs.friendsSection, .messages)
+        XCTAssertEqual(nav.depth(of: .friends), 0)
+        XCTAssertNil(nav.tabs.friendsRequest)
+        XCTAssertEqual(nav.tabs.friendsInboxRequest, request)
     }
 
     func testPagesAndOverlaysOfASessionSectionSelectTheChatTab() {

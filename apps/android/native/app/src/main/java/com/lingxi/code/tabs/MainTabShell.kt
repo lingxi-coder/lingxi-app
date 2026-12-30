@@ -116,12 +116,13 @@ internal fun MainTabShell(
     modifier: Modifier = Modifier,
     bots: @Composable (Modifier) -> Unit = { BotsTab(state.botsRequest, state::onBotsRequestHandled, it) },
     teams: @Composable (Modifier) -> Unit = { TeamsTab(state.teamsJoinCode, state::onTeamsJoinCodeHandled, it) },
-    friends: @Composable (Modifier) -> Unit = { FriendsTab(state.friendsRequest, state::onFriendsRequestHandled, {}, it) },
+    messages: @Composable (Modifier) -> Unit = {},
+    friends: @Composable (Modifier) -> Unit = { FriendsTab(state.friendsRequest, state::onFriendsRequestHandled, modifier = it) },
     botsBadge: StateFlow<Int> = BotsBadge.count,
     drawerTeams: @Composable (active: Boolean, openHome: () -> Unit) -> Unit = { active, openHome -> DrawerTeams(active, openHome) },
     teamsBadge: StateFlow<ConversationUnread> = TeamsBadge.unread,
     friendsBadge: StateFlow<Int> = FriendsBadge.count,
-    /** Unread private chats; they are listed in Friends. */
+    /** Unread private chats in Messages, independent of friend requests and invitations. */
     privateChatsBadge: StateFlow<Int> = emptyChatBadge,
     notificationCount: Int = 0,
     notifications: @Composable (Modifier) -> Unit = {},
@@ -172,7 +173,8 @@ internal fun MainTabShell(
                                     val badge = when (item) {
                                         AppTab.Bots -> ConversationUnread(botsCount)
                                         AppTab.Teams -> teamsUnread
-                                        AppTab.Friends -> ConversationUnread(friendsCount + privateChatsCount)
+                                        AppTab.Messages -> ConversationUnread(privateChatsCount)
+                                        AppTab.Friends -> ConversationUnread(friendsCount)
                                         AppTab.Cron -> ConversationUnread(state.newCronResults)
                                         else -> ConversationUnread(0)
                                     }
@@ -226,7 +228,7 @@ internal fun MainTabShell(
                 CompositionLocalProvider(LocalWideLayout provides featureWide,
                     LocalOpenMainDrawer provides (if (!persistent && !covered && root) open else null),
                     LocalInboxSurfaceCovered provides (LocalInboxSurfaceCovered.current || revealing)) {
-                    TabBodies(state, sessions, settings, bots, teams, friends, notifications, Modifier.fillMaxSize())
+                    TabBodies(state, sessions, settings, bots, teams, messages, friends, notifications, Modifier.fillMaxSize())
                 }
                 BackHandler(enabled = !persistent && !covered && drawer.isOpen, onBack = close)
             }
@@ -280,6 +282,7 @@ private fun TabBodies(
     settings: @Composable (Modifier) -> Unit,
     bots: @Composable (Modifier) -> Unit,
     teams: @Composable (Modifier) -> Unit,
+    messages: @Composable (Modifier) -> Unit,
     friends: @Composable (Modifier) -> Unit,
     notifications: @Composable (Modifier) -> Unit,
     modifier: Modifier,
@@ -304,9 +307,15 @@ private fun TabBodies(
                     AppTab.Bots -> bots(body)
                     AppTab.Notifications -> notifications(body)
                     // A Team or friend conversation's voice input opens the voice settings and comes back to its tab.
-                    AppTab.Teams, AppTab.Friends -> CompositionLocalProvider(
+                    AppTab.Teams, AppTab.Messages, AppTab.Friends -> CompositionLocalProvider(
                         LocalOpenVoiceSettings provides { state.openSettings(SettingsRoutes.VOICE, selected) },
-                    ) { if (selected == AppTab.Teams) teams(body) else friends(body) }
+                    ) {
+                        when (selected) {
+                            AppTab.Teams -> teams(body)
+                            AppTab.Messages -> messages(body)
+                            else -> friends(body)
+                        }
+                    }
                     AppTab.Settings -> settings(body)
                     AppTab.Chat, AppTab.Code, AppTab.Cron -> Unit
                 }
@@ -400,7 +409,7 @@ private fun Modifier.tabBadgeState(tab: AppTab, badge: ConversationUnread, expan
     val count = badge.count
     val unread = if (!badge.active) null else when (tab) {
         AppTab.Teams -> if (count == 0) stringResource(R.string.inbox_unread) else stringResource(R.string.tabs_badge_unread_fmt, count)
-        AppTab.Friends -> stringResource(R.string.tabs_badge_unread_fmt, count)
+        AppTab.Messages, AppTab.Friends -> stringResource(R.string.tabs_badge_unread_fmt, count)
         AppTab.Cron -> stringResource(R.string.drawer_cron_new_results_fmt, count)
         AppTab.Notifications -> stringResource(R.string.notifications_unseen_count, count)
         AppTab.Bots -> stringResource(R.string.remote_bot_waiting_fmt, count)
@@ -434,6 +443,7 @@ private fun AppTab.icon(): LXIconName = when (this) {
     AppTab.Notifications -> LXIconName.Bell
     AppTab.Bots -> LXIconName.Computer
     AppTab.Teams -> LXIconName.Users
+    AppTab.Messages -> LXIconName.SideChat
     AppTab.Friends -> LXIconName.User
     AppTab.Settings -> LXIconName.Cog
 }

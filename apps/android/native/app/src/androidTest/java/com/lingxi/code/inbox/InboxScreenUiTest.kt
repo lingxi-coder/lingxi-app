@@ -73,7 +73,7 @@ class InboxScreenUiTest {
         row.assertIsDisplayed()
     }
 
-    @Test fun friendsListsPrivateChatsAndLeadsToContacts() {
+    @Test fun messagesListsPrivateChatsAndLeadsToContacts() {
         val activity = compose.activity
         val controller = InboxController.get(activity)
         val state = InboxState(rows = listOf(
@@ -87,8 +87,7 @@ class InboxScreenUiTest {
             }
         }
 
-        // Empty conversations also show the category name as their preview.
-        compose.onNode(hasText(activity.getString(R.string.friends_title)) and
+        compose.onNode(hasText(activity.getString(R.string.session_details_messages)) and
             SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading)).assertIsDisplayed()
         compose.onNodeWithText(activity.getString(R.string.teams_title)).assertDoesNotExist()
         compose.onNodeWithContentDescription(activity.getString(R.string.inbox_search)).assertDoesNotExist()

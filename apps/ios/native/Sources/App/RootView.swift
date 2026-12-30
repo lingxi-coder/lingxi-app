@@ -1157,7 +1157,7 @@ struct RootView: View {
                     return
                 }
                 navigation.tabs.friendsInboxRequest = FriendsInboxRoute(ref: row.ref, peer: peer, verifiedMessageID: verifiedMessageID)
-                navigation.tabs.select(.friends)
+                navigation.tabs.select(.messages)
             } else {
                 navigation.tabs.teamInboxRequest = TeamInboxRoute(ref: row.ref, verifiedMessageID: verifiedMessageID)
                 navigation.tabs.selectTeamRoute(fromMessages: true)

@@ -115,7 +115,7 @@ internal fun InboxScreenContent(
     Surface(modifier.fillMaxSize().testTag("inbox.root")) {
         Column(Modifier.windowInsetsPadding(WindowInsets.statusBars)) {
             Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                MainDrawerTitle(stringResource(AppTab.Friends.titleRes), Modifier.weight(1f))
+                MainDrawerTitle(stringResource(AppTab.Messages.titleRes), Modifier.weight(1f))
                 val waiting = stringResource(R.string.tabs_badge_unread_fmt, requests)
                 IconButton(
                     onClick = onOpenContacts,

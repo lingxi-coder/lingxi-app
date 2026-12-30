@@ -123,7 +123,7 @@ internal class FriendsWorkspace(
     private val mutable = MutableStateFlow(FriendsState())
     val state: StateFlow<FriendsState> = mutable.asStateFlow()
 
-    /** The Friends tab badge (D14, D28): incoming requests, the unread of every friend and every live team offer; 0 while signed out. */
+    /** The Friends drawer badge counts incoming requests and live team offers (D14, D28). */
     val requestsBadge: StateFlow<Int> = mutable.map { state ->
         state.cards.count { it.state == FriendState.Incoming } + FriendsLogic.liveOffers(state.offers, state.nowMs)
     }.stateIn(scope, SharingStarted.Eagerly, 0)

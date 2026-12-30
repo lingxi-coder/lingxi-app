@@ -1133,11 +1133,12 @@ class FriendsScreensUiTest {
         override fun requestFriends(link: FriendLink) { calls += "friends:$link" }
     }
 
-    private fun showTab(host: RecordingHost, request: FriendsRequest?) {
+    private fun showTab(host: RecordingHost, request: FriendsRequest?, messages: Boolean = false) {
         rule.setContent {
             LingXiTheme(darkTheme = false) {
                 CompositionLocalProvider(LocalTabHost provides host) {
-                    FriendsTab(request = request, onRequestHandled = { events += "handled:$it" }, conversations = {})
+                    FriendsTab(request = request, onRequestHandled = { events += "handled:$it" },
+                        conversations = if (messages) ({ _ -> }) else null)
                 }
             }
         }
@@ -1152,6 +1153,15 @@ class FriendsScreensUiTest {
         rule.onNodeWithText(text(R.string.friends_signin)).assertIsDisplayed()
         rule.onNodeWithText(text(R.string.remote_sign_in)).performClick()
         assertTrue(host.calls.toString(), "settings:${SettingsRoutes.ACCOUNT}:friends" in host.calls)
+    }
+
+    @Test fun signedOutMessagesReturnsFromAccountSettingsToMessages() {
+        assumeTrue("A user is signed in on this device", FirebaseAuth.getInstance().currentUser == null)
+        val host = RecordingHost()
+        showTab(host, null, messages = true)
+        rule.onNodeWithText(text(R.string.session_details_messages)).assertIsDisplayed()
+        rule.onNodeWithText(text(R.string.remote_sign_in)).performClick()
+        assertTrue(host.calls.toString(), "settings:${SettingsRoutes.ACCOUNT}:messages" in host.calls)
     }
 
     @Test fun aFriendLinkWaitsForSignInInsteadOfBeingConsumed() {

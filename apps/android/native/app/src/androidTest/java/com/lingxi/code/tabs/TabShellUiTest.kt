@@ -98,6 +98,7 @@ class TabShellUiTest {
     private val botsBadge = MutableStateFlow(0)
     private val teamsBadge = MutableStateFlow(ConversationUnread(0))
     private val friendsBadge = MutableStateFlow(0)
+    private val messagesBadge = MutableStateFlow(0)
     private val firstTeam = com.lingxi.code.teams.TeamSummary("alpha", "Alpha", 3, "member", 1)
     private val secondTeam = com.lingxi.code.teams.TeamSummary("beta", "Beta", 2, "member", 2)
     private var directory by mutableStateOf(com.lingxi.code.teams.TeamsState(
@@ -145,10 +146,12 @@ class TabShellUiTest {
                                     openHome()
                                 }
                             },
+                            messages = { StandInTab(AppTab.Messages, it, log) },
                             friends = { StandInTab(AppTab.Friends, it, log) },
                             botsBadge = botsBadge,
                             teamsBadge = teamsBadge,
                             friendsBadge = friendsBadge,
+                            privateChatsBadge = messagesBadge,
                             account = account,
                         )
                     }
@@ -511,6 +514,29 @@ class TabShellUiTest {
     }
 
     // --- the wide layout --------------------------------------------------------------------
+
+    @Test fun messagesAndFriendsHaveIndependentBadgesAndStacks() {
+        friendsBadge.value = 2
+        messagesBadge.value = 5
+        launch(WIDE_WIDTH)
+        fun assertBadge(tab: AppTab, count: Int) {
+            rule.onNodeWithTag(UiTags.tab(tab.key)).assert(SemanticsMatcher.expectValue(
+                SemanticsProperties.StateDescription, rule.activity.getString(R.string.tabs_badge_unread_fmt, count),
+            ))
+        }
+        assertBadge(AppTab.Messages, 5)
+        assertBadge(AppTab.Friends, 2)
+        tap(AppTab.Messages)
+        assertSelected(AppTab.Messages)
+        rule.onNodeWithTag("messages.push").performClick()
+        tap(AppTab.Friends)
+        rule.onNodeWithTag("friends.depth").assertTextEquals("depth=0")
+        tap(AppTab.Messages)
+        rule.onNodeWithTag("messages.depth").assertTextEquals("depth=1")
+        pressBack()
+        assertSelected(AppTab.Messages)
+        rule.onNodeWithTag("messages.depth").assertTextEquals("depth=0")
+    }
 
     @Test fun wideSidebarRemainsAvailableInDetails() {
         launch(WIDE_WIDTH)

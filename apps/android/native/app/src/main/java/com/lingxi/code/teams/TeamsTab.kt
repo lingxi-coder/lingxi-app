@@ -161,7 +161,7 @@ internal fun TeamsTab(joinCode: String?, onJoinCodeHandled: () -> Unit, modifier
         if (uid == null || !teams.loaded) return@LaunchedEffect
         if (teams.teams.none { it.id == request.teamId && it.generation == request.generation }) {
             shell?.onInboxTeamHandled(request.id)
-            shell?.select(AppTab.Friends)
+            shell?.select(AppTab.Messages)
         } else if (teams.selectedId != request.teamId) {
             workspace.selectTeam(request.teamId)
         } else if (messaging.cache?.teamId == request.teamId && messaging.cache?.generation == request.generation) {
@@ -211,7 +211,7 @@ internal fun TeamsTab(joinCode: String?, onJoinCodeHandled: () -> Unit, modifier
     fun dismissTop() {
         val next = stack.dropLast(1)
         setStack(next)
-        if (next.isEmpty() && fromInbox) { fromInbox = false; host.select(AppTab.Friends) }
+        if (next.isEmpty() && fromInbox) { fromInbox = false; host.select(AppTab.Messages) }
     }
     LaunchedEffect(joinCode, uid) {
         if (joinCode != null && uid != null) {
@@ -235,7 +235,7 @@ internal fun TeamsTab(joinCode: String?, onJoinCodeHandled: () -> Unit, modifier
 
     Column(modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).windowInsetsPadding(WindowInsets.systemBars).imePadding().testTag(TeamsTags.ROOT)) {
         if (stack.isEmpty()) {
-            com.lingxi.code.components.PageTopBar(stringResource(AppTab.Teams.titleRes), onBack = if (shell?.teamsFromFriends == true) ({ host.select(AppTab.Friends) }) else null)
+            com.lingxi.code.components.PageTopBar(stringResource(AppTab.Teams.titleRes), onBack = if (shell?.teamsFromMessages == true) ({ host.select(AppTab.Messages) }) else null)
         }
         Box(Modifier.fillMaxSize()) {
         val team = teams.teams.firstOrNull { it.id == teams.selectedId }

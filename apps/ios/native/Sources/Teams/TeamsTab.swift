@@ -210,7 +210,7 @@ struct TeamsTab: View {
     @ToolbarContentBuilder private var teamsNavigationButton: some ToolbarContent {
         if tabs.teamsFromMessages {
             ToolbarItem(placement: .topBarLeading) {
-                Button("friends_title", systemImage: "chevron.backward") { navigation.userSelectedTab(.friends) }
+                Button(AppTab.messages.title, systemImage: "chevron.backward") { navigation.userSelectedTab(.messages) }
                     .accessibilityIdentifier("teams.back.messages")
             }
         }

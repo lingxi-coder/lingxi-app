@@ -158,8 +158,7 @@ final class FriendsWorkspace {
     }
     /// Blocked people, newest first.
     var blockedPeople: [FriendBlock] { FriendsLogic.sortedBlocks(blocks) }
-    /// The Friends tab badge (D14, D28): incoming requests, the unread of every friend and every live team offer; the chat on screen
-    /// counts as read.
+    /// The Friends badge counts incoming requests and live team offers. Messages owns unread private chats.
     var badge: Int {
         uid == nil ? 0 : FriendsLogic.badgeCount(cards.filter { $0.state != .friends }, offers: offers, nowMs: clockMs, reading: nil)
     }

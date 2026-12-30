@@ -3,7 +3,7 @@ import XCTest
 
 enum ShellTab: String, CaseIterable {
     /// In drawer order; the last two share the footer.
-    case chat, code, cron, friends, teams, bots, settings, notifications
+    case chat, code, cron, messages, friends, teams, bots, settings, notifications
     var identifier: String { "tab." + rawValue }
 }
 
@@ -188,7 +188,7 @@ final class TabNavigationUITests: XCTestCase {
         XCTAssertTrue(app.descendants(matching: .any)["teams.signedout"].firstMatch.waitForExistence(timeout: 10), app.debugDescription)
         assertTitle("团队")
         let titles: [(ShellTab, String)] = [
-            (.code, "Code"), (.friends, "好友"), (.bots, "远程控制器"), (.cron, "定时任务"), (.notifications, "通知")
+            (.code, "Code"), (.messages, "消息"), (.friends, "好友"), (.bots, "远程控制器"), (.cron, "定时任务"), (.notifications, "通知")
         ]
         for (section, title) in titles {
             app.selectTab(section)

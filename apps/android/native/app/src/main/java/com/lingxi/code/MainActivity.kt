@@ -80,7 +80,7 @@ import kotlinx.coroutines.launch
 /**
  * The single Activity host. Edge-to-edge, Compose-only — everything else is
  * composed under [MainTabShell]: the Chat, Code and Cron sections ([RootScreen]: lists, conversation,
- * voice overlay), then Friends, Teams, Bots, Notifications and Settings. Onboarding, the terminal and
+ * voice overlay), then Messages, Friends, Teams, Bots, Notifications and Settings. Onboarding, the terminal and
  * the import preview are overlays above the shell.
  *
  * Theme + accent are read from the DataStore-backed [AppearanceStore] and fed
@@ -622,7 +622,7 @@ class MainActivity : ComponentActivity() {
                         state = tabState,
                         account = account.user,
                         privateChatsBadge = inbox.badge,
-                        friends = { body ->
+                        messages = { body ->
                             com.lingxi.code.friends.FriendsTab(tabState.friendsRequest, tabState::onFriendsRequestHandled, { root ->
                                 com.lingxi.code.inbox.AccountInboxViewState(uid = inboxAccount.uid, visible = root.visible) {
                                     InboxScreen(inbox, openInboxRow, root.requests, root.scrollTop, root.onContacts, root.onAdd)

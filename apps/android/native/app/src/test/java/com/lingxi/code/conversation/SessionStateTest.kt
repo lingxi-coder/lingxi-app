@@ -1,5 +1,6 @@
 package com.lingxi.code.conversation
 
+import androidx.lifecycle.viewModelScope
 import com.lingxi.code.bindings.client.ClientEvent
 import com.lingxi.code.bindings.client.ClientCommand
 import com.lingxi.code.bindings.client.ClientTextDto
@@ -29,6 +30,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.async
 import kotlinx.coroutines.withContext
@@ -241,6 +243,7 @@ class SessionStateTest {
         val vm = ChatViewModel(ConnectingConversationSource(DefaultConversationStrings),
             savedState = androidx.lifecycle.SavedStateHandle(), sourceGeneration = -1)
         val viewModels = androidx.lifecycle.ViewModelStore().apply { put("chat", vm) }
+        val vmJob = vm.viewModelScope.coroutineContext.job
         try {
             vm.prepareInitialSessionRestore(SessionRef("saved", ""), ConversationScope.Global)
             vm.ensureSource(0) { recovering }
@@ -261,6 +264,9 @@ class SessionStateTest {
         } finally {
             viewModels.clear()
             recovering.close()
+            // A Default-dispatched recovery can publish sessionReady before
+            // the Main collector finishes. Drain it before resetMain().
+            vmJob.join()
         }
     }
 
@@ -294,6 +300,7 @@ class SessionStateTest {
         val vm = ChatViewModel(ConnectingConversationSource(DefaultConversationStrings),
             savedState = androidx.lifecycle.SavedStateHandle(), sourceGeneration = -1)
         val viewModels = androidx.lifecycle.ViewModelStore().apply { put("chat", vm) }
+        val vmJob = vm.viewModelScope.coroutineContext.job
         try {
             vm.prepareInitialSessionRestore(SessionRef("saved", ""), ConversationScope.Global)
             vm.ensureSource(0) { wrapper }
@@ -314,6 +321,7 @@ class SessionStateTest {
             allowSubscription.complete(Unit)
             viewModels.clear()
             wrapper.close()
+            vmJob.join()
         }
     }
 

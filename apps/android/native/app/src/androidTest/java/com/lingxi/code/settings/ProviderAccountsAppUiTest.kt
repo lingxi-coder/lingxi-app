@@ -93,9 +93,15 @@ class ProviderAccountsAppUiTest {
         return node.assertIsDisplayed().assertIsEnabled()
     }
 
-    private fun fillField(labelId: Int, value: String) {
+    private fun fillField(labelId: Int, value: String): SemanticsNodeInteraction {
         // Use the SetText action we matched, independent of cursor position.
-        sheetControl(labelId, hasSetTextAction()).performTextReplacement(value)
+        val field = sheetControl(labelId, hasSetTextAction())
+        field.performTextReplacement(value)
+        // The sheet's pinned footer moves with IME insets. Finish editing
+        // before locating and tapping the next control.
+        androidx.test.espresso.Espresso.closeSoftKeyboard()
+        compose.waitForIdle()
+        return field
     }
 
     private fun clickSheetButton(labelId: Int) {
@@ -124,7 +130,7 @@ class ProviderAccountsAppUiTest {
             compose.onNodeWithText(label(R.string.provider_account_add_key)).performScrollTo().assertIsEnabled().performClick()
             fillField(R.string.settings_provider_api_key, "synthetic-no-upstream-${UUID.randomUUID()}")
             clickSheetButton(R.string.settings_section_advanced)
-            fillField(R.string.provider_account_optional_name, originalName)
+            fillField(R.string.provider_account_optional_name, originalName).assertTextContains(originalName)
             clickSheetButton(R.string.provider_account_add_key)
             compose.waitUntil(30_000) { store.providerAccounts.state.value.accounts.any { it.displayName == originalName } }
             val added = store.providerAccounts.state.value.accounts.single { it.displayName == originalName }
@@ -134,9 +140,12 @@ class ProviderAccountsAppUiTest {
             assertTrue(runBlocking { AndroidSecureStorageAdapter(context).list("provider-accounts.${store.providerAccounts.state.value.storeScope}") }
                 .contains("acct.${added.accountId}"))
             compose.onNodeWithText(label(R.string.provider_account_edit)).performScrollTo().performClick()
-            fillField(R.string.settings_display_name, finalName)
+            fillField(R.string.settings_display_name, finalName).assertTextContains(finalName)
             clickSheetButton(R.string.common_save)
-            compose.waitUntil(30_000) { store.providerAccounts.state.value.accounts.single().displayName == finalName }
+            compose.waitUntil(30_000) {
+                val account = store.providerAccounts.state.value.accounts.single()
+                account.accountId == added.accountId && account.displayName == finalName
+            }
             compose.onNodeWithContentDescription("1. $finalName").performScrollTo().assertIsOn().performClick()
             compose.waitUntil(30_000) { !store.providerAccounts.state.value.accounts.single().enabled }
             compose.onNodeWithContentDescription("1. $finalName").assertIsOff()

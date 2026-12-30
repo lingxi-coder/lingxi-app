@@ -357,7 +357,6 @@
     <string name="chat_new_chat">New Chat</string>
     <string name="chat_new_chat_hint">Describe what you want LingXi to accomplish</string>
     <string name="chat_new_conversation">New Conversation</string>
-    <string name="session_unsent_draft">Draft</string>
     <string name="chat_new_session_failed">Failed to create new session</string>
     <string name="chat_notice_cancelled">This turn was cancelled.</string>
     <string name="chat_notice_max_turns">Reached the maximum number of turns; the conversation has stopped.</string>
@@ -945,6 +944,7 @@
     <string name="session_relative_minutes_ago_fmt">%1$d min ago</string>
     <string name="session_relative_month_day_fmt">%1$d/%2$d</string>
     <string name="session_relative_yesterday">Yesterday</string>
+    <string name="session_unsent_draft">Draft</string>
     <string name="session_untitled">Untitled Session</string>
     <string name="settings_accent_amber">Amber</string>
     <string name="settings_accent_brick">Brick Red</string>

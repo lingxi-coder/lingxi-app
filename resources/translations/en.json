@@ -1031,6 +1031,7 @@
   "session_relative_minutes_ago_fmt": "%1$d min ago",
   "session_relative_month_day_fmt": "%1$d/%2$d",
   "session_relative_yesterday": "Yesterday",
+  "session_unsent_draft": "Draft",
   "session_untitled": "Untitled Session",
   "settings_accent_amber": "Amber",
   "settings_accent_brick": "Brick Red",

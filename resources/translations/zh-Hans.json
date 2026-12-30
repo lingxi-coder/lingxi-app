@@ -1031,6 +1031,7 @@
   "session_relative_minutes_ago_fmt": "%1$d 分钟前",
   "session_relative_month_day_fmt": "%1$d月%2$d日",
   "session_relative_yesterday": "昨天",
+  "session_unsent_draft": "草稿",
   "session_untitled": "未命名会话",
   "settings_accent_amber": "琥珀",
   "settings_accent_brick": "砖红",

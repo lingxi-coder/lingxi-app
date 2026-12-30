@@ -1031,6 +1031,7 @@
   "session_relative_minutes_ago_fmt": "%1$d분 전",
   "session_relative_month_day_fmt": "%1$d월 %2$d일",
   "session_relative_yesterday": "어제",
+  "session_unsent_draft": "초안",
   "session_untitled": "제목 없는 대화",
   "settings_accent_amber": "앰버",
   "settings_accent_brick": "브릭",

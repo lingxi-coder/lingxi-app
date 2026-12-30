@@ -357,7 +357,6 @@
     <string name="chat_new_chat">새 대화 만들기</string>
     <string name="chat_new_chat_hint">LingXi가 수행할 작업을 설명하세요</string>
     <string name="chat_new_conversation">새 대화</string>
-    <string name="session_unsent_draft">초안</string>
     <string name="chat_new_session_failed">새 세션 생성 실패</string>
     <string name="chat_notice_cancelled">이번 turn을 취소했습니다.</string>
     <string name="chat_notice_max_turns">최대 turn 수에 도달하여 대화가 중지되었습니다.</string>
@@ -945,6 +944,7 @@
     <string name="session_relative_minutes_ago_fmt">%1$d분 전</string>
     <string name="session_relative_month_day_fmt">%1$d월 %2$d일</string>
     <string name="session_relative_yesterday">어제</string>
+    <string name="session_unsent_draft">초안</string>
     <string name="session_untitled">제목 없는 대화</string>
     <string name="settings_accent_amber">앰버</string>
     <string name="settings_accent_brick">브릭</string>

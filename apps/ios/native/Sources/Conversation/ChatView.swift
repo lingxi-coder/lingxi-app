@@ -88,9 +88,11 @@ struct ChatView: View {
     /// An existing (not brand-new) session can be archived.
     var canArchive = false
     var onSelectNewChatMode: (SessionMode) -> Void = { _ in }
-    var onSelectSessionMode: (SessionMode) -> Void = { _ in }
+    var onSelectSessionMode: ((SessionMode) -> Void)?
     var onPickWorkspace: () -> Void = {}
-    var onContinueInOtherMode: () -> Void = {}
+    var onContinueInOtherMode: (() -> Void)?
+    var handoffSourceMode: SessionMode?
+    var onOpenHandoffSource: (() -> Void)?
     var onTogglePinned: () -> Void = {}
     var onMakeScheduled: () -> Void = {}
     var onOpenTerminal: () -> Void = {}
@@ -205,9 +207,11 @@ struct ChatView: View {
          isPinned: Bool = false,
          canArchive: Bool = false,
          onSelectNewChatMode: @escaping (SessionMode) -> Void = { _ in },
-         onSelectSessionMode: @escaping (SessionMode) -> Void = { _ in },
+         onSelectSessionMode: ((SessionMode) -> Void)? = nil,
          onPickWorkspace: @escaping () -> Void = {},
-         onContinueInOtherMode: @escaping () -> Void = {},
+         onContinueInOtherMode: (() -> Void)? = nil,
+         handoffSourceMode: SessionMode? = nil,
+         onOpenHandoffSource: (() -> Void)? = nil,
          onTogglePinned: @escaping () -> Void = {},
          onMakeScheduled: @escaping () -> Void = {},
          onOpenTerminal: @escaping () -> Void = {},
@@ -234,6 +238,8 @@ struct ChatView: View {
         self.onSelectSessionMode = onSelectSessionMode
         self.onPickWorkspace = onPickWorkspace
         self.onContinueInOtherMode = onContinueInOtherMode
+        self.handoffSourceMode = handoffSourceMode
+        self.onOpenHandoffSource = onOpenHandoffSource
         self.onTogglePinned = onTogglePinned
         self.onMakeScheduled = onMakeScheduled
         self.onOpenTerminal = onOpenTerminal
@@ -324,6 +330,12 @@ struct ChatView: View {
                     }
                 }
                 if showsNewChatBar {
+                    if handoffSourceMode != nil {
+                        handoffSourceButton
+                            .font(.subheadline)
+                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                            .padding(.horizontal, 16)
+                    }
                     NewChatBar(
                         mode: displayedSessionMode,
                         workspaceKey: workspaceKey,
@@ -559,7 +571,8 @@ struct ChatView: View {
             SessionPanelSheet(
                 title: sessionTitle,
                 mode: displayedSessionMode,
-                canSwitchMode: !source.isTemporaryConversation && !convo.sessionTransitionPending,
+                canSwitchMode: onSelectSessionMode != nil && !convo.sessionTransitionPending,
+                canContinue: canContinue,
                 workspaceName: workspaceName,
                 messageCount: convo.messages.count,
                 modelName: activeModelName,
@@ -708,14 +721,47 @@ struct ChatView: View {
         case .togglePinned: onTogglePinned()
         case .makeScheduled: onMakeScheduled()
         case .terminal: onOpenTerminal()
-        case let .setMode(mode): onSelectSessionMode(mode)
-        case .continueInOtherMode: onContinueInOtherMode()
+        case let .setMode(mode): onSelectSessionMode?(mode)
+        case .continueInOtherMode: onContinueInOtherMode?()
         case .archive: onArchive()
+        }
+    }
+
+    private var canContinue: Bool {
+        onContinueInOtherMode != nil && !source.isTemporaryConversation && !convo.isNew &&
+            !convo.sessionTransitionPending && !convo.activeSessionId.isEmpty
+    }
+
+    @ViewBuilder
+    private var handoffSourceButton: some View {
+        if let handoffSourceMode, let onOpenHandoffSource {
+            Button(action: onOpenHandoffSource) {
+                Label(NSLocalizedString("session_handoff_open_source", comment: "")
+                    .replacingOccurrences(of: "%1$s", with: handoffSourceMode.title),
+                    systemImage: "arrow.uturn.backward")
+            }
+            .disabled(convo.sessionTransitionPending)
+            .accessibilityIdentifier("conversation.handoff-source")
         }
     }
 
     private var conversationMenu: some View {
         Menu {
+            if let onSelectSessionMode {
+                let other: SessionMode = displayedSessionMode == .chat ? .code : .chat
+                Button("session_switch_space \(other.title)", systemImage: "arrow.left.arrow.right") {
+                    onSelectSessionMode(other)
+                }
+                .disabled(convo.sessionTransitionPending)
+                .accessibilityIdentifier("conversation.switch-space")
+                if canContinue, let onContinueInOtherMode {
+                    Button(other == .chat ? "drawer_session_continue_chat" : "drawer_session_continue_code",
+                           systemImage: "arrow.triangle.branch", action: onContinueInOtherMode)
+                        .accessibilityIdentifier("conversation.continue-in-other-mode")
+                }
+                if !showsNewChatBar { handoffSourceButton }
+                Divider()
+            }
             #if canImport(harness_runtimeFFI)
             if let engine = source as? EngineConversationSource, !engine.isSideChat {
                 Button("side_chats_title", systemImage: "bubble.left.and.bubble.right") {

@@ -1,4 +1,6 @@
 import { ComputerApprovals } from './computerApproval';
+import { HANDOFF_PROJECT_UNAVAILABLE, HANDOFF_RETRY_EXPIRED, type ConversationSpace } from '../../shared/conversationSpaces.js';
+import { tr } from '../i18n/locale';
 import type { ChatRecording } from '../../shared/realtimeAudio';
 import { FUSION_AVAILABLE, unavailableFusionCommand } from '../../shared/fusionAvailability.js';
 import type { SessionMetadataSelection } from '../../shared/sessionWorkspace.js';
@@ -290,6 +292,7 @@ export function useBridge(): UseBridge {
   }, []);
   const [bootstrap, setBootstrap] = useState<BootstrapState | null>(null);
   const [pendingSession, setPendingSession] = useState<SessionRef | null>(null);
+  const [draftAdoption, setDraftAdoption] = useState<UseBridge['draftAdoption']>();
   // A new runtime can be used as soon as its bridge handshake completes. The
   // host may still be finishing bootstrap metadata in parallel, so keep that
   // separate from the navigation target itself.
@@ -315,7 +318,7 @@ export function useBridge(): UseBridge {
   const runtimeStatesRef = useRef(runtimeStates);
   runtimeStatesRef.current = runtimeStates;
   const [handoffPending, setHandoffPending] = useState(false);
-  const handoffRef = useRef<{ requestId: string; sourceId: string; target: 'chat' | 'code'; failed: boolean } | null>(null);
+  const handoffRef = useRef<{ requestId: string; sourceId: string; target: ConversationSpace; projectId: string | null; failed: boolean } | null>(null);
   const [handoffRetrySource, setHandoffRetrySource] = useState<string | null>(null);
   const [linkDraft, setLinkDraft] = useState<{ sessionId: string; text: string; requestId: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -358,6 +361,19 @@ export function useBridge(): UseBridge {
   const cancellingRefs = useRef(new Map<string, { current: boolean }>());
   const cancellationTasks = useRef(new Map<string, { current: Promise<void> | null }>());
   const bootstrapRef = useRef<BootstrapState | null>(null);
+  const [draftPreviews, setDraftPreviews] = useState<ReadonlyMap<string, string>>(() => new Map());
+  const noteDraftStored = useCallback((sessionId: string, preview: string | null) => {
+    // Only keep labels for unsent, live owners. Submitted conversations
+    // already have catalog rows and should never acquire a second title.
+    const drafts = bootstrapRef.current?.conversationSpaces.drafts;
+    if (!drafts?.some(draft => draft.sessionId === sessionId)) return;
+    setDraftPreviews(previous => {
+      const next = new Map(previous);
+      if (preview === null) next.delete(sessionId);
+      else next.set(sessionId, preview);
+      return next;
+    });
+  }, []);
   const pendingSessionRef = useRef<SessionRef | null>(null);
   const resumePreviewRequest = useRef<{
     requestId: string;
@@ -731,8 +747,28 @@ export function useBridge(): UseBridge {
     });
   }, [updateRuntime]);
 
-  const applyBootstrap = useCallback((snapshot: BootstrapState): void => {
+  const applyBootstrap = useCallback((snapshot: BootstrapState, temporary?: SessionRef): void => {
+    const selected = snapshot.activeSession ?? snapshot.settings.activeSession;
+    // A newer background refresh may already contain this same owner. Keep
+    // the operation's acknowledgement without applying the older snapshot.
+    if (temporary && selected && (temporary.sessionId.startsWith('pending-new:') || temporary.sessionId.startsWith('pending-space:'))
+      && (!temporary.mode || (temporary.mode === selected.mode && temporary.projectId === selected.projectId))) {
+      setDraftAdoption({ pendingId: temporary.sessionId, sessionId: selected.sessionId });
+    }
     if (!shouldApplyBootstrapSnapshot(latestBootstrapRevisionRef.current, snapshot.revision)) return;
+    if (bootstrapRef.current?.conversationSpaces.composer?.scope !== snapshot.conversationSpaces.composer?.scope) {
+      setDraftPreviews(new Map());
+      setLinkDraft(null);
+      handoffRef.current = null;
+      setHandoffPending(false);
+      setHandoffRetrySource(null);
+    }
+    setDraftPreviews(previous => {
+      if (!previous.size) return previous;
+      const live = new Set(snapshot.conversationSpaces.drafts?.map(entry => entry.sessionId));
+      if ([...previous.keys()].every(id => live.has(id))) return previous;
+      return new Map([...previous].filter(([id]) => live.has(id)));
+    });
     host?.reportSessionRecovery?.({ phase: 'renderer_bootstrap', revision: snapshot.revision,
       runtimeCount: snapshot.runtimes?.length ?? 0, sessionId: snapshot.activeSession?.sessionId ?? snapshot.settings.activeSession?.sessionId });
     latestBootstrapRevisionRef.current = Number.isFinite(snapshot.revision) ? snapshot.revision : 0;
@@ -1479,6 +1515,7 @@ export function useBridge(): UseBridge {
             : undefined;
           if (connectedRuntime && pending && pendingSessionRef.current?.sessionId === pending.sessionId) {
             const target = { projectPath: connectedRuntime.projectPath, sessionId: connectedRuntime.sessionId } satisfies SessionRef;
+            setDraftAdoption({ pendingId: pending.sessionId, sessionId: target.sessionId });
             pendingSessionRef.current = target;
             setPendingSession(target);
             setSessionReady(true);
@@ -1518,6 +1555,14 @@ export function useBridge(): UseBridge {
       applyBootstrap(snapshot);
     });
     const offSessionResumePreview = host.onSessionResumePreview?.(acceptResumePreview);
+    const offComposerAccount = host.account?.onChanged?.(state => {
+      if (state.busy) return;
+      void host.bootstrap().then(snapshot => {
+        if (!disposed && snapshot.conversationSpaces.composer?.scope !== bootstrapRef.current?.conversationSpaces.composer?.scope) {
+          applyBootstrap(snapshot);
+        }
+      }).catch(cause => { if (!disposed) capture(cause); });
+    });
     const offStartupRestore = host.onStartupRestoreChanged?.(() => {
       if (navigationOperationRef.current !== 0) return;
       void host.bootstrap().then(snapshot => {
@@ -1574,6 +1619,7 @@ export function useBridge(): UseBridge {
       offConversationShown?.();
       offSessionResumePreview?.();
       offStartupRestore?.();
+      offComposerAccount?.();
     };
   }, [acceptResumePreview, accountSnapshotRefresh, applyBootstrap, capture, clearResumePreview, completeTrackedSpeech, host, scheduleProjectCatalogRefresh, updateRuntime]);
 
@@ -1624,7 +1670,7 @@ export function useBridge(): UseBridge {
     images: ImageRefDto[] = [],
     imageNames: string[] = [],
     filePaths: string[] = [],
-    options: { purpose?: TrackedPromptPurpose; visualizationContext?: VisualizationContextChip; sessionId?: string; recording?: ChatRecording; flowLeaseId?: string } = {},
+    options: { purpose?: TrackedPromptPurpose; visualizationContext?: VisualizationContextChip; sessionId?: string; recording?: ChatRecording; flowLeaseId?: string; draftScope?: string } = {},
   ): { token: DesktopTurnToken; queued: Promise<void> } | null => {
     const trimmed = text.trim();
     const boundFlow = options.purpose === 'flow' && Boolean(options.sessionId);
@@ -1671,7 +1717,7 @@ export function useBridge(): UseBridge {
     pendingTrackedDispatches.current.add(token.clientTurnId);
     const context = options.visualizationContext;
     const queued = host.sendPrompt(sessionId, trimmed, images, token.turnId,
-      context ? { id: context.id, revision: context.revision } : undefined, options.recording, options.flowLeaseId).then((result) => {
+      context ? { id: context.id, revision: context.revision } : undefined, options.recording, options.flowLeaseId, options.draftScope).then((result) => {
       pendingTrackedDispatches.current.delete(token.clientTurnId);
       cancelledTrackedTokens.current.delete(token.clientTurnId);
       // A stop before admission has no engine turn_ended. An ordinary
@@ -2209,8 +2255,9 @@ export function useBridge(): UseBridge {
 
   const openProject = useCallback(async (projectPath: string) => {
     if (!host || !bootstrapRef.current) return;
+    const pendingMode = pendingSessionRef.current?.mode;
     const operationId = beginNavigationOperation();
-    const mode = bootstrapRef.current.conversationSpaces.activeMode;
+    const mode = pendingMode ?? bootstrapRef.current.conversationSpaces.activeMode;
     const target = { projectPath, projectId: projectPath, mode, sessionId: `pending-project:${operationId}` };
     pendingSessionRef.current = target;
     sessionLoadingRef.current = true;
@@ -2220,6 +2267,11 @@ export function useBridge(): UseBridge {
     try {
       snapshot = await host.openProject(projectPath);
     } catch (cause) {
+      if (pendingMode && isCurrentNavigationOperation(operationId)) {
+        pendingSessionRef.current = null;
+        await recoverLatestNavigationFailure(operationId, isCurrentNavigationOperation, () => host.bootstrap(), applyBootstrap)
+          .catch(() => undefined);
+      }
       if (isCurrentNavigationOperation(operationId)) capture(cause);
       return;
     } finally {
@@ -2409,7 +2461,9 @@ export function useBridge(): UseBridge {
         setSessionReady(false);
         sessionLoadingRef.current = false;
         setPendingSession(null);
-        applyBootstrap(snapshot);
+        const selected = snapshot.activeSession ?? snapshot.settings.activeSession;
+        const openedId = opened && typeof opened === 'object' && 'sessionId' in opened ? opened.sessionId : undefined;
+        applyBootstrap(snapshot, !sessionId && selected?.sessionId === openedId ? target : undefined);
         onApplied?.(snapshot);
       }
       return opened;
@@ -2713,11 +2767,13 @@ export function useBridge(): UseBridge {
   const newSession = useCallback(async (requestedProjectPath?: string, purpose?: import('../../shared/settings').NewSessionPurpose) => {
     if (!host || !bootstrap) return;
     const projectId = requestedProjectPath ?? null;
-    const mode = bootstrap.conversationSpaces.activeMode;
+    const pendingMode = pendingSessionRef.current?.mode;
+    const mode = pendingMode ?? bootstrap.conversationSpaces.activeMode;
     const projectPath = projectId ?? bootstrap.conversationSpaces.globalWorkspaces[mode];
     const operationId = beginNavigationOperation();
     // Reserve a local draft while the host creates the real session and starts its engine.
-    const target = { projectPath, projectId, mode, sessionId: `pending-new:${operationId}` };
+    const app = purpose?.kind === 'local-app' || purpose?.kind === 'recover-local-app';
+    const target = { projectPath, projectId, mode, sessionId: app ? `pending-new:app:${operationId}` : `pending-new:${operationId}` };
     pendingSessionRef.current = target;
     setSessionReady(false);
     sessionLoadingRef.current = true;
@@ -2731,8 +2787,10 @@ export function useBridge(): UseBridge {
         setSessionReady(false);
         sessionLoadingRef.current = false;
         setPendingSession(null);
-        applyBootstrap(snapshot);
-        return snapshot.settings.activeSession;
+        const opened = snapshot.activeSession ?? snapshot.settings.activeSession;
+        const matched = purpose !== undefined || (opened?.mode === mode && opened.projectId === projectId);
+        applyBootstrap(snapshot, matched ? target : undefined);
+        if (matched) return opened;
       }
     }
     catch (cause) {
@@ -2741,6 +2799,13 @@ export function useBridge(): UseBridge {
       setSessionReady(false);
       sessionLoadingRef.current = false;
       setPendingSession(null);
+      if (pendingMode) {
+        // This action superseded the renderer's mode switch, so it also
+        // owns recovery if that switch failed in the host.
+        await recoverLatestNavigationFailure(operationId, isCurrentNavigationOperation, () => host.bootstrap(), applyBootstrap)
+          .catch(() => undefined);
+        if (!isCurrentNavigationOperation(operationId)) return;
+      }
       // The Local App flow owns the saved-project recovery message. Let it
       // present one classified error rather than also showing the raw cause.
       if (purpose?.kind === 'local-app') throw cause;
@@ -2758,8 +2823,7 @@ export function useBridge(): UseBridge {
     if (!host || !bootstrap) return false;
     if (requestedSpaceRef.current === mode) return confirmedSpaceRef.current === mode && !sessionLoadingRef.current;
     requestedSpaceRef.current = mode;
-    const operationId = nextOperationId(navigationOperationRef.current);
-    navigationOperationRef.current = operationId;
+    const operationId = beginNavigationOperation();
     const target = bootstrap.conversationSpaces.navigation[mode].session ?? {
       projectPath: bootstrap.conversationSpaces.globalWorkspaces[mode], projectId: null, mode,
       sessionId: `pending-space:${operationId}`,
@@ -2774,7 +2838,7 @@ export function useBridge(): UseBridge {
       if (isCurrentNavigationOperation(operationId)) {
         pendingSessionRef.current = null;
         setPendingSession(null);
-        applyBootstrap(snapshot);
+        applyBootstrap(snapshot, target);
         return snapshot.conversationSpaces.activeMode === mode;
       }
     } catch (cause) {
@@ -2802,8 +2866,8 @@ export function useBridge(): UseBridge {
       if (isCurrentNavigationOperation(operationId)) sessionLoadingRef.current = false;
     }
     return false;
-  }, [applyBootstrap, bootstrap, capture, host, isCurrentNavigationOperation, patchBootstrap]);
-  const prepareSessionHandoff = useCallback(async () => {
+  }, [applyBootstrap, beginNavigationOperation, bootstrap, capture, host, isCurrentNavigationOperation, patchBootstrap]);
+  const prepareSessionHandoff = useCallback(async (targetProjectId?: string | null) => {
     const sourceId = activeSessionIdRef.current;
     const snapshot = bootstrapRef.current;
     if (!host || !sourceId || !snapshot || sessionLoadingRef.current || handoffPending
@@ -2812,29 +2876,44 @@ export function useBridge(): UseBridge {
     if (!source || source.mode !== snapshot.conversationSpaces.activeMode) return;
     const target = source.mode === 'chat' ? 'code' : 'chat';
     const prior = handoffRef.current;
-    const retry = !!prior?.failed && prior.sourceId === sourceId && prior.target === target;
+    const retry = targetProjectId === undefined && !!prior?.failed && prior.sourceId === sourceId && prior.target === target;
+    const projectId = retry ? prior!.projectId : targetProjectId ?? null;
     if (prior && !retry) void host.cancelSessionHandoff(prior.requestId).catch(() => undefined);
     const requestId = retry ? prior!.requestId : crypto.randomUUID();
     const operation = navigationOperationRef.current;
-    handoffRef.current = { requestId, sourceId, target, failed: false };
+    const handoff = { requestId, sourceId, target, projectId, failed: false } as const;
+    handoffRef.current = handoff;
     setHandoffRetrySource(null);
     setHandoffPending(true);
     let failed = false;
     try {
-      const result = await host.prepareSessionHandoff(sourceId, target, requestId, retry);
-      if (!result || handoffRef.current?.requestId !== requestId || !isCurrentNavigationOperation(operation)
-        || activeSessionIdRef.current !== sourceId) return;
+      const result = await host.prepareSessionHandoff(sourceId, target, requestId, retry, projectId);
+      if (!result || handoffRef.current?.requestId !== requestId || !isCurrentNavigationOperation(operation)) return;
       const draft = result.snapshot.activeSession ?? result.snapshot.settings.activeSession;
-      if (!draft || draft.mode !== target || draft.projectId !== null) throw new Error('The handoff draft is unavailable.');
+      if (activeSessionIdRef.current !== sourceId && activeSessionIdRef.current !== draft?.sessionId) return;
+      const linked = result.snapshot.conversationSpaces.sessions.find(entry => entry.sessionId === draft?.sessionId);
+      if (!draft || draft.mode !== target || draft.projectId !== projectId || result.requestId !== requestId
+        || result.snapshot.conversationSpaces.activeMode !== target || linked?.handoff?.requestId !== requestId
+        || linked.handoff.sourceSessionId !== sourceId || linked.handoff.sourceMode !== source.mode) {
+        throw new Error('The handoff draft is unavailable.');
+      }
       applyBootstrap(result.snapshot);
-      setLinkDraft({ sessionId: draft.sessionId, text: result.summary, requestId });
+      if (!result.snapshot.conversationSpaces.composer?.entries.some(entry => entry.sessionId === draft.sessionId)) {
+        setLinkDraft({ sessionId: draft.sessionId, text: result.summary, requestId });
+      }
     } catch (cause) {
       if (handoffRef.current?.requestId === requestId && isCurrentNavigationOperation(operation)
         && activeSessionIdRef.current === sourceId) {
-        failed = true;
-        handoffRef.current = { requestId, sourceId, target, failed: true };
-        setHandoffRetrySource(sourceId);
-        capture(cause);
+        if (String(cause).includes(HANDOFF_PROJECT_UNAVAILABLE)) {
+          capture(new Error(tr('desktop_handoff_invalid_project')));
+        } else if (String(cause).includes(HANDOFF_RETRY_EXPIRED)) {
+          capture(new Error(tr('desktop_handoff_expired')));
+        } else {
+          failed = true;
+          handoffRef.current = { ...handoff, failed: true };
+          setHandoffRetrySource(sourceId);
+          capture(cause);
+        }
       }
     } finally {
       if (handoffRef.current?.requestId === requestId) {
@@ -2850,39 +2929,26 @@ export function useBridge(): UseBridge {
     handoffRef.current = null;
     setHandoffRetrySource(null);
     setHandoffPending(false);
+    const operation = navigationOperationRef.current;
     await host.cancelSessionHandoff(pending.requestId).catch(capture);
-  }, [capture, host]);
+    // Publication is synchronous. A cancel can arrive after it has committed
+    // but before the original IPC reply has delivered the selected draft.
+    if (bootstrapRef.current?.conversationSpaces.composer && operation === navigationOperationRef.current) {
+      try {
+        const snapshot = await host.bootstrap();
+        if (operation === navigationOperationRef.current) applyBootstrap(snapshot);
+      } catch (cause) { capture(cause); }
+    }
+  }, [applyBootstrap, capture, host]);
 
   const openHandoffSource = useCallback(async (source: import('../../shared/conversationSpaces').HandoffBacklink) => {
     if (!host || sessionLoadingRef.current) return;
-    const operation = beginNavigationOperation();
     const owner = bootstrapRef.current?.conversationSpaces.sessions.find((entry) => entry.sessionId === source.sourceSessionId
       && entry.mode === source.sourceMode);
-    const projectPath = owner?.projectPath ?? source.sourceProjectPath;
-    const pending = { projectPath, sessionId: source.sourceSessionId, mode: source.sourceMode };
-    pendingSessionRef.current = pending;
-    setPendingSession(pending);
-    setSessionReady(false);
-    sessionLoadingRef.current = true;
-    try {
-      await host.switchConversationSpace(source.sourceMode);
-      if (!isCurrentNavigationOperation(operation)) return;
-      const snapshot = await host.openSession(projectPath, source.sourceSessionId);
-      if (!isCurrentNavigationOperation(operation)) return;
-      pendingSessionRef.current = null;
-      setPendingSession(null);
-      applyBootstrap(snapshot);
-    } catch (cause) {
-      if (isCurrentNavigationOperation(operation)) {
-        pendingSessionRef.current = null;
-        setPendingSession(null);
-        try { const snapshot = await host.bootstrap(); if (isCurrentNavigationOperation(operation)) applyBootstrap(snapshot); } catch { /* retain navigation error */ }
-        if (isCurrentNavigationOperation(operation)) capture(cause);
-      }
-    } finally {
-      if (isCurrentNavigationOperation(operation)) sessionLoadingRef.current = false;
-    }
-  }, [applyBootstrap, beginNavigationOperation, capture, host, isCurrentNavigationOperation]);
+    // The linked open validates the source and rolls the space back if it
+    // can't be resumed. Never mount an unrelated last-used session first.
+    await openSession(owner?.projectPath ?? source.sourceProjectPath, source.sourceSessionId, undefined, source.sourceMode);
+  }, [host, openSession]);
 
   const setModel = useCallback((model: string) => command({ type: 'set_model', model }), [command]);
   const setReasoningSelection = useCallback((selection: ReasoningSelectionDto) => command({ type: 'set_reasoning_selection', selection }), [command]);
@@ -3341,7 +3407,7 @@ export function useBridge(): UseBridge {
   return {
     projectSettings: host?.projectSettings,
     history: runtime?.history ?? EMPTY_TRANSCRIPT_HISTORY, loadMoreHistory, prepareHistory: readAhead?.prepare,
-    linkDraft, offerLinkDraft: setLinkDraft, clearLinkDraft: () => setLinkDraft(null),
+    draftAdoption, draftPreviews, noteDraftStored, linkDraft, offerLinkDraft: setLinkDraft, clearLinkDraft: () => setLinkDraft(null),
     scheduledScopes, refreshScheduledScopes, scheduledContext, manageScheduled, scheduledRoutineFolders, readScheduledHistory, openScheduledSession,
     uiSurfaceClientId: stableUiSurfaceClientId,
     updatePromptSuggestionContext, promptSuggestionFeedback,
@@ -3485,7 +3551,7 @@ export function useBridge(): UseBridge {
     newSession,
     resumeSession,
     switchConversationSpace,
-    handoffPending, handoffRetryAvailable: handoffRetrySource === activeSessionId, prepareSessionHandoff, cancelSessionHandoff, openHandoffSource,
+    handoffPending, handoffRetryAvailable: handoffRetrySource !== null && handoffRetrySource === activeSessionId, prepareSessionHandoff, cancelSessionHandoff, openHandoffSource,
     setModel,
     setReasoningSelection,
     setFastMode,

@@ -60,16 +60,16 @@ async function snapshot(name) {
 }
 const result = {};
 try {
-  // The window opens to Projects.
+  // The window opens to AI.
   const start = new URL(url);
   if (process.env.LINGXI_BOT_SETTINGS_LIGHT) start.searchParams.set('theme', 'light');
   await win.loadURL(start.href);
   await configureFixtureWindow(win, { measureFrames: true });
   await wait(`document.querySelector('${rail('Bots')}')`);
   assert.deepEqual(await run(`Array.from(document.querySelectorAll('.desktop-nav-rail button')).map(button => button.getAttribute('aria-label'))`),
-    ['Private chats', 'Projects', 'Bots', 'Teams', 'Friends', 'Apps', 'Datasets', 'Scheduled tasks', 'Review changes', 'Settings']);
+    ['Private chats', 'AI', 'Bots', 'Teams', 'Friends', 'Apps', 'Datasets', 'Scheduled tasks', 'Review changes', 'Settings']);
   assert.equal(await run(`document.querySelector('.desktop-rail-divider').previousElementSibling.getAttribute('aria-label')`), 'Datasets');
-  assert.deepEqual(await marked(), ['Projects']);
+  assert.deepEqual(await marked(), ['AI']);
   assert.equal(await shown('.sidebar-new-chat'), true);
   assert.equal(await run(`Array.from(document.querySelectorAll('.desktop-sidebar .sidebar-primary-action')).some(button => /^(Teams|Bots)$/.test(button.textContent.trim()))`), false, 'and does not repeat the rail');
   result.railGroups = true;
@@ -212,10 +212,10 @@ try {
   assert.equal(await run(`Boolean(document.querySelector('[data-conversation-space], .desktop-sidebar-brand .sidebar-header-icon'))`), false);
   result.pageKeepsMode = true;
 
-  // The View menu opens Projects and restores the previous project session.
+  // The View menu opens AI and restores the previous project session.
   await menuAction('home');
   await wait(`!document.querySelector('${sidebar}') && document.querySelector('.sidebar-new-chat')`);
-  assert.deepEqual(await marked(), ['Projects']);
+  assert.deepEqual(await marked(), ['AI']);
   assert.equal(await run(`window.lingxi.bootstrap().then(state => state.activeSession.sessionId)`), 'project-session');
   await menuAction('bots');
   await wait(`document.querySelector('${sidebar}')`);
@@ -615,10 +615,10 @@ try {
   assert.deepEqual(await run(`Array.from(document.querySelectorAll('${sidebar} button[aria-expanded]:not([aria-haspopup])')).map(button => button.title)`), ['Beta']);
   result.deleteAsksFirst = true;
 
-  // Projects restores project navigation and saves the mode.
-  await click(rail('Projects'));
+  // AI restores project navigation and saves the mode.
+  await click(rail('AI'));
   await wait(`!document.querySelector('${sidebar}') && document.querySelector('.sidebar-new-chat')`);
-  assert.deepEqual(await marked(), ['Projects']);
+  assert.deepEqual(await marked(), ['AI']);
   assert.deepEqual((await calls()).filter(call => call[0] === 'updateSettings').at(-1), ['updateSettings', { sidebar: { mode: 'home' } }]);
   result.homeAgain = true;
 
@@ -681,7 +681,7 @@ try {
   await askedAndKept('the Bot\'s new chat menu item', () => botMenuItem('Alpha', 'New chat'));
   await askedAndKept('another Bot', () => botMenuItem('Beta', 'Bot settings'));
   await askedAndKept('the New Bot button', () => click(`${sidebar} [aria-label="New Bot"]`));
-  await askedAndKept('the rail\'s Projects', () => click(rail('Projects')));
+  await askedAndKept('the rail\'s AI', () => click(rail('AI')));
   await askedAndKept('the rail\'s Teams', () => click(rail('Teams')));
   await askedAndKept('the View menu\'s Home', () => menuAction('home'));
   await askedAndKept('the View menu\'s Teams', () => menuAction('teams'));
@@ -703,7 +703,7 @@ try {
   await wait(`document.querySelector('${settingsName}')?.textContent === 'Alpha' && ${nameIs('Alpha')}`);
   assert.equal(await unsaved(), false, 'the edit was given up');
 
-  // Repeat the check when opening a different Bot and leaving for Projects.
+  // Repeat the check when opening a different Bot and leaving for AI.
   await edit('Alpha edited again');
   await wait(nameIs('Alpha edited again'));
   await botMenuItem('Beta', 'Bot settings');
@@ -714,26 +714,26 @@ try {
   assert.equal(await unsaved(), false);
   await edit('Beta edited');
   await wait(nameIs('Beta edited'));
-  await click(rail('Projects'));
+  await click(rail('AI'));
   await wait(discardAsked);
   assert.deepEqual(await marked(), ['Bots']);
   await answer('primary');
   await wait(`!document.querySelector('${sidebar}') && document.querySelector('.sidebar-new-chat')`);
-  assert.deepEqual(await marked(), ['Projects']);
+  assert.deepEqual(await marked(), ['AI']);
   assert.equal(await run(`Boolean(document.querySelector('${dialog}'))`), false);
   result.dirtyGuard = true;
 
   // Where Bots cannot be used the saved mode is not brought back, and the sidebar does not mention them.
   await win.loadURL(`${url}?saved=bots&bots=off`);
-  await wait(`document.querySelector('${rail('Projects')}[aria-current=page]') && document.querySelector('.sidebar-new-chat')`);
+  await wait(`document.querySelector('${rail('AI')}[aria-current=page]') && document.querySelector('.sidebar-new-chat')`);
   await delay(150);
   assert.deepEqual(await run(`Array.from(document.querySelectorAll('.desktop-nav-rail button')).map(button => button.getAttribute('aria-label'))`),
-    ['Private chats', 'Projects', 'Teams', 'Friends', 'Apps', 'Datasets', 'Scheduled tasks', 'Review changes', 'Settings']);
+    ['Private chats', 'AI', 'Teams', 'Friends', 'Apps', 'Datasets', 'Scheduled tasks', 'Review changes', 'Settings']);
   assert.equal(await shown('.bots-page'), false);
   assert.equal((await calls()).filter(call => call[0] === 'updateSettings').length, 0);
   await menuAction('bots');
   await delay(100);
-  assert.deepEqual(await marked(), ['Projects'], 'the menu\'s Bots does nothing where they cannot run');
+  assert.deepEqual(await marked(), ['AI'], 'the menu\'s Bots does nothing where they cannot run');
   result.unavailable = true;
 
   assert.deepEqual(errors, []);

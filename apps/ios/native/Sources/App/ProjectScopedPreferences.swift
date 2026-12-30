@@ -18,12 +18,19 @@ private final class SessionScopeRegistryObservation: @unchecked Sendable {
 private final class DraftAccountNamespace: @unchecked Sendable {
     private let lock = NSLock()
     private var suffix = ""
+    private var revision: UInt64 = 0
+
+    var currentRevision: UInt64 { lock.withLock { revision } }
 
     func use(_ uid: String?) {
         let value = uid.map {
             "." + SHA256.hash(data: Data($0.utf8)).map { String(format: "%02x", $0) }.joined()
         } ?? ""
-        lock.withLock { suffix = value }
+        lock.withLock {
+            guard suffix != value else { return }
+            suffix = value
+            revision &+= 1
+        }
     }
 
     func key(_ name: String) -> String { lock.withLock { name + suffix } }
@@ -97,6 +104,7 @@ struct ProjectScopedPreferences {
     }
 
     func setDraftAccountUID(_ uid: String?) { draftAccount.use(uid) }
+    var draftAccountRevision: UInt64 { draftAccount.currentRevision }
 
     func draft(scope: ConversationScope, mode: SessionMode) -> String {
         defaults.string(forKey: draftAccount.key(key("draft", scope: scope, mode: mode))) ?? ""
@@ -257,7 +265,7 @@ struct ProjectScopedPreferences {
 
     func setHandoffReference(_ reference: SessionHandoffReference?, sessionID: String,
                              scope: ConversationScope, mode: SessionMode) {
-        let storageKey = key("handoff-references", scope: scope, mode: mode)
+        let storageKey = draftAccount.key(key("handoff-references", scope: scope, mode: mode))
         var values = defaults.dictionary(forKey: storageKey) as? [String: Data] ?? [:]
         let owner = canonicalSessionID(sessionID)
         if let reference, let data = try? JSONEncoder().encode(reference) {
@@ -268,21 +276,29 @@ struct ProjectScopedPreferences {
         defaults.set(values, forKey: storageKey)
     }
 
-    /// Preserve a handoff before its new owner has an indexed exact source.
-    /// A cold launch can reopen the blank draft if registration is interrupted.
-    func prepareUnindexedHandoffDraft(_ draft: String, sourceCodeUnits: [UInt16],
-                                      reference: SessionHandoffReference, scope: ConversationScope,
-                                      mode: SessionMode) {
-        setDraft(draft, scope: scope, mode: mode, ownerSessionID: "")
-        setDraftSourceCodeUnits(sourceCodeUnits, scope: scope, mode: mode, ownerSessionID: "")
-        setHandoffReference(reference, sessionID: "", scope: scope, mode: mode)
-        setActiveSessionID("", scope: scope, mode: mode)
+    /// Persist text, exact units and provenance together. Until the new session
+    /// is indexed, a cold launch must also be able to recover its blank slot.
+    func saveNewDraft(_ draft: String, sourceCodeUnits: [UInt16]?, reference: SessionHandoffReference?,
+                      scope: ConversationScope, mode: SessionMode, sessionID: String, indexed: Bool) {
+        func write(owner: String) {
+            setDraft(draft, scope: scope, mode: mode, ownerSessionID: owner)
+            setDraftSourceCodeUnits(sourceCodeUnits, scope: scope, mode: mode, ownerSessionID: owner)
+            setHandoffReference(reference, sessionID: owner, scope: scope, mode: mode)
+        }
+        if !sessionID.isEmpty { write(owner: sessionID) }
+        if sessionID.isEmpty || !indexed {
+            write(owner: "")
+            setActiveSessionID("", scope: scope, mode: mode)
+        }
     }
 
     func handoffReference(sessionID: String, scope: ConversationScope, mode: SessionMode) -> SessionHandoffReference? {
-        guard let values = defaults.dictionary(forKey: key("handoff-references", scope: scope, mode: mode)) as? [String: Data],
-              let data = values[canonicalSessionID(sessionID)] else { return nil }
-        return try? JSONDecoder().decode(SessionHandoffReference.self, from: data)
+        let storageKey = draftAccount.key(key("handoff-references", scope: scope, mode: mode))
+        guard let values = defaults.dictionary(forKey: storageKey) as? [String: Data],
+              let data = values[canonicalSessionID(sessionID)],
+              let reference = try? JSONDecoder().decode(SessionHandoffReference.self, from: data),
+              reference.sourceScope(for: mode) != nil else { return nil }
+        return reference
     }
 
     // MARK: workspace presentation preferences
@@ -377,7 +393,8 @@ enum ConversationModeRestorePolicy {
     ) -> String {
         let selected = scoped ?? ""
         guard !selected.isEmpty else { return "" }
-        if let indexed = sessions.first(where: { canonicalSessionID($0.sessionId) == canonicalSessionID(selected) }), indexed.mode != mode { return "" }
+        if let indexed = sessions.first(where: { canonicalSessionID($0.sessionId) == canonicalSessionID(selected) }),
+           indexed.mode != mode || indexed.isArchived { return "" }
         return selected
     }
 }

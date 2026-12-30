@@ -872,6 +872,58 @@ final class LingxiCodeUITests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [cleared], timeout: 10), .completed, app.debugDescription)
     }
 
+    func testSwitchSpaceMenuRestoresEachDraftAndReselectingGlobalIsANoop() {
+        app.terminate()
+        app.launchEnvironment["LINGXI_UI_TEST_OWNER_PROBE"] = "1"
+        app.launch()
+        let owner = app.staticTexts["test.owner.current"]
+        XCTAssertTrue(owner.waitForExistence(timeout: 12), app.debugDescription)
+        let input = app.textViews["composer.input"]
+        func freshDraft(_ text: String) -> String {
+            let before = owner.label.split(separator: "|", omittingEmptySubsequences: false)
+            app.buttons["conversation.new-chat"].tap()
+            let opened = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                let fields = owner.label.split(separator: "|", omittingEmptySubsequences: false)
+                return fields.count == 4 && fields[3] == "ready" && (before.count != 4 || before[1] != fields[1])
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [opened], timeout: 12), .completed, app.debugDescription)
+            XCTAssertTrue(waitUntilHittable(input, timeout: 8))
+            input.tap()
+            input.typeText(text)
+            app.buttons["composer.keyboard.dismiss"].tap()
+            XCTAssertEqual(input.value as? String, text)
+            return owner.label
+        }
+        func switchSpace() {
+            let expected = owner.label.hasPrefix("chat|") ? "code|" : "chat|"
+            app.buttons["conversation.summary-menu"].tap()
+            let switcher = app.buttons["conversation.switch-space"]
+            XCTAssertTrue(switcher.waitForExistence(timeout: 5), app.debugDescription)
+            switcher.tap()
+            let changed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                owner.exists && owner.label.hasPrefix(expected)
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [changed], timeout: 12), .completed, app.debugDescription)
+        }
+
+        let first = freshDraft("first unsent draft")
+        app.buttons["newchat.workspace"].tap()
+        let global = app.buttons["newchat.workspace.global"]
+        XCTAssertTrue(global.waitForExistence(timeout: 5), app.debugDescription)
+        global.tap()
+        XCTAssertTrue(waitUntilGone(global, timeout: 5))
+        XCTAssertEqual(owner.label, first)
+        XCTAssertEqual(input.value as? String, "first unsent draft")
+        switchSpace()
+        let second = freshDraft("second unsent draft")
+        switchSpace()
+        XCTAssertEqual(owner.label, first)
+        XCTAssertEqual(input.value as? String, "first unsent draft")
+        switchSpace()
+        XCTAssertEqual(owner.label, second)
+        XCTAssertEqual(input.value as? String, "second unsent draft")
+    }
+
     func testModeNavigationKeepsTheOriginalOwnerTurnRunning() throws {
         // This fixture drives the real UI and owner routing with a mock stream;
         // native engine and model behavior are covered by separate tests.

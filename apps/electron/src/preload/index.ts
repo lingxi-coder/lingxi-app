@@ -137,7 +137,8 @@ import type { PublicSettings, SessionPinInput, SessionRef } from '../shared/sett
 import type { MicrophonePermissionStatus } from '../shared/microphoneAccess.js';
 import type { AudioConfigurationV4 } from '../shared/generatedAudioConfiguration.js';
 import { CH_SESSION_WORKSPACE, type SessionCatalogRow, type SessionCatalogScope, type SessionOpenSelection, type SessionMetadataSelection, type SessionWorkspaceOperation } from '../shared/sessionWorkspace.js';
-import { CH_CONVERSATION_SHOWN, CH_CONVERSATION_SPACE, CH_PROJECT_OPEN, CH_SESSION_HANDOFF, CH_SESSION_HANDOFF_CANCEL, type ConversationSpace, type ConversationSpacesSnapshot } from '../shared/conversationSpaces.js';
+import type { ComposerDraftContent } from '../shared/composerDraft.js';
+import { CH_COMPOSER_DRAFT_READ, CH_COMPOSER_DRAFT_SAVE, CH_CONVERSATION_SHOWN, CH_CONVERSATION_SPACE, CH_PROJECT_OPEN, CH_SESSION_HANDOFF, CH_SESSION_HANDOFF_CANCEL, type ConversationSpace, type ConversationSpacesSnapshot } from '../shared/conversationSpaces.js';
 import type { PluginSecretCleanupResult, PluginSecretMetadata, WorkspaceFilePreview } from '../main/host.js';
 
 export type { AllowedClientCommand } from '../shared/clientCommands.js';
@@ -378,7 +379,9 @@ export interface LingxiApi {
   updateSessionWorkspace(sessionId: string, operation: SessionWorkspaceOperation): Promise<BootstrapState | null>;
   newSession(projectPath: string | null, model?: string, purpose?: import('../shared/settings.js').NewSessionPurpose): Promise<BootstrapState>;
   switchConversationSpace(mode: ConversationSpace): Promise<BootstrapState>;
-  prepareSessionHandoff(sourceId: string, target: ConversationSpace, requestId: string, retry?: boolean): Promise<{ snapshot: BootstrapState; summary: string; requestId: string } | null>;
+  readComposerDraft(scope: string, sessionId: string): Promise<ComposerDraftContent | null>;
+  saveComposerDraft(scope: string, sessionId: string, content: ComposerDraftContent | null): Promise<void>;
+  prepareSessionHandoff(sourceId: string, target: ConversationSpace, requestId: string, retry?: boolean, targetProjectId?: string | null): Promise<{ snapshot: BootstrapState; summary: string; requestId: string } | null>;
   cancelSessionHandoff(requestId: string): Promise<void>;
   onConversationShown(callback: (snapshot: BootstrapState) => void): Unsubscribe;
   openSession(projectPath: string, sessionId: string, selection?: SessionOpenSelection, linkedMode?: ConversationSpace, authoringAppId?: string, authoringVersion?: number): Promise<BootstrapState>;
@@ -396,7 +399,7 @@ export interface LingxiApi {
   touchSession(projectPath: string, sessionId: string, selection?: SessionOpenSelection): Promise<ProjectSessionCatalogState & { projectPath: string }>;
   renameSession(projectPath: string, sessionId: string, title: string, selection: SessionMetadataSelection): Promise<ProjectSessionCatalogState & { projectPath: string }>;
   clearSession(sessionId: string, name?: string): Promise<void>;
-  sendPrompt(sessionId: string, text: string, images?: ImageRefDto[], turnId?: number, visualizationContext?: VisualizationReference, recording?: ChatRecording, flowLeaseId?: string): Promise<void | 'withdrawn'>;
+  sendPrompt(sessionId: string, text: string, images?: ImageRefDto[], turnId?: number, visualizationContext?: VisualizationReference, recording?: ChatRecording, flowLeaseId?: string, draftScope?: string): Promise<void | 'withdrawn'>;
   withdrawPendingPrompt(sessionId: string, turnId: number): Promise<{ foregroundActive: boolean } | null>;
   approve(sessionId: string, requestId: number, response?: PermissionResponseDto): Promise<void>;
   deny(sessionId: string, requestId: number): Promise<void>;
@@ -847,7 +850,9 @@ const api: LingxiApi = {
     ? ipcRenderer.invoke(CH_SESSION_NEW, projectPath, model)
     : ipcRenderer.invoke(CH_SESSION_NEW, projectPath, model, purpose)) as Promise<BootstrapState>,
   switchConversationSpace: (mode) => ipcRenderer.invoke(CH_CONVERSATION_SPACE, mode) as Promise<BootstrapState>,
-  prepareSessionHandoff: (sourceId, target, requestId, retry) => ipcRenderer.invoke(CH_SESSION_HANDOFF, sourceId, target, requestId, retry) as Promise<{ snapshot: BootstrapState; summary: string; requestId: string } | null>,
+  readComposerDraft: (scope, sessionId) => ipcRenderer.invoke(CH_COMPOSER_DRAFT_READ, scope, sessionId) as Promise<ComposerDraftContent | null>,
+  saveComposerDraft: (scope, sessionId, content) => ipcRenderer.invoke(CH_COMPOSER_DRAFT_SAVE, scope, sessionId, content) as Promise<void>,
+  prepareSessionHandoff: (sourceId, target, requestId, retry, targetProjectId) => ipcRenderer.invoke(CH_SESSION_HANDOFF, sourceId, target, requestId, retry, targetProjectId) as Promise<{ snapshot: BootstrapState; summary: string; requestId: string } | null>,
   cancelSessionHandoff: (requestId) => ipcRenderer.invoke(CH_SESSION_HANDOFF_CANCEL, requestId) as Promise<void>,
   onConversationShown: (callback) => subscribe(CH_CONVERSATION_SHOWN, callback),
   onSessionResumePreview: (callback) => subscribe(CH_SESSION_RESUME_PREVIEW, callback),
@@ -873,7 +878,7 @@ const api: LingxiApi = {
   touchSession: (projectPath, sessionId, selection) => ipcRenderer.invoke(CH_SESSION_TOUCH, projectPath, sessionId, selection) as Promise<ProjectSessionCatalogState & { projectPath: string }>,
   renameSession: (projectPath, sessionId, title, selection) => ipcRenderer.invoke(CH_SESSION_RENAME, projectPath, sessionId, title, selection) as Promise<ProjectSessionCatalogState & { projectPath: string }>,
   clearSession: (sessionId, name) => ipcRenderer.invoke(CH_SESSION_CLEAR, sessionId, name) as Promise<void>,
-  sendPrompt: (sessionId, text, images, turnId, visualizationContext, recording, flowLeaseId) => ipcRenderer.invoke(CH_SEND_PROMPT, sessionId, text, images ?? [], turnId, visualizationContext, recording, flowLeaseId) as Promise<void | 'withdrawn'>,
+  sendPrompt: (sessionId, text, images, turnId, visualizationContext, recording, flowLeaseId, draftScope) => ipcRenderer.invoke(CH_SEND_PROMPT, sessionId, text, images ?? [], turnId, visualizationContext, recording, flowLeaseId, draftScope) as Promise<void | 'withdrawn'>,
   withdrawPendingPrompt: (sessionId, turnId) => ipcRenderer.invoke(CH_WITHDRAW_PROMPT, sessionId, turnId),
   approve: (sessionId, requestId, response) => ipcRenderer.invoke(CH_APPROVE, sessionId, requestId, response) as Promise<void>,
   deny: (sessionId, requestId) => ipcRenderer.invoke(CH_DENY, sessionId, requestId) as Promise<void>,

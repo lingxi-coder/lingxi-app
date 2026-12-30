@@ -13,8 +13,8 @@ final class ProjectScopedPreferencesTests: XCTestCase {
         let text = String(decoding: units, as: UTF16.self)
         let reference = SessionHandoffReference(sourceScopeKey: "project.p", sourceSessionID: "source",
             sourceMode: .code, targetMode: .chat, cutoff: "cutoff", requestID: "request")
-        preferences.prepareUnindexedHandoffDraft(text, sourceCodeUnits: units, reference: reference,
-                                                  scope: .global, mode: .chat)
+        preferences.saveNewDraft(text, sourceCodeUnits: units, reference: reference,
+                                 scope: .global, mode: .chat, sessionID: "", indexed: false)
         let reopened = ProjectScopedPreferences(defaults: defaults)
         XCTAssertEqual(reopened.activeSessionID(scope: .global, mode: .chat), "")
         XCTAssertEqual(reopened.draft(scope: .global, mode: .chat, ownerSessionID: ""), text)
@@ -180,6 +180,9 @@ final class ProjectScopedPreferencesTests: XCTestCase {
             workspaceDirectory: "/home/lingxi/a")
         XCTAssertEqual(ConversationModeRestorePolicy.sessionID(mode: .code, scoped: "session-a", sessions: [summary]), "session-a")
         XCTAssertEqual(ConversationModeRestorePolicy.sessionID(mode: .chat, scoped: "session-a", sessions: [summary]), "")
+        var archived = summary
+        archived.isArchived = true
+        XCTAssertEqual(ConversationModeRestorePolicy.sessionID(mode: .code, scoped: "session-a", sessions: [archived]), "")
     }
 
     func testDraftsAndSessionsAreIsolatedByProject() {

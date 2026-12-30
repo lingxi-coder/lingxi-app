@@ -196,6 +196,11 @@ export function App() {
   const sessionPickerSequence = useRef(0);
   const palette = useMemo(() => tokens(theme === 'dark'), [theme, locale]);
   const bridge = useBridge();
+  // Keep text typed before the first bootstrap. Only a later login change
+  // should discard the previous account's in-memory composer and attachments.
+  const composerScope = bridge.bootstrap?.conversationSpaces.composer?.scope;
+  const firstComposerScope = useRef<string>();
+  firstComposerScope.current ??= composerScope;
   const inbox = useDesktopInbox();
   const inboxOwner = useMemo(() => ({ uid: inbox.uid, api: inbox.api }), [inbox.uid, inbox.api]);
   const notificationOwner = useRef(inboxOwner);
@@ -1317,6 +1322,8 @@ export function App() {
                   fullAccess={activeBot.permissionMode === 'bypassPermissions' || bridge.desktop.permissionMode === 'bypassPermissions'}
                   devices={() => openBot(activeBot.botId, 'devices')} ready={ready && !bridge.conversation.running} settings={() => openSettings({ pageId: 'computer-use' })} />}
                 <BetaComposer
+                  key={composerScope === firstComposerScope.current ? undefined : composerScope}
+                  localAppSession={appChat}
                   bot={activeBot}
                   onOpenBotVoice={id => openBot(id, 'voice')}
                   localAppDraft={localAppDraft}

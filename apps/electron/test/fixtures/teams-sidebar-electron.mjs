@@ -1042,7 +1042,7 @@ try {
   assert.equal(await run(`document.querySelector('${railTeams} .desktop-rail-count').getAttribute('aria-hidden')`), 'true', 'the digits are not read out as well');
   assert.equal(await run(`document.querySelector('${railTeams}').title`), 'Teams, 4 unread');
   assert.deepEqual(await run(`Array.from(document.querySelectorAll('.desktop-nav-rail button:not(.sidebar-account-menu button)')).map(button => button.getAttribute('aria-label'))`),
-    ['Private chats', 'Projects', 'Bots', 'Teams, 4 unread', 'Friends', 'Apps', 'Datasets', 'Scheduled tasks', 'Review changes', 'Alice']);
+    ['Private chats', 'AI', 'Bots', 'Teams, 4 unread', 'Friends', 'Apps', 'Datasets', 'Scheduled tasks', 'Review changes', 'Alice']);
   assert.equal(await run(`Array.from(document.querySelectorAll('.sidebar-account-menu button'))
     .some(button => button.textContent.trim().startsWith('Settings'))`), true, 'Settings is available under the account');
   assert.deepEqual(await run(`Array.from(document.querySelectorAll('.desktop-window-toolbar button'))

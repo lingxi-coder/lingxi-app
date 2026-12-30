@@ -1,7 +1,9 @@
 import type { SkillDto } from '@lingxi/bridge-client';
+import { contextMentionMarkdown, type ContextMention } from '../../shared/contextMention';
 import { fileMentionsFromPrompt } from '../../shared/fileMentions';
 
-export type ContextMention = { kind: 'skill' | 'plugin' | 'file' | 'folder'; name: string; target: string };
+export { contextMentionHref, contextMentionMarkdown, parseContextMentionHref, type ContextMention } from '../../shared/contextMention';
+
 export type MentionAction = 'files' | 'attach' | 'goal' | 'plan';
 export interface MentionMenuEntry {
   id: string;
@@ -96,33 +98,6 @@ export function mentionMenuEntries(input: {
     description: path, group: 'Files and folders', icon: path.endsWith('/') ? 'folder' : 'file', path,
   })) : [];
   return [...context, ...files];
-}
-
-/** A complete, recoverable hyperlink, restricted to known reference types. */
-export function contextMentionHref(mention: ContextMention): string {
-  const query = new URLSearchParams({ name: mention.name, target: mention.target });
-  return `lingxi-mention://${mention.kind}?${query}`;
-}
-
-export function parseContextMentionHref(href: string): ContextMention | null {
-  try {
-    const url = new URL(href);
-    const kind = url.hostname;
-    const name = url.searchParams.get('name') ?? '';
-    const target = url.searchParams.get('target') ?? '';
-    if (url.protocol !== 'lingxi-mention:' || (kind !== 'skill' && kind !== 'plugin' && kind !== 'file' && kind !== 'folder')
-      || url.username || url.password || url.port || url.pathname || url.hash
-      || !string(name) || !string(target) || name.length > 512 || target.length > 4096) return null;
-    return { kind, name, target };
-  } catch { return null; }
-}
-
-export function contextMentionMarkdown(mention: ContextMention): string {
-  const label = mention.name.replace(/[\\[\]]/g, '\\$&');
-  // Keep the full human-readable target in the title as well as the URI, so
-  // the engine can resolve the reference without relying on display labels.
-  const target = mention.target.replace(/[\\"]/g, '\\$&');
-  return `[@${label}](${contextMentionHref(mention)} "${target}")`;
 }
 
 /** Preserve the engine's @path format on the wire, and reconstruct links when displaying history. */

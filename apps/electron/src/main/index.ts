@@ -998,6 +998,7 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
       return localApps.captureAuthoringSession(appId, ref, version);
     });
     host.attachLocalAppSessions({
+      isAuthoringProject: path => { if (!localApps) throw new Error('The Local App authoring host is unavailable'); return localApps.isAuthoringProject(path); },
       begin: intent => { if (!localApps) throw new Error('The Local App authoring host is unavailable'); return localApps.beginAuthoringSession(intent); },
       get: requestId => { if (!localApps) throw new Error('The Local App authoring host is unavailable'); return localApps.getAuthoringSession(requestId); },
       recordSource: (requestId, source) => { if (!localApps) throw new Error('The Local App authoring host is unavailable'); return localApps.recordAuthoringSessionSource(requestId, source); },
@@ -1696,6 +1697,9 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
     preferencePath: join(userData, 'desktop-update-reminder.json'),
     onError: error => diagnostics.add('warn', 'host', `Desktop update check failed: ${sanitizeDiagnostic(error)}`),
   });
+  // Wait for local account storage before choosing a draft namespace, including offline starts.
+  await account.execute({ type: 'status' });
+  host.enableComposerDrafts(userData, JSON.stringify([accountConfig.projectId, diagnosticAccountScope]));
   // Read once, here: the system says "opened at login" only for the start that it did.
   if (!loginItem.openedInBackground()) createWindow();
   marketplaceSeedStopped = seedDefaultPluginMarketplaces({

@@ -37,6 +37,86 @@ class ChatChromeUiTest {
     }
     private fun state() = ChatState(SessionRef("new", "新对话"), emptyList(), isNew = true, model = EngineModelCatalog.pending)
 
+    @Test fun unreadDraftCannotBeOverwrittenByAnEmptyComposer() {
+        val ready = mutableStateOf(false)
+        val draft = mutableStateOf("")
+        rule.setContent {
+            LingXiTheme(false) {
+                ChatScreen(
+                    state = state().copy(session = SessionRef("saved", "草稿")),
+                    draft = draft.value, draftReady = ready.value, onDraftChange = { draft.value = it },
+                    onSend = { fail("Restoring a draft must not send") },
+                    onNewChat = {}, onSelectModel = {}, isDark = false,
+                )
+            }
+        }
+        val editor = rule.onNode(SemanticsMatcher.keyIsDefined(androidx.compose.ui.semantics.SemanticsProperties.EditableText))
+        editor.assertIsNotEnabled()
+        rule.runOnIdle { draft.value = "原稿"; ready.value = true }
+        editor.assertIsEnabled().assertTextContains("原稿").performTextInput("续写")
+        rule.runOnIdle { assertEquals("原稿续写", draft.value) }
+    }
+
+    @Test fun handoffSourceAndModeNavigationDoNotSendTheEditableDraft() {
+        val actions = mutableListOf<String>()
+        val mode = mutableStateOf(SessionMode.Code)
+        val resumed = mutableStateOf(false)
+        rule.setContent {
+            val source = if (mode.value == SessionMode.Chat) SessionMode.Code else SessionMode.Chat
+            LingXiTheme(false) {
+                ChatScreen(
+                    state = state().copy(session = SessionRef("handoff", "草稿"), isNew = !resumed.value,
+                        sessionMode = mode.value),
+                    sessionMode = mode.value,
+                    handoffSourceMode = source,
+                    onOpenHandoffSource = { actions += "source:${source.wireValue}" },
+                    onSelectNewChatMode = { actions += "mode:${it.wireValue}" },
+                    draft = "可编辑摘要",
+                    onSend = { fail("An unsent handoff must not submit a prompt") },
+                    onNewChat = {}, onSelectModel = {}, isDark = false,
+                )
+            }
+        }
+        rule.onNodeWithTag("conversation.handoff-source").assertIsDisplayed().performClick()
+        rule.onNodeWithTag(UiTags.newChatMode("chat")).performClick()
+        rule.runOnIdle { resumed.value = true; mode.value = SessionMode.Chat }
+        rule.onNodeWithTag("conversation.handoff-source").assertIsDisplayed().performClick()
+        rule.onNodeWithTag(UiTags.newChatMode("code")).performClick()
+        rule.runOnIdle { assertEquals(listOf("source:chat", "mode:chat", "source:code", "mode:code"), actions) }
+    }
+
+    @Test fun moreMenuOffersBothHandoffDirectionsOnNonemptyConversations() {
+        val mode = mutableStateOf(SessionMode.Chat)
+        val sources = mutableListOf<SessionMode>()
+        val switches = mutableListOf<SessionMode>()
+        rule.setContent {
+            LingXiTheme(false) {
+                ChatScreen(
+                    state = ChatState(SessionRef("saved", "会话"), listOf(Message(Role.User, "问题")),
+                        sessionMode = mode.value, model = EngineModelCatalog.pending),
+                    sessionMode = mode.value,
+                    onSwitchSpace = { switches += it },
+                    onContinueInOtherMode = { sources += mode.value },
+                    onSend = { fail("Handoff must not send") }, onNewChat = {}, onSelectModel = {}, isDark = false,
+                )
+            }
+        }
+        rule.onNodeWithTag("conversation.more").performClick()
+        rule.onNodeWithTag("conversation.switch-to.code").performClick()
+        rule.runOnIdle { assertTrue(sources.isEmpty()) }
+        rule.onNodeWithTag("conversation.more").performClick()
+        rule.onNodeWithTag("conversation.continue-in.code").performClick()
+        rule.runOnIdle { mode.value = SessionMode.Code }
+        rule.onNodeWithTag("conversation.more").performClick()
+        rule.onNodeWithTag("conversation.switch-to.chat").performClick()
+        rule.onNodeWithTag("conversation.more").performClick()
+        rule.onNodeWithTag("conversation.continue-in.chat").performClick()
+        rule.runOnIdle {
+            assertEquals(listOf(SessionMode.Chat, SessionMode.Code), sources)
+            assertEquals(listOf(SessionMode.Code, SessionMode.Chat), switches)
+        }
+    }
+
     @Test fun longSessionTitleKeepsPrimaryActionsVisibleAndSecondaryActionsInMenu() {
         val title = "检查移动端聊天界面的会话标题和导航按钮"
         val chat = ChatState(SessionRef("saved", title), listOf(Message(Role.User, "检查项目进度")), model = EngineModelCatalog.pending)

@@ -596,9 +596,10 @@
     <string name="drawer_search_chats_placeholder">搜索会话</string>
     <string name="drawer_search_placeholder">搜索会话、项目、定时任务或应用</string>
     <string name="drawer_search_section_sessions">会话</string>
-    <string name="drawer_session_continue_chat">继续到 Chat</string>
-    <string name="drawer_session_continue_code">继续到 Code</string>
-    <string name="drawer_session_continue_in">继续到 %1$s</string>
+    <string name="drawer_session_continue_chat">在 Chat 中继续</string>
+    <string name="drawer_session_continue_code">在 Code 中继续</string>
+    <string name="drawer_session_continue_in">在 %1$s 中继续</string>
+    <string name="session_switch_space_fmt">切换到 %1$s</string>
     <string name="drawer_session_pin">置顶</string>
     <string name="drawer_session_unpin">取消置顶</string>
     <string name="drawer_sessions_load_failed">会话列表加载失败</string>

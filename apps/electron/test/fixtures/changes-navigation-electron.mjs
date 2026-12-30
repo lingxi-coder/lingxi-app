@@ -23,7 +23,7 @@ const result = {};
 try {
   await win.loadURL(url);
   await wait(`document.querySelector('${review} .desktop-rail-count')?.textContent === '1'`);
-  assert.deepEqual(await run(`Array.from(document.querySelectorAll('.desktop-nav-rail button')).map(button => button.getAttribute('aria-label'))`), ['Private chats', 'Projects', 'Teams', 'Friends', 'Apps', 'Datasets', 'Scheduled tasks', 'Review changes', 'Settings']);
+  assert.deepEqual(await run(`Array.from(document.querySelectorAll('.desktop-nav-rail button')).map(button => button.getAttribute('aria-label'))`), ['Private chats', 'AI', 'Teams', 'Friends', 'Apps', 'Datasets', 'Scheduled tasks', 'Review changes', 'Settings']);
   await run(`window.changesFixture.showSideChat()`);
   await wait(`document.querySelector('[aria-label="Reopen Side Chat"]')`);
   await click('[aria-label="Reopen Side Chat"]');
@@ -35,7 +35,7 @@ try {
   // Review is a page. The rail distinguishes the active page from workspace navigation.
   assert.equal(await run(`document.querySelector('${review}').getAttribute('aria-current') === 'page' && !document.querySelector('.desktop-rail-projects[aria-current]') && !document.querySelector('.side-chat-panel')`), true);
   result.sideChatDoesNotHideReview = true;
-  await click('.desktop-nav-rail [aria-label="Projects"]');
+  await click('.desktop-nav-rail [aria-label="AI"]');
   await wait(`document.querySelector('.side-chat-panel .beta-rich-prompt')`);
   assert.equal(await run(`document.querySelector('.beta-rich-prompt:not(.side-chat-panel *)').textContent === 'Keep my draft'`), true);
   assert.equal(await run(`document.querySelector('.side-chat-panel .beta-rich-prompt').textContent === 'Keep my side draft'`), true);

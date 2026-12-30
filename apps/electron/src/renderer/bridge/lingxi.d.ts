@@ -47,6 +47,7 @@ import type { PinnedSessionRecord, PublicSettings, SessionRef } from '../../shar
 import type { MicrophonePermissionStatus } from '../../shared/microphoneAccess.js';
 import type { AudioConfigurationV4 } from '../../shared/generatedAudioConfiguration.js';
 import type { SessionCatalogRow, SessionCatalogScope, SessionOpenSelection, SessionMetadataSelection, SessionWorkspaceOperation } from '../../shared/sessionWorkspace.js';
+import type { ComposerDraftContent } from '../../shared/composerDraft.js';
 import type { ConversationSpace, ConversationSpacesSnapshot } from '../../shared/conversationSpaces.js';
 
 export interface WorkspaceFilePreview {
@@ -260,7 +261,9 @@ export interface LingxiApi {
   updateSessionWorkspace(sessionId: string, operation: SessionWorkspaceOperation): Promise<BootstrapState | null>;
   newSession(projectPath: string | null, model?: string, purpose?: import('../../shared/settings').NewSessionPurpose): Promise<BootstrapState>;
   switchConversationSpace(mode: ConversationSpace): Promise<BootstrapState>;
-  prepareSessionHandoff(sourceId: string, target: ConversationSpace, requestId: string, retry?: boolean): Promise<{ snapshot: BootstrapState; summary: string; requestId: string } | null>;
+  readComposerDraft(scope: string, sessionId: string): Promise<ComposerDraftContent | null>;
+  saveComposerDraft(scope: string, sessionId: string, content: ComposerDraftContent | null): Promise<void>;
+  prepareSessionHandoff(sourceId: string, target: ConversationSpace, requestId: string, retry?: boolean, targetProjectId?: string | null): Promise<{ snapshot: BootstrapState; summary: string; requestId: string } | null>;
   cancelSessionHandoff(requestId: string): Promise<void>;
   onConversationShown?(callback: (snapshot: BootstrapState) => void): Unsubscribe;
   openSession(projectPath: string, sessionId: string, selection?: SessionOpenSelection, linkedMode?: import('../../shared/conversationSpaces').ConversationSpace, authoringAppId?: string, authoringVersion?: number): Promise<BootstrapState>;
@@ -278,7 +281,7 @@ export interface LingxiApi {
   touchSession(projectPath: string, sessionId: string, selection?: SessionOpenSelection): Promise<ProjectSessionCatalogState & { projectPath: string }>;
   renameSession(projectPath: string, sessionId: string, title: string, selection: SessionMetadataSelection): Promise<ProjectSessionCatalogState & { projectPath: string }>;
   clearSession(sessionId: string, name?: string): Promise<void>;
-  sendPrompt(sessionId: string, text: string, images?: ImageRefDto[], turnId?: number, visualizationContext?: VisualizationReference, recording?: ChatRecording, flowLeaseId?: string): Promise<void | 'withdrawn'>;
+  sendPrompt(sessionId: string, text: string, images?: ImageRefDto[], turnId?: number, visualizationContext?: VisualizationReference, recording?: ChatRecording, flowLeaseId?: string, draftScope?: string): Promise<void | 'withdrawn'>;
   withdrawPendingPrompt(sessionId: string, turnId: number): Promise<{ foregroundActive: boolean } | null>;
   approve(sessionId: string, requestId: number, response?: PermissionResponseDto): Promise<void>;
   deny(sessionId: string, requestId: number): Promise<void>;

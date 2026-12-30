@@ -236,12 +236,12 @@ async function main() {
     await clickButton('Archived');
     await wait(rowCount(1));
 
-    console.error('Checking independent Messages and Projects subviews');
+    console.error('Checking independent Messages and AI subviews');
     await selectFilter('Unread');
     await wait(rowCount(1));
     assert.equal(await run(`${messagesBadge}?.textContent`), '4');
-    assert.equal(await run("Boolean(document.querySelector('.desktop-nav-rail [title=Home], .desktop-home-tabs'))"), false, 'Messages and Projects replace Home in the main rail');
-    assert.deepEqual(await run("[...document.querySelectorAll('.desktop-nav-rail button')].slice(0, 3).map(button => button.title)"), ['Private chats', 'Notifications', 'Projects']);
+    assert.equal(await run("Boolean(document.querySelector('.desktop-nav-rail [title=Home], .desktop-home-tabs'))"), false, 'Messages and AI replace Home in the main rail');
+    assert.deepEqual(await run("[...document.querySelectorAll('.desktop-nav-rail button')].slice(0, 3).map(button => button.title)"), ['Private chats', 'Notifications', 'AI']);
     await clickRail('projects');
     await wait(`${selectedView('projects')} && document.querySelector('.projects-sidebar-section')?.getBoundingClientRect().height > 0`);
     assert.equal(await run("document.querySelector('.desktop-inbox-panel').offsetHeight"), 0);

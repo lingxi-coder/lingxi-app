@@ -169,7 +169,7 @@ function imageHarness() {
   let current: any[] = [];
   const revoked: string[] = [], notices: unknown[] = [];
   const context: any = { goalClearTerminals: { current: new SlashCommandTerminalRegistry() }, slashCommandTerminals: { current: new SlashCommandTerminalRegistry() },
-    ready: true, activeSessionId: 'A', imageAttachments: [], MAX_IMAGE_ATTACHMENTS: 4,
+    ready: true, activeSessionId: 'A', imageAttachments: [], MAX_IMAGE_ATTACHMENTS: 4, persistedDraft: { reading: false },
     sideChat: false, setImageReads: () => {},
     tr: (key: string, ...args: (string | number)[]) => translate(key, 'en', ...args),
     draftSessionId: { current: 'A' }, imageDraftGeneration: { current: 1 }, composerDraftRevision: { current: 0 }, imageFileToAttachment,

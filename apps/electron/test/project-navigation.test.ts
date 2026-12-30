@@ -248,7 +248,8 @@ test('sidebar renders global pins before projects and limits each project sessio
   assert.match(rail, /class="desktop-rail-button desktop-rail-settings" aria-label="Settings"/);
   assert.ok(rail.indexOf('aria-label="Review changes"') < rail.indexOf('aria-label="Settings"'));
   assert.match(rail, /aria-label="Private chats"/);
-  assert.match(rail, /aria-label="Projects"/);
+  assert.match(rail, /aria-label="AI"/);
+  assert.match(markup, /id="projects-heading"[^>]*>Projects<\/h2>/);
   assert.doesNotMatch(rail, /aria-label="Activity"/);
   assert.doesNotMatch(markup, /desktop-sidebar-footer/);
   assert.match(markup, /MLPlatform/);
@@ -735,10 +736,10 @@ test('space navigation remains available during a turn without changing the conv
         onHomeViewChange: () => undefined, onOpenSettings: () => undefined,
       })));
     const messages = openingTag(markup, 'aria-label="Private chats"');
-    const projects = openingTag(markup, 'aria-label="Projects"');
+    const ai = openingTag(markup, 'aria-label="AI"');
     assert.equal(messages.includes('aria-current="page"'), homeView === 'chats');
-    assert.equal(projects.includes('aria-current="page"'), homeView === 'projects');
-    assert.doesNotMatch(messages + projects, /disabled/);
+    assert.equal(ai.includes('aria-current="page"'), homeView === 'projects');
+    assert.doesNotMatch(messages + ai, /disabled/);
     assert.equal(bridge.bootstrap.conversationSpaces.activeMode, 'code');
     assert.doesNotMatch(markup, /Next: Chat/);
   }

@@ -23,6 +23,7 @@ struct SessionPanelSheet: View {
     let title: String
     let mode: SessionMode
     let canSwitchMode: Bool
+    let canContinue: Bool
     let workspaceName: String
     let messageCount: Int
     let modelName: String
@@ -113,14 +114,16 @@ struct SessionPanelSheet: View {
                         title: String(localized: "settings_linux_section_terminal"),
                         identifier: "session-panel.terminal"
                     ) { onAction(.terminal) }
-                    actionRow(
-                        icon: "arrow.triangle.branch",
-                        title: String(
-                            localized: otherMode == .chat
-                                ? "drawer_session_continue_chat" : "drawer_session_continue_code"
-                        ),
-                        identifier: "session-panel.fork"
-                    ) { onAction(.continueInOtherMode) }
+                    if canContinue {
+                        actionRow(
+                            icon: "arrow.triangle.branch",
+                            title: String(
+                                localized: otherMode == .chat
+                                    ? "drawer_session_continue_chat" : "drawer_session_continue_code"
+                            ),
+                            identifier: "session-panel.fork"
+                        ) { onAction(.continueInOtherMode) }
+                    }
                     actionRow(
                         icon: "info.circle",
                         title: String(localized: "session_details_title"),

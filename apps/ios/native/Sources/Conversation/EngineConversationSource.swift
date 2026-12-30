@@ -2218,7 +2218,8 @@ final class EngineConversationSource: ConversationSource {
         try Task.checkCancellation()
         let ownsTurnAdmission: Bool
         switch command {
-        case .sendPrompt, .sendAudioPrompt, .runSlashCommand, .startRealtimeAudio, .realtimeAudioInput, .forceCompact:
+        case .sendPrompt, .sendAudioPrompt, .runSlashCommand, .startRealtimeAudio, .realtimeAudioInput, .forceCompact,
+             .prepareSessionHandoff, .retrySessionHandoff:
             guard isAvailableForPrompts else { throw LocalAppServiceFailure("AUTHORING_PENDING", "The app authoring binding is not ready.") }
             ownsTurnAdmission = true
         case .newSession, .resumeSession, .clearSession:
@@ -3292,7 +3293,12 @@ final class EngineConversationSource: ConversationSource {
             return
         }
         do {
-            try await submitCommand(command)
+            switch command {
+            case .prepareSessionHandoff, .retrySessionHandoff:
+                try await submitCommand(command, expectedSessionEpoch: sessionEpoch)
+            default:
+                try await submitCommand(command)
+            }
         } catch {
             if case .forceCompact = command, ConversationCompactionStatus.isTurnRejection(String(describing: error)) {
                 model.compactRejectionID = UUID()

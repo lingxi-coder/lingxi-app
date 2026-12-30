@@ -16,11 +16,13 @@ import {
   isLatestProjectCatalogRequest,
   nextOperationId,
   pruneRuntimeMaps,
+  recoverLatestNavigationFailure,
   shouldApplyBootstrapSnapshot,
 } from '../src/renderer/bridge/bridgeRuntimeState';
 import { ALL_DESKTOP_COMMANDS } from '../src/renderer/bridge/desktopCommands';
 import { desktopCommandIsShadowed, resolveDesktopCommand } from '../src/renderer/bridge/slashDispatch';
 import { CH_SESSION_WORKSPACE, SESSION_PICKER_EVENT } from '../src/shared/sessionWorkspace';
+import { HANDOFF_PROJECT_UNAVAILABLE, HANDOFF_RETRY_EXPIRED } from '../src/shared/conversationSpaces';
 import { PermissionPrompt } from '../src/renderer/components/PermissionPrompt';
 import { AskUserQuestionPrompt } from '../src/renderer/components/AskUserQuestionPrompt';
 import { ComputerAccessPrompt } from '../src/renderer/components/ComputerAccessPrompt';
@@ -654,7 +656,15 @@ function catalogNavigationHarness() {
     messageFrom: (cause: Error) => cause.message,
     latestBootstrapRevisionRef: { current: null }, latestBootstrapProjectPathsRef: { current: new Set() },
     pendingSessionRef: { current: null }, sessionLoadingRef: { current: false }, requestedSpaceRef: { current: null },
-    confirmedSpaceRef: { current: null },
+    confirmedSpaceRef: { current: null }, bootstrapRef: { current: null },
+    handoffRef: { current: null },
+    setLinkDraft(value: unknown) { context.linkDraft = value; },
+    setHandoffPending(value: boolean) { context.handoffPending = value; },
+    setHandoffRetrySource(value: string | null) { context.handoffRetrySource = value; },
+    draftPreviews: new Map(), setDraftPreviews(update: Map<string, string> | ((value: Map<string, string>) => Map<string, string>)) {
+      context.draftPreviews = typeof update === 'function' ? update(context.draftPreviews) : update;
+    },
+    setDraftAdoption: (value: unknown) => { context.adoption = value; },
     activeSessionIdRef: { current: 'chat-A' }, navigationOperationRef: { current: 0 },
     catalogRequestGenerations: { current: new Map() }, removedRuntimeIds: { current: new Set() },
     pendingCatalogMutations: { current: new Map() }, setCatalogMutationRevision() {},
@@ -667,6 +677,7 @@ function catalogNavigationHarness() {
       if (typeof update === 'function' && deferCatalogUpdates) { queuedCatalogUpdates.push(update as (previous: unknown) => unknown); return; }
       bootstrap = typeof update === 'function' ? update(bootstrap) : update;
       context.bootstrap = bootstrap;
+      context.bootstrapRef.current = bootstrap;
     },
   };
   for (const name of ['turnActiveRefs', 'engineTurnActiveRefs', 'slashPendingRefs', 'pendingFusionDispatches',
@@ -682,9 +693,44 @@ function catalogNavigationHarness() {
     flushCatalogUpdates: () => {
       for (const update of queuedCatalogUpdates.splice(0)) bootstrap = update(bootstrap);
       context.bootstrap = bootstrap;
+      context.bootstrapRef.current = bootstrap;
     },
   };
 }
+
+test('changing the composer account clears old previews, linked text and retry state even for a shared UUID', () => {
+  const { context, initial } = catalogNavigationHarness();
+  context.draftPreviews.set('same-id', 'prior account');
+  context.handoffRef.current = { requestId: 'old' };
+  context.handoffPending = true;
+  context.handoffRetrySource = 'same-id';
+  context.linkDraft = { sessionId: 'same-id', text: 'draft' };
+  context.applyBootstrap({ ...initial, revision: initial.revision + 1,
+    conversationSpaces: { ...initial.conversationSpaces, composer: { scope: 'next' }, drafts: [{ sessionId: 'same-id' }] } });
+  assert.equal(context.draftPreviews.size, 0);
+  assert.equal(context.handoffRef.current, null);
+  assert.equal(context.handoffPending, false);
+  assert.equal(context.handoffRetrySource, null);
+  assert.equal(context.linkDraft, null);
+});
+
+test('temporary editor adoption is scoped to the right mode and project and disposed draft previews are removed', () => {
+  const { context, initial } = catalogNavigationHarness();
+  const temp = { sessionId: 'pending-space:9', mode: 'code', projectId: null };
+  const active = { sessionId: 'retained', mode: 'code', projectId: null, projectPath: '/code' };
+  context.draftPreviews = new Map([['retained', 'keep'], ['disposed', 'drop']]);
+  const snapshot = { ...initial, revision: initial.revision + 1, activeSession: active,
+    conversationSpaces: { ...initial.conversationSpaces, activeMode: 'code', drafts: [active] } };
+  context.applyBootstrap(snapshot, { ...temp, mode: 'chat' });
+  assert.equal(context.adoption, undefined);
+  assert.equal(context.draftPreviews.size, 1);
+  assert.equal(context.draftPreviews.get('retained'), 'keep');
+  context.applyBootstrap(snapshot, { ...temp, projectId: '/other' });
+  assert.equal(context.adoption, undefined);
+  context.applyBootstrap(snapshot, temp);
+  assert.equal(context.adoption.pendingId, temp.sessionId);
+  assert.equal(context.adoption.sessionId, active.sessionId);
+});
 
 for (const action of ['touchSession', 'renameSession']) {
   test(`a queued ${action} response is refreshed when a retained project's older snapshot wins the render`, async () => {
@@ -1031,7 +1077,7 @@ test('the composer reports a local workspace failure against its original sessio
       emitCommandOutput: (...args: unknown[]) => output.push(args),
     },
   };
-  Object.assign(context, { sideChat: undefined, child: undefined, imageReads: 0 });
+  Object.assign(context, { sideChat: undefined, child: undefined, imageReads: 0, persistedDraft: { reading: false } });
   evaluate('globalThis.canSubmit = ' + initializer(composerSource, 'canSubmit'), context);
   evaluate('globalThis.submit = ' + initializer(composerSource, 'submit'), context);
   await context.submit();
@@ -1054,7 +1100,7 @@ test('a delayed local resume is canceled when its originating session changes be
       bridge: { running: false, desktop: { slashCommands: [] }, beginLocalCommand: () => admission.promise,
         emitCommandOutput: (...args: unknown[]) => output.push(args) },
     };
-    Object.assign(context, { sideChat: undefined, child: undefined, imageReads: 0 });
+    Object.assign(context, { sideChat: undefined, child: undefined, imageReads: 0, persistedDraft: { reading: false } });
     evaluate('globalThis.canSubmit = ' + initializer(composerSource, 'canSubmit'), context);
     evaluate('globalThis.submit = ' + initializer(composerSource, 'submit'), context);
     const pending = context.submit();
@@ -1070,9 +1116,13 @@ test('a delayed local resume is canceled when its originating session changes be
 
 test('the composer keeps a loading-session draft and sends no prompt or local command when Enter submits it', async () => {
   const calls: unknown[] = [];
-  for (const text of ['Draft while the resume needs approval', '/resume parser']) {
+  for (const { text, ready } of [
+    { text: 'Draft while the resume needs approval', ready: false },
+    { text: '/resume parser', ready: false },
+    { text: 'Do not send before loading the persisted draft', ready: true },
+  ]) {
     const context: any = {
-      input: { current: {} }, text, selectedFiles: [], imageAttachments: [], ready: false,
+      input: { current: {} }, text, selectedFiles: [], imageAttachments: [], ready, persistedDraft: { reading: ready },
       richPromptSnapshot: () => ({ text, files: [] }), promptWithFileMentions: (value: string) => value,
       flowModeRef: { current: false }, clearComposer: () => calls.push('cleared'),
       bridge: { sendPrompt: (...args: unknown[]) => calls.push(['prompt', ...args]),
@@ -1098,6 +1148,8 @@ test('rapidly changing spaces retains the last click even before React renders',
         useCallback: (fn: unknown) => fn, bootstrap: { conversationSpaces: spaces },
         host: { switchConversationSpace: (mode: string) => { calls.push(mode); return mode === next ? first.promise : second.promise; } },
         requestedSpaceRef: { current: initial }, confirmedSpaceRef: { current: initial }, navigationOperationRef: { current: 0 },
+        resumePreviewRequest: { current: { requestId: 'old', sessionId: 'previous', mode: initial } },
+        preview: { requestId: 'old' }, setResumePreview(value: unknown) { context.preview = value; },
         pendingSessionRef: { current: null }, sessionLoadingRef: { current: false }, nextOperationId,
         isCurrentNavigationOperation: (id: number) => id === context.navigationOperationRef.current,
         setPendingSession() {}, setSessionReady() {},
@@ -1110,8 +1162,14 @@ test('rapidly changing spaces retains the last click even before React renders',
           if (!context.pendingSessionRef.current) context.requestedSpaceRef.current = mode;
         },
       };
+      evaluate('globalThis.clearResumePreview = ' + initializer(bridgeSource, 'clearResumePreview'), context);
+      evaluate('globalThis.acceptResumePreview = ' + initializer(bridgeSource, 'acceptResumePreview'), context);
+      evaluate('globalThis.beginNavigationOperation = ' + initializer(bridgeSource, 'beginNavigationOperation'), context);
       evaluate('globalThis.switchSpace = ' + initializer(bridgeSource, 'switchConversationSpace'), context);
       const firstSwitch = context.switchSpace(next);
+      assert.equal(context.resumePreviewRequest.current, null);
+      context.acceptResumePreview({ requestId: 'old', session: { sessionId: 'previous', mode: initial }, messages: [] });
+      assert.equal(context.preview, null, 'a previous space cannot publish history while switching');
       const lastSwitch = context.switchSpace(initial);
       assert.deepEqual(calls, [next, initial]);
       assert.deepEqual(patched, [next, initial]);
@@ -1139,6 +1197,30 @@ test('rapidly changing spaces retains the last click even before React renders',
   }
 });
 
+test('a sidebar action following a failed mode switch restores the host owner and never adopts its draft', async () => {
+  for (const action of ['openProject', 'newSession']) {
+    const cause = new Error('failed to switch');
+    const captured: unknown[] = [], pending: any[] = [], applied: unknown[][] = [];
+    const snapshot = { conversationSpaces: { activeMode: 'chat', globalWorkspaces: { chat: '/chat', code: '/code' } } };
+    const context: any = {
+      useCallback: (fn: unknown) => fn, recoverLatestNavigationFailure,
+      host: { [action]: async () => { throw cause; }, bootstrap: async () => snapshot },
+      bootstrap: snapshot, bootstrapRef: { current: snapshot },
+      desktop: {}, sessionLoadingRef: { current: true }, pendingSessionRef: { current: { mode: 'code' } },
+      beginNavigationOperation: () => 1, isCurrentNavigationOperation: (id: number) => id === 1,
+      setSessionReady() {}, setPendingSession: (value: unknown) => pending.push(value), setError() {},
+      applyBootstrap: (...args: unknown[]) => applied.push(args), capture: (error: unknown) => captured.push(error),
+    };
+    evaluate('globalThis.navigate = ' + initializer(bridgeSource, action), context);
+    await context.navigate('/project');
+    assert.equal(pending[0].mode, 'code', 'the requested mode wins even before a React render');
+    assert.equal(context.pendingSessionRef.current, null);
+    assert.equal(context.sessionLoadingRef.current, false);
+    assert.deepEqual(applied, [[snapshot]]);
+    assert.deepEqual(captured, [cause]);
+  }
+});
+
 test('failed Local App session creation clears its pending owner and delegates one error to the caller', async () => {
   for (const purpose of [undefined, { kind: 'local-app', intent: { name: 'App', setCurrent: false } }, { kind: 'recover-local-app', requestId: 'saved' }]) {
     const cause = new Error('host failed');
@@ -1161,22 +1243,56 @@ test('failed Local App session creation clears its pending owner and delegates o
   }
 });
 
+test('handoff retries retain the selected project and release an expired or removed target', async () => {
+  const attempts: unknown[][] = [], failures: string[] = [];
+  let error = 'temporary', nextId = 0, retrySource: string | null = null;
+  const context: any = {
+    useCallback: (fn: unknown) => fn, HANDOFF_PROJECT_UNAVAILABLE, HANDOFF_RETRY_EXPIRED,
+    activeSessionIdRef: { current: 'chat1' }, sessionLoadingRef: { current: false }, handoffPending: false,
+    bootstrapRef: { current: { conversationSpaces: { activeMode: 'chat', sessions: [{ sessionId: 'chat1', mode: 'chat' }] } } },
+    handoffRef: { current: null }, navigationOperationRef: { current: 1 },
+    crypto: { randomUUID: () => 'request-' + ++nextId }, isCurrentNavigationOperation: (id: number) => id === 1,
+    host: { prepareSessionHandoff: async (...args: unknown[]) => { attempts.push(args); throw new Error('IPC: ' + error); } },
+    capture: (cause: Error) => failures.push(cause.message), setHandoffPending() {},
+    setHandoffRetrySource: (value: string | null) => { retrySource = value; }, applyBootstrap() { assert.fail(); },
+  };
+  evaluate('globalThis.prepare = ' + initializer(bridgeSource, 'prepareSessionHandoff'), context);
+  await context.prepare('/notes');
+  assert.equal(retrySource, 'chat1');
+  error = HANDOFF_RETRY_EXPIRED;
+  await context.prepare();
+  assert.equal(retrySource, null);
+  assert.equal(context.handoffRef.current, null);
+  error = HANDOFF_PROJECT_UNAVAILABLE;
+  await context.prepare('/other');
+  assert.equal(context.handoffRef.current, null);
+  assert.equal(retrySource, null);
+  assert.deepEqual(attempts, [
+    ['chat1', 'code', 'request-1', false, '/notes'],
+    ['chat1', 'code', 'request-1', true, '/notes'],
+    ['chat1', 'code', 'request-2', false, '/other'],
+  ]);
+  assert.deepEqual(failures, ['IPC: temporary', tr('desktop_handoff_expired'), tr('desktop_handoff_invalid_project')]);
+});
+
 test('handoff backlink follows the current source workspace and respects later navigation', async () => {
   for (const stale of [false, true]) {
     const gate = deferred<any>(), opened: unknown[] = [], applied: unknown[] = [];
     const context: any = { useCallback: (fn: unknown) => fn,
-      host: { switchConversationSpace: () => gate.promise, openSession: async (...args: unknown[]) => { opened.push(args); return { active: true }; } },
+      host: { openSession: async (...args: unknown[]) => { opened.push(args); await gate.promise; return { activeSession: { sessionId: 'source' } }; } },
+      clearResumePreview() {}, removedRuntimeIds: { current: new Set() }, setError() {},
       bootstrapRef: { current: { conversationSpaces: { sessions: [{ sessionId: 'source', mode: 'chat', projectPath: '/moved' }] } } },
       sessionLoadingRef: { current: false }, pendingSessionRef: { current: null }, navigationOperationRef: { current: 0 },
       beginNavigationOperation: () => ++context.navigationOperationRef.current,
       isCurrentNavigationOperation: (operation: number) => operation === context.navigationOperationRef.current,
       setPendingSession() {}, setSessionReady() {}, applyBootstrap: (value: unknown) => applied.push(value), capture(error: unknown) { throw error; },
     };
+    evaluate('globalThis.openSession = ' + initializer(bridgeSource, 'openSession'), context);
     evaluate('globalThis.openSource = ' + initializer(bridgeSource, 'openHandoffSource'), context);
     const pending = context.openSource({ sourceSessionId: 'source', sourceProjectPath: '/old', sourceMode: 'chat' });
     if (stale) context.navigationOperationRef.current++;
     gate.resolve({}); await pending;
-    assert.deepEqual(opened, stale ? [] : [['/moved', 'source']]);
+    assert.deepEqual(opened, [['/moved', 'source', undefined, 'chat']], 'one linked open, without a preliminary space switch');
     assert.equal(applied.length, stale ? 0 : 1);
   }
 });

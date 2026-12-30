@@ -675,6 +675,8 @@
   "drawer_session_continue_chat": "Chat で続ける",
   "drawer_session_continue_code": "Code で続ける",
   "drawer_session_continue_in": "%1$s で続ける",
+  "session_switch_space_fmt": "%1$s に切り替える",
+  "session_switch_space %@": "%@ に切り替える",
   "drawer_session_pin": "ピン留めする",
   "drawer_session_subtitle %@ %lld": "%@ · %lld 件",
   "drawer_session_unpin": "ピン留めを解除",

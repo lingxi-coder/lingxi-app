@@ -190,6 +190,7 @@ struct RootView: View {
     @State private var pendingSessionRestoreID: String?
     @State private var draftOwnerSessionID: String
     @State private var draft: String
+    @State private var composerAccountGeneration = UUID()
     @State private var hasUnsavedConversationMedia = false
     @State private var hasUnsavedTerminalInput = false
     @State private var voiceInteraction: VoiceInteractionController
@@ -273,6 +274,7 @@ struct RootView: View {
     @State private var sessionPinnedAt: [String: Date]
     @State private var cronResultsSeenAt: Date?
     @State private var pendingSessionFork: PendingSessionFork?
+    @State private var handoffSubmission: Task<Void, Never>?
     @State private var pendingHandoffDrafts: [SessionHandoffDraft] = []
     @State private var handoffNavigationRevision = UUID()
     @State private var pendingConversationSelectionRestore: PendingConversationSelectionRestore?
@@ -749,6 +751,7 @@ struct RootView: View {
         }
         let initialEntry = initialRetention.entry
         sessionHost.select(initialEntry)
+        if storedSessionID.isEmpty { sessionHost.claimBlankDraft(for: initialEntry) }
         _source = State(initialValue: conversation)
         initialEntry.draftSourceCodeUnits = preferences.draftSourceCodeUnits(
             scope: initialScope, mode: initialMode, ownerSessionID: storedSessionID)
@@ -765,6 +768,12 @@ struct RootView: View {
             let indexed = indexedRows.first(where: { canonicalSessionID($0.sessionId) == canonicalSessionID(entry.sessionID) })
             if indexed != nil && (first == nil || (indexed?.messageCount ?? 0) > 0 || entry.recordedFirstMessageID == first?.id) {
                 entry.recordedFirstMessageID = first?.id
+                if entry.ownsBlankDraft {
+                    entry.persistSessionDraft(in: preferences, ownerID: entry.sessionID, indexed: true)
+                    if sessionHost?.selectedEntryID == entry.id {
+                        preferences.setActiveSessionID(entry.sessionID, scope: entry.scope, mode: entry.mode)
+                    }
+                }
                 return
             }
             entry.isRecordingSession = true
@@ -797,13 +806,10 @@ struct RootView: View {
                     guard preferences.claimSessionScope(sessionID: ownerID, scope: entry.scope) else {
                         throw ProjectRepositoryError.conflictingSessionScope
                     }
+                    guard sessionHost.entry(for: entry.source) === entry,
+                          canonicalSessionID(entry.sessionID) == canonicalSessionID(ownerID) else { return }
                     entry.recordedFirstMessageID = first?.id
-                    preferences.setDraft(entry.draft, scope: entry.scope, mode: entry.mode, ownerSessionID: ownerID)
-                    preferences.setDraftSourceCodeUnits(entry.draftSourceCodeUnits, scope: entry.scope,
-                                                        mode: entry.mode, ownerSessionID: ownerID)
-                    if let reference = entry.handoffReference {
-                        preferences.setHandoffReference(reference, sessionID: ownerID, scope: entry.scope, mode: entry.mode)
-                    }
+                    entry.persistSessionDraft(in: preferences, ownerID: ownerID, indexed: true)
                     if sessionHost.selectedEntryID == entry.id,
                        canonicalSessionID(entry.sessionID) == canonicalSessionID(ownerID) {
                         preferences.setActiveSessionID(ownerID, scope: entry.scope, mode: entry.mode)
@@ -1060,19 +1066,23 @@ struct RootView: View {
     }
 
     private func switchInboxDraftAccount(_ uid: String?) {
+        let previousRevision = scopedPreferences.draftAccountRevision
         scopedPreferences.setDraftAccountUID(uid)
-        guard inbox.uid != uid else { return }
+        guard previousRevision != scopedPreferences.draftAccountRevision else { return }
+        cancelPendingHandoff()
+        pendingHandoffDrafts.removeAll()
+        pendingConversationSelectionRestore = nil
+        pendingBeginActionDraft = nil
         localInboxLoad?.cancel()
         localInboxRefreshID &+= 1
         localInboxProjection = InboxLocalSession.Projection()
         for entry in sessionHost.entries {
-            entry.draft = scopedPreferences.draft(scope: entry.scope, mode: entry.mode, ownerSessionID: entry.sessionID)
-            entry.draftSourceCodeUnits = scopedPreferences.draftSourceCodeUnits(
-                scope: entry.scope, mode: entry.mode, ownerSessionID: entry.sessionID)
+            entry.reloadDraft(in: scopedPreferences, ownerID: entry.sessionID)
             entry.attachment = nil
         }
         draft = sessionHost.entry(for: source)?.draft ?? ""
         hasUnsavedConversationMedia = false
+        composerAccountGeneration = UUID()
     }
 
     private func refreshLocalInbox(retryPendingActions: Bool = false, rebuild: Bool = false) async {
@@ -1242,7 +1252,7 @@ struct RootView: View {
                 VStack(alignment: .trailing, spacing: 0) {
                     Text("\(selected?.mode.rawValue ?? "")|\(selected?.id.uuidString ?? "")|\(selected?.sessionID ?? "")|\(ready ? "ready" : "pending")")
                         .accessibilityIdentifier("test.owner.current")
-                    Text("busy=\(projectSwitching)|code=\(restoredSessionID(scope: .global, mode: .code))|chat=\(restoredSessionID(scope: .global, mode: .chat))|error=\(projectStore.errorMessage ?? "")")
+                    Text(verbatim: "busy=\(projectSwitching)|code=\(restoredSessionID(scope: .global, mode: .code))|chat=\(restoredSessionID(scope: .global, mode: .chat))|error=\(projectStore.errorMessage ?? "")")
                         .accessibilityIdentifier("test.owner.navigation")
                     ForEach(sessionHost.entries, id: \.id) { entry in
                         UITestConversationOwnerProbe(entry: entry)
@@ -1299,11 +1309,7 @@ struct RootView: View {
                 // the draft just restored for a different conversation.
                 let value = display.text
                 guard value.utf16.elementsEqual(draft.utf16) else { return }
-                sessionHost.entry(for: source)?.draft = value
-                scopedPreferences.setDraft(value, scope: activeScope, mode: activeMode, ownerSessionID: draftOwnerSessionID)
-                if !draftOwnerSessionID.isEmpty && !isRestorableSession(draftOwnerSessionID, scope: activeScope, mode: activeMode) {
-                    scopedPreferences.setDraft(value, scope: activeScope, mode: activeMode, ownerSessionID: "")
-                }
+                saveCurrentDraft()
             }
             .onChange(of: providerRepository.syncRevision) { _, _ in
                 settingsStore.llmProviders = providerRepository.settingsProviders()
@@ -1337,7 +1343,15 @@ struct RootView: View {
                 if wasVoice && !isVoice { handleSettingsDismissed() }
             }
             .onChange(of: source.model.sessionTransitionPending) { _, pending in
+                if pending && pendingSessionFork?.retryMessage != nil { cancelPendingHandoff() }
                 if !pending { retryDeferredAppActions(); resolvePendingMessageLink() }
+            }
+            .onChange(of: sourceGeneration) { _, _ in
+                if pendingSessionFork?.retryMessage != nil { cancelPendingHandoff() }
+            }
+            .onChange(of: liveWorkspaceState?.transcriptPath) { _, path in
+                if let pending = pendingSessionFork, pending.retryMessage != nil,
+                   pending.capture?.source.transcriptPath != path { cancelPendingHandoff() }
             }
             .onChange(of: source.model.items) { _, _ in resolvePendingMessageLink() }
             .onChange(of: source.model.engineSessionsLoaded) { _, loaded in if loaded { retryDeferredAppActions() } }
@@ -1744,45 +1758,45 @@ struct RootView: View {
 
     private var detailSurface: some View {
         let owner = sessionHost.entry(for: source)
+        let accountRevision = scopedPreferences.draftAccountRevision
+        // A delayed send or media picker may complete while another session
+        // is visible. Its old binding is valid only for this same live owner
+        // and account, even if the user has since signed back in.
+        let ownsDraft: () -> Bool = {
+            guard let owner, scopedPreferences.draftAccountRevision == accountRevision else { return false }
+            return sessionHost.entry(for: owner.source) === owner
+        }
+        let switchSpace: (SessionMode) -> Void = { mode in
+            guard let owner, owner.source === source else { return }
+            selectSessionMode(mode)
+        }
         return ZStack {
             theme.windowBg.ignoresSafeArea()
             ChatView(
                 session: session,
                 draft: Binding(
-                    get: { owner?.draft ?? draft },
+                    get: { ownsDraft() ? owner?.draft ?? "" : "" },
                     set: { value in
-                        owner?.draft = value
-                        if let owner {
-                            scopedPreferences.setDraft(value, scope: owner.scope, mode: owner.mode,
-                                                       ownerSessionID: owner.sessionID)
-                            if !owner.sessionID.isEmpty && !isRestorableSession(owner.sessionID, scope: owner.scope, mode: owner.mode) {
-                                scopedPreferences.setDraft(value, scope: owner.scope, mode: owner.mode, ownerSessionID: "")
-                            }
-                        }
-                        if owner == nil || owner?.source === source { draft = value }
+                        guard ownsDraft(), let owner else { return }
+                        owner.draft = value
+                        owner.saveDraftText(in: scopedPreferences)
+                        if owner.source === source { draft = value }
                     }
                 ),
                 voiceInteraction: voiceInteraction,
                 source: source,
-                draftRevision: { owner?.draftRevision },
+                draftRevision: { ownsDraft() ? owner?.draftRevision : nil },
                 draftSourceCodeUnits: Binding(
-                    get: { owner?.draftSourceCodeUnits },
+                    get: { ownsDraft() ? owner?.draftSourceCodeUnits : nil },
                     set: { units in
-                        guard let owner else { return }
+                        guard ownsDraft(), let owner else { return }
                         owner.draftSourceCodeUnits = units
-                        scopedPreferences.setDraft(owner.draft, scope: owner.scope, mode: owner.mode,
-                                                   ownerSessionID: owner.sessionID)
-                        scopedPreferences.setDraftSourceCodeUnits(units, scope: owner.scope, mode: owner.mode,
-                                                                  ownerSessionID: owner.sessionID)
-                        if !owner.sessionID.isEmpty && !isRestorableSession(owner.sessionID, scope: owner.scope, mode: owner.mode) {
-                            scopedPreferences.setDraft(owner.draft, scope: owner.scope, mode: owner.mode, ownerSessionID: "")
-                            scopedPreferences.setDraftSourceCodeUnits(units, scope: owner.scope, mode: owner.mode, ownerSessionID: "")
-                        }
+                        owner.saveDraftUnits(in: scopedPreferences)
                     }
                 ),
                 attachmentBinding: Binding(
-                    get: { owner?.attachment },
-                    set: { owner?.attachment = $0 }
+                    get: { ownsDraft() ? owner?.attachment : nil },
+                    set: { if ownsDraft() { owner?.attachment = $0 } }
                 ),
                 projectName: projectStore.activeProject?.record.name,
                 sessionMode: activeMode,
@@ -1790,17 +1804,25 @@ struct RootView: View {
                 workspaceKey: activeScope.workspaceKey,
                 voiceEventsManagedByHost: true,
                 onDraftMediaChanged: { value in
-                    guard let owner, owner.source === source else { return }
+                    guard ownsDraft(), let owner, owner.source === source else { return }
                     hasUnsavedConversationMedia = value
                 },
                 isPinned: !activeSession.isEmpty && sessionPinnedAt[activeSession] != nil,
                 canArchive: !activeSession.isEmpty && activeScope != .scheduled,
-                onSelectNewChatMode: selectSessionMode,
-                onSelectSessionMode: selectSessionMode,
+                onSelectNewChatMode: switchSpace,
+                onSelectSessionMode: switchSpace,
                 onPickWorkspace: {
                     workspacePickerRequest = .init(source: source, mode: activeMode, paths: workspaceDirectoryPaths)
                 },
-                onContinueInOtherMode: continueCurrentSessionInOtherMode,
+                onContinueInOtherMode: {
+                    guard let owner, owner.source === source else { return }
+                    continueCurrentSessionInOtherMode()
+                },
+                handoffSourceMode: owner?.handoffReference?.sourceMode,
+                onOpenHandoffSource: {
+                    guard let owner, owner.source === source, let reference = owner.handoffReference else { return }
+                    openHandoffSource(reference)
+                },
                 onTogglePinned: { toggleSessionPinned(activeSession) },
                 onMakeScheduled: scheduleCurrentSession,
                 onOpenTerminal: openCurrentWorkspaceTerminal,
@@ -1849,6 +1871,7 @@ struct RootView: View {
                 Task { await LocalApps.library.refresh() }
             })
             .id(sourceGeneration)
+            .id(composerAccountGeneration)
             ConversationProjectBridge(
                 model: source.model,
                 projectStore: projectStore,
@@ -1877,11 +1900,19 @@ struct RootView: View {
             )
             .id(sourceGeneration)
 
-            if pendingSessionFork != nil {
+            if let pending = pendingSessionFork {
                 VStack {
                     HStack(spacing: 12) {
-                        ProgressView().accessibilityLabel(String(localized: "chat_working"))
-                        Button("common_cancel", action: cancelPendingHandoff)
+                        if let message = pending.retryMessage {
+                            Text(message).lineLimit(3)
+                            Button("common_retry") { retryPendingHandoff(pending) }
+                                .accessibilityIdentifier("conversation.handoff-retry")
+                        } else {
+                            ProgressView().accessibilityLabel(String(localized: "chat_working"))
+                        }
+                        Button("common_cancel") {
+                            if pendingSessionFork?.attemptID == pending.attemptID { cancelPendingHandoff() }
+                        }
                     }
                     .padding(12)
                     .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
@@ -1889,6 +1920,14 @@ struct RootView: View {
                 }
                 .padding(.top, 60)
                 .accessibilityIdentifier("conversation.handoff-progress")
+                .task(id: pending.retryDeadlineID) {
+                    guard pending.retryMessage != nil else { return }
+                    do { try await Task.sleep(for: .seconds(300)) } catch { return }
+                    if pendingSessionFork == pending { cancelPendingHandoff() }
+                }
+                .onDisappear {
+                    if pendingSessionFork == pending, pending.retryMessage != nil { cancelPendingHandoff() }
+                }
                 .zIndex(91)
             }
 
@@ -1970,12 +2009,14 @@ struct RootView: View {
                     !source.model.requiresBackgroundExecution && !source.model.isCancelling && !source.model.sessionTransitionPending },
                 runtimeStatus: settingsStore.linuxRuntime.rootfsState.label,
                 onSelectScope: { scope in
-                    guard request.matches(source, mode: activeMode, paths: workspaceDirectoryPaths) else { return }
+                    guard request.matches(source, mode: activeMode, paths: workspaceDirectoryPaths),
+                          let transfer = sessionHost.entry(for: source)?.workspaceDraft(to: scope, mode: pickerMode)
+                    else { return }
                     if case let .project(id) = scope,
                        !projectStore.projects.contains(where: { $0.id == id && $0.record.visibleModes.contains(pickerMode) }) {
                         return
                     }
-                    startNewChat(in: scope, mode: pickerMode)
+                    requestUserNavigation(.scope(scope, pickerMode, nil, true, nil, transfer))
                 },
                 onPickDirectory: { path in
                     guard request.matches(source, mode: activeMode, paths: workspaceDirectoryPaths) else {
@@ -2000,6 +2041,9 @@ struct RootView: View {
     private var currentWorkspaceName: String {
         if case .remote = activeScope { return String(localized: "remote_title") }
         let path = currentWorkspaceGuestPath
+        if activeScope == .global, path == LXISHGuestPaths.conversationWorkspace(for: activeMode) {
+            return String(localized: "home_no_project")
+        }
         if path == LXISHGuestPaths.home { return "~" }
         if let project = projectStore.activeProject, path == project.record.directory { return project.record.name }
         return (path as NSString).lastPathComponent
@@ -2025,13 +2069,13 @@ struct RootView: View {
 
     private enum UserConversationNavigation {
         case mode(SessionMode)
-        case scope(ConversationScope, SessionMode, String?, Bool, String?)
+        case scope(ConversationScope, SessionMode, String?, Bool, String?, SessionHost.WorkspaceDraft?)
         case recoverAuthoring(String)
     }
 
     private func requestUserNavigation(_ request: UserConversationNavigation) {
         if case .recoverAuthoring = request, requestLocalAppDevelopmentMode() == nil { return }
-        if case let .scope(scope, mode, _, _, _) = request, mode == .chat,
+        if case let .scope(scope, mode, _, _, _, _) = request, mode == .chat,
            let projectID = scope.projectID,
            let project = projectStore.projects.first(where: { $0.id == projectID }),
            !MobileUserStorage.localAppSourceDirectories(for: project).isEmpty {
@@ -2041,7 +2085,7 @@ struct RootView: View {
         localAppSelectionAuthority.invalidate()
         let projectID: String?
         switch request {
-        case let .scope(scope, _, _, _, _): projectID = scope.projectID
+        case let .scope(scope, _, _, _, _, _): projectID = scope.projectID
         case let .mode(mode): projectID = scopedPreferences.lastScope(mode: mode)?.projectID
         case let .recoverAuthoring(id): projectID = id
         }
@@ -2059,7 +2103,7 @@ struct RootView: View {
             if mode != activeMode { _ = switchMode(to: mode) }
         case let .recoverAuthoring(projectID):
             recoverLocalAppAuthoring(projectID: projectID)
-        case let .scope(scope, mode, sessionID, startNew, transcriptPath):
+        case let .scope(scope, mode, sessionID, startNew, transcriptPath, transfer):
             let generation = userNavigation.generation
             Task { @MainActor in
                 do {
@@ -2070,7 +2114,7 @@ struct RootView: View {
                         try await drainFailedAuthoringOwner(sessionID: sessionID, scope: scope, mode: mode, generation: generation)
                     }
                     guard userNavigation.isCurrent(generation) else { return }
-                    _ = switchScope(to: scope, mode: mode, resumeSessionID: sessionID, startNew: startNew,
+                    _ = switchScope(to: scope, mode: mode, resumeSessionID: sessionID, startNew: startNew, workspaceDraft: transfer,
                                     selectedTranscriptPath: transcriptPath)
                 } catch {
                     if userNavigation.isCurrent(generation) { projectStore.errorMessage = error.localizedDescription }
@@ -2205,10 +2249,10 @@ struct RootView: View {
     private func requestScopeNavigation(to scope: ConversationScope, mode: SessionMode? = nil,
                                         resumeSessionID: String? = nil, startNew: Bool = false,
                                         selectedTranscriptPath: String? = nil) {
-        requestUserNavigation(.scope(scope, mode ?? activeMode, resumeSessionID, startNew, selectedTranscriptPath))
+        requestUserNavigation(.scope(scope, mode ?? activeMode, resumeSessionID, startNew, selectedTranscriptPath, nil))
     }
 
-    /// Start a fresh conversation with the current composer contents.
+    /// A regular new chat leaves the previous owner's composer untouched.
     private func startNewChat(in scope: ConversationScope, mode: SessionMode) {
         requestScopeNavigation(to: scope, mode: mode, startNew: true)
     }
@@ -2219,13 +2263,10 @@ struct RootView: View {
         let owner = source.model.activeSessionId
         if let pendingSessionRestoreID, owner != pendingSessionRestoreID { return }
         if !owner.isEmpty, draftOwnerSessionID != owner {
-            scopedPreferences.setDraft(draft, scope: activeScope, mode: activeMode, ownerSessionID: owner)
-            scopedPreferences.setDraftSourceCodeUnits(sessionHost.entry(for: source)?.draftSourceCodeUnits,
-                                                       scope: activeScope, mode: activeMode, ownerSessionID: owner)
-            if draftOwnerSessionID.isEmpty && isRestorableSession(owner, scope: activeScope, mode: mode) {
-                scopedPreferences.setDraft("", scope: activeScope, mode: activeMode, ownerSessionID: "")
-                scopedPreferences.setDraftSourceCodeUnits(nil, scope: activeScope, mode: activeMode, ownerSessionID: "")
-                scopedPreferences.setHandoffReference(nil, sessionID: "", scope: activeScope, mode: activeMode)
+            if let entry = sessionHost.entry(for: source) {
+                entry.draft = draft
+                entry.persistSessionDraft(in: scopedPreferences, ownerID: owner,
+                    indexed: isRestorableSession(owner, scope: activeScope, mode: mode))
             }
             draftOwnerSessionID = owner
         }
@@ -2240,17 +2281,28 @@ struct RootView: View {
     }
 
     private func continueCurrentSessionInOtherMode() {
+        guard !projectSwitching, !source.model.sessionTransitionPending, !source.model.isNew else { return }
         let target: SessionMode = activeMode == .chat ? .code : .chat
         let sessionID = confirmedSession.isEmpty ? activeSession : confirmedSession
-        if sessionID.isEmpty {
-            startNewChat(in: .global, mode: target)
-        } else {
-            requestContinueInMode(
-                scope: activeScope,
-                sessionID: sessionID,
-                sourceMode: activeMode,
-                targetMode: target
-            )
+        guard !sessionID.isEmpty, canonicalSessionID(sessionID) == canonicalSessionID(source.model.activeSessionId) else { return }
+        requestContinueInMode(scope: activeScope, sessionID: sessionID, sourceMode: activeMode, targetMode: target)
+    }
+
+    private func openHandoffSource(_ reference: SessionHandoffReference) {
+        guard !projectSwitching, let scope = reference.sourceScope(for: activeMode) else { return }
+        let id = canonicalSessionID(reference.sourceSessionID)
+        let mode = reference.sourceMode
+        do {
+            if let projectID = scope.projectID,
+               !projectStore.projects.contains(where: { $0.id == projectID && $0.record.visibleModes.contains(mode) }) {
+                throw ProjectRepositoryError.sessionNotIndexed
+            }
+            let path = try scope == .scheduled
+                ? cronRepository.scheduledTranscriptPath(sessionID: id, mode: mode)
+                : projectStore.transcriptPathForSession(id, in: scope, mode: mode)
+            openRecentSession(scope: scope, mode: mode, sessionID: id, transcriptPath: path)
+        } catch {
+            externalLinkError = String(localized: "deep_link_conversation_open_failed")
         }
     }
 
@@ -2478,7 +2530,7 @@ struct RootView: View {
             case let .sessionResumed(sessionId, _, _):
                 triggerPendingForkIfReady(for: sessionId)
             case let .sessionHandoffPrepared(requestId, sourceSessionId, sourceMode, targetMode, cutoff, summary):
-                guard let pending = pendingSessionFork, pending.requestID == requestId,
+                guard let pending = pendingSessionFork, pending.retryMessage == nil, pending.requestID == requestId,
                       pending.ownerEntryID == sessionHost.entry(for: owner)?.id,
                       canonicalSessionID(pending.sourceSessionID) == canonicalSessionID(sourceSessionId),
                       pending.sourceMode == SessionMode(dto: sourceMode),
@@ -2498,10 +2550,18 @@ struct RootView: View {
                     activatePendingHandoffDraft(handoff)
                 }
             case let .sessionHandoffFailed(requestId, message):
-                guard let pending = pendingSessionFork, pending.requestID == requestId,
+                guard var pending = pendingSessionFork, pending.retryMessage == nil, pending.requestID == requestId,
                       pending.ownerEntryID == sessionHost.entry(for: owner)?.id else { return }
-                pendingSessionFork = nil
-                projectStore.errorMessage = message
+                guard owner === source, isConversationSurfaceVisible, !owner.model.sessionTransitionPending,
+                      pending.capture != nil, pending.sourceScope == activeScope, pending.sourceMode == activeMode,
+                      canonicalSessionID(owner.model.activeSessionId) == canonicalSessionID(pending.sourceSessionID) else {
+                    cancelPendingHandoff()
+                    projectStore.errorMessage = message
+                    return
+                }
+                pending.retryMessage = message
+                pending.retryDeadlineID = UUID()
+                pendingSessionFork = pending
             default:
                 break
             }
@@ -3253,6 +3313,7 @@ struct RootView: View {
         let confirmedSession: String
         let pendingRestoreID: String?
         let draft: String
+        var ownerEntryID: UUID? = nil
 
         var resumeSessionID: String? {
             if let pendingRestoreID, !pendingRestoreID.isEmpty { return pendingRestoreID }
@@ -3292,7 +3353,12 @@ struct RootView: View {
         let origin: ConversationSelectionSnapshot
         let requestID: String
         var navigationRevision: UUID
+        var selectedTranscriptPath: String?
         var ownerEntryID: UUID? = nil
+        var capture: SessionHandoffCapture?
+        var retryMessage: String?
+        var retryDeadlineID: UUID?
+        var attemptID = UUID()
         var submitted = false
 
         var rollbackRequest: SessionForkRollbackRequest? {
@@ -3327,6 +3393,11 @@ struct RootView: View {
         } else {
             destination = remembered
         }
+        if let entry = sessionHost.lastSelectedEntry(in: destination, mode: mode),
+           entry.sessionID.isEmpty || (!restoredSessionID(scope: destination, mode: mode, candidate: entry.sessionID).isEmpty &&
+                projectStore.allowsSession(entry.sessionID, in: destination, mode: mode)) {
+            return switchScope(to: destination, mode: mode, resumeSessionID: entry.sessionID, retainedEntry: entry)
+        }
         return switchScope(to: destination, mode: mode)
     }
 
@@ -3337,6 +3408,7 @@ struct RootView: View {
         resumeSessionID: String? = nil,
         startNew: Bool = false,
         handoffDraft: SessionHandoffDraft? = nil,
+        workspaceDraft: SessionHost.WorkspaceDraft? = nil,
         selectedTranscriptPath: String? = nil,
         recoverAuthoring: Bool = false,
         expectedAuthoringWorkspace: ExistingAuthoringWorkspace? = nil,
@@ -3352,6 +3424,21 @@ struct RootView: View {
         let navigationGeneration = userNavigation.generation
         if case .remote = scope { return false }
         let targetMode = mode ?? activeMode
+        let accountRevision = scopedPreferences.draftAccountRevision
+        func draftSelectionIsCurrent() -> Bool {
+            guard scopedPreferences.draftAccountRevision == accountRevision else { return false }
+            if let handoffDraft {
+                return startNew && scope == .global && handoffDraft.mode == targetMode &&
+                    pendingHandoffDrafts.contains(where: { $0.id == handoffDraft.id })
+            }
+            guard let workspaceDraft else { return true }
+            guard startNew, targetMode == activeMode, scope != activeScope, source.model.isNew,
+                  !source.model.sessionTransitionPending, let owner = sessionHost.entry(for: source)
+            else { return false }
+            return owner.id == workspaceDraft.ownerID && owner.draftRevision == workspaceDraft.revision &&
+                owner.handoffReference == workspaceDraft.reference
+        }
+        guard draftSelectionIsCurrent() else { return false }
         let targetID = (startNew || recoverAuthoring) ? "" : canonicalSessionID(resumeSessionID ?? restoredSessionID(scope: scope, mode: targetMode))
         let existing: SessionHost.Entry?
         do {
@@ -3407,13 +3494,13 @@ struct RootView: View {
         }
         #endif
         if selectedTranscriptPath == nil, expectedAuthoringWorkspace == nil, !startNew, !recoverAuthoring, scope == activeScope, targetMode == activeMode,
+           retainedEntry == nil || retainedEntry?.source === source,
            (targetID.isEmpty || canonicalSessionID(targetID) == canonicalSessionID(source.model.activeSessionId)) {
             navigation.showConversation(mode: targetMode)
             return true
         }
         navigation.showConversation(mode: targetMode)
-        scopedPreferences.setDraft(draft, scope: activeScope, mode: activeMode, ownerSessionID: draftOwnerSessionID)
-        sessionHost.entry(for: source)?.draft = draft
+        saveCurrentDraft()
         let previousSource = source
         let rows = scope.projectID.flatMap { id in projectStore.projects.first(where: { $0.id == id })?.sessions }
             ?? projectStore.globalSessions
@@ -3472,7 +3559,6 @@ struct RootView: View {
                     #if canImport(harness_runtimeFFI)
                     installExternalEventHandler(on: replacement)
                     #endif
-                    let restoredDraft = startNew ? "" : scopedPreferences.draft(scope: scope, mode: targetMode, ownerSessionID: targetID)
                     // An unprepared source must never be published for reuse.
                     // Keep the old owner current if preparation fails.
                     do {
@@ -3483,6 +3569,9 @@ struct RootView: View {
                         #else
                         try await replacement.prepare()
                         #endif
+                        guard userNavigation.isCurrent(navigationGeneration), draftSelectionIsCurrent() else { throw CancellationError() }
+                        let restoredDraft = startNew ? "" : scopedPreferences.draft(
+                            scope: scope, mode: targetMode, ownerSessionID: targetID)
                         entry = try sessionHost.retain(source: replacement, scope: scope, mode: targetMode,
                                                        sessionID: targetID, workspace: workspace, draft: restoredDraft)
                     } catch {
@@ -3539,9 +3628,8 @@ struct RootView: View {
                     throw LocalAppServiceFailure("ENGINE_UNAVAILABLE", "App development requires the local conversation engine.")
                     #endif
                 }
-                guard userNavigation.isCurrent(navigationGeneration) else { throw CancellationError() }
-                scopedPreferences.setDraft(draft, scope: activeScope, mode: activeMode, ownerSessionID: draftOwnerSessionID)
-                sessionHost.entry(for: previousSource)?.draft = draft
+                guard userNavigation.isCurrent(navigationGeneration), draftSelectionIsCurrent() else { throw CancellationError() }
+                saveCurrentDraft()
                 voiceInteraction.handleContextChange()
                 activeScope = scope
                 activeMode = targetMode
@@ -3549,31 +3637,29 @@ struct RootView: View {
                 scopedPreferences.setLastScope(scope, mode: targetMode)
                 activeSession = entry.sessionID
                 confirmedSession = entry.source.model.sessionTransitionPending ? "" : entry.sessionID
-                pendingSessionRestoreID = entry.source.model.sessionTransitionPending ? targetID : nil
+                pendingSessionRestoreID = entry.source.model.sessionTransitionPending && !entry.sessionID.isEmpty
+                    ? entry.sessionID : nil
                 draftOwnerSessionID = entry.sessionID
-                draft = handoffDraft?.displayText ?? pendingBeginActionDraft ?? entry.draft
+                draft = handoffDraft?.displayText ?? workspaceDraft?.text ?? pendingBeginActionDraft ?? entry.draft
                 pendingBeginActionDraft = nil
                 entry.draft = draft
-                if let handoffDraft {
-                    entry.draftSourceCodeUnits = handoffDraft.sourceCodeUnits
-                    entry.handoffReference = handoffDraft.reference
-                    scopedPreferences.setDraft(draft, scope: scope, mode: targetMode, ownerSessionID: entry.sessionID)
-                    scopedPreferences.setDraftSourceCodeUnits(handoffDraft.sourceCodeUnits, scope: scope,
-                                                               mode: targetMode, ownerSessionID: entry.sessionID)
-                    scopedPreferences.setHandoffReference(handoffDraft.reference, sessionID: entry.sessionID, scope: scope, mode: targetMode)
-                    if entry.sessionID.isEmpty || !isRestorableSession(entry.sessionID, scope: scope, mode: targetMode) {
-                        // Until the exact native source is indexed, a cold
-                        // launch can recover the handoff as a blank-owner draft.
-                        scopedPreferences.prepareUnindexedHandoffDraft(draft, sourceCodeUnits: handoffDraft.sourceCodeUnits,
-                            reference: handoffDraft.reference, scope: scope, mode: targetMode)
+                if startNew {
+                    entry.draftSourceCodeUnits = handoffDraft?.sourceCodeUnits ?? workspaceDraft?.sourceCodeUnits
+                    entry.handoffReference = handoffDraft?.reference ?? workspaceDraft?.reference
+                    entry.attachment = workspaceDraft?.attachment
+                }
+                if startNew || (existing == nil && targetID.isEmpty && !recoverAuthoring) {
+                    let indexed = !entry.sessionID.isEmpty && isRestorableSession(entry.sessionID, scope: scope, mode: targetMode)
+                    if !indexed || !startNew { sessionHost.claimBlankDraft(for: entry) }
+                    if indexed && !startNew {
+                        entry.persistSessionDraft(in: scopedPreferences, ownerID: entry.sessionID, indexed: true)
+                    } else {
+                        scopedPreferences.saveNewDraft(draft, sourceCodeUnits: entry.draftSourceCodeUnits,
+                            reference: entry.handoffReference, scope: scope, mode: targetMode, sessionID: entry.sessionID,
+                            indexed: indexed)
                     }
-                    pendingHandoffDrafts.removeAll { $0.id == handoffDraft.id }
-                } else if startNew {
-                    scopedPreferences.setDraft("", scope: scope, mode: targetMode, ownerSessionID: "")
-                    scopedPreferences.setDraftSourceCodeUnits(nil, scope: scope, mode: targetMode, ownerSessionID: "")
-                    scopedPreferences.setHandoffReference(nil, sessionID: "", scope: scope, mode: targetMode)
-                    if entry.sessionID.isEmpty || !isRestorableSession(entry.sessionID, scope: scope, mode: targetMode) {
-                        scopedPreferences.setActiveSessionID("", scope: scope, mode: targetMode)
+                    if let handoffDraft {
+                        pendingHandoffDrafts.removeAll { $0.id == handoffDraft.id }
                     }
                 }
                 persistActiveSessionIfRestorable(confirmedSession, scope: scope, mode: targetMode)
@@ -3587,6 +3673,8 @@ struct RootView: View {
                 hasUnsavedConversationMedia = entry.attachment != nil
                 liveWorkspaceState = source.model.workspaceState
                 sourceGeneration = entry.id
+                // A retained source is already ready and may emit no new SessionResumed event.
+                if !confirmedSession.isEmpty { triggerPendingForkIfReady(for: confirmedSession) }
                 if recoverAuthoring { allowBlankAuthoringRetryFor = entry.id }
                 #if canImport(harness_runtimeFFI)
                 if let held = validation {
@@ -3679,13 +3767,14 @@ struct RootView: View {
             return false
         }
         pendingSessionRestoreID = nil
-        if draftOwnerSessionID != rollbackSelection {
-            let restoredDraft = scopedPreferences.draftForFailedSelection(
-                draft, scope: activeScope, mode: activeMode,
-                fromOwner: draftOwnerSessionID, toOwner: rollbackSelection
-            )
-            draftOwnerSessionID = rollbackSelection
-            draft = restoredDraft
+        if draftOwnerSessionID != rollbackSelection, let entry = sessionHost.entry(for: source) {
+            if !draftOwnerSessionID.isEmpty || entry.ownsBlankDraft {
+                scopedPreferences.setDraft(draft, scope: activeScope, mode: activeMode, ownerSessionID: draftOwnerSessionID)
+            }
+            if entry.reloadDraft(in: scopedPreferences, ownerID: rollbackSelection) {
+                draftOwnerSessionID = rollbackSelection
+                draft = entry.draft
+            }
         }
         activeSession = rollbackSelection
         if pendingLinkedSessionID == sessionID {
@@ -3751,7 +3840,8 @@ struct RootView: View {
         scope: ConversationScope,
         sessionID: String,
         sourceMode: SessionMode,
-        targetMode: SessionMode
+        targetMode: SessionMode,
+        selectedTranscriptPath: String? = nil
     ) {
         guard !sessionID.isEmpty, sourceMode != targetMode else { return }
         cancelPendingHandoff()
@@ -3761,7 +3851,8 @@ struct RootView: View {
             activeSession: activeSession,
             confirmedSession: confirmedSession,
             pendingRestoreID: pendingSessionRestoreID,
-            draft: draft
+            draft: draft,
+            ownerEntryID: sessionHost.entry(for: source)?.id
         )
         pendingSessionFork = PendingSessionFork(
             sourceScope: scope,
@@ -3770,13 +3861,19 @@ struct RootView: View {
             targetMode: targetMode,
             origin: origin,
             requestID: UUID().uuidString,
-            navigationRevision: handoffNavigationRevision
+            navigationRevision: handoffNavigationRevision,
+            selectedTranscriptPath: selectedTranscriptPath
         )
         if scope == activeScope, activeMode == sourceMode, confirmedSession == sessionID {
+            if !conversationVisible { navigation.showConversation(mode: sourceMode) }
             triggerPendingForkIfReady(for: sessionID)
             return
         }
-        guard switchScope(to: scope, mode: sourceMode, resumeSessionID: sessionID) else {
+        let requestID = pendingSessionFork?.requestID
+        guard switchScope(to: scope, mode: sourceMode, resumeSessionID: sessionID,
+                          selectedTranscriptPath: selectedTranscriptPath, onFailure: { _ in
+            if pendingSessionFork?.requestID == requestID { pendingSessionFork = nil }
+        }) else {
             pendingSessionFork = nil
             return
         }
@@ -3789,32 +3886,98 @@ struct RootView: View {
                   !pending.submitted,
                   pending.sourceScope == activeScope,
                   pending.sourceMode == activeMode,
-                  pending.sourceSessionID == sessionID,
-                  confirmedSession == sessionID,
+                  canonicalSessionID(pending.sourceSessionID) == canonicalSessionID(sessionID),
+                  canonicalSessionID(confirmedSession) == canonicalSessionID(sessionID),
                   !source.model.sessionTransitionPending
             else { return }
             guard let entry = sessionHost.entry(for: source) else { return }
             pending.submitted = true
             pending.ownerEntryID = entry.id
             pendingSessionFork = pending
-            let owner = entry.source
-            Task { @MainActor in
-                do {
-                    try await owner.submitEngineCommand(.prepareSessionHandoff(requestId: pending.requestID, targetMode: pending.targetMode.dto))
-                } catch {
-                    rollbackPendingSessionFork(pending, message: error.localizedDescription)
-                }
-            }
+            submitHandoff(pending, entry: entry)
         #endif
     }
+
+    private func retryPendingHandoff(_ failed: PendingSessionFork) {
+        #if canImport(harness_runtimeFFI)
+        guard var pending = pendingSessionFork, pending == failed, pending.retryMessage != nil else { return }
+        guard let entry = sessionHost.entry(for: source), pending.ownerEntryID == entry.id,
+              pending.capture != nil, isConversationSurfaceVisible, !projectSwitching else {
+            cancelPendingHandoff()
+            return
+        }
+        pending.retryMessage = nil
+        pending.retryDeadlineID = nil
+        pending.attemptID = UUID()
+        pendingSessionFork = pending
+        submitHandoff(pending, entry: entry)
+        #endif
+    }
+
+    #if canImport(harness_runtimeFFI)
+    private func submitHandoff(_ request: PendingSessionFork, entry: SessionHost.Entry) {
+        handoffSubmission = Task { @MainActor in
+            guard pendingSessionFork == request else { return }
+            let snapshot = await sessionHost.authenticatedWorkspaceSnapshot(for: entry)
+            guard pendingSessionFork == request, !Task.isCancelled else { return }
+            let id = canonicalSessionID(request.sourceSessionID)
+            let currentPath: String?
+            if request.capture == nil && request.selectedTranscriptPath == nil {
+                currentPath = snapshot?.state.transcriptPath
+            } else if entry.scope == .scheduled {
+                currentPath = try? cronRepository.scheduledTranscriptPath(sessionID: id, mode: entry.mode)
+            } else {
+                currentPath = try? projectStore.transcriptPathForSession(id, in: entry.scope, mode: entry.mode)
+            }
+            guard let path = snapshot?.state.transcriptPath, path.hasPrefix("/"),
+                  entry.source === source, request.ownerEntryID == entry.id,
+                  request.sourceScope == entry.scope, request.sourceMode == entry.mode,
+                  canonicalSessionID(entry.sessionID) == id,
+                  request.selectedTranscriptPath.map({ $0 == path }) ?? true,
+                  currentPath == path, request.capture == nil || isConversationSurfaceVisible else {
+                cancelPendingHandoff()
+                projectStore.errorMessage = SessionHost.OwnershipError.sourceIdentityMismatch.localizedDescription
+                return
+            }
+            let owner = SessionOwnerEvidence(scope: entry.scope, mode: entry.mode, transcriptPath: path)
+            var pending = request
+            let command: ClientCommand
+            if let capture = request.capture {
+                guard capture.requestID == request.requestID,
+                      capture.matches(ownerID: entry.id, sessionID: id, source: owner, target: request.targetMode) else {
+                    cancelPendingHandoff()
+                    return
+                }
+                command = .retrySessionHandoff(requestId: capture.requestID)
+            } else {
+                pending.capture = SessionHandoffCapture(requestID: request.requestID, ownerID: entry.id,
+                    sessionID: id, source: owner, target: request.targetMode)
+                command = .prepareSessionHandoff(requestId: request.requestID, targetMode: request.targetMode.dto)
+            }
+            pendingSessionFork = pending
+            do {
+                try await entry.source.submitEngineCommand(command)
+            } catch {
+                guard pendingSessionFork == pending else { return }
+                try? await entry.source.submitEngineCommand(.cancelSessionHandoff(requestId: pending.requestID))
+                guard pendingSessionFork == pending else { return }
+                rollbackPendingSessionFork(pending, message: (error is CancellationError) ? nil : error.localizedDescription)
+            }
+        }
+    }
+    #endif
 
     private func cancelPendingHandoff() {
         guard let pending = pendingSessionFork else { return }
         pendingSessionFork = nil
+        let submission = handoffSubmission
+        submission?.cancel()
+        handoffSubmission = nil
         #if canImport(harness_runtimeFFI)
         guard pending.submitted, let ownerID = pending.ownerEntryID,
               let owner = sessionHost.entries.first(where: { $0.id == ownerID })?.source else { return }
         Task { @MainActor in
+            await submission?.value
             try? await owner.submitEngineCommand(.cancelSessionHandoff(requestId: pending.requestID))
         }
         #endif
@@ -3825,6 +3988,7 @@ struct RootView: View {
     }
 
     private func markHandoffNavigationChanged() {
+        if pendingSessionFork?.retryMessage != nil { cancelPendingHandoff() }
         handoffNavigationRevision = UUID()
     }
 
@@ -3866,30 +4030,43 @@ struct RootView: View {
         guard !projectSwitching, let pending = pendingConversationSelectionRestore else { return }
         if let message = pending.message { projectStore.errorMessage = message }
         let snapshot = pending.snapshot
-        let ownerID = snapshot.resumeSessionID ?? ""
-        scopedPreferences.setDraft(snapshot.draft, scope: snapshot.scope, mode: snapshot.mode, ownerSessionID: ownerID)
-        if activeScope == snapshot.scope, activeMode == snapshot.mode,
-           canonicalSessionID(source.model.activeSessionId) == canonicalSessionID(ownerID) {
-            draft = snapshot.draft
-            pendingConversationSelectionRestore = nil
+        pendingConversationSelectionRestore = nil
+        // The origin may have acquired a session ID, edited its draft or
+        // completed a send during the handoff. Keep its current text and media.
+        if let entry = sessionHost.entries.first(where: { $0.id == snapshot.ownerEntryID }) {
+            if entry.source !== source {
+                _ = switchScope(to: entry.scope, mode: entry.mode, resumeSessionID: entry.sessionID, retainedEntry: entry)
+            }
             return
         }
-        pendingConversationSelectionRestore = nil
-        if snapshot.startsNewConversation { pendingBeginActionDraft = snapshot.draft }
+        let ownerID = snapshot.resumeSessionID ?? ""
+        if !scopedPreferences.hasDraft(scope: snapshot.scope, mode: snapshot.mode, ownerSessionID: ownerID) {
+            scopedPreferences.setDraft(snapshot.draft, scope: snapshot.scope, mode: snapshot.mode, ownerSessionID: ownerID)
+        }
+        if activeScope == snapshot.scope, activeMode == snapshot.mode,
+           canonicalSessionID(source.model.activeSessionId) == canonicalSessionID(ownerID) {
+            return
+        }
         _ = switchScope(to: snapshot.scope, mode: snapshot.mode,
-                        resumeSessionID: snapshot.resumeSessionID, startNew: snapshot.startsNewConversation)
+                        resumeSessionID: ownerID)
     }
 
-    private func restoredSessionID(scope: ConversationScope, mode: SessionMode) -> String {
+    private func restoredSessionID(scope: ConversationScope, mode: SessionMode, candidate: String? = nil) -> String {
         return ConversationModeRestorePolicy.sessionID(
             mode: mode,
-            scoped: scopedPreferences.storedActiveSessionID(scope: scope, mode: mode),
+            scoped: candidate ?? scopedPreferences.storedActiveSessionID(scope: scope, mode: mode),
             sessions: scope == .scheduled ? [] : (scope.projectID.flatMap { id in projectStore.projects.first(where: { $0.id == id })?.sessions } ?? projectStore.globalSessions)
         )
     }
 
+    private func saveCurrentDraft() {
+        guard let entry = sessionHost.entry(for: source) else { return }
+        entry.draft = draft
+        entry.saveDraftText(in: scopedPreferences)
+    }
+
     private func persistConversationScope() {
-        scopedPreferences.setDraft(draft, scope: activeScope, mode: activeMode, ownerSessionID: draftOwnerSessionID)
+        saveCurrentDraft()
         persistActiveSessionIfRestorable(confirmedSession, scope: activeScope, mode: activeMode)
     }
 
@@ -3899,6 +4076,7 @@ struct RootView: View {
     }
 
     private func persistActiveSessionIfRestorable(_ sessionID: String, scope: ConversationScope, mode: SessionMode) {
+        if sessionID.isEmpty, pendingSessionRestoreID != nil { return }
         guard isRestorableSession(sessionID, scope: scope, mode: mode) else { return }
         scopedPreferences.setActiveSessionID(sessionID, scope: scope, mode: mode)
     }
@@ -4854,6 +5032,7 @@ struct RootView: View {
         if !sessionID.isEmpty && !isRestorableSession(sessionID, scope: entry.scope, mode: entry.mode),
            !hasOtherBlankOwner,
            !scopedPreferences.hasDraft(scope: entry.scope, mode: entry.mode, ownerSessionID: "") {
+            sessionHost.claimBlankDraft(for: entry)
             scopedPreferences.setDraft(text, scope: entry.scope, mode: entry.mode, ownerSessionID: "")
         }
         if source === entry.source, sessionHost.selectedEntryID == entry.id { draft = text }

@@ -9,7 +9,7 @@ import { SessionRuntimeManager } from '../src/main/sessionRuntimeManager.js';
 import { SettingsStore } from '../src/main/settings.js';
 import { CH_SESSION_NEW, CH_SESSION_OPEN, HostController } from '../src/main/host.js';
 import { CH_SCHEDULED } from '../src/shared/scheduled.js';
-import { CH_CONVERSATION_SPACE } from '../src/shared/conversationSpaces.js';
+import { CH_CONVERSATION_SPACE, CH_PROJECT_OPEN, CH_SESSION_HANDOFF, CH_SESSION_HANDOFF_CANCEL, HANDOFF_PROJECT_UNAVAILABLE, HANDOFF_RETRY_EXPIRED, type ConversationSpace } from '../src/shared/conversationSpaces.js';
 import { CH_NATIVE_AUDIO_CANCEL, CH_NATIVE_AUDIO_FINISH_LISTEN, CH_NATIVE_AUDIO_FLOW_LEASE, CH_NATIVE_AUDIO_OPERATION } from '../src/shared/nativeAudio.js';
 import { DiagnosticBuffer } from '../src/main/host-utils.js';
 import { validateClientCommand } from '../src/main/validation.js';
@@ -287,6 +287,283 @@ test('fresh handoff allocation preserves an existing unsent draft in the same sc
   assert.equal((await manager.newSession('/workspace', undefined, { mode: 'code', projectId: null })).sessionId, first.sessionId);
   assert.equal((await manager.reopenOwnedDraft(second)).sessionId, second.sessionId);
   await manager.dispose();
+});
+
+async function handoffHost(t: import('node:test').TestContext, mode: ConversationSpace = 'chat') {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'lingxi-project-handoff-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const settings = new SettingsStore(join(root, 'settings'));
+  const spaces = settings.conversationSpaces;
+  const target = mode === 'chat' ? 'code' : 'chat';
+  const project = join(root, 'target'); mkdirSync(project);
+  settings.addProject(project); await spaces.addProject(project, target);
+  const source = { projectPath: spaces.globalWorkspaces[mode], projectId: null, sessionId, mode };
+  await spaces.register(source); await spaces.setMode(mode); await spaces.setNavigation(mode, null, source);
+  settings.setActiveSession(source);
+  const prepared: boolean[] = [], activated: string[] = [], closed: string[] = [];
+  const leases = new Set<string>();
+  const runtime = { prepareSessionHandoff: async (_id: string, requested: string, _signal: unknown, retry: boolean) => {
+    assert.equal(requested, target); prepared.push(retry); return { cutoff: 'cutoff-1', summary: 'Editable' };
+  } };
+  const bridge = {
+    get: () => runtime, registerWindow() {}, registerIpc() {}, isProjectClosing: () => false,
+    retainBackgroundSession: (ref: { sessionId: string }) => {
+      leases.add(ref.sessionId); return () => leases.delete(ref.sessionId);
+    },
+    newSession: async (path: string, _model: unknown, owner: any) => {
+      assert.equal(owner.mode, target); assert.equal(owner.projectId, project); assert.equal(path, project);
+      assert.equal(owner.forceNew, true); assert.equal(owner.activate(), false);
+      const ref = { projectPath: path, sessionId: targetId }; await owner.onAllocated(ref); return ref;
+    },
+    closeSession: async (ref: { sessionId: string }) => { closed.push(ref.sessionId); },
+    activateSession: (ref: { sessionId: string }) => { activated.push(ref.sessionId); },
+  };
+  const handlers = new Map<string, (...args: any[]) => any>();
+  const host = new HostController(settings, bridge as any, new DiagnosticBuffer(), {} as any,
+    { handle: (name: string, handler: any) => handlers.set(name, handler), removeHandler() {} } as any);
+  (host as any).bootstrap = () => ({ activeSession: settings.getPublic().activeSession, conversationSpaces: (host as any).conversationSpacesSnapshot() });
+  const frame = { url: 'http://127.0.0.1:4242' };
+  const sender = { mainFrame: frame, isDestroyed: () => false, once() {}, send() {} };
+  host.registerWindow(sender as any, frame.url); host.registerIpc();
+  const event = { sender, senderFrame: frame };
+  const handoff = (id: unknown = project, retry = false) => handlers.get(CH_SESSION_HANDOFF)!(event, sessionId, target, 'test-op', retry, id);
+  const cancel = () => handlers.get(CH_SESSION_HANDOFF_CANCEL)!(event, 'test-op');
+  return { root, settings, spaces, source, target, project, host, runtime, bridge, prepared, activated, closed, leases, handoff, cancel, handlers, event };
+}
+
+test('a queued space switch admits only the latest sidebar action under its confirmed mode', async t => {
+  for (const action of ['new', 'project', 'session', 'switch'] as const) {
+    const f = await handoffHost(t);
+    const actions: string[] = [];
+    const hold = deferred<void>();
+    const blocked = (f.host as any).enqueueNavigation(() => hold.promise);
+    (f.host as any).switchConversationSpace = async () => (f.host as any).bootstrap();
+    f.bridge.newSession = async (path, _model, owner) => {
+      actions.push('new');
+      assert.equal(owner.mode, f.target);
+      assert.equal(owner.activate(), true);
+      return { projectPath: path, sessionId: targetId };
+    };
+    (f.host as any).restoreProjectSessionInternal = async () => {
+      assert.equal(f.spaces.activeMode, f.target);
+      actions.push('project');
+    };
+    (f.host as any).openSessionAndActivateInternal = async (_ref: unknown, _selection: unknown, _generation: number, mode: string) => {
+      assert.equal(f.spaces.activeMode, f.target);
+      assert.equal(mode, f.target);
+      actions.push('session');
+      return (f.host as any).bootstrap();
+    };
+    const switching = f.handlers.get(CH_CONVERSATION_SPACE)!(f.event, f.target);
+    const creating = f.handlers.get(CH_SESSION_NEW)!(f.event, null);
+    const latest = action === 'session' ? f.handlers.get(CH_SESSION_OPEN)!(f.event, f.project, targetId)
+      : action === 'project' ? f.handlers.get(CH_PROJECT_OPEN)!(f.event, f.project)
+      : action === 'switch' ? f.handlers.get(CH_CONVERSATION_SPACE)!(f.event, f.source.mode)
+      : creating;
+    hold.resolve();
+    await Promise.all([blocked, switching, creating, latest]);
+    assert.deepEqual(actions, action === 'switch' ? [] : [action]);
+    assert.equal(f.spaces.activeMode, action === 'switch' ? f.source.mode : f.target);
+    if (action === 'new') assert.equal(f.settings.getPublic().activeSession?.sessionId, targetId);
+  }
+});
+
+test('a slow mode restore cannot block New Chat or override its failure rollback', async t => {
+  for (const fail of [false, true]) {
+    const f = await handoffHost(t);
+    const restoring = deferred<void>(), release = deferred<void>();
+    (f.host as any).switchConversationSpace = async () => {
+      restoring.resolve();
+      await release.promise;
+      return (f.host as any).bootstrap();
+    };
+    f.bridge.newSession = async path => {
+      if (fail) throw new Error('draft failed');
+      return { projectPath: path, sessionId: targetId };
+    };
+    const switching = f.handlers.get(CH_CONVERSATION_SPACE)!(f.event, f.target);
+    await restoring.promise;
+    const creating = f.handlers.get(CH_SESSION_NEW)!(f.event, null);
+    if (fail) await assert.rejects(creating, /draft failed/);
+    else await creating;
+    release.resolve();
+    await switching;
+    assert.equal(f.spaces.activeMode, fail ? f.source.mode : f.target);
+    assert.equal(f.settings.getPublic().activeSession?.sessionId, fail ? sessionId : targetId);
+  }
+});
+
+test('a linked source requires membership in its own space even when the other space still trusts that folder', async t => {
+  for (const removeDuringOpen of [false, true]) {
+    const f = await handoffHost(t);
+    await f.spaces.addProject(f.project, f.source.mode);
+    const linked = { sessionId: targetId, mode: f.target, projectId: f.project, projectPath: f.project };
+    await f.spaces.register(linked);
+    const entered = deferred<void>(), release = deferred<void>();
+    Object.assign(f.bridge, {
+      hasOwnedDraft: () => true,
+      reopenOwnedDraft: async (_ref: unknown, current: () => boolean) => {
+        entered.resolve();
+        await release.promise;
+        assert.equal(current(), false);
+      },
+    });
+    const open = () => f.handlers.get(CH_SESSION_OPEN)!(f.event, linked.projectPath, targetId, undefined, f.target);
+    if (!removeDuringOpen) await f.spaces.removeProject(f.project, f.target);
+    const rejected = assert.rejects(open(), /project is not in this conversation space/);
+    if (removeDuringOpen) {
+      await entered.promise;
+      await f.spaces.removeProject(f.project, f.target);
+    }
+    release.resolve();
+    await rejected;
+    assert.equal(f.settings.isTrustedWorkspace(f.project), true);
+    assert.equal(f.spaces.activeMode, f.source.mode);
+    assert.deepEqual(f.settings.getPublic().activeSession, f.source);
+    assert.deepEqual(f.activated, []);
+  }
+});
+
+for (const mode of ['chat', 'code'] as const) {
+  test(`handoff from ${mode} opens a separate editable draft in the explicitly chosen project`, async t => {
+    const f = await handoffHost(t, mode);
+    const { snapshot, summary } = await f.handoff();
+    assert.equal(summary, 'Editable');
+    assert.deepEqual(f.prepared, [false]); assert.deepEqual(f.activated, [targetId]);
+    assert.deepEqual(f.closed, []); assert.equal(f.leases.size, 0);
+    const owner = { projectPath: f.project, sessionId: targetId, projectId: f.project, mode: f.target,
+      handoff: { sourceSessionId: sessionId, sourceProjectPath: f.source.projectPath, sourceMode: mode, cutoff: 'cutoff-1', requestId: 'test-op' } };
+    assert.deepEqual(snapshot.activeSession, owner);
+    assert.deepEqual(snapshot.conversationSpaces.navigation[f.target].session, owner);
+    const disk = new SettingsStore(join(f.root, 'settings')).conversationSpaces;
+    assert.equal(disk.activeMode, f.target);
+    assert.deepEqual(disk.findBySessionId(targetId), owner);
+    assert.deepEqual(disk.navigationFor(mode).session, f.source);
+    assert.equal(disk.navigationFor(f.target).session, undefined, 'unsent draft is not a durable transcript');
+    await f.host.commitConversationDraft(owner);
+    assert.deepEqual(f.spaces.navigationFor(f.target).session, owner);
+  });
+}
+
+test('project handoff refuses malformed, unknown, wrong-space, scheduled and Local App targets before summarizing', async t => {
+  const f = await handoffHost(t);
+  for (const bad of [false, {}, '']) await assert.rejects(f.handoff(bad), /Invalid handoff request/);
+  const chatOnly = join(f.root, 'chat'); mkdirSync(chatOnly);
+  f.settings.addProject(chatOnly); await f.spaces.addProject(chatOnly, 'chat');
+  const scheduled = f.settings.scheduledWorkspace;
+  f.settings.addProject(scheduled); await f.spaces.addProject(scheduled, f.target);
+  f.host.attachLocalAppSessions({ isAuthoringProject: async (path: string) => path === f.project } as any);
+  for (const id of [join(f.root, 'unknown'), chatOnly, scheduled, f.project]) {
+    await assert.rejects(f.handoff(id), { message: HANDOFF_PROJECT_UNAVAILABLE });
+  }
+  assert.deepEqual(f.prepared, []); assert.equal(f.leases.size, 0);
+  assert.deepEqual(f.settings.getPublic().activeSession, f.source);
+});
+
+test('a project removed while capturing cannot receive the draft or fall back to Global', async t => {
+  const f = await handoffHost(t), started = deferred<void>(), release = deferred<void>();
+  f.runtime.prepareSessionHandoff = async () => { started.resolve(); await release.promise; return { cutoff: '1', summary: 'Skipped' }; };
+  const pending = f.handoff(); await started.promise;
+  await f.spaces.removeProject(f.project, f.target); release.resolve();
+  await assert.rejects(pending, { message: HANDOFF_PROJECT_UNAVAILABLE });
+  assert.equal(f.spaces.activeMode, 'chat'); assert.deepEqual(f.activated, []); assert.equal(f.leases.size, 0);
+});
+
+test('retry after failed preflight starts the first capture and checks authoring ownership again before publication', async t => {
+  const f = await handoffHost(t);
+  let failed = false, authoring = false;
+  f.host.attachLocalAppSessions({ isAuthoringProject: async () => {
+    if (!failed) { failed = true; throw new Error('Temporary lookup failure'); }
+    return authoring;
+  } } as any);
+  const allocate = f.bridge.newSession;
+  f.bridge.newSession = async (...args) => { const ref = await allocate(...args); authoring = true; return ref; };
+  await assert.rejects(f.handoff(), /Temporary lookup failure/);
+  assert.deepEqual(f.prepared, []);
+  await assert.rejects(f.handoff(f.project, true), { message: HANDOFF_PROJECT_UNAVAILABLE });
+  assert.deepEqual(f.prepared, [false]); assert.deepEqual(f.closed, [targetId]); assert.equal(f.leases.size, 0);
+  assert.equal(f.spaces.findBySessionId(targetId), undefined);
+  assert.deepEqual(f.settings.getPublic().activeSession, f.source);
+});
+
+test('retry is bound to the original project and expires without a second model call', async t => {
+  const f = await handoffHost(t);
+  f.runtime.prepareSessionHandoff = async () => { f.prepared.push(false); throw new Error('temporary'); };
+  await assert.rejects(f.handoff(), /temporary/);
+  await assert.rejects(f.handoff(null, true), { message: HANDOFF_RETRY_EXPIRED });
+  (f.host as any).handoffRetries.get('test-op').expires = Date.now() - 1;
+  await assert.rejects(f.handoff(f.project, true), { message: HANDOFF_RETRY_EXPIRED });
+  assert.deepEqual(f.prepared, [false]); assert.equal(f.leases.size, 0);
+});
+
+test('a runtime that lost the capture ends retry immediately and releases the retained source', async t => {
+  const f = await handoffHost(t);
+  const prepare = f.runtime.prepareSessionHandoff;
+  f.runtime.prepareSessionHandoff = async (_id, _target, _signal, retry) => {
+    f.prepared.push(retry);
+    throw new Error(retry ? 'handoff retry is no longer available' : 'capture failed');
+  };
+  await assert.rejects(f.handoff(), /capture failed/);
+  await assert.rejects(f.handoff(f.project, true), { message: HANDOFF_RETRY_EXPIRED });
+  assert.equal(f.leases.size, 0);
+  await assert.rejects(f.handoff(f.project, true), { message: HANDOFF_RETRY_EXPIRED });
+  assert.deepEqual(f.prepared, [false, true]);
+  f.runtime.prepareSessionHandoff = prepare;
+  const result = await f.handlers.get(CH_SESSION_HANDOFF)!(f.event, sessionId, f.target, 'fresh-op', false, f.project);
+  assert.equal(result.summary, 'Editable');
+  assert.deepEqual(f.prepared, [false, true, false]);
+});
+
+test('cancelling while the draft registry is staged leaves no owner, activation or mode change', async t => {
+  const f = await handoffHost(t), started = deferred<void>(), release = deferred<void>();
+  const stage = (f.spaces as any).stage.bind(f.spaces);
+  (f.spaces as any).stage = async (value: unknown) => {
+    const file = await stage(value); started.resolve(); await release.promise; return file;
+  };
+  const pending = f.handoff(); await started.promise;
+  assert.deepEqual([...f.leases], [sessionId, targetId]);
+  f.cancel(); release.resolve();
+  assert.equal(await pending, null); assert.deepEqual(f.closed, [targetId]); assert.deepEqual(f.activated, []);
+  const disk = new SettingsStore(join(f.root, 'settings')).conversationSpaces;
+  assert.equal(disk.activeMode, 'chat'); assert.equal(disk.findBySessionId(targetId), undefined);
+  assert.deepEqual(f.settings.getPublic().activeSession, f.source); assert.equal(f.leases.size, 0);
+});
+
+test('cancelling after publication cannot separate a handoff from its editable draft', async t => {
+  const f = await handoffHost(t);
+  f.host.enableComposerDrafts(f.root, 'late-cancel');
+  const published = deferred<void>(), release = deferred<void>();
+  const bootstrap = (f.host as any).bootstrap;
+  (f.host as any).bootstrap = async () => {
+    published.resolve();
+    await release.promise;
+    return bootstrap();
+  };
+  const handoff = f.handoff();
+  await published.promise;
+  f.cancel();
+  release.resolve();
+  const { snapshot } = await handoff;
+  assert.equal(snapshot.activeSession.sessionId, targetId);
+  assert.deepEqual(snapshot.conversationSpaces.composer.entries, [{ sessionId: targetId, preview: 'Editable' }]);
+  const { CH_COMPOSER_DRAFT_READ } = await import('../src/shared/conversationSpaces.js');
+  assert.deepEqual(f.handlers.get(CH_COMPOSER_DRAFT_READ)!(f.event, snapshot.conversationSpaces.composer.scope, targetId),
+    { parts: [{ kind: 'text', text: 'Editable' }], images: [] });
+});
+
+test('activation failure restores the original handoff source; retry reuses its prepared summary', async t => {
+  const f = await handoffHost(t);
+  f.host.enableComposerDrafts(f.root, 'failed-activation');
+  const original = f.bridge.activateSession;
+  f.bridge.activateSession = () => { throw new Error('activation failed'); };
+  await assert.rejects(f.handoff(), /activation failed/);
+  assert.deepEqual((f.host as any).conversationSpacesSnapshot().composer.entries, []);
+  assert.deepEqual(f.closed, [targetId]); assert.equal(f.spaces.activeMode, 'chat');
+  assert.deepEqual(f.settings.getPublic().activeSession, f.source);
+  assert.equal(f.spaces.findBySessionId(targetId), undefined);
+  f.bridge.activateSession = original;
+  assert.equal((await f.handoff(f.project, true)).summary, 'Editable');
+  assert.deepEqual(f.prepared, [false]); assert.equal(f.leases.size, 0);
 });
 
 test('explicit retry reuses the same operation and source instead of charging for a new capture', async t => {

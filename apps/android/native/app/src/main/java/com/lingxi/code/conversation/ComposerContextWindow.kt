@@ -100,13 +100,7 @@ internal fun ComposerContextWindow(usage: AgentRunUsage?, capacity: ULong?, deta
 @Composable
 internal fun ComposerPermissionButton(mode: String, onClick: () -> Unit) {
     val t = LingXiTheme.palette
-    val modeLabel = stringResource(when (mode) {
-        "acceptEdits" -> R.string.settings_permission_mode_accept_edits
-        "auto" -> R.string.settings_permission_mode_auto
-        "dontAsk" -> R.string.settings_permission_mode_dont_ask
-        "bypassPermissions" -> R.string.settings_permission_mode_bypass
-        else -> R.string.settings_permission_mode_default
-    })
+    val modeLabel = permissionModeLabel(mode) ?: stringResource(R.string.project_sync_state_syncing)
     val label = stringResource(R.string.settings_permission_mode_effective_fmt, modeLabel)
     IconButton(onClick = onClick, modifier = Modifier.testTag("composer.permission")) {
         Icon(

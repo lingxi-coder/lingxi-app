@@ -522,6 +522,8 @@ data class EngineModelState(
     val reasoning: ReasoningControl? = null,
     /** Plan mode reported by the engine, unknown before the first controls snapshot. */
     val planActive: Boolean? = null,
+    /** Confirmed by this engine. An activity preference cannot describe a retained session. */
+    val effectivePermissionMode: String? = null,
 ) {
     val hasCatalog: Boolean get() = available.isNotEmpty()
 }

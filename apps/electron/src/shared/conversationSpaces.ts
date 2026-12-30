@@ -36,6 +36,8 @@ export interface ConversationSpacesSnapshot {
   sessions: OwnedConversation[];
   /** Live, unsubmitted drafts, which may include more than one per space. */
   drafts?: OwnedConversation[];
+  /** Opaque per-login capability. Bodies and attachments stay out of bootstrap. */
+  composer?: { scope: string; entries: { sessionId: string; preview: string }[] };
   globalWorkspaces: Record<ConversationSpace, string>;
 }
 
@@ -44,3 +46,8 @@ export const CH_CONVERSATION_SHOWN = 'lingxi:conversation-space:shown';
 
 export const CH_SESSION_HANDOFF = 'lingxi:session:handoff';
 export const CH_SESSION_HANDOFF_CANCEL = 'lingxi:session:handoff:cancel';
+export const CH_COMPOSER_DRAFT_READ = 'lingxi:composer-draft:read';
+export const CH_COMPOSER_DRAFT_SAVE = 'lingxi:composer-draft:save';
+/** Electron preserves the message, not custom error properties, across invoke(). */
+export const HANDOFF_RETRY_EXPIRED = 'This handoff can no longer be retried.';
+export const HANDOFF_PROJECT_UNAVAILABLE = 'The handoff project is unavailable in the target space.';

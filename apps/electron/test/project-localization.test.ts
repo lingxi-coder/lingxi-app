@@ -3,11 +3,12 @@ import test from 'node:test';
 import * as React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { ArchiveChatDialog } from '../src/renderer/components/ArchiveChatDialog';
+import { ConversationHandoffDialog } from '../src/renderer/components/ConversationHandoffDialog';
 import { RenameSessionDialog } from '../src/renderer/components/RenameSessionDialog';
 import { registerHooks } from 'node:module';
 import { SessionPicker } from '../src/renderer/components/SessionPicker';
 import { formatClockTime, formatRelativeSessionTime, formatSessionMetadata } from '../src/renderer/bridge/sessionPresentation';
-import { DESKTOP_LOCALES, LANGUAGE_STORAGE_KEY, translate, type DesktopLocale } from '../src/renderer/i18n/locale';
+import { DESKTOP_LOCALES, LANGUAGE_STORAGE_KEY, loadLocaleCatalog, translate, type DesktopLocale } from '../src/renderer/i18n/locale';
 import { Theme } from '../src/renderer/theme/ThemeContext';
 import { tokens } from '../src/renderer/theme/tokens';
 (globalThis as { React?: typeof React }).React = React;
@@ -54,6 +55,28 @@ test('project and conversation dialogs localize in all five languages while pres
     assert.ok(picker.includes('Search &lt;keep&gt;'), locale);
     assert.doesNotMatch(create + rename + archive + picker, /desktop_(?:archive|rename|picker|project)_|%1\$[sd]/);
   });
+});
+
+test('handoff names the destination space and localizes draft creation without changing project names', async () => {
+  for (const locale of DESKTOP_LOCALES) {
+    await loadLocaleCatalog(locale);
+    inLocale(locale, () => {
+      for (const mode of ['Chat', 'Code']) {
+        const title = translate('desktop_handoff_continue', locale, mode);
+        const html = render(React.createElement(ConversationHandoffDialog, {
+          title, projects: ['/work/notes <keep>'], onClose: noop, onConfirm: noop,
+        }));
+        assert.ok(title.includes(mode) && html.includes(title), locale);
+        for (const key of ['desktop_handoff_hint', 'desktop_handoff_project', 'desktop_chat_no_project', 'desktop_handoff_prepare']) {
+          const label = translate(key, locale);
+          assert.notEqual(label, key);
+          assert.ok(html.includes(label), key + ' ' + locale);
+        }
+        assert.ok(html.includes('/work/notes &lt;keep&gt;'), locale);
+        assert.doesNotMatch(html, /desktop_handoff_|%1\$s/);
+      }
+    });
+  }
 });
 
 test('session dates and message counts follow the selected interface language', () => {

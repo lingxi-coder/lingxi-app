@@ -152,11 +152,15 @@ fun ChatScreen(
     sessionMode: SessionMode = SessionMode.Code,
     workspaceName: String = "",
     onOpenSessionPanel: (() -> Unit)? = null,
+    onSwitchSpace: ((SessionMode) -> Unit)? = null,
+    handoffSourceMode: SessionMode? = null,
+    onOpenHandoffSource: (() -> Unit)? = null,
+    onContinueInOtherMode: (() -> Unit)? = null,
     onOpenFiles: (() -> Unit)? = null,
     onOpenSideChats: (() -> Unit)? = null,
     showTopBar: Boolean = true,
     showNewChatControls: Boolean = true,
-    /** Select the current conversation's mode from the new-chat bar. */
+    /** Navigate to the other space without changing this conversation's mode. */
     onSelectNewChatMode: (SessionMode) -> Unit = {},
     modeSelectionEnabled: Boolean = true,
     /** New-chat workspace capsule: choose where the conversation runs. */
@@ -254,11 +258,12 @@ fun ChatScreen(
     inboxReadKey: String? = null,
     inboxActivityCursor: Long = 0,
     inboxReadThrough: Long = 0,
+    draftReady: Boolean = true,
     readOnly: Boolean = false,
     onReadAloud: ((String) -> kotlinx.coroutines.Job)? = null,
 ) {
     val suggestionLifecycle = LocalLifecycleOwner.current.lifecycle
-    val suggestionInputEmpty = draft.isEmpty() && attachment == null && state.visualizationChip == null
+    val suggestionInputEmpty = draftReady && draft.isEmpty() && attachment == null && state.visualizationChip == null
     val currentSuggestionContext by rememberUpdatedState(onSuggestionContext)
     val currentSuggestionInputEmpty by rememberUpdatedState(suggestionInputEmpty)
     val currentSuggestionPermission by rememberUpdatedState(pendingPermission || state.pendingQuestions.isNotEmpty())
@@ -284,7 +289,8 @@ fun ChatScreen(
     val currentDraft by rememberUpdatedState(draft)
     val currentOnDraftChange by rememberUpdatedState(onDraftChange)
     val offeredFollowup = state.visualizationFollowup
-    LaunchedEffect(offeredFollowup) {
+    LaunchedEffect(state.session.id, offeredFollowup, draftReady) {
+        if (!draftReady) return@LaunchedEffect
         val followup = offeredFollowup ?: return@LaunchedEffect
         currentOnDraftChange(
             if (currentDraft.isBlank()) followup.text else "$currentDraft ${followup.text}",
@@ -450,7 +456,10 @@ fun ChatScreen(
     }
     Box(modifier = Modifier.fillMaxSize().background(t.windowBg)) {
         Column(modifier = Modifier.fillMaxSize()) {
-            val isNewChat = renderItems.firstOrNull() is ChatRenderItem.Empty
+            // A restored, indexed handoff can be an existing session with no
+            // submitted messages. It still needs the source and project picker.
+            val isNewChat = renderItems.firstOrNull() is ChatRenderItem.Empty ||
+                (handoffSourceMode != null && !state.streaming && state.messages.isEmpty())
             val currentOnVisualizationFollowup by rememberUpdatedState(onVisualizationFollowup)
             val visualizationContext = remember(visualizationHost, state.session.id, isDark) {
                 VisualizationScreenContext(
@@ -484,6 +493,8 @@ fun ChatScreen(
                         onOpenComputerUseSettings = onOpenComputerUseSettings,
                         onOpenSideChats = onOpenSideChats,
                         onOpenSettings = onOpenSettings,
+                        onSwitchSpace = onSwitchSpace?.takeIf { modeSelectionEnabled && !isNewChat },
+                        onContinueInOtherMode = onContinueInOtherMode?.takeUnless { isNewChat },
                     )
                 }
             }
@@ -584,6 +595,17 @@ fun ChatScreen(
                 flowModePanel?.invoke()
             }
             if (isNewChat && showNewChatControls) {
+                if (handoffSourceMode != null && onOpenHandoffSource != null) {
+                    TextButton(
+                        onClick = onOpenHandoffSource,
+                        enabled = modeSelectionEnabled,
+                        modifier = Modifier.padding(horizontal = 10.dp).testTag("conversation.handoff-source"),
+                    ) {
+                        LXIcon(LXIconName.Share, size = 16.dp, color = t.accent)
+                        Text(stringResource(R.string.session_handoff_open_source, sessionModeLabel(handoffSourceMode)),
+                            Modifier.padding(start = 6.dp), color = t.accent)
+                    }
+                }
                 NewChatBar(
                     mode = sessionMode,
                     workspaceName = workspaceName,
@@ -593,7 +615,7 @@ fun ChatScreen(
                 )
             }
             if (hasUnsentDraft && !readOnly) {
-                TextButton(onClick = onRestoreUnsentDraft, enabled = canRestoreUnsentDraft) {
+                TextButton(onClick = onRestoreUnsentDraft, enabled = draftReady && canRestoreUnsentDraft) {
                     Text(stringResource(R.string.chat_restore_unsent_message))
                 }
             }
@@ -654,10 +676,10 @@ fun ChatScreen(
                 onRemoveVisualizationChip = onRemoveVisualizationChip,
                 isStreaming = state.isStreaming && sideChatInput(draft) == null,
                 showDiscardRecovery = state.durableRecoveryBlocked,
-                enabled = (sideChatInput(draft) != null || !state.durableRecoveryBlocked) &&
+                enabled = draftReady && (sideChatInput(draft) != null || !state.durableRecoveryBlocked) &&
                     (modelSetupRequired || (state.sessionReady && !state.sessionTransitioning)),
-                // Loading preserves the live editor's selection and IME composition.
-                inputEnabled = !state.durableRecoveryBlocked,
+                // Keep the editor enabled during engine loading once its draft is known.
+                inputEnabled = draftReady && !state.durableRecoveryBlocked,
                 modelSetupRequired = modelSetupRequired,
                 modelAvailabilityNotice = modelAvailabilityNotice,
                 onOpenModelSettings = onOpenModelSettings,

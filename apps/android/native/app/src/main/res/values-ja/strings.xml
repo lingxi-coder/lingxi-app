@@ -599,6 +599,7 @@
     <string name="drawer_session_continue_chat">Chat で続ける</string>
     <string name="drawer_session_continue_code">Code で続ける</string>
     <string name="drawer_session_continue_in">%1$s で続ける</string>
+    <string name="session_switch_space_fmt">%1$s に切り替える</string>
     <string name="drawer_session_pin">ピン留めする</string>
     <string name="drawer_session_unpin">ピン留めを解除</string>
     <string name="drawer_sessions_load_failed">会話一覧の読み込みに失敗しました</string>

@@ -127,6 +127,10 @@ export interface UseBridge {
   providerAccounts?: ProviderAccountsApi;
   readonly providerAccountsRefreshing?: boolean;
   linkDraft: { sessionId: string; text: string; requestId: string } | null;
+  /** The successful navigation that turned a temporary editor into a real session. */
+  readonly draftAdoption?: { pendingId: string; sessionId: string };
+  readonly draftPreviews?: ReadonlyMap<string, string>;
+  noteDraftStored?(sessionId: string, preview: string | null): void;
   offerLinkDraft(value: { sessionId: string; text: string; requestId: string }): void;
   clearLinkDraft(): void;
   /** Stable per-renderer identity shared by ui_attach and parent UI requests. */
@@ -181,7 +185,7 @@ export interface UseBridge {
     images?: ImageRefDto[],
     imageNames?: string[],
     filePaths?: string[],
-    options?: { purpose?: TrackedPromptPurpose; visualizationContext?: VisualizationContextChip; sessionId?: string; recording?: ChatRecording; flowLeaseId?: string },
+    options?: { purpose?: TrackedPromptPurpose; visualizationContext?: VisualizationContextChip; sessionId?: string; recording?: ChatRecording; flowLeaseId?: string; draftScope?: string },
   ): { token: DesktopTurnToken; queued: Promise<void> } | null;
   /** A follow-up a widget in the active session drafted, until the composer takes it. */
   readonly visualizationFollowup: VisualizationFollowup | null;
@@ -365,7 +369,8 @@ export interface UseBridge {
   switchConversationSpace(mode: 'chat' | 'code'): Promise<boolean>;
   readonly handoffPending: boolean;
   readonly handoffRetryAvailable: boolean;
-  prepareSessionHandoff(): Promise<void>;
+  /** Pass null for a new global handoff. Omit the argument only to retry. */
+  prepareSessionHandoff(targetProjectId?: string | null): Promise<void>;
   cancelSessionHandoff(): Promise<void>;
   openHandoffSource(source: import('../../shared/conversationSpaces').HandoffBacklink): Promise<void>;
   setModel(model: string): Promise<void>;

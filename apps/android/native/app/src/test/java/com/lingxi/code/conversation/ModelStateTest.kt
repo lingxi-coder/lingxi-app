@@ -96,6 +96,19 @@ class ModelStateTest {
         assertEquals("claude-haiku-4", next.active)
     }
 
+    @Test
+    fun retainedSessionsKeepIndependentPermissionSnapshots() {
+        val initial = EngineModelState(active = "a/opus")
+        val snapshot = controlsChanged("a/opus")
+        val chat = reduceModelEvent(initial, snapshot)
+        val code = reduceModelEvent(initial, ClientEvent.PermissionModeChanged("acceptEdits"))
+        assertEquals("auto", chat.effectivePermissionMode)
+        assertEquals("acceptEdits", code.effectivePermissionMode)
+        assertSame(code, reduceModelEvent(code, controlsChanged("a/other")))
+        assertEquals(null, reduceModelEvent(code, ClientEvent.SessionEnded).effectivePermissionMode)
+        assertEquals("auto", chat.effectivePermissionMode)
+    }
+
     // --- reduceModelEvent: ConversationControlsChanged ---------------------
 
     @Test

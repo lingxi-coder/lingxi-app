@@ -38,8 +38,36 @@ export const chatCatalog: Record<string, Record<string, string>> = {
   "desktop_chat_drafts": {
     "zh-Hans": "草稿", "zh-Hant": "草稿", "en": "Drafts", "ja": "下書き", "ko": "초안"
   },
+  "desktop_restore_unsent_text": {
+    "zh-Hans": "恢复未发送文字", "zh-Hant": "還原未傳送的文字", "en": "Restore unsent text", "ja": "未送信のテキストを復元", "ko": "전송하지 않은 텍스트 복원"
+  },
   "desktop_handoff_continue": {
-    "zh-Hans": "交接到 %1$s", "zh-Hant": "交接至 %1$s", "en": "Continue in %1$s", "ja": "%1$s に引き継ぐ", "ko": "%1$s에서 계속"
+    "zh-Hans": "在 %1$s 中继续", "zh-Hant": "在 %1$s 中繼續", "en": "Continue in %1$s", "ja": "%1$s に引き継ぐ", "ko": "%1$s에서 계속"
+  },
+  "desktop_handoff_hint": {
+    "zh-Hans": "保留原对话，生成可编辑的摘要。发送后才开始新任务。",
+    "zh-Hant": "保留原對話，產生可編輯的摘要。送出後才開始新任務。",
+    "en": "Create an editable summary draft. The original chat stays intact. The new task starts when you send the draft.",
+    "ja": "現在の会話の要約を編集可能な下書きにします。元の会話はそのまま残り、送信するまで新しいタスクは開始されません。",
+    "ko": "현재 대화를 편집 가능한 초안으로 요약합니다. 원본 대화는 유지되며 초안을 전송해야 새 작업이 시작됩니다."
+  },
+  "desktop_handoff_project": {
+    "zh-Hans": "目标项目", "zh-Hant": "目標專案", "en": "Destination project", "ja": "引き継ぎ先のプロジェクト", "ko": "대상 프로젝트"
+  },
+  "desktop_handoff_prepare": {
+    "zh-Hans": "生成草稿", "zh-Hant": "產生草稿", "en": "Create draft", "ja": "下書きを作成", "ko": "초안 만들기"
+  },
+  "desktop_draft_retry": {
+    "zh-Hans": "重试", "zh-Hant": "重試", "en": "Retry", "ja": "再試行", "ko": "다시 시도"
+  },
+  "desktop_draft_storage_error": {
+    "zh-Hans": "无法读写本机草稿。退出前请先复制未发送的内容。", "zh-Hant": "無法讀寫本機草稿。退出前請先複製未傳送的內容。", "en": "Local drafts are unavailable. Copy any unsent text before quitting.", "ja": "下書きを保存または読み込めません。終了前に未送信の内容をコピーしてください。", "ko": "로컬 초안을 읽거나 저장할 수 없습니다. 종료하기 전에 보내지 않은 내용을 복사하세요."
+  },
+  "desktop_handoff_expired": {
+    "zh-Hans": "摘要已过期，请重新发起交接。", "zh-Hant": "摘要已過期，請重新發起交接。", "en": "The summary expired. Start a new handoff.", "ja": "要約が期限切れです。もう一度引き継いでください。", "ko": "요약이 만료되었습니다. 다시 이어서 시작하세요."
+  },
+  "desktop_handoff_invalid_project": {
+    "zh-Hans": "目标项目已不可用，请重新选择。", "zh-Hant": "目標專案已無法使用，請重新選擇。", "en": "That project is no longer available. Choose another destination.", "ja": "選択したプロジェクトは利用できません。もう一度選択してください。", "ko": "대상 프로젝트를 사용할 수 없습니다. 다른 대상을 선택하세요."
   },
   "desktop_handoff_retry": {
     "zh-Hans": "重试交接摘要", "zh-Hant": "重試交接摘要", "en": "Retry handoff summary", "ja": "引き継ぎ要約を再試行", "ko": "인계 요약 다시 시도"
@@ -48,7 +76,7 @@ export const chatCatalog: Record<string, Record<string, string>> = {
     "zh-Hans": "取消交接摘要", "zh-Hant": "取消交接摘要", "en": "Cancel handoff summary", "ja": "引き継ぎ要約をキャンセル", "ko": "인계 요약 취소"
   },
   "desktop_handoff_source": {
-    "zh-Hans": "交接来源：%1$s · %2$s", "zh-Hant": "交接來源：%1$s · %2$s", "en": "Handoff from %1$s · %2$s", "ja": "%1$s から引き継ぎ · %2$s", "ko": "%1$s에서 인계 · %2$s"
+    "zh-Hans": "来自 %1$s · %2$s", "zh-Hant": "來自 %1$s · %2$s", "en": "From %1$s · %2$s", "ja": "%1$s から引き継ぎ · %2$s", "ko": "%1$s에서 인계 · %2$s"
   },
   "desktop_chat_no_project": {
     "zh-Hans": "未选择项目",

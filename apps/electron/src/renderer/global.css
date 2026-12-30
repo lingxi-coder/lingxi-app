@@ -1369,6 +1369,21 @@ body {
   outline: none;
   box-shadow: inset 0 0 0 32px color-mix(in srgb, currentColor 18%, transparent);
 }
+.desktop-dialog-name {
+  width: 100%;
+  min-height: 36px;
+  padding: 7px 9px;
+  border: 1px solid var(--dialog-border);
+  border-radius: 8px;
+  background: var(--dialog-surface);
+  color: var(--dialog-text);
+  font: inherit;
+}
+.desktop-dialog-name:focus {
+  outline: none;
+  background: color-mix(in srgb, var(--dialog-accent) 8%, var(--dialog-surface));
+  caret-color: var(--dialog-accent);
+}
 .workspace-sign-in:hover { filter: brightness(1.08); }
 @media (prefers-reduced-motion: no-preference) {
   .desktop-dialog-action:active, .workspace-sign-in:active { scale: .96; }

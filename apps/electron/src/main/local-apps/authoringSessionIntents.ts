@@ -136,6 +136,12 @@ export class AuthoringSessionIntents {
   async pending(): Promise<AuthoringSessionIntent[]> {
     return this.locked(async () => { await this.load(); return [...this.entries.values()].filter(row => row.state !== 'completed').map(row => ({ ...row })); });
   }
+  async hasProject(projectPath: string): Promise<boolean> {
+    return this.locked(async () => {
+      await this.load();
+      return [...this.entries.values()].some(row => row.projectPath === projectPath);
+    });
+  }
   async sessions(): Promise<AuthoringSessionIntent[]> {
     return this.locked(async () => {
       await this.load();

@@ -675,6 +675,8 @@
   "drawer_session_continue_chat": "Chat으로 계속",
   "drawer_session_continue_code": "Code로 계속",
   "drawer_session_continue_in": "%1$s에서 계속",
+  "session_switch_space_fmt": "%1$s(으)로 전환",
+  "session_switch_space %@": "%@(으)로 전환",
   "drawer_session_pin": "고정",
   "drawer_session_subtitle %@ %lld": "%@ · %lld개",
   "drawer_session_unpin": "고정 해제",

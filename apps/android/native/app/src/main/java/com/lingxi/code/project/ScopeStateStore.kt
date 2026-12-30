@@ -3,6 +3,8 @@ package com.lingxi.code.project
 import android.content.Context
 import com.lingxi.code.model.SessionMode
 import com.lingxi.code.model.canonicalSessionId
+import com.lingxi.code.model.conversationScopeFromKey
+import com.lingxi.code.model.sessionStateKey
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -53,6 +55,14 @@ class ScopeStateStore internal constructor(
 
     data class SessionOwner(val scopeKey: String, val mode: SessionMode)
 
+    /** An explicit workspace pick on an unsent conversation creates a separate owner. */
+    data class WorkspaceDraft(
+        val sourceScope: String,
+        val sourceSessionId: String,
+        val targetSessionId: String,
+        val text: String,
+    )
+
     /** Shared across store instances; emitted only after a durable owner claim. */
     val ownerChanges: kotlinx.coroutines.flow.StateFlow<Long> get() = ownerRevision
 
@@ -74,12 +84,40 @@ class ScopeStateStore internal constructor(
     suspend fun persistActiveSelection(
         scopeKey: String,
         mode: SessionMode,
+        workspaceDraft: WorkspaceDraft? = null,
+        indexedSessionId: String? = null,
         allowCommit: () -> Boolean = { true },
     ): Boolean = withContext(Dispatchers.IO) {
         mutex.withLock {
             val snapshot = load()
-            val next = snapshot.copy(activeMode = mode,
+            // A previously indexed owner can restore its exact slot in the
+            // same write as its mode, even if the app closes before recomposition.
+            val scopes = if (indexedSessionId == null) snapshot.scopes else {
+                val id = canonicalSessionId(indexedSessionId)
+                if (snapshot.sessionOwners[id] != SessionOwner(scopeKey, mode)) return@withLock false
+                val slot = conversationScopeFromKey(scopeKey)?.sessionStateKey(mode) ?: return@withLock false
+                snapshot.scopes + (slot to ScopeState(lastActiveSessionId = id))
+            }
+            val selection = snapshot.copy(activeMode = mode, scopes = scopes,
                 activeScopes = snapshot.activeScopes + (mode.wireValue to scopeKey))
+            val next = if (workspaceDraft == null) selection else {
+                // Move only user-visible text and its original backlink, never the
+                // source's approvals or workspace. Leave its own draft recoverable.
+                val from = canonicalSessionId(workspaceDraft.sourceSessionId)
+                val to = canonicalSessionId(workspaceDraft.targetSessionId)
+                if (from == to || scopeKey == workspaceDraft.sourceScope ||
+                    snapshot.sessionOwners[from] != SessionOwner(workspaceDraft.sourceScope, mode) ||
+                    snapshot.sessionOwners[to] != SessionOwner(scopeKey, mode)) return@withLock false
+                val source = conversationDraftKey(workspaceDraft.sourceScope, from)
+                val target = conversationDraftKey(scopeKey, to)
+                if (target in snapshot.handoffs || !snapshot.conversationDrafts[target].isNullOrEmpty()) return@withLock false
+                val origin = snapshot.handoffs[source]
+                if (origin != null && (origin.targetMode != mode || origin.sourceMode == mode)) return@withLock false
+                selection.copy(
+                    conversationDrafts = snapshot.conversationDrafts + (target to workspaceDraft.text),
+                    handoffs = if (origin == null) snapshot.handoffs else snapshot.handoffs + (target to origin),
+                )
+            }
             writeGuarded(next, allowCommit)
         }
     }
@@ -245,16 +283,22 @@ class ScopeStateStore internal constructor(
         scopeKey: String, sessionId: String, draft: String, handoff: ConversationHandoff,
     ): String {
         val id = canonicalSessionId(sessionId)
-        require(id.isNotBlank() && id != "new" && handoff.sourceSessionId.isNotBlank())
+        val sourceId = canonicalSessionId(handoff.sourceSessionId)
+        require(id.isNotBlank() && id != "new" && sourceId.isNotBlank() && sourceId != "new" && id != sourceId)
+        require(handoff.sourceMode != handoff.targetMode && handoff.requestId.isNotBlank())
+        val origin = handoff.copy(sourceSessionId = sourceId)
         val key = conversationDraftKey(scopeKey, id)
         var merged = draft
         mutate { snapshot ->
+            snapshot.sessionOwners[sourceId]?.let { require(it == SessionOwner(origin.sourceScope, origin.sourceMode)) }
+            snapshot.sessionOwners[id]?.let { require(it == SessionOwner(scopeKey, origin.targetMode)) }
+            snapshot.handoffs[key]?.let { require(it == origin) { "Handoff source changed" } }
             // Another visible owner may have saved edits while the handoff was
             // being prepared. Preserve those bytes in this same durable write,
             // before the in-memory owner queues its latest value.
             merged = com.lingxi.code.conversation.mergeHandoffDraft(draft, snapshot.conversationDrafts[key].orEmpty())
             snapshot.copy(conversationDrafts = snapshot.conversationDrafts + (key to merged),
-                handoffs = snapshot.handoffs + (key to handoff.copy(sourceSessionId = canonicalSessionId(handoff.sourceSessionId))))
+                handoffs = snapshot.handoffs + (key to origin))
         }
         return merged
     }

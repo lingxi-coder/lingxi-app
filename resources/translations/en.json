@@ -675,6 +675,8 @@
   "drawer_session_continue_chat": "Continue in Chat",
   "drawer_session_continue_code": "Continue in Code",
   "drawer_session_continue_in": "Continue in %1$s",
+  "session_switch_space_fmt": "Switch to %1$s",
+  "session_switch_space %@": "Switch to %@",
   "drawer_session_pin": "Pin",
   "drawer_session_subtitle %@ %lld": "%@ · %lld messages",
   "drawer_session_unpin": "Unpin",

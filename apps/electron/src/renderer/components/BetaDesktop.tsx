@@ -145,6 +145,10 @@ import {
 import { sanitizeSpeakableText } from '../audio/flow/segmenter';
 import { shouldAutoplayTrackedReply } from '../audio/autoplay';
 import { ArchiveChatDialog } from './ArchiveChatDialog';
+import { ConversationHandoffDialog } from './ConversationHandoffDialog';
+import { createContextMentionToken, richPromptText } from './composerDraftCodec';
+import { useComposerDraftPersistence } from './useComposerDraftPersistence';
+import type { ConversationSpace, HandoffBacklink } from '../../shared/conversationSpaces';
 import { RenameSessionDialog } from './RenameSessionDialog';
 import type { ScheduledCronJob } from '../bridge/scheduledTaskDraft';
 import { Icon } from './Icon';
@@ -156,7 +160,7 @@ import { parseSlashCommandPrefix } from './slashCommandMessage';
 import { MentionMenu, commandMenuStyle } from './MentionMenu';
 import { FileMentionPreview } from './FileMentionPreview';
 import {
-  contextMentionHref, contextMentionMarkdown, mentionCatalog, mentionMenuEntries,
+  contextMentionHref, mentionCatalog, mentionMenuEntries,
   OPEN_CONTEXT_MENTION_EVENT, parseContextMentionHref,
   type ContextMention, type MentionMenuEntry,
 } from '../bridge/composerMentions';
@@ -211,6 +215,13 @@ function invoke(action: () => Promise<unknown>): void {
   void action().catch(() => undefined);
 }
 
+function handoffSourceLabel(bridge: UseBridge, link: HandoffBacklink): string {
+  const source = bridge.bootstrap?.conversationSpaces.sessions.find(owner => owner.sessionId === link.sourceSessionId && owner.mode === link.sourceMode);
+  const catalog = bridge.bootstrap?.projectCatalogs?.[source?.projectPath ?? link.sourceProjectPath];
+  const title = catalog?.sessions.find(row => row.uuid === link.sourceSessionId && row.mode === link.sourceMode)?.title;
+  return tr('desktop_handoff_source', link.sourceMode === 'chat' ? 'Chat' : 'Code', title || tr('desktop_chat_untitled_chat'));
+}
+
 export function composerGoalActive(items: readonly RunItem[]): boolean {
   return composerGoalState(items).active;
 }
@@ -257,7 +268,7 @@ function projectInboxKey(session?: Pick<SessionRowDto, 'uuid' | 'activity_json'>
   return activity && session ? `assistant:${activity.sourceId}:${session.uuid}` : undefined;
 }
 
-export function SessionRow({ projectPath, session, active, pinned, opening, status, metadata, pinnedSection = false, onClick, onPin, onArchive, onRename, onMenu, readStatus, sortGroup, sortableIndex = 0, roving }: {
+export function SessionRow({ projectPath, session, active, pinned, opening, status, metadata, pinnedSection = false, onClick, onPin, onArchive, onRename, handoff, onMenu, readStatus, sortGroup, sortableIndex = 0, roving }: {
   projectPath: string;
   session: Pick<SessionRowDto, 'uuid' | 'title' | 'modified_rfc3339' | 'message_count'>;
   metadata?: string;
@@ -271,6 +282,7 @@ export function SessionRow({ projectPath, session, active, pinned, opening, stat
   onPin?(): void;
   onArchive?(): void;
   onRename?(): void;
+  handoff?: { label: string; open(): void };
   /** The parent shows this row's menu itself: a right click or a long press asks it to, at the pointer. */
   onMenu?(at: { left: number; top: number }, opener: HTMLElement): void;
   readStatus?: { unread?: InboxItem; toggle(): void };
@@ -285,7 +297,7 @@ export function SessionRow({ projectPath, session, active, pinned, opening, stat
   const remoteOn = isSessionRemote(remote.sessions, session.uuid);
   const remoteAvail = remoteAvailability(remote.status);
   const [actionsPosition, setActionsPosition] = useState<{ left: number; top: number } | null>(null);
-  const hasActions = Boolean(onPin || onArchive || onRename || readStatus);
+  const hasActions = Boolean(onPin || onArchive || onRename || readStatus || handoff);
   const actionsMenuRef = useRef<HTMLDivElement>(null);
   const longPressTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pointerGesture = useRef<{ pointerId: number; x: number; y: number } | null>(null);
@@ -471,6 +483,7 @@ export function SessionRow({ projectPath, session, active, pinned, opening, stat
         <div ref={actionsMenuRef} className="session-actions-menu" role="menu" aria-label={tr('desktop_chat_session_actions', session.title || tr('remote_untitled'))}
           style={{ left: Math.max(12, Math.min(actionsPosition.left, window.innerWidth - 220)), top: Math.max(12, Math.min(actionsPosition.top, window.innerHeight - 190)) }}>
           {onRename && <button type="button" role="menuitem" disabled={opening} onClick={() => { closeActions(); onRename(); }}><Icon name="pencil" size={16} /> {tr('desktop_chat_rename')}</button>}
+          {handoff && <button type="button" role="menuitem" data-handoff-open disabled={opening} onClick={() => { closeActions(); handoff.open(); }}><DesktopIcon name="branch" size={16} /> {handoff.label}</button>}
           {readStatus && <button type="button" role="menuitem" disabled={opening} onClick={() => { closeActions(); readStatus.toggle(); }}><Icon name="chat" size={16} /> {tr(readStatus.unread ? 'inbox_mark_read' : 'inbox_mark_unread')}</button>}
           {onPin && <button type="button" role="menuitem" onClick={() => { closeActions(); onPin(); }}><Icon name="pin" size={16} /> {pinned ? tr('drawer_session_unpin') : tr('drawer_session_pin')}</button>}
           {onArchive && <button type="button" role="menuitem" disabled={opening} onClick={() => { closeActions(); onArchive(); }}><Icon name="archive" size={16} /> {tr('settings_parity_archive')}</button>}
@@ -634,6 +647,38 @@ export function BetaSidebar({ bridge, onOpenSettings, scheduled = false, onOpenS
   // Reveal a draft again on its first prompt, even if the catalog already
   // had an empty row. A persistence refresh must not take focus again.
   const hasMessages = (activeRows?.[activeRowIndex]?.session.message_count ?? 0) > 0;
+  const [handoffSource, setHandoffSource] = useState<string | null>(null);
+  const targetSpace = currentSpace === 'chat' ? 'code' : 'chat';
+  const handoffAction = activeOwner && activeOwner.mode === currentSpace && !bridge.activeBotId
+    && (activeOwner.projectId === null || projectIds.has(activeOwner.projectId))
+    && (hasMessages || bridge.running || Boolean(bridge.conversation?.items?.length))
+    && bridge.connected && !bridge.sessionLoading && !bridge.projectCreationOpen && !bridge.resumeApprovalPending
+    && !bridge.handoffPending && !bridge.handoffRetryAvailable && projectListVisible
+    ? {
+        label: tr('desktop_handoff_continue', targetSpace === 'code' ? 'Code' : 'Chat'),
+        open: () => setHandoffSource(activeOwner.sessionId),
+      }
+    : undefined;
+  const handoffVisible = !!handoffAction && handoffSource === activeOwner?.sessionId;
+  useEffect(() => {
+    if (!handoffVisible) setHandoffSource(null);
+  }, [handoffVisible]);
+  const switchSpace = (mode: ConversationSpace) => {
+    if (bridge.projectCreationOpen || bridge.resumeApprovalPending || editingProject !== null) return;
+    onOpenChat?.();
+    if (mode === currentSpace) return;
+    setSearchQuery('');
+    setSearchOpen(false);
+    setMenuProject(null);
+    invoke(() => bridge.switchConversationSpace(mode));
+  };
+  // Unsaved owners have no transcript row yet. Keep them reachable even when
+  // a handoff has replaced the space's most recently selected draft.
+  const storedPreviews = new Map(spaces?.composer?.entries.map(row => [row.sessionId, row.preview]));
+  const liveDrafts = (spaces?.drafts ?? []).filter(draft => draft.mode === currentSpace
+    && (draft.projectId === null || projectIds.has(draft.projectId))
+    && (draft.handoff || bridge.draftPreviews?.has(draft.sessionId) || storedPreviews.has(draft.sessionId))
+    && !bridge.bootstrap?.projectCatalogs?.[draft.projectPath]?.sessions.some(row => row.uuid === draft.sessionId));
   const revealedSessionKey = !scheduled && visibleSession && activeRowIndex >= 0
     ? `${visibleSession.projectPath}\0${visibleSession.sessionId}\0${hasMessages}` : null;
   const focusedSessionRef = useRef<string | null>(null);
@@ -872,6 +917,7 @@ export function BetaSidebar({ bridge, onOpenSettings, scheduled = false, onOpenS
             pinned={pinned} opening={openingSessionKey === key}
             status={bridge.sessionRuntimeStatus(session.uuid)}
             readStatus={readStatusFor(session)}
+            handoff={activeOwner?.sessionId === session.uuid ? handoffAction : undefined}
             onClick={() => openSidebarSession(projectPath, session.uuid)}
             onArchive={() => void prepareArchive(projectPath, session.uuid, title, selection)}
             onRename={() => prepareRename(projectPath, session.uuid, title, selection)}
@@ -945,9 +991,9 @@ export function BetaSidebar({ bridge, onOpenSettings, scheduled = false, onOpenS
           {notifications.count ? <span className="desktop-rail-count" aria-hidden="true">{unreadBadgeText(notifications.count)}</span> : null}
         </button> : null}
         <button type="button" id={`${homeViewId}-projects`} className="desktop-rail-button desktop-rail-workspace desktop-rail-projects" aria-current={projectsMarked ? 'page' : undefined}
-          aria-label={tr('drawer_entry_projects')}
-          title={tr('drawer_entry_projects')} onClick={() => selectHomeView('projects')}>
-          <DesktopIcon name="folder" size={20} />
+          aria-label={tr('drawer_group_ai')}
+          title={tr('drawer_group_ai')} onClick={() => { setSidebarCollapsed(false); selectHomeView('projects'); }}>
+          <span className="desktop-ai-mark">{tr('drawer_group_ai')}</span>
         </button>
         {botsAvailable && <button type="button" className="desktop-rail-button" data-active={modeMarked('bots') || undefined} aria-current={modeMarked('bots') ? 'page' : undefined} aria-label={tr('bots_title')} title={tr('bots_title')} onClick={() => selectMode('bots')}><Icon name="bot" size={21} stroke={1.7} /></button>}
         <button type="button" className="desktop-rail-button desktop-rail-teams" data-active={modeMarked('teams') || undefined} aria-current={modeMarked('teams') ? 'page' : undefined} aria-label={teamsRailLabel} title={teamsRailLabel} onClick={() => selectMode('teams')}>
@@ -999,7 +1045,21 @@ export function BetaSidebar({ bridge, onOpenSettings, scheduled = false, onOpenS
         aria-labelledby={splitHome ? `${homeViewId}-projects` : undefined}
         hidden={!projectListVisible}>
       {projectReads?.failed ? <p className="sidebar-project-read-status" role="status">{tr('inbox_write_failed')}</p> : null}
-      {sidebarMode === 'home' && <div style={{ padding: '16px 12px 14px' }}>
+      {sidebarMode === 'home' && <div style={{ padding: '12px 12px 14px' }}>
+        {spaces && <div className="desktop-space-picker no-drag" role="group" aria-label={tr('desktop_chat_conversation_mode')}>
+          {(['chat', 'code'] as const).map(mode => (
+            <button type="button" key={mode} data-conversation-space={mode} aria-pressed={currentSpace === mode}
+              disabled={bridge.projectCreationOpen || bridge.resumeApprovalPending || editingProject !== null}
+              title={tr(mode === 'chat' ? 'desktop_chat_mode_chat_description' : 'desktop_chat_mode_code_description')}
+              onClick={() => switchSpace(mode)}>
+              <DesktopIcon name={mode} size={16} />{mode === 'chat' ? 'Chat' : 'Code'}
+            </button>
+          ))}
+          {handoffAction && <button type="button" className="desktop-space-continue" aria-haspopup="dialog"
+            aria-label={handoffAction.label} title={handoffAction.label} onClick={handoffAction.open}>
+            <DesktopIcon name="branch" size={16} />
+          </button>}
+        </div>}
         <button
           className="sidebar-primary-action sidebar-new-chat"
           type="button"
@@ -1043,6 +1103,7 @@ export function BetaSidebar({ bridge, onOpenSettings, scheduled = false, onOpenS
                   active={active} pinned pinnedSection opening={opening} status={bridge.sessionRuntimeStatus(pinned.sessionId)}
                   metadata={`${basename(pinned.projectPath)} · ${metadata}`}
                   readStatus={readStatusFor(current)}
+                  handoff={active ? handoffAction : undefined}
                   onClick={() => openSidebarSession(pinned.projectPath, pinned.sessionId)}
                   onRename={() => prepareRename(pinned.projectPath, pinned.sessionId, title, current ? { scope: 'current', transcriptPath: current.path } : undefined)}
                   onPin={() => invoke(() => bridge.setSessionPinned(pinInput(pinned.projectPath, pinned.sessionId, title), false))}
@@ -1052,6 +1113,20 @@ export function BetaSidebar({ bridge, onOpenSettings, scheduled = false, onOpenS
           </section>
         ) : null}
 
+        {liveDrafts.length > 0 && !normalizedSearch && <section aria-label={tr('desktop_chat_drafts')}>
+          <h2 className="sidebar-section-heading" style={{ padding: '8px' }}>{tr('desktop_chat_drafts')}</h2>
+          {liveDrafts.map(draft => {
+            const project = basename(draft.projectId ?? undefined);
+            const label = bridge.draftPreviews?.get(draft.sessionId) || storedPreviews.get(draft.sessionId) || (draft.handoff ? handoffSourceLabel(bridge, draft.handoff) : project);
+            return <button key={draft.sessionId} type="button" className="desktop-space-draft" data-draft-id={draft.sessionId}
+              aria-current={draft.sessionId === activeOwner?.sessionId ? 'page' : undefined}
+              title={label + ' · ' + (draft.projectId || project)}
+              onClick={() => openSidebarSession(draft.projectPath, draft.sessionId)}>
+              <DesktopIcon name={draft.handoff ? 'branch' : 'compose'} size={15} /><span>{label}</span>
+              {label !== project && <small>{project}</small>}
+            </button>;
+          })}
+        </section>}
         {sessionGroups.has(globalGroup) && <section aria-label={tr('drawer_search_section_sessions')}>
           <h2 style={{ padding: '8px', color: t.text4, fontSize: 11, fontWeight: 600, letterSpacing: '.04em' }}>{tr('drawer_search_section_sessions')}</h2>
           {renderSessions(globalGroup)}
@@ -1232,6 +1307,15 @@ export function BetaSidebar({ bridge, onOpenSettings, scheduled = false, onOpenS
     </div>
     {archiveTarget && <ArchiveChatDialog title={archiveTarget.title} jobs={archiveJobs} loading={archiveLoading} busy={archiving} error={archiveError} onClose={closeArchive} onConfirm={() => void confirmArchive()} onRetry={() => void retryArchive()} />}
     {renameTarget && <RenameSessionDialog title={renameTarget.title} busy={renamingSession || renameLoading} error={renameError} onClose={closeRename} onConfirm={(title) => void confirmRename(title)} />}
+    {handoffVisible && handoffAction && <ConversationHandoffDialog title={handoffAction.label}
+      projects={(settings?.projects ?? []).filter(path => path !== scheduledWorkspace && !localAppProjects.includes(path)
+        && spaces?.projects[path]?.includes(targetSpace))}
+      onClose={() => setHandoffSource(null)}
+      onConfirm={projectId => {
+        setHandoffSource(null);
+        onOpenChat?.();
+        void bridge.prepareSessionHandoff(projectId);
+      }} />}
     </>
   );
 }
@@ -1429,7 +1513,11 @@ export function BetaTopBar({ bridge, bot, app, browserToggle, runtimeCenterOpen,
   const remoteState = useRemoteControl();
   const remote = remoteIndicator(remoteState.sessions, bridge.activeSession?.sessionId);
   const owner = bridge.bootstrap?.conversationSpaces.sessions.find((entry) => entry.sessionId === bridge.activeSession?.sessionId);
-  const sourceLabel = owner?.handoff && tr('desktop_handoff_source', owner.handoff.sourceMode === 'chat' ? 'Chat' : 'Code', owner.handoff.sourceSessionId);
+  const sourceLabel = !bot && !app && owner?.handoff && handoffSourceLabel(bridge, owner.handoff);
+  const source = owner?.handoff && bridge.bootstrap?.conversationSpaces.sessions.find(entry =>
+    entry.sessionId === owner.handoff!.sourceSessionId && entry.mode === owner.handoff!.sourceMode);
+  const sourceAvailable = source && (source.projectId === null
+    || bridge.bootstrap?.conversationSpaces.projects[source.projectId]?.includes(source.mode));
   const handoffLabel = bridge.handoffPending ? tr('desktop_handoff_cancel') : tr('desktop_handoff_retry');
 
   const topbarActionTokens = {
@@ -1445,14 +1533,19 @@ export function BetaTopBar({ bridge, bot, app, browserToggle, runtimeCenterOpen,
       <div className="desktop-topbar-project" title={bot?.name ?? app?.name ?? projectPath}>
         {bot ? <button type="button" className="no-drag desktop-topbar-action" aria-haspopup="dialog" aria-label={tr('bots_chat_open_bot')} title={tr('bots_chat_open_bot')} onClick={event => { event.currentTarget.focus(); bot.onOpen(); }} style={topbarActionTokens}><AgentAvatar agentId={bot.botId} size={20} /></button> : app ? <button type="button" className="no-drag desktop-topbar-action" aria-label={tr('apps_library')} title={tr('apps_library')} onClick={app.onOpen} style={topbarActionTokens}><DesktopIcon name="apps" size={19}/></button> : <span className="desktop-topbar-project-icon" aria-hidden="true"><DesktopIcon name="folder" size={17} /></span>}
         <span className="desktop-topbar-title" style={{ color: t.text }}>{bot?.name || app?.name || sessionTitle || basename(projectPath)}</span>
+        {sourceLabel && owner?.handoff && <button type="button" data-handoff-source
+          className="no-drag desktop-topbar-action desktop-handoff-link" title={sourceAvailable ? sourceLabel : tr('desktop_runtime_resource_missing')}
+          disabled={!sourceAvailable || bridge.sessionLoading || bridge.resumeApprovalPending}
+          onClick={() => { void bridge.openHandoffSource(owner.handoff!); }} style={topbarActionTokens}>
+          <DesktopIcon name="branch" size={14} /><span>{sourceLabel}</span>
+        </button>}
       </div>
-      {sourceLabel && owner?.handoff && <button type="button" className="no-drag desktop-topbar-action" title={sourceLabel} disabled={bridge.sessionLoading} onClick={() => { void bridge.openHandoffSource(owner.handoff!); }} style={{ ...topbarActionTokens, width: 'auto', maxWidth: 220, minWidth: 0, padding: '0 8px', fontSize: 11, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{sourceLabel}</button>}
-      {!bot && !app && owner && (bridge.handoffPending || bridge.handoffRetryAvailable) && <button type="button" className="no-drag desktop-topbar-action"
+      {!bot && !app && owner && (bridge.handoffPending || bridge.handoffRetryAvailable) && <button type="button" className="no-drag desktop-topbar-action desktop-handoff-link"
         disabled={bridge.sessionLoading || (!bridge.connected && !bridge.handoffPending)}
         title={handoffLabel}
         onClick={() => { void (bridge.handoffPending ? bridge.cancelSessionHandoff() : bridge.prepareSessionHandoff()); }}
-        style={{ ...topbarActionTokens, width: 'auto', padding: '0 8px', whiteSpace: 'nowrap', fontSize: 11 }}>
-        {handoffLabel}
+        style={topbarActionTokens}>
+        <span>{handoffLabel}</span>
       </button>}
       {!bot && bridge.handoffRetryAvailable && <button type="button" className="no-drag desktop-topbar-action" title={tr('desktop_handoff_cancel')} aria-label={tr('desktop_handoff_cancel')} onClick={() => { void bridge.cancelSessionHandoff(); }} style={topbarActionTokens}>×</button>}
       {remote && (
@@ -1559,38 +1652,6 @@ type ComposerDraft = RichPromptSnapshot & {
 const FILE_MENTION_SELECTOR = '[data-file-mention]';
 const ZERO_WIDTH_SPACE = '\u200b';
 
-function richPromptText(node: Node): string {
-  if (node.nodeType === Node.TEXT_NODE) return (node.nodeValue ?? '').split(ZERO_WIDTH_SPACE).join('');
-  if (node instanceof HTMLElement && node.dataset.contextMention) {
-    const mention = parseContextMentionHref(node.dataset.contextMention);
-    return mention ? contextMentionMarkdown(mention) : node.textContent ?? '';
-  }
-  if (node instanceof HTMLElement && node.matches(FILE_MENTION_SELECTOR)) return '';
-  if (node instanceof HTMLBRElement) return '\n';
-
-  const parts: string[] = [];
-  let hasText = false;
-  let endsWithNewline = false;
-  for (const child of node.childNodes) {
-    const next = richPromptText(child);
-    if (
-      child instanceof HTMLElement
-      && /^(DIV|P)$/.test(child.tagName)
-      && hasText
-      && !endsWithNewline
-    ) {
-      parts.push('\n');
-      endsWithNewline = true;
-    }
-    parts.push(next);
-    if (next.length > 0) {
-      hasText = true;
-      endsWithNewline = next.endsWith('\n');
-    }
-  }
-  return parts.join('');
-}
-
 function richPromptSnapshot(editor: HTMLElement): RichPromptSnapshot {
   const files = [...editor.querySelectorAll<HTMLElement>(FILE_MENTION_SELECTOR)]
     .map((token) => token.dataset.fileMention)
@@ -1650,13 +1711,14 @@ function createFileMention(path: string, color: string): HTMLElement {
   return token;
 }
 
-export function BetaComposer({ bot, onOpenBotVoice, sideChat, localAppDraft, onLocalAppDraftConsumed, bridge, ready, onOpenSettings, onOpenSettingsPage, onSetTheme, onOpenProviderSettings, onCreateSide }: {
+export function BetaComposer({ bot, onOpenBotVoice, sideChat, localAppSession, localAppDraft, onLocalAppDraftConsumed, bridge, ready, onOpenSettings, onOpenSettingsPage, onSetTheme, onOpenProviderSettings, onCreateSide }: {
   bridge: UseBridge;
   ready: boolean;
   bot?: Pick<BotUi, 'botId' | 'revision' | 'voice' | 'name'>;
   onOpenBotVoice?(botId: string): void;
   sideChat?: { controller: SideChatsController; side: NonNullable<SideChatsController['selected']> };
   onCreateSide?(input?: string): Promise<unknown>;
+  localAppSession?: boolean;
   localAppDraft?: LocalAppDraft;
   onLocalAppDraftConsumed?(nonce: number): void;
   onOpenSettings(): void;
@@ -1750,6 +1812,21 @@ export function BetaComposer({ bot, onOpenBotVoice, sideChat, localAppDraft, onL
   };
   imageAttachmentsRef.current = imageAttachments;
   const activeSessionId = sideChat?.side.conversation.sessionKey ?? bridge.activeSession?.sessionId ?? null;
+  // A placeholder that never acquired a session UUID cannot own a normal
+  // composer draft. Keep only its text for explicit, same-workspace recovery.
+  const pendingTextScope = useRef<string | null>(null);
+  const [unsentTexts, setUnsentTexts] = useState<Array<{ scope: string; text: string }>>([]);
+  const active = bridge.activeSession;
+  const spaces = bridge.bootstrap?.conversationSpaces;
+  const textScope = !sideChat && !bot && !localAppSession && !localAppDraft && bridge.activeBotId === undefined
+    && active?.mode && active.projectId !== undefined && active.projectPath
+    && active.projectPath !== bridge.bootstrap?.scheduledWorkspace && active.projectId !== bridge.bootstrap?.scheduledWorkspace
+    ? JSON.stringify([active.mode, active.projectId, active.projectPath]) : null;
+  const recoverable = unsentTexts.length && textScope && active && !bridge.sessionLoading
+    && !active.sessionId.startsWith('pending-') && spaces?.activeMode === active.mode
+    && spaces?.sessions.some(owner => owner.sessionId === active.sessionId && owner.mode === active.mode
+      && owner.projectId === active.projectId && owner.projectPath === active.projectPath)
+    ? unsentTexts.find(item => item.scope === textScope) : undefined;
   const selectedFusion = fusionChoice?.sessionId === activeSessionId ? fusionChoice.reference : null;
   const fusionDraft = FUSION_AVAILABLE && /^\s*\/fusion(?:\s|$)/i.test(text) && !/^\s*\/fusion\s+(?:setup|clean)\s*$/i.test(text);
   const typedFusion = useMemo(() => {
@@ -2145,18 +2222,40 @@ export function BetaComposer({ bot, onOpenBotVoice, sideChat, localAppDraft, onL
       return;
     }
     const previousSessionId = draftSessionId.current;
-    // Keep text drafted during startup when the temporary session becomes real.
-    const carryDraft = activeSessionId && !bridge.error
-      && (previousSessionId === null || previousSessionId.startsWith('pending-new:'))
-      && !activeSessionId.startsWith('pending-new:');
+    const previousTextScope = pendingTextScope.current;
+    pendingTextScope.current = activeSessionId && (activeSessionId.startsWith('pending-space:')
+      || (activeSessionId.startsWith('pending-new:') && !activeSessionId.startsWith('pending-new:app:'))) ? textScope : null;
+    const saved = activeSessionId ? draftsBySession.current.get(activeSessionId) : undefined;
+    // A superseded navigation can resolve to an unrelated session, even in
+    // the same space. Only the host-confirmed destination owns early typing.
+    const adoption = bridge.draftAdoption;
+    const confirmed = adoption?.pendingId === previousSessionId && adoption.sessionId === activeSessionId;
+    const carryDraft = activeSessionId && !activeSessionId.startsWith('pending-')
+      && (confirmed || (!previousSessionId && !bridge.error && !saved));
     if (carryDraft) {
-      const snapshot = richPromptSnapshot(editor);
+      if (saved) {
+        // A space can restore an existing draft that wasn't in the navigation
+        // snapshot. Keep its rich content and append text typed while loading.
+        const earlyText = richPromptSnapshot(editor).text;
+        editor.innerHTML = saved.html;
+        if (earlyText) editor.append(document.createTextNode(`\n${earlyText}`));
+        savedEditorSelection.current = null;
+      }
       draftsBySession.current.set(activeSessionId, {
-        ...snapshot, html: editor.innerHTML, images: [...imageAttachmentsRef.current],
+        ...richPromptSnapshot(editor), html: editor.innerHTML, images: saved?.images ?? [...imageAttachmentsRef.current],
       });
-      if (previousSessionId) sessionDraftGenerations.current.set(activeSessionId, draftGenerationFor(previousSessionId));
+      if (previousSessionId) sessionDraftGenerations.current.set(activeSessionId,
+        draftGenerationFor(activeSessionId) + draftGenerationFor(previousSessionId));
     }
-    if (previousSessionId) {
+    if (previousSessionId?.startsWith('pending-')) {
+      if (previousTextScope && !carryDraft && editor.hasChildNodes()) {
+        const copy = editor.cloneNode(true) as HTMLElement;
+        copy.querySelectorAll('[data-context-mention], [data-file-mention]').forEach(node => node.remove());
+        const text = richPromptText(copy);
+        if (text.trim()) setUnsentTexts(items => [...items, { scope: previousTextScope, text }]);
+      }
+      sessionDraftGenerations.current.delete(previousSessionId);
+    } else if (previousSessionId) {
       const snapshot = richPromptSnapshot(editor);
       const images = imageAttachmentsRef.current;
       if (snapshot.text || snapshot.files.length || images.length) {
@@ -2165,8 +2264,10 @@ export function BetaComposer({ bot, onOpenBotVoice, sideChat, localAppDraft, onL
           html: editor.innerHTML,
           images: [...images],
         });
+        bridge.noteDraftStored?.(previousSessionId, snapshot.text.trim().slice(0, 80));
       } else {
         draftsBySession.current.delete(previousSessionId);
+        bridge.noteDraftStored?.(previousSessionId, null);
       }
     }
 
@@ -2194,6 +2295,21 @@ export function BetaComposer({ bot, onOpenBotVoice, sideChat, localAppDraft, onL
     setVisualizationChip(null);
   }, [activeSessionId]);
 
+  const persistentId = textScope && active && !active.sessionId.startsWith('pending-')
+    && spaces?.sessions.some(owner => owner.sessionId === active.sessionId && owner.mode === active.mode
+      && owner.projectId === active.projectId && owner.projectPath === active.projectPath)
+    ? active.sessionId : undefined;
+  const persistedDraft = useComposerDraftPersistence({
+    index: spaces?.composer, sessionId: persistentId, input, images: imageAttachmentsRef,
+    text, files: selectedFiles, attachments: imageAttachments,
+    createFile: path => createFileMention(path, t.accent),
+    restored: images => {
+      setImageAttachments(images);
+      setImageNotice(null);
+      syncPromptState();
+    },
+  });
+
   // SideChatPanel is keyed by child. Its controller survives panel switches,
   // queue recovery and delayed acknowledgements. Keep live mention nodes intact.
   const child = sideChat?.side;
@@ -2214,16 +2330,26 @@ export function BetaComposer({ bot, onOpenBotVoice, sideChat, localAppDraft, onL
     }
   }, [child?.draft]);
 
-  const linkDraft = bridge.linkDraft;
-  useEffect(() => {
-    if (!linkDraft || linkDraft.sessionId !== activeSessionId || !input.current) return;
-    // New-session drafts never replace a user's existing editor content.
-    const current = richPromptSnapshot(input.current).text;
-    input.current.textContent = current ? `${current}\n${linkDraft.text}` : linkDraft.text;
+  const appendDraftText = (editor: HTMLDivElement, value: string) => {
+    // Preserve existing file/skill nodes. A summary is always literal text.
+    const current = richPromptSnapshot(editor);
+    const separator = current.text || current.files.length ? '\n' : '';
+    editor.append(document.createTextNode(separator + value));
     syncPromptState();
+    editor.focus();
+    placeRecalledCaret(editor);
+  };
+  const dismissRecovery = () => setUnsentTexts(items => items.filter(item => item !== recoverable));
+  const linkDraft = bridge.linkDraft;
+  const consumedLinkDraft = useRef<typeof linkDraft>(null);
+  useLayoutEffect(() => {
+    const editor = input.current;
+    if (sideChat || !editor || !linkDraft || bridge.sessionLoading || linkDraft.sessionId !== activeSessionId
+      || consumedLinkDraft.current === linkDraft) return;
+    consumedLinkDraft.current = linkDraft;
+    appendDraftText(editor, linkDraft.text);
     bridge.clearLinkDraft();
-    input.current.focus();
-  }, [linkDraft, activeSessionId]);
+  }, [linkDraft, activeSessionId, bridge.sessionLoading]);
 
   // A widget drafted a follow-up: put the question in the editor (after any
   // text already typed) and attach the widget as this prompt's context.
@@ -2434,6 +2560,7 @@ export function BetaComposer({ bot, onOpenBotVoice, sideChat, localAppDraft, onL
           if (editor.textContent) editor.append(document.createTextNode(' '));
           editor.append(document.createTextNode(transcript));
           draftsBySession.current.set(ownerSessionId, { ...richPromptSnapshot(editor), html: editor.innerHTML, images: draft?.images ?? [] });
+          persistedDraft.saveDetached(ownerSessionId, editor.innerHTML, draft?.images ?? []);
           bumpDraftGeneration(ownerSessionId);
         }
       }
@@ -2878,6 +3005,10 @@ export function BetaComposer({ bot, onOpenBotVoice, sideChat, localAppDraft, onL
 
   const addFiles = async (files: File[]) => {
     if (!ready) return;
+    if (persistedDraft.reading) {
+      setImageNotice(tr('desktop_chat_draft_loading'));
+      return;
+    }
     const ownerSessionId = activeSessionId;
     const ownerGeneration = imageDraftGeneration.current;
     const images: File[] = [];
@@ -2917,6 +3048,7 @@ export function BetaComposer({ bot, onOpenBotVoice, sideChat, localAppDraft, onL
     const draft = sessionId ? draftsBySession.current.get(sessionId) : undefined;
     if (sessionId) draftsBySession.current.delete(sessionId);
     if (sessionId !== draftSessionId.current) {
+      if (sessionId) persistedDraft.saveDetached(sessionId, '', []);
       draft?.images.forEach((attachment) => URL.revokeObjectURL(attachment.previewUrl));
       return;
     }
@@ -2945,7 +3077,7 @@ export function BetaComposer({ bot, onOpenBotVoice, sideChat, localAppDraft, onL
 
   // The native child admits one prompt at a time, but the editor may
   // already accept more text while an earlier prompt awaits its ACK.
-  const canSubmit = imageReads === 0 && (ready || Boolean(child?.queued.length && !child.closing && !child.restoring));
+  const canSubmit = !persistedDraft.reading && imageReads === 0 && (ready || Boolean(child?.queued.length && !child.closing && !child.restoring));
   // The retained Agent conversation owns the microphone. Typed follow-ups go
   // through the same queue, without starting a competing autoplay operation.
   const canTypeDuringFlow = !!bridge.bootstrap?.settings.voiceFlowUseNow && !bot && !sideChat
@@ -3100,6 +3232,7 @@ export function BetaComposer({ bot, onOpenBotVoice, sideChat, localAppDraft, onL
           draftsBySession.current.set(submitted.sessionId, {
             text: restored.text, files: restored.files, html: restored.html ?? '', images: restored.images,
           });
+          persistedDraft.saveDetached(submitted.sessionId, restored.html ?? '', restored.images);
           bumpDraftGeneration(submitted.sessionId);
           return;
         }
@@ -3153,6 +3286,7 @@ export function BetaComposer({ bot, onOpenBotVoice, sideChat, localAppDraft, onL
       ...snapshot, html: input.current?.innerHTML ?? '', images: [...imageAttachments],
     };
     const submittedHistory = promptHistory.current;
+    const finishPersistence = persistedDraft.beginSubmit();
     let clearedGeneration: number | undefined;
     let submittedAutoplaySubscription: (() => void) | null = null;
     let submittedAutoplayOwner: NativeAudioOwner | null = null;
@@ -3172,10 +3306,12 @@ export function BetaComposer({ bot, onOpenBotVoice, sideChat, localAppDraft, onL
             images,
             imageAttachments.map((attachment) => attachment.name),
             snapshot.files,
-            visualizationChip ? { visualizationContext: visualizationChip } : flowLeaseId ? { flowLeaseId } : undefined,
+            { ...(visualizationChip ? { visualizationContext: visualizationChip } : flowLeaseId ? { flowLeaseId } : {}),
+              draftScope: persistedDraft.submitScope },
           )
         : null;
       if (supportsTrackedSend && !tracked) {
+        finishPersistence?.(false);
         notifySendFailure(undefined, submittingSessionId);
         return;
       }
@@ -3225,7 +3361,9 @@ export function BetaComposer({ bot, onOpenBotVoice, sideChat, localAppDraft, onL
       bumpDraftGeneration(submittingSessionId);
       clearedGeneration = draftGenerationFor(submittingSessionId);
       await queued;
+      finishPersistence?.(true);
     } catch {
+      finishPersistence?.(false);
       submittedAutoplaySubscription?.();
       if (autoplaySubscription.current === submittedAutoplaySubscription) autoplaySubscription.current = null;
       if (submittedAutoplayOwner && autoplayOwner.current?.id === submittedAutoplayOwner.id) autoplayOwner.current = null;
@@ -3373,13 +3511,7 @@ export function BetaComposer({ bot, onOpenBotVoice, sideChat, localAppDraft, onL
       const duplicate = [...input.current.querySelectorAll<HTMLElement>('[data-context-mention]')]
         .some((token) => token.dataset.contextMention === href);
       if (!duplicate) {
-        const token = createFileMention(entry.mention.target, t.accent);
-        delete token.dataset.fileMention;
-        token.dataset.contextMention = href;
-        token.setAttribute('href', href);
-        token.setAttribute('aria-label', tr('desktop_navigation_mention_named', tr(({ skill: 'chat_tool_verb_skill', plugin: 'skills_source_plugin', file: 'desktop_navigation_file', folder: 'desktop_navigation_folder' } as const)[entry.mention.kind]), entry.mention.name));
-        token.querySelector('svg')?.replaceWith(document.createTextNode('@'));
-        token.querySelector('span')!.textContent = entry.mention.name;
+        const token = createContextMentionToken(entry.mention, path => createFileMention(path, t.accent));
         const spacer = document.createTextNode(ZERO_WIDTH_SPACE);
         const fragment = document.createDocumentFragment();
         fragment.append(token, spacer);
@@ -3517,6 +3649,7 @@ export function BetaComposer({ bot, onOpenBotVoice, sideChat, localAppDraft, onL
       const editor = input.current;
       if (!editor || draftSessionId.current !== sessionId) {
         draftsBySession.current.set(sessionId, { ...richPromptSnapshot(restored), html: restored.innerHTML, images });
+        persistedDraft.saveDetached(sessionId, restored.innerHTML, images);
         bumpDraftGeneration(sessionId);
         return;
       }
@@ -3819,6 +3952,19 @@ export function BetaComposer({ bot, onOpenBotVoice, sideChat, localAppDraft, onL
       </div>}
       {audioGuidance && <AudioSetupGuide guidance={audioGuidance} accountName={quotaName}
         onOpenSettings={() => onOpenSettingsPage('voice')} onDismiss={() => setAudioGuidance(null)} />}
+      {recoverable && <div className="no-drag" style={{ display: 'flex', alignItems: 'center', gap: 6, paddingBottom: 6 }}>
+        <button type="button" data-restore-unsent-text onClick={() => {
+          if (!input.current || draftSessionId.current !== activeSessionId) return;
+          appendDraftText(input.current, recoverable.text);
+          dismissRecovery();
+        }} style={{ color: t.accent, background: 'transparent', border: 0, padding: '4px 2px', fontSize: 13, cursor: 'pointer' }}>
+          {tr('desktop_restore_unsent_text')}
+        </button>
+        <button type="button" aria-label={tr('common_close') + ' · ' + tr('desktop_restore_unsent_text')} onClick={dismissRecovery}
+          style={{ display: 'grid', color: t.text3, background: 'transparent', border: 0, padding: 5, cursor: 'pointer' }}>
+          <Icon name="x" size={14} />
+        </button>
+      </div>}
       {!sideChat && bridge.desktop.storagePaused ? <SessionStorageNotice key={activeSessionId}
         disabled={!ready || bridge.sessionLoading || bridge.running}
         onRetry={() => bridge.sendPrompt('继续之前因磁盘空间不足而暂停的任务，沿用此会话和已有历史。')} /> : null}
@@ -3892,6 +4038,11 @@ export function BetaComposer({ bot, onOpenBotVoice, sideChat, localAppDraft, onL
             ))}
           </ul>
         )}
+        {persistedDraft.error && <div role="status" style={{ padding: '0 18px 9px', color: t.warn, fontSize: 12 }}>
+          {tr('desktop_draft_storage_error')}
+          <button type="button" data-draft-retry onClick={persistedDraft.retry} disabled={persistedDraft.reading}
+            style={{ color: t.accent, marginInlineStart: 8 }}>{tr('desktop_draft_retry')}</button>
+        </div>}
         {imageNotice && <div role="status" style={{ padding: '0 18px 9px', color: t.warn, fontSize: 10.5 }}>{imageNotice}</div>}
         {visualizationChip && (
           <div style={{ padding: '10px 18px 0' }}>

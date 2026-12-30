@@ -1,5 +1,8 @@
 import Foundation
 import XCTest
+#if canImport(UIKit)
+import UIKit
+#endif
 
 @testable import LingxiCode
 
@@ -549,6 +552,26 @@ final class SessionHostOwnershipTests: XCTestCase {
         XCTAssertEqual(selected, c)
     }
 
+    func testRetryHandoffRequiresTheSameOwnerSourcePathAndTargetMode() {
+        let owner = UUID()
+        let id = "11111111-aaaa-4333-8444-555555555555"
+        let source = SessionOwnerEvidence(scope: .project("p"), mode: .chat, transcriptPath: "/original.jsonl")
+        let capture = SessionHandoffCapture(requestID: "retained", ownerID: owner, sessionID: id,
+                                            source: source, target: .code)
+        XCTAssertEqual(capture.requestID, "retained")
+        XCTAssertTrue(capture.matches(ownerID: owner, sessionID: id.uppercased(), source: source, target: .code))
+        XCTAssertFalse(capture.matches(ownerID: UUID(), sessionID: id, source: source, target: .code))
+        XCTAssertFalse(capture.matches(ownerID: owner, sessionID: "other", source: source, target: .code))
+        XCTAssertFalse(capture.matches(ownerID: owner, sessionID: id, source: source, target: .chat))
+        for stale in [
+            SessionOwnerEvidence(scope: .global, mode: .chat, transcriptPath: "/original.jsonl"),
+            SessionOwnerEvidence(scope: .project("p"), mode: .code, transcriptPath: "/original.jsonl"),
+            SessionOwnerEvidence(scope: .project("p"), mode: .chat, transcriptPath: "/replacement.jsonl"),
+        ] {
+            XCTAssertFalse(capture.matches(ownerID: owner, sessionID: id, source: stale, target: .code))
+        }
+    }
+
     func testHandoffNeverNavigatesAfterSelectionChanges() {
         let revision = UUID()
         XCTAssertTrue(SessionHandoffPresentationPolicy.mayOpenAutomatically(
@@ -576,6 +599,108 @@ final class SessionHostOwnershipTests: XCTestCase {
         XCTAssertEqual(draft.displayText, "a\u{FFFD}b")
         XCTAssertEqual(draft.sourceCodeUnits, units)
         XCTAssertEqual(draft.reference.cutoff, "fixed")
+    }
+
+    func testSwitchingSpacesKeepsExactUnindexedDraftAndProjectCopyRequiresDifferentScope() throws {
+        let host = SessionHost()
+        let chat = MockConversationSource(sessionMode: .chat)
+        let code = MockConversationSource(sessionMode: .code)
+        chat.model.activeSessionId = ""
+        code.model.activeSessionId = ""
+        chat.model.isNew = true
+        let units: [UInt16] = [0x61, 0xD800, 0x62]
+        let original = try host.retain(source: chat, scope: .global, mode: .chat,
+            sessionID: "", workspace: "/chat", draft: String(decoding: units, as: UTF16.self))
+        original.draftSourceCodeUnits = units
+        #if canImport(UIKit)
+        original.attachment = ComposerAttachment(image: UIImage(), width: 1, height: 1)
+        #else
+        original.attachment = ComposerAttachment(width: 1, height: 1, mediaType: "image/jpeg", base64: "AQ==")
+        #endif
+        original.handoffReference = SessionHandoffReference(sourceScopeKey: "project.original", sourceSessionID: "source",
+            sourceMode: .code, targetMode: .chat, cutoff: "fixed", requestID: "request")
+        let other = try host.retain(source: code, scope: .global, mode: .code,
+            sessionID: "", workspace: "/code", draft: "code draft")
+        host.select(original)
+        host.select(other)
+        XCTAssertTrue(host.lastSelectedEntry(in: .global, mode: .chat) === original)
+        XCTAssertNil(host.lastSelectedEntry(in: .project("notes"), mode: .chat))
+        host.select(original)
+        XCTAssertTrue(host.lastSelectedEntry(in: .global, mode: .code) === other)
+        XCTAssertEqual(other.draft, "code draft")
+        XCTAssertNil(other.attachment)
+        XCTAssertNil(original.workspaceDraft(to: .global, mode: .chat))
+        XCTAssertNil(original.workspaceDraft(to: .project("notes"), mode: .code))
+        let copy = try XCTUnwrap(original.workspaceDraft(to: .project("notes"), mode: .chat))
+        XCTAssertEqual(copy.sourceCodeUnits, units)
+        XCTAssertEqual(copy.reference, original.handoffReference)
+        XCTAssertNotNil(copy.attachment)
+        XCTAssertEqual(copy.attachment, original.attachment)
+        original.draft = "edited"
+        XCTAssertNotEqual(copy.revision, original.draftRevision)
+        XCTAssertNil(original.workspaceDraft(to: .project("notes"), mode: .chat)?.sourceCodeUnits)
+        chat.model.isNew = false
+        XCTAssertNil(original.workspaceDraft(to: .project("notes"), mode: .chat))
+    }
+
+    func testLateSendAndIndexingCannotClearANewerHandoffInTheSameSpace() throws {
+        let suite = "SessionDraftOwnershipTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let preferences = ProjectScopedPreferences(defaults: defaults)
+        let host = SessionHost()
+        let earlierSource = MockConversationSource(sessionMode: .code)
+        let laterSource = MockConversationSource(sessionMode: .code)
+        earlierSource.model.activeSessionId = "earlier"
+        laterSource.model.activeSessionId = "later"
+        let earlier = try host.retain(source: earlierSource, scope: .global, mode: .code,
+            sessionID: "earlier", workspace: "/code", draft: "submitted")
+        let units: [UInt16] = [0x61, 0xD800, 0x62]
+        let later = try host.retain(source: laterSource, scope: .global, mode: .code,
+            sessionID: "later", workspace: "/code", draft: String(decoding: units, as: UTF16.self))
+        let reference = SessionHandoffReference(sourceScopeKey: "global", sourceSessionID: "origin",
+            sourceMode: .chat, targetMode: .code, cutoff: "cut", requestID: "req")
+        later.handoffReference = reference
+        later.draftSourceCodeUnits = units
+        host.claimBlankDraft(for: earlier)
+        earlier.saveDraftText(in: preferences)
+        XCTAssertEqual(preferences.draft(scope: .global, mode: .code, ownerSessionID: ""), "submitted")
+        host.claimBlankDraft(for: later)
+        preferences.saveNewDraft(later.draft, sourceCodeUnits: units, reference: reference,
+            scope: .global, mode: .code, sessionID: "later", indexed: false)
+        XCTAssertFalse(earlier.reloadDraft(in: preferences, ownerID: "later"))
+        XCTAssertFalse(earlier.reloadDraft(in: preferences, ownerID: ""))
+        XCTAssertEqual(earlier.draft, "submitted")
+        XCTAssertNil(earlier.handoffReference)
+        XCTAssertTrue(later.reloadDraft(in: preferences, ownerID: "later"))
+        XCTAssertEqual(later.draftSourceCodeUnits, units)
+        XCTAssertEqual(later.handoffReference, reference)
+
+        earlier.draft = ""
+        earlier.saveDraftText(in: preferences)
+        earlier.saveDraftUnits(in: preferences)
+        earlier.persistSessionDraft(in: preferences, ownerID: "earlier", indexed: true)
+        XCTAssertEqual(preferences.activeSessionID(scope: .global, mode: .code), "")
+        XCTAssertEqual(preferences.draft(scope: .global, mode: .code, ownerSessionID: "earlier"), "")
+        XCTAssertEqual(preferences.draft(scope: .global, mode: .code, ownerSessionID: ""), later.draft)
+        XCTAssertEqual(preferences.draftSourceCodeUnits(scope: .global, mode: .code, ownerSessionID: ""), units)
+        XCTAssertEqual(preferences.handoffReference(sessionID: "", scope: .global, mode: .code), reference)
+
+        later.persistSessionDraft(in: preferences, ownerID: "later", indexed: true)
+        let reopened = ProjectScopedPreferences(defaults: defaults)
+        XCTAssertEqual(reopened.activeSessionID(scope: .global, mode: .code), "later")
+        XCTAssertEqual(reopened.draft(scope: .global, mode: .code, ownerSessionID: ""), "")
+        XCTAssertNil(reopened.draftSourceCodeUnits(scope: .global, mode: .code, ownerSessionID: ""))
+        XCTAssertNil(reopened.handoffReference(sessionID: "", scope: .global, mode: .code))
+        XCTAssertEqual(reopened.draftSourceCodeUnits(scope: .global, mode: .code, ownerSessionID: "later"), units)
+        XCTAssertEqual(reopened.handoffReference(sessionID: "later", scope: .global, mode: .code), reference)
+        later.draft = ""
+        later.draftSourceCodeUnits = nil
+        later.saveDraftText(in: reopened)
+        later.saveDraftUnits(in: reopened)
+        XCTAssertEqual(reopened.draft(scope: .global, mode: .code, ownerSessionID: "later"), "")
+        XCTAssertNil(reopened.draftSourceCodeUnits(scope: .global, mode: .code, ownerSessionID: "later"))
+        XCTAssertEqual(reopened.handoffReference(sessionID: "later", scope: .global, mode: .code), reference)
     }
 
     func testSeparateOwnersRetainTurnsAndDraftsAcrossNavigation() async throws {

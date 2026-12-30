@@ -599,6 +599,7 @@
     <string name="drawer_session_continue_chat">Continue in Chat</string>
     <string name="drawer_session_continue_code">Continue in Code</string>
     <string name="drawer_session_continue_in">Continue in %1$s</string>
+    <string name="session_switch_space_fmt">Switch to %1$s</string>
     <string name="drawer_session_pin">Pin</string>
     <string name="drawer_session_unpin">Unpin</string>
     <string name="drawer_sessions_load_failed">Failed to load session list</string>

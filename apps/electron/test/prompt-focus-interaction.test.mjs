@@ -64,6 +64,10 @@ async function checkComposerDraft(scenario = '') {
       assert.deepEqual(result, { loadingSelection: true });
       return;
     }
+    if (scenario === 'space-drafts') {
+      assert.deepEqual(result, { spaceDrafts: true });
+      return;
+    }
 
     if (process.env.LINGXI_TEST_PRELOAD) {
       assert.deepEqual(result, { nativeFileAttachments: true });
@@ -112,6 +116,7 @@ async function checkComposerDraft(scenario = '') {
 
 test('real Electron restores an independent unsent composer draft for each session', () => checkComposerDraft());
 test('real Electron preserves the caret and directional selection when session loading completes', () => checkComposerDraft('loading-caret'));
+test('Chat and Code retain rich drafts, adopt only confirmed sessions and insert handoff summaries without sending', () => checkComposerDraft('space-drafts'));
 test('real Electron tags spoken and typed follow-ups only during the active voice conversation', () => checkComposerDraft('flow-now'));
 test('real Electron retries silence and honors explicit Flow mode changes in both directions', () => checkComposerDraft('flow-retry'));
 

@@ -208,8 +208,11 @@ if (!window.lingxi) (window as unknown as { lingxi: { audio: unknown; voiceOverl
   },
 };
 
-function bridgeFixture(sessionId: string | null, running: boolean, backgroundStatus: string | undefined, isCancelling: boolean, models: string[], connected: boolean, sessionLoading: boolean, planActive: boolean, setPlanActive: (active: boolean) => void) {
-  const activeSession = sessionId ? { projectPath, sessionId, mode: 'code' as const, projectId: projectPath } : null;
+type DraftScope = { mode?: 'chat' | 'code'; projectId?: string | null; path?: string; bot?: boolean; app?: boolean };
+const storedDrafts = new Map<string, string>();
+function bridgeFixture(sessionId: string | null, running: boolean, backgroundStatus: string | undefined, isCancelling: boolean, models: string[], connected: boolean, sessionLoading: boolean, planActive: boolean, setPlanActive: (active: boolean) => void, scope: DraftScope) {
+  const { mode = 'code', projectId = projectPath, path = projectPath } = scope;
+  const activeSession = sessionId ? { projectPath: path, sessionId, mode, projectId } : null;
   const providerAccountSnapshot = openaiOAuthFixture
     ? fixtureAccountSnapshot(['openai-chatgpt'], models.map(reference => reference.replace('openai/', 'openai-chatgpt/')))
     : fixtureAccountSnapshot(['anthropic', 'openrouter'], models);
@@ -222,6 +225,7 @@ function bridgeFixture(sessionId: string | null, running: boolean, backgroundSta
     // gated on, and independent of the `ready` that gates SENDING.
     hosted: true,
     loading: false,
+    activeBotId: scope.bot ? 'bot' : undefined,
     connected: connected && !sessionLoading,
     sessionLoading,
     audioSnapshot: supportedAudioSnapshot(),
@@ -251,8 +255,8 @@ function bridgeFixture(sessionId: string | null, running: boolean, backgroundSta
         activeSession,
         pinnedSessions: [],
       },
-      workspace: { path: projectPath, trusted: true },
-      conversationSpaces: fixtureConversationSpaces({ mode: 'code', projects: [projectPath], selectedProject: projectPath,
+      workspace: { path, trusted: true },
+      conversationSpaces: fixtureConversationSpaces({ mode, projects: projectId ? [projectId] : [], selectedProject: projectId,
         activeSession: activeSession ?? undefined }),
       activeSession,
       runtimes: [],
@@ -387,6 +391,9 @@ function Fixture() {
     phase: 'failed', detail: 'test connection closed',
   });
   const [sessionId, setSessionId] = useState<string | null>('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa');
+  const [draftAdoption, setDraftAdoption] = useState<{ pendingId: string; sessionId: string }>();
+  const [draftScope, setDraftScope] = useState<DraftScope>(() => new URLSearchParams(location.search).has('space-drafts') ? { mode: 'chat' } : {});
+  const [linkDraft, setLinkDraft] = useState<{ sessionId: string; requestId: string; text: string } | null>(null);
   const [planActive, setPlanActive] = useState(false);
   const [sessionLoading, setSessionLoading] = useState(false);
   const [running, setRunning] = useState(false);
@@ -406,7 +413,13 @@ function Fixture() {
   useEffect(() => {
     window.__composerDraftTest = {
       setHistoryItems,
-      switchSession: setSessionId,
+      switchSession: (next, pendingId, scope = {}) => {
+        setDraftScope(scope);
+        setDraftAdoption(next && pendingId ? { pendingId, sessionId: next } : undefined);
+        setSessionId(next);
+      },
+      storedDraft: id => storedDrafts.get(id),
+      offerLinkDraft: setLinkDraft,
       setSessionLoading,
       setFusionDefault,
       setFusionScopeAdmitted: (scope, admitted) => setFusionAdmission((current) => ({ ...current, [scope]: admitted })),
@@ -464,7 +477,7 @@ function Fixture() {
     return () => { delete window.__composerDraftTest; };
   }, []);
 
-  const bridge = bridgeFixture(sessionId, running, sessionId ? backgroundStatuses[sessionId] : undefined, sessionId ? cancellingSessions[sessionId] ?? false : false, models, connected, sessionLoading, planActive, setPlanActive);
+  const bridge = bridgeFixture(sessionId, running, sessionId ? backgroundStatuses[sessionId] : undefined, sessionId ? cancellingSessions[sessionId] ?? false : false, models, connected, sessionLoading, planActive, setPlanActive, draftScope);
   // Match useBridge: switching voice settings keeps the session's callbacks.
   // Recreating these on every render would dispose the controller under test.
   const trackedSpeech = useMemo(() => ({
@@ -542,7 +555,12 @@ function Fixture() {
         <aside data-testid="fixture-sidebar" style={{ width: sidebarWidth, flexShrink: 0, background: '#101014' }} />
         <div style={{ position: 'relative', flex: 1, minWidth: 0, minHeight: 0, overflow: 'hidden', display: 'flex', flexDirection: 'column', justifyContent: 'flex-end' }}>
           <BetaComposer
+            localAppSession={draftScope.app}
             bridge={{ ...bridge,
+              draftAdoption, linkDraft, clearLinkDraft: () => setLinkDraft(null),
+              noteDraftStored: (id: string, value: string | null) => {
+                if (value === null) storedDrafts.delete(id); else storedDrafts.set(id, value);
+              },
               fusionCatalogEvent: { type: 'fusion_catalog', catalog_json: JSON.stringify({
                 scopes: (['user', 'project', 'local'] as const).map((scope) => ({ scope, admitted: fusionAdmission[scope], path: `/fixture/${scope}/settings.json`, revision: 'r1',
                   strategies: [{ id: 'shared', name: '代码审查', config: {} }], default_strategy_id: null, globals: {}, diagnostic: null })),
@@ -576,7 +594,9 @@ declare global {
       setSuggestionState(enabled: boolean, notice: string | null): void;
       suggestionFeedback(): Array<{ sessionId: string; uuid: string; action: string }>;
       suggestionContexts(): Array<Record<string, unknown>>;
-      switchSession(sessionId: string | null): void;
+      switchSession(sessionId: string | null, pendingId?: string, scope?: DraftScope): void;
+      storedDraft(id: string): string | undefined;
+      offerLinkDraft(draft: { sessionId: string; requestId: string; text: string }): void;
       setSessionLoading(loading: boolean): void;
       setFusionDefault(enabled: boolean): void;
       setFusionScopeAdmitted(scope: 'user' | 'project' | 'local', admitted: boolean): void;

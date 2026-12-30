@@ -43,6 +43,23 @@ async function switchSession(webContents, sessionId) {
   await webContents.executeJavaScript(`window.__composerDraftTest.switchSession(${JSON.stringify(sessionId)})`);
 }
 
+const tinyImage = 'li.composer-image-attachment[title="tiny.png"]';
+async function attachRichDraft(webContents) {
+  await webContents.executeJavaScript(`(() => {
+    const prompt = document.querySelector('[aria-label="Prompt"]');
+    prompt.innerHTML = '<span data-file-mention="src/app.ts" contenteditable="false">app.ts</span> inspect this';
+    prompt.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: ' inspect this' }));
+    const input = document.querySelector('input[type="file"]');
+    const bytes = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jM1sAAAAASUVORK5CYII='), char => char.charCodeAt(0));
+    const file = new File([bytes], 'tiny.png', { type: 'image/png' });
+    const transfer = new DataTransfer();
+    transfer.items.add(file);
+    input.files = transfer.files;
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+  })()`);
+  await waitFor(webContents, `document.querySelector('${tinyImage} img')?.naturalWidth === 1`);
+}
+
 async function main() {
   await app.whenReady();
   const window = new BrowserWindow({
@@ -61,6 +78,79 @@ async function main() {
     // Both Flow and the default composer fixture wait for animation frames.
     // A hidden renderer need not receive frames on Xvfb or the Windows runner.
     await configureFixtureWindow(window, { measureFrames: true });
+    if (new URL(url).searchParams.has('space-drafts')) {
+      const run = expression => webContents.executeJavaScript(expression);
+      const fixture = 'window.__composerDraftTest';
+      const prompt = 'document.querySelector(\'[aria-label="Prompt"]\')';
+      const chat = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+      const code = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+      const draft = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+      const show = async (id, text, pendingId, scope = { mode: id === chat ? 'chat' : 'code' }) => {
+        await run(`(() => {
+          ${fixture}.setSessionLoading(${id.startsWith('pending-')});
+          ${fixture}.switchSession(${JSON.stringify(id)}, ${JSON.stringify(pendingId)}, ${JSON.stringify(scope)});
+        })()`);
+        await run('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))');
+        await waitFor(webContents, `${prompt}.textContent === ${JSON.stringify(text)}
+          && document.querySelector('[aria-label="Add context"]').disabled === ${id.startsWith('pending-')}`);
+      };
+      const offer = async (sessionId, text, requestId) => {
+        await run(`${fixture}.offerLinkDraft(${JSON.stringify({ sessionId, text, requestId })})`);
+      };
+      await attachRichDraft(webContents);
+      await show('pending-space:1', '');
+      assert.equal(await run(`${fixture}.storedDraft('${chat}')`), 'inspect this');
+      await setPrompt(webContents, 'typed during Code startup');
+      await show(code, 'typed during Code startup', 'pending-space:1');
+      await show(chat, 'app.ts inspect this');
+      const rich = `Boolean(${prompt}.querySelector('[data-file-mention="src/app.ts"]')) && document.querySelector('${tinyImage} img')?.naturalWidth === 1`;
+      await waitFor(webContents, rich);
+      await show('pending-new:2', '');
+      await setPrompt(webContents, 'superseded by a different navigation');
+      await run(`${prompt}.insertAdjacentHTML('beforeend', '<span data-file-mention="hidden.ts">hidden.ts</span><span data-context-mention="secret">secret</span>')`);
+      await show(code, 'typed during Code startup', 'pending-new:3');
+      const recover = 'document.querySelector("[data-restore-unsent-text]")';
+      await waitFor(webContents, `Boolean(${recover})`);
+      assert.equal(await run(`${fixture}.storedDraft('pending-new:2')`), undefined);
+      // Recovery is scoped to both the logical project and the actual workspace.
+      for (const scope of [{ projectId: null }, { path: '/moved' }, { bot: true }, { app: true }]) {
+        await show('excluded', '', undefined, scope);
+        assert.equal(await run(`Boolean(${recover})`), false);
+      }
+      await show('pending-space:4', '', undefined, { mode: 'chat' });
+      await show(chat, 'app.ts inspect this', 'pending-space:4');
+      assert.equal(await run(`Boolean(${recover})`), false);
+      await waitFor(webContents, rich);
+      await show(code, 'typed during Code startup');
+      await run(`${recover}.click()`);
+      const restored = 'typed during Code startup\nsuperseded by a different navigation';
+      await waitFor(webContents, `!${recover} && ${prompt}.textContent === ${JSON.stringify(restored)}`);
+      assert.equal(await run(`Boolean(${prompt}.querySelector('span'))`), false);
+      await show('pending-space:5', '');
+      await setPrompt(webContents, 'discard me');
+      await show(code, restored);
+      await run(`${recover}.nextElementSibling.click()`);
+      await waitFor(webContents, `!${recover} && ${prompt}.textContent === ${JSON.stringify(restored)}`);
+      await show('pending-new:app:6', '');
+      await setPrompt(webContents, 'not an ordinary draft');
+      await show(code, restored);
+      assert.equal(await run(`Boolean(${recover})`), false);
+      await show(chat, 'app.ts inspect this');
+      await offer(draft, 'summary <one>', 'forward');
+      await show(draft, 'summary <one>');
+      assert.equal(await run(`!!document.querySelector('${tinyImage}') || !!${prompt}.querySelector('one')`), false);
+      await setPrompt(webContents, 'edited Code summary');
+      await show(chat, 'app.ts inspect this');
+      await offer(chat, 'summary two', 'return');
+      const merged = 'app.ts inspect this\nsummary two';
+      await waitFor(webContents, `${prompt}.textContent === ${JSON.stringify(merged)} && ${rich}`);
+      await show(draft, 'edited Code summary');
+      await show(chat, merged);
+      await waitFor(webContents, rich);
+      assert.equal(await run(`${fixture}.lastSentPrompt()`), '');
+      process.stdout.write(JSON.stringify({ spaceDrafts: true }) + '\n');
+      return;
+    }
     if (new URL(url).searchParams.has('flow-now')) {
       const run = expression => webContents.executeJavaScript(expression);
       const fixture = 'window.__composerDraftTest';
@@ -338,6 +428,7 @@ async function main() {
         ['pending-new:caret', 5, 5, false],
         ['pending-new:selection', 2, 8, false],
         ['pending-new:rich-selection', 8, 2, true],
+        ['pending-space:selection', 8, 2, true],
         [loadedSession, 5, 5, false],
       ]) {
         await webContents.executeJavaScript(`(() => {
@@ -359,7 +450,7 @@ async function main() {
           return { html: prompt.innerHTML, text: prompt.textContent };
         })()`);
         await webContents.executeJavaScript(`(() => {
-          window.__composerDraftTest.switchSession(${JSON.stringify(loadedSession)});
+          window.__composerDraftTest.switchSession(${JSON.stringify(loadedSession)}, ${JSON.stringify(temporarySession)});
           window.__composerDraftTest.setSessionLoading(false);
         })()`);
         await waitFor(webContents, `document.querySelector('[aria-label="Send prompt"]')?.disabled === false`);
@@ -709,20 +800,7 @@ async function main() {
     const survivingDraft = await webContents.executeJavaScript(`document.querySelector('[aria-label="Prompt"]')?.textContent`);
 
     const sessionD = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
-    await webContents.executeJavaScript(`(() => {
-      const prompt = document.querySelector('[aria-label="Prompt"]');
-      prompt.innerHTML = '<span data-file-mention="src/app.ts" contenteditable="false">app.ts</span> inspect this';
-      prompt.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: ' inspect this' }));
-      const input = document.querySelector('input[type="file"]');
-      const bytes = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jM1sAAAAASUVORK5CYII='), char => char.charCodeAt(0));
-      const file = new File([bytes], 'tiny.png', { type: 'image/png' });
-      const transfer = new DataTransfer();
-      transfer.items.add(file);
-      input.files = transfer.files;
-      input.dispatchEvent(new Event('change', { bubbles: true }));
-    })()`);
-    const tinyImage = 'li.composer-image-attachment[title="tiny.png"]';
-    await waitFor(webContents, `document.querySelector('${tinyImage} img')?.naturalWidth === 1`);
+    await attachRichDraft(webContents);
     await switchSession(webContents, sessionD);
     await waitFor(webContents, `document.querySelector('[aria-label="Prompt"]')?.textContent === ''`);
     await switchSession(webContents, sessionC);

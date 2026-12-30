@@ -37,7 +37,7 @@ import com.lingxi.code.model.toUi
  */
 fun reduceModelEvent(prev: EngineModelState, event: ClientEvent): EngineModelState =
     when (event) {
-        is ClientEvent.ModelList -> EngineModelState(
+        is ClientEvent.ModelList -> prev.copy(
             available = event.models,
             active = event.current,
             activeSourceDisplay = event.currentModelSource.displayTextOrNull(),
@@ -45,8 +45,10 @@ fun reduceModelEvent(prev: EngineModelState, event: ClientEvent): EngineModelSta
                 detail.reference to com.lingxi.code.model.CatalogModelDetails.fromDto(detail)
             },
             reasoning = prev.reasoning.takeIf { event.current == prev.active },
-            planActive = prev.planActive,
         )
+        is ClientEvent.SessionEnded, is ClientEvent.SessionResumed, is ClientEvent.SessionStarted ->
+            prev.copy(effectivePermissionMode = null)
+        is ClientEvent.PermissionModeChanged -> prev.copy(effectivePermissionMode = event.mode)
         is ClientEvent.ModelChanged -> prev.copy(
             active = event.model,
             activeSourceDisplay = event.modelSource.displayTextOrNull(),
@@ -57,6 +59,7 @@ fun reduceModelEvent(prev: EngineModelState, event: ClientEvent): EngineModelSta
                 prev.copy(
                     reasoning = ReasoningControl.from(event.controls),
                     planActive = event.controls.planActive,
+                    effectivePermissionMode = event.controls.permission.effective,
                 )
             } else {
                 prev

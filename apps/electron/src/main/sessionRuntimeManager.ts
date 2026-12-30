@@ -250,6 +250,31 @@ export class SessionRuntimeManager {
 
   hasOwnedDraft(ref: SessionRef): boolean { return this.findDraft(ref) !== undefined; }
 
+  /** Free the shared "new conversation" slot without cancelling active work. */
+  parkComposerDraft(ref: SessionRef): void {
+    const key = this.draftKey(ref);
+    if (!key) return;
+    const draft = this.draftSessions.get(key)!;
+    const base = draftScope(draft.mode, draft.projectId);
+    if (key !== base) return;
+    this.draftSessions.delete(key);
+    this.openingDraftSessions.delete(key);
+    this.draftSessions.set(`${base}:${draft.sessionId}`, draft);
+  }
+
+  /** Register a verified unsubmitted owner lazily. Opening it will start the runtime. */
+  restoreComposerDraft(owner: import('../shared/conversationSpaces.js').OwnedConversation): boolean {
+    assertSessionRef(owner);
+    const { projectPath, sessionId, mode, projectId } = owner;
+    const existing = this.findDraft(owner);
+    if (existing) return existing.mode === mode && existing.projectId === projectId;
+    if (this.runtimes.has(sessionId) || this.draftReferences.some(ref => ref.sessionId === sessionId)) return false;
+    const base = draftScope(mode, projectId);
+    const key = owner.handoff || this.draftSessions.has(base) ? `${base}:${sessionId}` : base;
+    this.draftSessions.set(key, { projectPath, sessionId, mode, projectId });
+    return true;
+  }
+
   get replaySnapshots(): readonly SequencedRuntimeEventEnvelope<ClientEvent>[] {
     return Object.freeze([...this.runtimes.values()].flatMap((runtime) => runtime.replaySnapshot()));
   }
@@ -1003,7 +1028,7 @@ export class SessionRuntimeManager {
     for (const webContents of [...this.targets.keys()]) this.detachWindow(webContents);
   }
 
-  registerIpc(): void {
+  registerIpc(captureDraft?: (id: string, scope: unknown) => (() => void) | undefined): void {
     if (this.registered) return;
     this.registered = true;
     const recoveryBudgets = new WeakMap<WebContents, { started: number; count: number }>();
@@ -1045,9 +1070,10 @@ export class SessionRuntimeManager {
       }
       return replay;
     });
-    ipcMain.handle(CH_SEND_PROMPT, async (event: IpcMainInvokeEvent, sessionId: unknown, text: unknown, images: unknown, turnId?: unknown, visualizationContext?: unknown, recording?: unknown, flowLeaseId?: unknown) => {
+    ipcMain.handle(CH_SEND_PROMPT, async (event: IpcMainInvokeEvent, sessionId: unknown, text: unknown, images: unknown, turnId?: unknown, visualizationContext?: unknown, recording?: unknown, flowLeaseId?: unknown, draftScope?: unknown) => {
       this.assertSender(event);
       const runtime = this.requireById(sessionId);
+      const delivered = recording === undefined ? captureDraft?.(runtime.sessionId, draftScope) : undefined;
       const ready = this.waitForRuntimeReadiness(runtime, event, sessionId);
       if (recording !== undefined) {
         await ready;
@@ -1057,8 +1083,10 @@ export class SessionRuntimeManager {
         return runtime.sendPrompt(text, [], turnId, undefined, undefined,
           { requireIdleFor: 'audio', recording: { ...recording, question: recording.question } });
       }
-      return runtime.sendComposerPrompt(ready, text, images, turnId, visualizationContext,
+      const result = await runtime.sendComposerPrompt(ready, text, images, turnId, visualizationContext,
         typeof flowLeaseId === 'string' ? { sender: event.sender, leaseId: flowLeaseId } : undefined);
+      if (result !== 'withdrawn') delivered?.();
+      return result;
     });
     ipcMain.handle(CH_WITHDRAW_PROMPT, async (event: IpcMainInvokeEvent, sessionId: unknown, turnId: unknown) => {
       this.assertSender(event);

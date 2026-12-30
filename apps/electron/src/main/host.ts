@@ -90,7 +90,10 @@ import type { SessionRuntime } from './bridge.js';
 import { isSessionId, browserOwner } from './sessionIdentity.js';
 import { CH_PROJECT_APPS_DEFAULT, CH_PROJECT_CREATE, CH_PROJECT_FOLDER_PICK, MAX_PROJECT_ADDITIONAL_FOLDERS, type ProjectFolderSelection } from '../shared/projectCreation.js';
 import { CH_SESSION_WORKSPACE, sessionCatalogScope, type SessionCatalogRow, type SessionCatalogScope, type SessionOpenSelection, type SessionMetadataSelection, type SessionWorkspaceOperation } from '../shared/sessionWorkspace.js';
-import { CH_CONVERSATION_SHOWN, CH_CONVERSATION_SPACE, CH_PROJECT_OPEN, CH_SESSION_HANDOFF, CH_SESSION_HANDOFF_CANCEL, type ConversationSpace, type ConversationSpacesSnapshot, type OwnedConversation } from '../shared/conversationSpaces.js';
+import type { ComposerDraftContent } from '../shared/composerDraft.js';
+import { ComposerDraftStore } from './composerDraftStore.js';
+import { CH_COMPOSER_DRAFT_READ, CH_COMPOSER_DRAFT_SAVE, CH_CONVERSATION_SHOWN, CH_CONVERSATION_SPACE, CH_PROJECT_OPEN, CH_SESSION_HANDOFF, CH_SESSION_HANDOFF_CANCEL, HANDOFF_PROJECT_UNAVAILABLE, HANDOFF_RETRY_EXPIRED, type ConversationSpace, type ConversationSpacesSnapshot, type OwnedConversation } from '../shared/conversationSpaces.js';
+import { isInside } from './bots/files.js';
 import { WorkspaceFileSearch } from './file-search.js';
 import { ProjectSessionCatalog, type ProjectSessionCatalogRow } from './session-catalog.js';
 import {
@@ -684,10 +687,19 @@ export class HostController {
     references: Set<string>;
     current(): boolean;
   };
-  private modeNavigation?: { mode: ConversationSpace; pending: Promise<BootstrapState> };
+  private modeNavigation?: {
+    mode: ConversationSpace; generation: number; committed: Promise<void>; pending: Promise<BootstrapState>; followUp?: symbol;
+  };
   private readonly handoffs = new Map<string, AbortController>();
-  private readonly handoffRetries = new Map<string, { sourceId: string; target: ConversationSpace; release: () => void; expires?: number; timer?: ReturnType<typeof setTimeout>; prepared?: { cutoff: string; summary: string } }>();
+  private readonly handoffRetries = new Map<string, {
+    sourceId: string; target: ConversationSpace; projectId: string | null; release: () => void;
+    expires?: number; timer?: ReturnType<typeof setTimeout>; captureStarted?: boolean;
+    prepared?: { cutoff: string; summary: string };
+  }>();
   private readonly draftSelections = new Map<ConversationSpace, OwnedConversation>();
+  private composerRoot?: { userData: string; namespace: string };
+  private composer?: { key: string | null; scope: string; store?: ComposerDraftStore };
+  private readonly parkedDrafts = new Set<string>();
   private readonly draftAdmissionGenerations = new Map<ConversationSpace, number>();
   private bootstrapRevision = 0;
   private readonly closingProjects = new Set<string>();
@@ -773,6 +785,7 @@ export class HostController {
   private keepAwake?: KeepAwake;
   private captureLocalAppAuthoring?: (appId: string, ref: SessionRef, version: number) => Promise<CapturedLocalAppAuthoring>;
   private localAppSession?: {
+    isAuthoringProject?(path: string): Promise<boolean>;
     begin(input: LocalAppNewSessionIntent): { allocate(ref: SessionRef): Promise<void>; recordSource(source: AuthoringSessionSource): Promise<void>; finish(ref: SessionRef): Promise<void> };
     get(requestId: string): Promise<AuthoringSessionIntent>;
     recordSource(requestId: string, source: AuthoringSessionSource): Promise<AuthoringSessionIntent>;
@@ -838,6 +851,7 @@ export class HostController {
     this.providerVault = vault;
     this.vaultLinks = links;
     this.offAccount = service.onChanged(state => {
+      this.refreshComposerAccount();
       for (const target of this.targets.keys()) if (!target.isDestroyed()) target.send(CH_ACCOUNT_CHANGED, state);
     });
   }
@@ -1085,7 +1099,18 @@ export class HostController {
   registerIpc(): void {
     if (this.registered) return;
     this.registered = true;
-    this.bridge.registerIpc();
+    this.bridge.registerIpc((id, scope) => {
+      if (scope === undefined) return;
+      if (scope !== this.composer?.scope || this.parkedDrafts.has(id)) throw new Error('Composer draft unavailable.');
+      if (!this.composer?.store) return;
+      const store = this.composer.store;
+      const unchanged = store.captureRevision(id);
+      // The renderer can disappear after dispatch. Retire only the exact draft
+      // flushed before this prompt, even if another edit contains identical text.
+      return () => this.updateComposerStore(current => {
+        if (store === current && unchanged()) store.remove(id);
+      });
+    });
     this.ipc.handle(CH_DECISION, async (event: IpcMainInvokeEvent, command: unknown) => {
       this.assertSender(event);
       if (!this.decision) throw new Error('Decision service is unavailable');
@@ -1507,12 +1532,10 @@ export class HostController {
         return this.selectWorkspaceInternal(canonical, false, true, undefined, generation);
       });
     });
-    this.ipc.handle(CH_PROJECT_OPEN, async (event: IpcMainInvokeEvent, projectPath: unknown) => {
-      this.assertSender(event);
+    this.ipc.handle(CH_PROJECT_OPEN, (event: IpcMainInvokeEvent, projectPath: unknown) => this.afterSpaceSwitch(event, async admittedEpoch => {
       const project = this.requireProject(projectPath);
-      const mode = this.modeNavigation?.mode ?? this.settings.conversationSpaces.activeMode;
+      const mode = this.settings.conversationSpaces.activeMode;
       const generation = ++this.navigationGeneration;
-      const admittedEpoch = this.sessionArchiveEpoch;
       await this.enqueueNavigation(async () => {
         if (!this.settings.hasProject(project) || !this.settings.conversationSpaces.snapshot().projects[project]?.includes(mode)) {
           throw new Error('project is not in this conversation space');
@@ -1526,7 +1549,7 @@ export class HostController {
         }
       }
       return this.bootstrap();
-    });
+    }));
     this.ipc.handle(CH_PROJECT_SESSIONS_LIST, async (event: IpcMainInvokeEvent, projectPath: unknown, scope: unknown) => {
       this.assertSender(event);
       const project = this.requireProject(projectPath);
@@ -1546,9 +1569,10 @@ export class HostController {
       const publicationCurrent = target ? this.captureSessionOpen(target.sessionId) : () => true;
       // Reserve intent before awaiting disk or the navigation lane. Otherwise
       // a rapid Code -> Chat request sees the still-committed Chat snapshot.
-      const pending = this.enqueueNavigation(async () => {
+      const committed = this.enqueueNavigation(async () => {
         if (generation === this.navigationGeneration && publicationCurrent()) await this.settings.conversationSpaces.setMode(value);
-      }).then(async () => {
+      });
+      const pending = committed.then(async () => {
         if (generation !== this.navigationGeneration) return this.bootstrap();
         try { return await this.switchConversationSpace(value, generation, publicationCurrent); }
         catch (error) {
@@ -1558,15 +1582,30 @@ export class HostController {
           throw error;
         }
       }).finally(() => { if (this.modeNavigation?.pending === pending) this.modeNavigation = undefined; });
-      this.modeNavigation = { mode: value, pending };
+      this.modeNavigation = { mode: value, generation, committed, pending };
       return pending;
     });
-    this.ipc.handle(CH_SESSION_HANDOFF, async (event: IpcMainInvokeEvent, sourceId: unknown, target: unknown, requestId: unknown, retry: unknown) => {
+    this.ipc.handle(CH_COMPOSER_DRAFT_READ, (event: IpcMainInvokeEvent, scope: unknown, id: unknown) => {
+      this.assertSender(event);
+      const { store, owner } = this.composerAccess(scope, id);
+      const record = store.get(owner.sessionId);
+      return record && this.matchesComposerOwner(record.owner, owner) ? record.content : null;
+    });
+    this.ipc.handle(CH_COMPOSER_DRAFT_SAVE, (event: IpcMainInvokeEvent, scope: unknown, id: unknown, content: ComposerDraftContent | null) => {
+      this.assertSender(event);
+      const { store, owner } = this.composerAccess(scope, id);
+      if (content === null) return store.remove(owner.sessionId);
+      const unsent = this.bridge.hasOwnedDraft(owner);
+      store.save(owner, content, unsent);
+      if (unsent && this.draftSelections.get(owner.mode)?.sessionId === owner.sessionId) store.select(owner.mode, owner.sessionId);
+    });
+    this.ipc.handle(CH_SESSION_HANDOFF, async (event: IpcMainInvokeEvent, sourceId: unknown, target: unknown, requestId: unknown, retry: unknown, projectId: unknown = null) => {
       this.assertSender(event);
       if (!isSessionId(sourceId) || (target !== 'chat' && target !== 'code')
         || typeof requestId !== 'string' || !/^[a-zA-Z0-9._-]{1,128}$/.test(requestId)
+        || (projectId !== null && (typeof projectId !== 'string' || !projectId || projectId.length > 32_768))
         || (retry !== undefined && typeof retry !== 'boolean')) throw new Error('Invalid handoff request.');
-      return this.prepareHandoff(sourceId, target, requestId, retry === true);
+      return this.prepareHandoff(sourceId, target, requestId, retry === true, projectId);
     });
     this.ipc.handle(CH_SESSION_HANDOFF_CANCEL, (event: IpcMainInvokeEvent, requestId: unknown) => {
       this.assertSender(event);
@@ -1574,8 +1613,7 @@ export class HostController {
       this.handoffs.get(requestId)?.abort();
       this.discardHandoff(requestId);
     });
-    this.ipc.handle(CH_SESSION_NEW, async (event: IpcMainInvokeEvent, projectPath: unknown, model: unknown, purpose?: unknown) => {
-      this.assertSender(event);
+    this.ipc.handle(CH_SESSION_NEW, (event: IpcMainInvokeEvent, projectPath: unknown, model: unknown, purpose?: unknown) => this.afterSpaceSwitch(event, async () => {
       let authoring: LocalAppNewSessionIntent | undefined;
       let recoveryId: string | undefined;
       let botCreation = false;
@@ -1590,7 +1628,7 @@ export class HostController {
           recoveryId = input.requestId;
         } else throw new Error('invalid new session purpose');
       }
-      const space = this.modeNavigation?.mode ?? this.settings.conversationSpaces.activeMode;
+      const space = this.settings.conversationSpaces.activeMode;
       if (purpose !== undefined && !botCreation) requireLocalApps();
       if (purpose !== undefined && !botCreation && this.currentConversationMode() !== 'code') throw new Error(nativeTr('local_app_development_requires_code'));
       if (purpose !== undefined && !botCreation && !this.localAppSession) throw new Error('The Local App authoring host is unavailable');
@@ -1638,7 +1676,7 @@ export class HostController {
             await localApp.finish(owned);
             await this.assertLocalAppSessionRuntime(owned, runtime, path);
           }
-          if ((!localApp || current()) && this.draftAdmissionGenerations.get(space) === generation) this.draftSelections.set(space, owned);
+          if ((!localApp || current()) && this.draftAdmissionGenerations.get(space) === generation) this.selectLiveDraft(owned);
           const runtimeDurationMs = Date.now() - runtimeStartedAt;
           this.diagnostics.add('info', 'host', diagnosticEvent('session_new_runtime_ready', {
             durationMs: runtimeDurationMs,
@@ -1670,10 +1708,9 @@ export class HostController {
           throw error;
         } finally { release?.(); }
       });
-    });
-    this.ipc.handle(CH_SESSION_OPEN, async (event: IpcMainInvokeEvent, projectPath: unknown, sessionId: unknown, selection?: unknown,
-      linkedMode?: unknown, authoringAppId?: unknown, authoringVersion?: unknown, previewRequestId?: unknown) => {
-      this.assertSender(event);
+    }));
+    this.ipc.handle(CH_SESSION_OPEN, (event: IpcMainInvokeEvent, projectPath: unknown, sessionId: unknown, selection?: unknown,
+      linkedMode?: unknown, authoringAppId?: unknown, authoringVersion?: unknown, previewRequestId?: unknown) => this.afterSpaceSwitch(event, async admittedEpoch => {
       if (linkedMode !== undefined && linkedMode !== 'chat' && linkedMode !== 'code') throw new Error('invalid linked session mode');
       if (previewRequestId !== undefined && (typeof previewRequestId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(previewRequestId)
         || authoringAppId !== undefined || authoringVersion !== undefined)) throw new Error('invalid session preview request');
@@ -1684,14 +1721,15 @@ export class HostController {
         throw new Error('invalid Local App authoring session');
       }
       if (authoringAppId !== undefined) requireLocalApps();
+      if (!isSessionId(sessionId)) throw new Error('invalid session id');
+      if (!this.captureSessionOpen(sessionId, admittedEpoch)()) return this.bootstrap();
       if (authoringAppId !== undefined && this.currentConversationMode() !== 'code') {
         throw new Error(nativeTr('local_app_development_requires_code'));
       }
       const generation = ++this.navigationGeneration;
-      const expectedMode = linkedMode ?? this.modeNavigation?.mode ?? this.settings.conversationSpaces.activeMode;
+      const expectedMode = linkedMode ?? this.settings.conversationSpaces.activeMode;
       this.draftAdmissionGenerations.delete(expectedMode);
       const project = this.requireProject(projectPath);
-      if (!isSessionId(sessionId)) throw new Error('invalid session id');
       const requestedAt = performance.now();
       const publishPreview = previewRequestId === undefined ? undefined : (preview: Omit<SessionResumePreview, 'requestId'>) => {
         try {
@@ -1723,20 +1761,29 @@ export class HostController {
         if (!known) throw new Error('The session has no authenticated conversation scope.');
         if (known.mode !== linkedMode) throw new Error('The session belongs to a different conversation space.');
         if (generation !== this.navigationGeneration) return this.bootstrap();
+        // A folder shared with the opposite space can still be trusted after
+        // its logical project was removed from the source space.
+        const sourceAvailable = () => !!authoring || known.projectId === null
+          || (this.settings.hasProject(known.projectId) && this.settings.conversationSpaces.hasProjectInSpace(known.projectId, known.mode));
         const previousMode = this.settings.conversationSpaces.activeMode;
         await this.enqueueNavigation(async () => {
-          if (generation === this.navigationGeneration && publicationCurrent()) await this.settings.conversationSpaces.setMode(linkedMode);
+          if (generation !== this.navigationGeneration || !publicationCurrent()) return;
+          if (!sourceAvailable()) throw new Error('project is not in this conversation space');
+          await this.settings.conversationSpaces.setMode(linkedMode);
         });
-        try { return await this.openSessionAndActivateInternal(ref, selected, generation, linkedMode, authoring,
-          publicationCurrent, undefined, publishPreview); }
-        catch (error) {
+        try {
+          const snapshot = await this.openSessionAndActivateInternal(ref, selected, generation, linkedMode, authoring,
+            () => publicationCurrent() && sourceAvailable(), undefined, publishPreview);
+          if (generation === this.navigationGeneration && !sourceAvailable()) throw new Error('project is not in this conversation space');
+          return snapshot;
+        } catch (error) {
           if (generation === this.navigationGeneration && this.settings.conversationSpaces.activeMode === linkedMode) {
             await this.settings.conversationSpaces.setMode(previousMode);
           }
           throw error;
         }
       });
-    });
+    }));
     this.ipc.handle(CH_SESSION_USAGE_CONTEXT, async (event: IpcMainInvokeEvent, revision: unknown) => {
       this.assertSender(event);
       if (!isSessionUsageRevision(revision) || !isSessionId(revision.sessionId)) throw new Error('Invalid session usage revision');
@@ -2013,6 +2060,7 @@ export class HostController {
         if (memberships.length > 1) {
           await this.settings.conversationSpaces.removeProject(projectPath, spaces.activeMode);
           this.dropProjectPanels(projectPath, spaces.activeMode);
+          this.removeProjectDrafts(projectPath, spaces.activeMode);
           if (this.draftSelections.get(spaces.activeMode)?.projectId === projectPath) this.draftSelections.delete(spaces.activeMode);
           const active = this.settings.getPublic().activeSession;
           if (active?.projectId === projectPath && active.mode === spaces.activeMode) {
@@ -3161,11 +3209,129 @@ export class HostController {
     return run;
   }
 
+  enableComposerDrafts(userData: string, namespace: string): void {
+    this.composerRoot = { userData, namespace };
+    this.refreshComposerAccount();
+  }
+
+  private refreshComposerAccount(): void {
+    if (!this.composerRoot) return;
+    const account = this.account?.snapshot();
+    const spaces = this.settings.conversationSpaces;
+    const key = account?.storageLocked || account?.sessionExpired ? null
+      : JSON.stringify([this.composerRoot.namespace, spaces.globalWorkspaces, account?.user?.uid ?? null]);
+    if (this.composer?.key === key) return;
+    const startup = !this.composer;
+    const active = this.settings.getPublic().activeSession;
+    if (!startup) {
+      const stored = new Set(this.composer?.store?.list().filter(row => row.unsent).map(row => row.owner.sessionId));
+      for (const ref of this.bridge.draftReferences) {
+        const owner = spaces.find(ref);
+        if (owner && (stored.has(ref.sessionId) || owner.handoff)) this.parkDraft(owner);
+      }
+    }
+    const displaced = active && this.parkedDrafts.has(active.sessionId);
+    if (displaced) {
+      this.bridge.clearActiveSelection();
+      this.settings.setActiveSessionDraft(undefined);
+    }
+    this.composer = { scope: randomUUID(), key };
+    for (const controller of this.handoffs.values()) controller.abort();
+    for (const id of this.handoffRetries.keys()) this.discardHandoff(id);
+    if (!key) return;
+    try {
+      const store = new ComposerDraftStore(this.composerRoot.userData, key);
+      this.composer.store = store;
+      for (const { owner: saved, unsent } of store.list()) {
+        const owner = this.composerOwner(saved.sessionId);
+        if (!owner || !unsent || !this.matchesComposerOwner(saved, owner)) continue;
+        // Registration alone is not proof of an empty transcript. A first prompt may
+        // have reached the writer immediately before the process stopped.
+        if (this.settings.getSessionTranscriptSelection(owner)
+          || spaces.navigationFor(owner.mode).session?.sessionId === owner.sessionId) continue;
+        const selected = store.selected(owner.mode) === owner.sessionId;
+        if (selected && !store.get(owner.sessionId)) continue;
+        if (!this.bridge.restoreComposerDraft(owner)) continue;
+        this.parkedDrafts.delete(owner.sessionId);
+        if (selected && (startup || displaced || !active || spaces.activeMode !== owner.mode)) this.draftSelections.set(owner.mode, owner);
+      }
+    } catch {
+      this.diagnostics.add('warn', 'host', 'Could not open the local composer draft store.');
+    }
+    if (!startup && (displaced || !active)) {
+      const generation = ++this.navigationGeneration;
+      const current = () => generation === this.navigationGeneration && this.composer?.key === key;
+      void this.switchConversationSpace(spaces.activeMode, generation, current).then(snapshot => {
+        if (current()) this.sendToWindows(CH_CONVERSATION_SHOWN, snapshot);
+      }).catch(() => this.diagnostics.add('warn', 'host', 'Could not restore the selected conversation after login.'));
+    }
+  }
+
+  private parkDraft(owner: OwnedConversation): void {
+    this.parkedDrafts.add(owner.sessionId);
+    this.bridge.parkComposerDraft(owner);
+    if (this.draftSelections.get(owner.mode)?.sessionId === owner.sessionId) this.draftSelections.delete(owner.mode);
+  }
+
+  private composerOwner(id: string): OwnedConversation | undefined {
+    const spaces = this.settings.conversationSpaces;
+    const owner = spaces.findBySessionId(id);
+    // Registered global owners and current project members are the managed
+    // session paths. Don't rebuild the entire workspace set for each preview.
+    if (!owner || this.settings.scheduledSessionWorkspace(id)
+      || this.settings.isSessionArchived(owner) || this.isBotSession(owner) || this.isBotWorkspace(owner.projectPath)
+      || owner.projectPath === this.settings.scheduledWorkspace || owner.projectId === this.settings.scheduledWorkspace
+      || (owner.projectId !== null && (!this.settings.hasProject(owner.projectId)
+        || !spaces.hasProjectInSpace(owner.projectId, owner.mode)))) return;
+    return owner;
+  }
+
+  private matchesComposerOwner(saved: OwnedConversation, owner: OwnedConversation): boolean {
+    // A session can relocate its working directory without changing its logical project.
+    return saved.sessionId === owner.sessionId && saved.mode === owner.mode && saved.projectId === owner.projectId;
+  }
+
+  private composerAccess(scope: unknown, id: unknown) {
+    const owner = isSessionId(id) && this.composerOwner(id);
+    if (!owner || this.parkedDrafts.has(owner.sessionId) || !this.composer?.store || scope !== this.composer.scope) throw new Error('Composer draft unavailable.');
+    return { owner, store: this.composer.store };
+  }
+
+  private updateComposerStore(update: (store: ComposerDraftStore) => void): void {
+    try { if (this.composer?.store) update(this.composer.store); }
+    catch { this.diagnostics.add('warn', 'host', 'Could not update the local composer draft store.'); }
+  }
+
+  private removeProjectDrafts(project: string, mode?: ConversationSpace): void {
+    for (const ref of this.bridge.draftReferences ?? []) {
+      const owner = this.settings.conversationSpaces.find(ref);
+      if (owner?.projectId === project && (!mode || owner.mode === mode)) this.parkDraft(owner);
+    }
+    this.updateComposerStore(store => {
+      for (const { owner } of store.list()) {
+        if (owner.projectId === project && (!mode || owner.mode === mode)) store.remove(owner.sessionId);
+      }
+    });
+  }
+
+  private selectLiveDraft(owner: OwnedConversation): void {
+    this.draftSelections.set(owner.mode, owner);
+    this.updateComposerStore(store => store.select(owner.mode, owner.sessionId));
+  }
+
   private conversationSpacesSnapshot(): ConversationSpacesSnapshot {
     const snapshot = this.settings.conversationSpaces.snapshot();
+    if (this.parkedDrafts.size) snapshot.sessions = snapshot.sessions.filter(row => !this.parkedDrafts.has(row.sessionId));
+    if (this.composer) {
+      const entries = this.composer.store?.list().flatMap(({ owner: saved, preview }) => {
+        const owner = this.composerOwner(saved.sessionId);
+        return owner && this.matchesComposerOwner(saved, owner) ? [{ sessionId: owner.sessionId, preview }] : [];
+      }) ?? [];
+      snapshot.composer = { scope: this.composer.scope, entries };
+    }
     snapshot.drafts = (this.bridge.draftReferences ?? []).flatMap((ref) => {
       const owner = this.settings.conversationSpaces.find(ref);
-      return owner ? [owner] : [];
+      return owner && !this.parkedDrafts.has(owner.sessionId) ? [owner] : [];
     });
     for (const [space, session] of this.draftSelections) {
       snapshot.navigation[space] = { projectId: session.projectId, session: { ...session } };
@@ -3181,12 +3347,33 @@ export class HostController {
     operation.release();
   }
 
-  private async prepareHandoff(sourceId: string, target: ConversationSpace, requestId: string, retry = false): Promise<{ snapshot: BootstrapState; summary: string; requestId: string } | null> {
+  private checkHandoffProject(projectId: string, target: ConversationSpace): void {
+    const spaces = this.settings.conversationSpaces;
+    // Never grant a new directory or reinterpret a managed workspace as a project.
+    if (!this.settings.hasProject(projectId) || !spaces.hasProjectInSpace(projectId, target)
+      || this.settings.isAppDataFolder(projectId) || isInside(projectId, this.settings.scheduledWorkspace)
+      || this.settings.scheduledSessionRefs().some(ref => ref.projectPath === projectId)
+      || Object.values(spaces.globalWorkspaces).includes(projectId) || this.isBotWorkspace(projectId)
+      || this.isProjectClosing(projectId)) throw new Error(HANDOFF_PROJECT_UNAVAILABLE);
+    try { if (canonicalWorkspace(projectId) === projectId) return; }
+    catch { /* A renamed or replaced folder needs to be explicitly selected again. */ }
+    throw new Error(HANDOFF_PROJECT_UNAVAILABLE);
+  }
+
+  private async validateHandoffProject(projectId: string, target: ConversationSpace): Promise<void> {
+    this.checkHandoffProject(projectId, target);
+    if (await this.localAppSession?.isAuthoringProject?.(projectId)) throw new Error(HANDOFF_PROJECT_UNAVAILABLE);
+  }
+
+  private async prepareHandoff(sourceId: string, target: ConversationSpace, requestId: string, retry = false,
+    projectId: string | null = null): Promise<{ snapshot: BootstrapState; summary: string; requestId: string } | null> {
     if (this.handoffs.has(requestId)) throw new Error('Handoff request is already active.');
     for (const [id, operation] of this.handoffRetries) if (operation.expires !== undefined && operation.expires <= Date.now()) this.discardHandoff(id);
     let retained = this.handoffRetries.get(requestId);
     if (retry) {
-      if (!retained || retained.sourceId !== sourceId || retained.target !== target) throw new Error('This handoff can no longer be retried.');
+      if (!retained || retained.sourceId !== sourceId || retained.target !== target || retained.projectId !== projectId) {
+        throw new Error(HANDOFF_RETRY_EXPIRED);
+      }
     } else {
       if (retained) throw new Error('Use retry for an existing handoff.');
       if (this.handoffRetries.size >= 8) throw new Error('Too many handoffs are waiting to retry.');
@@ -3198,15 +3385,16 @@ export class HostController {
     const runtime = this.bridge.get(sourceId);
     if (!runtime) throw new Error('The source conversation is unavailable.');
     const generation = this.navigationGeneration;
+    const sourceAvailable = this.captureSessionOpen(sourceId);
     const controller = new AbortController();
     const current = () => {
       const selected = this.settings.getPublic().activeSession;
-      return !controller.signal.aborted && generation === this.navigationGeneration
+      return !controller.signal.aborted && sourceAvailable() && generation === this.navigationGeneration
         && this.settings.conversationSpaces.activeMode === source.mode
         && selected?.sessionId === sourceId && selected.projectPath === source.projectPath;
     };
     if (!retained) {
-      retained = { sourceId, target, release: this.bridge.retainBackgroundSession(source) };
+      retained = { sourceId, target, projectId, release: this.bridge.retainBackgroundSession(source) };
       this.handoffRetries.set(requestId, retained);
     }
     if (retained.timer) clearTimeout(retained.timer);
@@ -3214,40 +3402,58 @@ export class HostController {
     retained.expires = undefined;
     this.handoffs.set(requestId, controller);
     try {
+      if (projectId !== null) {
+        await this.validateHandoffProject(projectId, target);
+        if (!current()) { this.discardHandoff(requestId); return null; }
+      }
       if (this.safety && !retained.prepared) {
         await runtime.prepareAiConsent();
         if (!current()) { this.discardHandoff(requestId); return null; }
       }
-      const result = retained.prepared ?? await runtime.prepareSessionHandoff(requestId, target, controller.signal, retry);
+      // A failed project lookup or consent prompt has no runtime capture to retry yet.
+      const retryCapture = retained.captureStarted === true;
+      retained.captureStarted = true;
+      const result = retained.prepared ?? await runtime.prepareSessionHandoff(requestId, target, controller.signal, retryCapture);
       retained.prepared = { cutoff: result.cutoff, summary: result.summary };
       if (!current()) { this.discardHandoff(requestId); return null; }
       const output = await this.enqueueNavigation(async () => {
         if (!current()) return null;
-        const projectPath = this.settings.conversationSpaces.globalWorkspaces[target];
-        const ref = await this.bridge.newSession(projectPath, undefined,
-          { mode: target, projectId: null, forceNew: true, activate: current });
-        if (!current()) {
-          await this.bridge.closeSession(ref);
-          return null;
+        if (projectId !== null) {
+          await this.validateHandoffProject(projectId, target);
+          if (!current()) return null;
         }
-        const owned: OwnedConversation = { ...ref, mode: target, projectId: null, handoff: {
-          sourceSessionId: source.sessionId, sourceProjectPath: source.projectPath,
-          sourceMode: source.mode, cutoff: result.cutoff, requestId,
-        } };
-        await this.settings.conversationSpaces.register(owned);
-        if (!current()) { await this.bridge.closeSession(ref); return null; }
-        await this.settings.conversationSpaces.setMode(target);
-        if (generation !== this.navigationGeneration || controller.signal.aborted) return null;
-        this.draftSelections.set(target, owned);
-        this.bridge.activateSession(owned);
-        this.settings.setActiveSessionDraft(owned);
-        return { snapshot: await this.bootstrap(), summary: result.summary, requestId };
+        const projectPath = projectId ?? this.settings.conversationSpaces.globalWorkspaces[target];
+        let ref: SessionRef | undefined, releaseDraft: (() => void) | undefined, selected = false;
+        try {
+          // Keep the source foregrounded until the new owner and mode can be published together.
+          ref = await this.bridge.newSession(projectPath, undefined, {
+            mode: target, projectId, forceNew: true, activate: () => false,
+            onAllocated: async allocated => { releaseDraft = this.bridge.retainBackgroundSession(allocated); },
+          });
+          if (!current()) return null;
+          const owned: OwnedConversation = { ...ref, mode: target, projectId, handoff: {
+            sourceSessionId: source.sessionId, sourceProjectPath: source.projectPath,
+            sourceMode: source.mode, cutoff: result.cutoff, requestId,
+          } };
+          selected = await this.selectHandoffDraft(owned, current, result.summary);
+          if (!selected) return null;
+          return { snapshot: await this.bootstrap(), summary: result.summary, requestId };
+        } finally {
+          try { if (ref && !selected) await this.bridge.closeSession(ref); }
+          finally { releaseDraft?.(); }
+        }
       });
       this.discardHandoff(requestId);
       return output;
     } catch (error) {
+      // The runtime can lose its fixed capture on reconnect or reject a
+      // capture-stage failure before the host's own retry timer expires.
+      if (retry && error instanceof Error && error.message === 'handoff retry is no longer available') {
+        this.discardHandoff(requestId);
+        throw new Error(HANDOFF_RETRY_EXPIRED);
+      }
       if (this.handoffRetries.get(requestId) === retained) {
-        if (!current()) this.discardHandoff(requestId);
+        if (!current() || (error instanceof Error && error.message === HANDOFF_PROJECT_UNAVAILABLE)) this.discardHandoff(requestId);
         else {
           retained.expires = Date.now() + 5 * 60_000;
           retained.timer = setTimeout(() => this.discardHandoff(requestId), 5 * 60_000);
@@ -3260,11 +3466,49 @@ export class HostController {
     }
   }
 
+  private selectHandoffDraft(draft: OwnedConversation, current: () => boolean, summary: string): Promise<boolean> {
+    const { mode, projectId } = draft;
+    return this.settings.conversationSpaces.selectHandoffDraft(draft, () => {
+      const previous = this.bridge.captureActiveSelection?.();
+      try {
+        // Publish the text with the owner even if the requesting window closes
+        // or cancels while the bootstrap acknowledgement is in flight.
+        this.composer?.store?.save(draft, { parts: [{ kind: 'text', text: summary }], images: [] }, true);
+        if (projectId !== null) this.settings.activateProject(projectId);
+        this.settings.setActiveSessionDraft(draft);
+        this.bridge.activateSession(draft);
+        this.selectLiveDraft(draft);
+        return true;
+      } catch (error) {
+        this.updateComposerStore(store => store.remove(draft.sessionId));
+        previous?.restore();
+        throw error;
+      } finally { previous?.release(); }
+    }, async publish => {
+      if (projectId !== null && current()) await this.validateHandoffProject(projectId, mode);
+      while (current()) {
+        const rollback = await this.settings.prepareSelectionRollback();
+        try {
+          if (!current()) return false;
+          if (!rollback.current()) continue;
+          if (projectId !== null) this.checkHandoffProject(projectId, mode);
+          return rollback.run(publish);
+        } finally { await rollback.dispose(); }
+      }
+      return false;
+    });
+  }
+
   /** The first admitted prompt makes the selected draft eligible for cold restoration. */
   commitConversationDraft(ref: SessionRef): Promise<void> {
+    const store = this.composer?.store;
+    this.updateComposerStore(current => {
+      current.markSubmitted(ref.sessionId);
+    });
     return this.enqueueNavigation(async () => {
       const owned = this.settings.conversationSpaces.find(ref);
       if (!owned) return;
+      if (store !== this.composer?.store) return;
       const selected = this.draftSelections.get(owned.mode);
       if (selected?.sessionId === owned.sessionId) {
         await this.settings.conversationSpaces.setNavigation(owned.mode, owned.projectId, owned);
@@ -3405,6 +3649,35 @@ export class HostController {
     return selected.transcriptPath;
   }
 
+  /** A sidebar action needs the optimistic tab's mode write to finish. It can
+   * supersede a slow history restore, including one waiting for approval. */
+  private async afterSpaceSwitch(event: IpcMainInvokeEvent, action: (admittedEpoch: number) => Promise<BootstrapState>): Promise<BootstrapState> {
+    this.assertSender(event);
+    const admittedEpoch = this.sessionArchiveEpoch;
+    const switching = this.modeNavigation;
+    if (!switching) return action(admittedEpoch);
+    const followUp = Symbol();
+    switching.followUp = followUp;
+    await switching.committed;
+    this.assertSender(event);
+    if (switching.followUp !== followUp || switching.generation !== this.navigationGeneration
+      || this.settings.conversationSpaces.activeMode !== switching.mode) return this.bootstrap();
+    if (this.modeNavigation === switching) this.modeNavigation = undefined;
+    const result = action(admittedEpoch);
+    const generation = this.navigationGeneration;
+    try { return await result; }
+    catch (error) {
+      // Once this action supersedes the restore, it owns rollback as well.
+      const active = this.settings.getPublic().activeSession;
+      const owner = active && this.settings.conversationSpaces.find(active);
+      if (generation !== switching.generation && generation === this.navigationGeneration
+        && owner && owner.mode !== this.settings.conversationSpaces.activeMode) {
+        await this.settings.conversationSpaces.setMode(owner.mode);
+      }
+      throw error;
+    }
+  }
+
   /** Return a mode only when the displayed owner agrees with the committed space. */
   currentConversationMode(): ConversationSpace | undefined {
     const mode = this.settings.conversationSpaces.activeMode;
@@ -3436,7 +3709,7 @@ export class HostController {
     const owned: OwnedConversation = { ...ref, mode: space, projectId: null };
     await this.settings.conversationSpaces.register(owned);
     if (current()) {
-      this.draftSelections.set(space, owned);
+      this.selectLiveDraft(owned);
       this.bridge.activateSession(owned);
       this.settings.setActiveSessionDraft(owned);
     }
@@ -3467,7 +3740,7 @@ export class HostController {
         const owned: OwnedConversation = { ...ref, mode, projectId: workspace };
         await this.settings.conversationSpaces.register(owned);
         if (current()) {
-          this.draftSelections.set(mode, owned);
+          this.selectLiveDraft(owned);
           this.settings.activateProject(workspace);
           this.settings.setActiveSessionDraft(owned);
         }
@@ -3971,6 +4244,7 @@ export class HostController {
     authoring?: CapturedLocalAppAuthoring, publicationCurrent?: () => boolean, selectMode?: (owner: OwnedConversation) => Promise<boolean>,
     publishPreview?: (preview: SessionHistoryPreview, current: () => boolean) => void): Promise<BootstrapState> {
     if (!isSessionId(ref.sessionId)) throw new Error('invalid session id');
+    if (this.parkedDrafts.has(ref.sessionId)) throw new Error('The draft conversation is unavailable.');
     const admitted = publicationCurrent ?? this.captureSessionOpen(ref.sessionId);
     if (!admitted() || (generation !== undefined && (generation !== this.navigationGeneration
       || (!selectMode && expectedMode !== undefined && this.settings.conversationSpaces.activeMode !== expectedMode)))) return this.bootstrap();
@@ -3989,7 +4263,7 @@ export class HostController {
       const activate = () => {
         if (!current()) return;
         this.bridge.activateSession(draft);
-        this.draftSelections.set(draft.mode, draft);
+        this.selectLiveDraft(draft);
         this.settings.setActiveSessionDraft(draft);
       };
       if (authoring && current()) {
@@ -4182,6 +4456,7 @@ export class HostController {
           this.bridge.activateSession(canonical);
           this.draftSelections.delete(recorded.mode);
           if (wasArchived) { this.settings.setSessionArchived(canonical, false); this.remoteControlUi?.sessionsChanged(); }
+          this.updateComposerStore(store => store.select(recorded.mode, null));
           return { current: true, wasArchived };
         } catch (error) {
           if (previousDraft) this.draftSelections.set(recorded.mode, previousDraft);
@@ -4282,6 +4557,7 @@ export class HostController {
         const title = source.row?.title ?? catalogTitle(sourceRef.projectPath) ?? catalogTitle(ref.projectPath);
         if (runtime?.hasActiveWork) throw new Error('Wait for active work and pending interactions before archiving this chat.');
         this.settings.setSessionArchived(sourceRef, true, title);
+        this.updateComposerStore(store => store.remove(owner.sessionId));
         this.panelOwners.delete(ref.sessionId);
         this.computerSettings?.dropPanel(browserOwner(ref.sessionId));
         const selected = this.settings.conversationSpaces.navigationFor(owner.mode).session;
@@ -4300,7 +4576,7 @@ export class HostController {
           const draft: OwnedConversation = { ...replacement, mode: owner.mode, projectId: owner.projectId };
           await this.settings.conversationSpaces.register(draft);
           if (current()) {
-            this.draftSelections.set(owner.mode, draft);
+            this.selectLiveDraft(draft);
             this.settings.setActiveSessionDraft(draft);
           }
         }
@@ -4344,6 +4620,7 @@ export class HostController {
       this.dropProjectPanels(project);
       this.settings.removeProject(project);
       await this.settings.conversationSpaces.removeProject(project);
+      this.removeProjectDrafts(project);
       for (const [mode, draft] of this.draftSelections) if (draft.projectId === project) this.draftSelections.delete(mode);
       for (const watches of this.gitWatches.values()) {
         const watch = watches.get(project);
@@ -4377,6 +4654,21 @@ export class HostController {
     const generation = this.navigationGeneration;
     const spaces = this.settings.conversationSpaces;
     const session = spaces.activeSession;
+    const draft = this.draftSelections.get(spaces.activeMode);
+    if (draft) {
+      try {
+        // A renderer may bootstrap while the runtime is starting. Its first
+        // keystrokes must already belong to the selected draft, not the last transcript.
+        this.settings.setActiveSessionDraft(draft);
+        await this.switchConversationSpace(draft.mode, generation);
+        return;
+      } catch {
+        if (generation !== this.navigationGeneration || this.draftSelections.get(draft.mode) !== draft) return;
+        this.settings.setActiveSessionDraft(undefined);
+        this.draftSelections.delete(draft.mode);
+        this.diagnostics.add('warn', 'host', 'Could not reopen the selected draft. Restoring saved navigation.');
+      }
+    }
     if (!session) {
       await this.switchConversationSpace(spaces.activeMode, generation);
       return;
@@ -4517,7 +4809,7 @@ export class HostController {
     const owned: OwnedConversation = { ...ref, mode, projectId: project };
     await this.settings.conversationSpaces.register(owned);
     if (generation !== this.navigationGeneration) throw new Error('restored session is no longer active');
-    this.draftSelections.set(mode, owned);
+    this.selectLiveDraft(owned);
     this.settings.activateProject(project);
     this.settings.setActiveSessionDraft(owned);
     this.terminals?.migrateScope({ projectPath: project, sessionId: TERMINAL_DRAFT_SESSION }, ref);
@@ -4601,7 +4893,7 @@ export class HostController {
       const draft: OwnedConversation = { ...replacement, mode: owner.mode, projectId: owner.projectId };
       await this.settings.conversationSpaces.register(draft);
       if (current()) {
-        this.draftSelections.set(owner.mode, draft);
+        this.selectLiveDraft(draft);
         this.settings.setActiveSessionDraft(draft);
       }
     } else if (current() && botWorkspace) this.settings.setActiveBotSession({ projectPath: replacement.projectPath, sessionId: replacement.sessionId });
@@ -4677,7 +4969,7 @@ export class HostController {
       CH_DECISION, CH_APPLICATION_ICON, CH_IMAGE_SAVE,
       CH_GIT_REQUEST, CH_TERMINAL_REQUEST, CH_BOOTSTRAP, CH_SETTINGS_GET, CH_SETTINGS_UPDATE, CH_SETTINGS_FILE_OPEN, CH_WORKSPACE_PICK, CH_WORKSPACE_SET,
       CH_PROJECT_FOLDER_PICK, CH_PROJECT_APPS_DEFAULT, CH_PROJECT_CREATE,
-      CH_PROJECT_REMOVE, CH_SESSION_PIN_SET, CH_CONVERSATION_SPACE, CH_SESSION_HANDOFF, CH_SESSION_HANDOFF_CANCEL, CH_SESSION_HISTORY, CH_SESSION_HISTORY_CANCEL, CH_SESSION_IMAGE, CH_SESSION_IMAGE_CANCEL,
+      CH_PROJECT_REMOVE, CH_SESSION_PIN_SET, CH_CONVERSATION_SPACE, CH_COMPOSER_DRAFT_READ, CH_COMPOSER_DRAFT_SAVE, CH_SESSION_HANDOFF, CH_SESSION_HANDOFF_CANCEL, CH_SESSION_HISTORY, CH_SESSION_HISTORY_CANCEL, CH_SESSION_IMAGE, CH_SESSION_IMAGE_CANCEL,
       CH_PROJECT_OPEN, CH_PROJECT_SESSIONS_LIST, CH_SESSION_NEW, CH_SESSION_OPEN, CH_SESSION_CLEAR, CH_SESSION_ARCHIVE, CH_SESSION_ARCHIVE_PREFLIGHT,
       CH_SESSION_METADATA_CAPTURE, CH_SESSION_METADATA_RELEASE, CH_SESSION_TOUCH, CH_SESSION_RENAME,
       CH_SESSION_WORKSPACE, CH_NATIVE_AUDIO_FLOW_LEASE,

@@ -265,6 +265,95 @@ class ScopeStateStoreTest {
     }
 
     @Test
+    fun `retained selections restore the exact indexed owner in each mode and ignore superseded writes`() = runTest {
+        val state = store()
+        val chatId = java.util.UUID.randomUUID().toString()
+        val codeId = java.util.UUID.randomUUID().toString()
+        assertTrue(state.claimSessionOwner(chatId, "global", SessionMode.Chat))
+        assertTrue(state.claimSessionOwner(codeId, "project.p", SessionMode.Code))
+        assertTrue(state.persistActiveSelection("global", SessionMode.Chat, indexedSessionId = chatId))
+        assertTrue(state.persistActiveSelection("project.p", SessionMode.Code, indexedSessionId = codeId.uppercase()))
+        assertFalse(state.persistActiveSelection("global", SessionMode.Chat, indexedSessionId = chatId) { false })
+        assertFalse(state.persistActiveSelection("global", SessionMode.Chat, indexedSessionId = codeId))
+        assertFalse(state.persistActiveSelection("global", SessionMode.Code, indexedSessionId = codeId))
+        val reopened = store()
+        assertEquals(SessionMode.Code, reopened.readActiveMode())
+        assertEquals("project.p", reopened.readActiveScopeKey(SessionMode.Code))
+        assertEquals(chatId, reopened.read("global#chat")?.lastActiveSessionId)
+        assertEquals(codeId, reopened.read("project.p#code")?.lastActiveSessionId)
+    }
+
+    @Test
+    fun `workspace pick preserves an edited handoff and its original source in either direction`() = runTest {
+        val state = store()
+        for (mode in SessionMode.entries) {
+            val other = SessionMode.entries.single { it != mode }
+            val original = java.util.UUID.randomUUID().toString()
+            val first = java.util.UUID.randomUUID().toString()
+            val second = java.util.UUID.randomUUID().toString()
+            val link = ScopeStateStore.ConversationHandoff("project.source", original, other, mode, "12", "request")
+            assertTrue(state.claimSessionOwner(original, "project.source", other))
+            assertTrue(state.claimSessionOwner(first, "global", mode))
+            assertTrue(state.claimSessionOwner(second, "project.p", mode))
+            state.persistConversationDraft("project.source", original, "unrelated draft")
+            state.persistHandoffDraft("global", first, "summary", link)
+            val carry = ScopeStateStore.WorkspaceDraft("global", first, second, "edited 🧭")
+            assertTrue(state.persistActiveSelection("project.p", mode, carry))
+            val reopened = store()
+            assertEquals("edited 🧭", reopened.readConversationDraft("project.p", second))
+            assertEquals(link, reopened.readConversationHandoff("project.p", second))
+            assertEquals("summary", reopened.readConversationDraft("global", first))
+            assertEquals(link, reopened.readConversationHandoff("global", first))
+            assertEquals("unrelated draft", reopened.readConversationDraft("project.source", original))
+        }
+    }
+
+    @Test
+    fun `stale selection wrong mode and occupied targets never replace another draft`() = runTest {
+        val state = store()
+        val first = "19587a33-0725-48db-abca-8a2aed345f6b"
+        val second = "29587a33-0725-48db-abca-8a2aed345f6b"
+        val target = "project.p"
+        val mode = SessionMode.Code
+        assertTrue(state.claimSessionOwner(first, "global", mode))
+        assertTrue(state.claimSessionOwner(second, target, mode))
+        assertTrue(state.persistActiveSelection("global", mode))
+        val carry = ScopeStateStore.WorkspaceDraft("global", first, second, "text")
+        assertFalse(state.persistActiveSelection(target, mode, carry) { false })
+        assertFalse(state.persistActiveSelection(target, SessionMode.Chat, carry))
+        assertFalse(state.persistActiveSelection(target, mode, carry.copy(sourceScope = "project.other")))
+        assertNull(state.readConversationDraft(target, second))
+        state.persistConversationDraft(target, second, "other draft")
+        assertFalse(state.persistActiveSelection(target, mode, carry))
+        assertEquals("other draft", store().readConversationDraft(target, second))
+        assertEquals("global", store().readActiveScopeKey(mode))
+    }
+
+    @Test
+    fun `handoff refuses mismatched owners or a replaced backlink without touching user edits`() = runTest {
+        val state = store()
+        val chatId = java.util.UUID.randomUUID().toString()
+        val codeId = java.util.UUID.randomUUID().toString()
+        assertTrue(state.claimSessionOwner(chatId, "global", SessionMode.Chat))
+        assertTrue(state.claimSessionOwner(codeId, "project.p", SessionMode.Code))
+        val link = ScopeStateStore.ConversationHandoff("project.p", codeId, SessionMode.Code, SessionMode.Chat, "7", "first")
+        state.persistConversationDraft("global", chatId, "edited")
+        for (bad in listOf(link.copy(sourceScope = "global"), link.copy(sourceSessionId = chatId.uppercase()),
+            link.copy(sourceMode = SessionMode.Chat), link.copy(targetMode = SessionMode.Code))) {
+            assertTrue(runCatching { state.persistHandoffDraft("global", chatId, "bad", bad) }.isFailure)
+        }
+        assertTrue(runCatching { state.persistHandoffDraft("project.p", chatId, "bad", link) }.isFailure)
+        assertNull(store().readConversationHandoff("global", chatId))
+        assertEquals("edited", store().readConversationDraft("global", chatId))
+        state.persistHandoffDraft("global", chatId, "good", link)
+        assertTrue(runCatching {
+            state.persistHandoffDraft("global", chatId, "replacement", link.copy(requestId = "second"))
+        }.isFailure)
+        assertEquals(link, store().readConversationHandoff("global", chatId))
+        assertEquals("good\n\nedited", store().readConversationDraft("global", chatId))
+    }
+
+    @Test
     fun `handoff draft and backlink survive UTF16 units and a new store instance`() = runTest {
         val draft = "before\uD800middle\uDC00 after \uD83D\uDE03"
         val sourceId = "19587a33-0725-48db-abca-8a2aed345f6b"

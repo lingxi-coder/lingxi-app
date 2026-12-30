@@ -41,6 +41,8 @@ function owner(value: unknown): OwnedConversation {
     ...(handoff ? { handoff } : {}) };
 }
 
+export { owner as parseConversationOwner };
+
 function same(left: Pick<OwnedConversation, 'projectPath' | 'sessionId'>, right: Pick<OwnedConversation, 'projectPath' | 'sessionId'>): boolean {
   return left.projectPath === right.projectPath && left.sessionId.toLowerCase() === right.sessionId.toLowerCase();
 }
@@ -284,35 +286,59 @@ export class ConversationSpaceStore {
         if (next.navigation[space].session && same(next.navigation[space].session!, existing)) next.navigation[space].session = moved;
       }
       next.navigation[moved.mode] = { projectId: moved.projectId, session: moved };
-      const checked = decode(next);
-      const temporary = await this.stage(checked.value);
-      const backup = `${this.file}.rollback`;
-      let hadFile = true, preserveBackup = false;
-      try {
-        try { await copyFile(this.file, backup); }
-        catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') hadFile = false; else throw error; }
-        return await authorize(() => {
-          // This short publication stays synchronous so authority cannot be
-          // revoked between its final check, ownership and runtime activation.
-          renameSync(temporary, this.file);
-          this.registry = checked;
-          try { return commit(structuredClone(moved)); }
-          catch (error) {
-            try {
-              if (hadFile) renameSync(backup, this.file);
-              else unlinkSync(this.file);
-              this.registry = previous;
-            } catch (rollbackError) {
-              preserveBackup = true;
-              throw new AggregateError([error, rollbackError], 'Conversation selection failed and its previous registry could not be restored.');
-            }
-            throw error;
-          }
-        });
-      } finally {
-        await Promise.all((preserveBackup ? [temporary] : [temporary, backup]).map(file => rm(file, { force: true }).catch(() => undefined)));
-      }
+      return this.publishSelection(next, () => commit(structuredClone(moved)), authorize);
     });
+  }
+
+  hasProjectInSpace(projectId: string, space: ConversationSpace): boolean {
+    return this.value.projects[projectId]?.includes(space) === true;
+  }
+
+  /** A new handoff owns a fresh UUID, but is not cold navigation until the user sends. */
+  selectHandoffDraft(value: OwnedConversation, commit: () => boolean,
+    authorize: (publish: () => boolean) => Promise<boolean>): Promise<boolean> {
+    const requested = owner(value);
+    return this.transaction(async () => {
+      if (!requested.handoff || this.findBySessionId(requested.sessionId)) throw new Error('Invalid handoff draft.');
+      const next = structuredClone(this.value);
+      next.sessions.push(requested);
+      next.activeMode = requested.mode;
+      return this.publishSelection(next, commit, authorize);
+    });
+  }
+
+  /** Called inside the transaction queue for both live drafts and durable selections. */
+  private async publishSelection<T>(next: StoredSpaces, commit: () => T,
+    authorize: (publish: () => T) => Promise<T>): Promise<T> {
+    const previous = this.registry;
+    const checked = decode(next);
+    const temporary = await this.stage(checked.value);
+    const backup = `${this.file}.rollback`;
+    let hadFile = true, preserveBackup = false;
+    try {
+      try { await copyFile(this.file, backup); }
+      catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') hadFile = false; else throw error; }
+      return await authorize(() => {
+        // This short publication stays synchronous so authority cannot be
+        // revoked between its final check, ownership and runtime activation.
+        renameSync(temporary, this.file);
+        this.registry = checked;
+        try { return commit(); }
+        catch (error) {
+          try {
+            if (hadFile) renameSync(backup, this.file);
+            else unlinkSync(this.file);
+            this.registry = previous;
+          } catch (rollbackError) {
+            preserveBackup = true;
+            throw new AggregateError([error, rollbackError], 'Conversation selection failed and its previous registry could not be restored.');
+          }
+          throw error;
+        }
+      });
+    } finally {
+      await Promise.all((preserveBackup ? [temporary] : [temporary, backup]).map(file => rm(file, { force: true }).catch(() => undefined)));
+    }
   }
 
   setMode(space: ConversationSpace): Promise<void> {

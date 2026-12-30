@@ -28,6 +28,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -175,8 +176,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.flatMapLatest
@@ -220,6 +220,12 @@ private const val LANDING_STREAM_WAIT_MS = 180_000L
  */
 private const val CONVERSATION_LAUNCH_ATTEMPTS = 40
 private const val CONVERSATION_LAUNCH_RETRY_MS = 250L
+private class HandoffRetryPrompt(
+    val message: String,
+    val isCurrent: () -> Boolean,
+    val decision: CompletableDeferred<Boolean> = CompletableDeferred(),
+)
+
 private data class PendingHandoffRequest(
     val scope: ConversationScope,
     val sourceMode: SessionMode,
@@ -227,6 +233,8 @@ private data class PendingHandoffRequest(
     val sourceSessionId: String,
     val sourceSessionTitle: String,
 )
+
+private data class ModeNavigation(val mode: SessionMode, val intent: Long, val tabRevision: Long)
 
 internal fun isBoundToScope(
     boundScope: ConversationScope,
@@ -461,7 +469,7 @@ internal fun RootScreen(
     DisposableEffect(rootCompositionAlive) {
         onDispose { rootCompositionAlive.set(false) }
     }
-    var pendingModeNavigation by remember { mutableStateOf<Pair<SessionMode, Long>?>(null) }
+    var pendingModeNavigation by remember { mutableStateOf<ModeNavigation?>(null) }
     val navigationMutex = remember { Mutex() }
     LaunchedEffect(chatViewModel, reconnectToken, drawerBootstrapComplete, projectState.loading, projectState.activeProjectId, projectState.storageUnavailable, scopeStateValid) {
         if (!drawerBootstrapComplete || projectState.loading || projectState.storageUnavailable || scopeStateValid != true) return@LaunchedEffect
@@ -601,10 +609,12 @@ internal fun RootScreen(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
-    val state by chatViewModel.state.collectAsState()
-    val authoringRetryAvailable by chatViewModel.authoringRetryAvailable.collectAsState()
-    val pendingPermission by chatViewModel.pendingPermission.collectAsState()
-    val sideChats by chatViewModel.sideChats.chats.collectAsState()
+    // The composer swaps draft cells synchronously. Its first frame must use
+    // the same owner, not the last emission of the previous owner's collector.
+    val state by key(chatViewModel) { chatViewModel.state.collectAsState() }
+    val authoringRetryAvailable by key(chatViewModel) { chatViewModel.authoringRetryAvailable.collectAsState() }
+    val pendingPermission by key(chatViewModel) { chatViewModel.pendingPermission.collectAsState() }
+    val sideChats by key(chatViewModel) { chatViewModel.sideChats.chats.collectAsState() }
     val hostBusy by sessionHost.busy.collectAsState()
     val hasActiveEngineWork = if (viewModel == null) hostBusy else state.blocksEngineReconnect(hasPendingPermission = pendingPermission != null)
     LaunchedEffect(hasActiveEngineWork) { onConversationBusyChanged(hasActiveEngineWork) }
@@ -653,7 +663,7 @@ internal fun RootScreen(
         if (scopeStateValid != true || projectStore.state.value.loading || projectStore.state.value.storageUnavailable) return
         rememberModeSelection(mode)
         val intent = nextNavigationIntent()
-        pendingModeNavigation = if (mode != activeSessionMode) mode to intent else null
+        pendingModeNavigation = if (mode != activeSessionMode) ModeNavigation(mode, intent, tabState.selectionRevision) else null
     }
 
     fun projectSnapshotForScope(scope: ConversationScope): ProjectSnapshot? = when (scope) {
@@ -726,18 +736,19 @@ internal fun RootScreen(
     // The engine's REAL resumable-session catalog (out-of-band, sibling of the
     // model catalog). The drawer renders its loading / empty / error states
     // directly and never falls back to mock sessions.
-    val rawSessionState by chatViewModel.sessions.collectAsState()
-    val sourceProjectId by chatViewModel.sourceProjectId.collectAsState()
+    val rawSessionState by key(chatViewModel) { chatViewModel.sessions.collectAsState() }
+    val sourceProjectId by key(chatViewModel) { chatViewModel.sourceProjectId.collectAsState() }
     // Which workspace the live engine is bound to (Global / Scheduled / Project)
     // — the generalization of sourceProjectId.
-    val sourceScope by chatViewModel.sourceScope.collectAsState()
-    var handoffReference by remember(chatViewModel, sourceScope, state.session.id) {
+    val sourceScope by key(chatViewModel) { chatViewModel.sourceScope.collectAsState() }
+    var handoffReference by remember(chatViewModel, sourceScope, state.session.id, state.sessionMode) {
         mutableStateOf<ScopeStateStore.ConversationHandoff?>(null)
     }
-    LaunchedEffect(sourceScope, state.session.id, chatViewModel, scopeStateValid, projectState.storageUnavailable) {
+    LaunchedEffect(sourceScope, state.session.id, state.sessionMode, chatViewModel, scopeStateValid, projectState.storageUnavailable) {
         if (scopeStateValid != true || projectState.storageUnavailable) return@LaunchedEffect
         try {
             handoffReference = scopeStore.readConversationHandoff(sourceScope.persistenceKey(), state.session.id)
+                ?.takeIf { it.targetMode == state.sessionMode && it.sourceMode != it.targetMode }
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
         } catch (_: Exception) {
@@ -960,8 +971,9 @@ internal fun RootScreen(
     LaunchedEffect(chatViewModel, settingsState.notifs) {
         chatViewModel.setNotificationPreferences(settingsState.notifs)
     }
-    val currentEngineSource by chatViewModel.engineSource.collectAsStateWithLifecycle()
-    val currentWorkspace by currentEngineSource.workspaceState.collectAsStateWithLifecycle()
+    val currentEngineSource by key(chatViewModel) { chatViewModel.engineSource.collectAsStateWithLifecycle() }
+    val currentWorkspace by key(currentEngineSource) { currentEngineSource.workspaceState.collectAsStateWithLifecycle() }
+    val ownerControls by key(currentEngineSource) { currentEngineSource.modelState.collectAsStateWithLifecycle() }
     RootAudioOwners(resolvedSettingsStore, currentEngineSource, lifecycleOwner, flowVoiceController, voiceSpeechPlayer)
     var voiceProbeRevision by remember { mutableStateOf(0) }
     val voiceCapability = com.lingxi.code.settings.rememberVoiceCapability(
@@ -983,6 +995,7 @@ internal fun RootScreen(
     var pendingHandoffRequest by remember { mutableStateOf<PendingHandoffRequest?>(null) }
     var handoffJob by remember { mutableStateOf<Job?>(null) }
     var handoffCanCancel by remember { mutableStateOf(false) }
+    var handoffRetry by remember { mutableStateOf<HandoffRetryPrompt?>(null) }
     RootAutomaticSpeech(
         sessionHost, chatViewModel, viewModel, flowVoiceController, voiceSpeechPlayer,
         settingsState.voice.autoPlayReplies, flowActive, appInForeground,
@@ -1001,8 +1014,7 @@ internal fun RootScreen(
     val initialSavedDraft = remember(chatViewModel) { chatViewModel.restoredDraft }
     val draftCell = remember(chatViewModel) { if (viewModel == null) sessionHost.draftState(chatViewModel) else mutableStateOf("") }
     var draft by draftCell
-    val conversationSource by chatViewModel.engineSource.collectAsState()
-    val visualizationHost = conversationSource.visualizationHost
+    val visualizationHost = currentEngineSource.visualizationHost
     var voiceDraftBase by remember { mutableStateOf("") }
     var voiceGestureOwner by remember { mutableStateOf<ChatViewModel?>(null) }
     LaunchedEffect(captureState.phase, captureState.errorMessage, inputRoute.key, inputRoute.exhausted) {
@@ -1035,6 +1047,10 @@ internal fun RootScreen(
     var draftRevision by draftOwnership.revision
     var draftLoaded by draftOwnership.loaded
     var mayRestoreSavedDraft by draftOwnership.mayRestoreSaved
+    // The initial empty value is a placeholder while a cold owner reads disk.
+    // Never let typing or a pending follow-up overwrite the unread draft.
+    val draftReady = viewModel != null || (draftLoaded && draftOwnerScope == sourceScope &&
+        draftOwnerSessionId == canonicalSessionId(state.session.id))
 
     fun queueDraftWrite(ownerScope: ConversationScope?, sessionId: String?, text: String): Job? {
         if (ownerScope == null || sessionId == null || sessionId == "new") return null
@@ -1080,7 +1096,7 @@ internal fun RootScreen(
         }
     }
 
-    LaunchedEffect(drawerBootstrapComplete, sourceScope, state.session.id, state.sessionTransitioning, state.isNew,
+    LaunchedEffect(chatViewModel, drawerBootstrapComplete, sourceScope, state.session.id, state.sessionTransitioning, state.isNew,
         scopeStateValid, projectState.storageUnavailable) {
         if (!drawerBootstrapComplete || scopeStateValid != true || projectState.storageUnavailable) return@LaunchedEffect
         val nextId = canonicalSessionId(state.session.id)
@@ -1121,8 +1137,8 @@ internal fun RootScreen(
                 }
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
-            } catch (_: Exception) {
-                projectStore.reload()
+            } catch (failure: Exception) {
+                reportScopeStateFailure(failure)
             }
         }
     }
@@ -1205,31 +1221,29 @@ internal fun RootScreen(
     var attachment by attachmentCell
     var pendingComposerRestore by remember(chatViewModel) { mutableStateOf<com.lingxi.code.conversation.ComposerRestoreGate?>(null) }
 
-    var cameraRequestOwner by remember { mutableStateOf<ChatViewModel?>(null) }
-    val launchCamera = rememberCameraCapture(
-        onCaptured = { image ->
+    // Each camera coroutine keeps the callback (and composer cells) of its
+    // own tap. A second tap in another space cannot reroute a late result.
+    val cameraScope = sourceScope
+    val cameraSessionId = canonicalSessionId(state.session.id)
+    val cameraRevision = draftOwnership.attachmentRevision.longValue
+    val onCameraClick = rememberCameraCapture(
+        onCaptured = captured@{ image ->
+            if (chatViewModel.sourceScope.value != cameraScope ||
+                canonicalSessionId(chatViewModel.state.value.session.id) != cameraSessionId ||
+                draftOwnership.attachmentRevision.longValue != cameraRevision) return@captured
             val bmp = BitmapFactory.decodeByteArray(image.jpegBytes, 0, image.jpegBytes.size)
             if (bmp != null) {
-                val captured = ComposerAttachment(
+                attachmentCell.value = ComposerAttachment(
                     thumb = bmp.asImageBitmap(),
                     width = image.width,
                     height = image.height,
                     mediaType = "image/jpeg",
                     base64 = Base64.encodeToString(image.jpegBytes, Base64.NO_WRAP),
                 )
-                val owner = cameraRequestOwner
-                if (viewModel == null && owner != null) {
-                    sessionHost.attachmentState(owner).value = captured
-                    sessionHost.draftOwnership(owner).attachmentRevision.longValue++
-                } else {
-                    attachment = captured
-                    draftOwnership.attachmentRevision.longValue++
-                }
-                cameraRequestOwner = null
+                draftOwnership.attachmentRevision.longValue++
             }
         },
     )
-    val onCameraClick = { cameraRequestOwner = chatViewModel; launchCamera() }
 
     // Device-share: tapping a message bubble's share affordance surfaces the
     // native chooser through the same ShareController the engine bridges onto
@@ -1267,6 +1281,7 @@ internal fun RootScreen(
         requireSelectedTranscript: Boolean = false,
         preparedAuthoringGrant: com.lingxi.code.project.PreparedAuthoringGrant? = null,
         authoringIntent: com.lingxi.code.apps.AuthoringIntent? = null,
+        workspaceDraftText: String? = null,
         onActivated: (ChatViewModel, Boolean) -> Unit = { _, _ -> },
         presentationIsCurrent: () -> Boolean = { true },
     ): Boolean {
@@ -1274,6 +1289,9 @@ internal fun RootScreen(
         return try {
             val destination = target ?: SessionRef("new", resources.getString(R.string.chat_new_conversation))
             if (viewModel != null || !navigationIsCurrent()) return false
+            if (workspaceDraftText != null && (!newSession || target != null || sessionModeOverride != state.sessionMode ||
+                    sourceScope == engineScope || !state.sessionReady || state.sessionTransitioning || !draftLoaded ||
+                    !sameDraftOwner(draftOwnerScope, draftOwnerSessionId, sourceScope, state.session.id))) return false
             val sessionId = destination.id.takeUnless { newSession || it == "new" }
             if (requireSelectedTranscript && (sessionId == null || selectedTranscriptPath?.startsWith('/') != true)) return false
             fun savedPathMatchesSelection(): Boolean = !requireSelectedTranscript || (sessionId != null &&
@@ -1320,13 +1338,11 @@ internal fun RootScreen(
                             com.lingxi.code.apps.AuthoringIntentStore(appContext).markCatalogued(canonicalSessionId(sessionId))
                         }
                         val projectId = (engineScope as? ConversationScope.Project)?.projectId
-                        val stillSelected = {
-                            navigationIsCurrent() && sessionHost.selected.value === retained.viewModel
-                        }
+                        fun retainedMatches() = sessionHost.isRetainedLeaseCurrent(
+                            retained, engineScope, sessionModeOverride, sessionId, expectedRuntimeGeneration,
+                            selectedTranscriptPath.takeIf { requireSelectedTranscript })
                         val selected = projectStore.publishRetainedActive(projectId, allowCommit = {
-                            navigationIsCurrent() && retainedAuthoringMatches() && savedPathMatchesSelection() && sessionHost.isRetainedLeaseCurrent(
-                                retained, engineScope, sessionModeOverride, sessionId, expectedRuntimeGeneration,
-                                selectedTranscriptPath.takeIf { requireSelectedTranscript })
+                            navigationIsCurrent() && retainedAuthoringMatches() && savedPathMatchesSelection() && retainedMatches()
                         }) {
                             sessionHost.activate(retained)
                             onActivated(retained.viewModel, true)
@@ -1337,13 +1353,22 @@ internal fun RootScreen(
                         }
                         if (selected) {
                             scope.launch {
-                                if (!stillSelected() || scopeStateValid != true || projectStore.state.value.storageUnavailable) return@launch
-                                runCatching {
-                                    projectStore.persistActive(projectId) { stillSelected() && scopeStateValid == true }
-                                    if (stillSelected()) scopeStore.persistActiveSelection(engineScope.persistenceKey(), sessionModeOverride) {
-                                        stillSelected() && scopeStateValid == true && !projectStore.state.value.storageUnavailable
-                                    }
-                                }.onFailure { if (stillSelected()) retained.viewModel.reportHostError(it.message.orEmpty()) }
+                                // Showing the selected conversation advances the tab revision
+                                // itself. After publication the live owner, not that revision,
+                                // determines whose selection should survive a restart.
+                                fun stillSelected() = sessionHost.selected.value === retained.viewModel &&
+                                    retainedMatches() && scopeStateValid == true && !projectStore.state.value.storageUnavailable
+                                navigationMutex.withLock {
+                                    if (!stillSelected()) return@withLock
+                                    runCatching {
+                                        projectStore.persistActive(projectId, ::stillSelected)
+                                        val indexedPath = com.lingxi.code.conversation.sessionTranscriptPath(engineScope,
+                                            sessionId, sessionModeOverride, projectStore.state.value, cronRepository.state.value.generatedSessions)
+                                        if (stillSelected()) scopeStore.persistActiveSelection(engineScope.persistenceKey(),
+                                            sessionModeOverride, indexedSessionId = sessionId.takeIf { indexedPath != null },
+                                            allowCommit = ::stillSelected)
+                                    }.onFailure { if (stillSelected()) retained.viewModel.reportHostError(it.message.orEmpty()) }
+                                }
                             }
                             return true
                         }
@@ -1476,7 +1501,10 @@ internal fun RootScreen(
                                 projectStore.persistActive(previousProject) { sessionHost.selected.value === previousOwner }
                                 return@withContext
                             }
-                            if (!scopeStore.persistActiveSelection(engineScope.persistenceKey(), sessionModeOverride) {
+                            val carried = workspaceDraftText?.let {
+                                ScopeStateStore.WorkspaceDraft(sourceScope.persistenceKey(), state.session.id, confirmed.id, it)
+                            }
+                            if (!scopeStore.persistActiveSelection(engineScope.persistenceKey(), sessionModeOverride, carried) {
                                     scopeStateValid == true && !projectStore.state.value.storageUnavailable && navigationIsCurrent()
                                 }) {
                                 runCatching { projectStore.persistActive(previousProject) { sessionHost.selected.value === previousOwner } }
@@ -1525,7 +1553,8 @@ internal fun RootScreen(
                             runCatching {
                                 projectStore.recordStartedSession((engineScope as? ConversationScope.Project)?.projectId,
                                     confirmed.id, confirmed.title, sessionModeOverride, transcriptPath = prepared.path,
-                                    allowCommit = { navigationIsCurrent() || owner.state.value.requiresBackgroundExecution ||
+                                    allowCommit = { navigationIsCurrent() || sessionHost.selected.value === owner ||
+                                        owner.state.value.requiresBackgroundExecution ||
                                         owner.state.value.messages.any { it.role == com.lingxi.code.model.Role.User } },
                                     markActive = { sessionHost.selected.value === owner })
                             }.onFailure { owner.reportHostError(it.message.orEmpty()) }
@@ -1577,7 +1606,9 @@ internal fun RootScreen(
     )
 
     LaunchedEffect(pendingModeNavigation) {
-        val (mode, intent) = pendingModeNavigation ?: return@LaunchedEffect
+        val request = pendingModeNavigation ?: return@LaunchedEffect
+        val (mode, intent, revision) = request
+        fun stillVisible() = tabState.selectionRevision == revision
         try {
             // The prior mode's exact in-process owner is already admitted. Do
             // not make returning to it wait for an unrelated fsync or draft write.
@@ -1594,8 +1625,9 @@ internal fun RootScreen(
             if (retained != null && !retainedArchived) {
                 queueCurrentDraft()
                 if (switchEngineScope(retained.scope, projectSnapshotForScope(retained.scope), retained.session, false,
-                        sessionModeOverride = mode, navigationIntent = intent)) return@LaunchedEffect
-                if (intent != navigationSequence.get()) return@LaunchedEffect
+                        sessionModeOverride = mode, navigationIntent = intent,
+                        presentationIsCurrent = ::stillVisible)) return@LaunchedEffect
+                if (intent != navigationSequence.get() || !stillVisible()) return@LaunchedEffect
             }
             if (!validateOwnerIndexes()) return@LaunchedEffect
             val targetScope = resolveLinkedScope(scopeStore.readActiveScopeKey(mode)) ?: ConversationScope.Global
@@ -1619,19 +1651,15 @@ internal fun RootScreen(
                 ?.takeIf { !isArchived && knownOwner == ScopeStateStore.SessionOwner(targetScope.persistenceKey(), mode) }
                 ?.let { SessionRef(it, "") }
             queueCurrentDraft()
-            if (resume == null) {
-                switchEngineScope(targetScope, projectSnapshotForScope(targetScope), null, true,
-                    sessionModeOverride = mode, navigationIntent = intent)
-            } else {
-                switchEngineScope(targetScope, projectSnapshotForScope(targetScope),
-                    resume, false, sessionModeOverride = mode, navigationIntent = intent)
-            }
+            val opened = switchEngineScope(targetScope, projectSnapshotForScope(targetScope), resume, resume == null,
+                sessionModeOverride = mode, navigationIntent = intent, presentationIsCurrent = ::stillVisible)
+            if (!opened && stillVisible() && intent == navigationSequence.get()) chatViewModel.reportConversationLaunchFailed()
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
         } catch (_: Exception) {
             projectStore.reload()
         } finally {
-            if (pendingModeNavigation == (mode to intent)) pendingModeNavigation = null
+            if (pendingModeNavigation === request) pendingModeNavigation = null
         }
     }
 
@@ -1700,7 +1728,6 @@ internal fun RootScreen(
         val request = PendingHandoffRequest(sessionScope, row.mode, targetMode, row.uuid, row.title)
         pendingHandoffRequest = request
         val requestId = java.util.UUID.randomUUID().toString()
-        var summarySource: ConversationSource? = null
         var sourceLease: SessionHost.Lease? = null
         var targetLease: SessionHost.Lease? = null
         var targetIndexed = false
@@ -1730,7 +1757,7 @@ internal fun RootScreen(
             } ?: return
             val owner = checkNotNull(sourceLease).viewModel
             val source = owner.engineSource.value
-            summarySource = source
+            val ownerGeneration = source.recoverySpec?.runtimeGeneration
             if (source is com.lingxi.code.conversation.UnavailableConversationSource) error(source.reason)
             kotlinx.coroutines.withTimeout(20_000L) {
                 owner.state.first { it.sessionReady && it.sessionMode == row.mode &&
@@ -1738,7 +1765,7 @@ internal fun RootScreen(
             }
             fun sourceStillMatches(): Boolean = owner.engineSource.value === source && savedSourceMatches() &&
                 sessionHost.isRetainedLeaseCurrent(checkNotNull(sourceLease), sessionScope, row.mode, row.uuid,
-                    expectedTranscriptPath = row.transcriptPath)
+                    expectedRuntimeGeneration = ownerGeneration, expectedTranscriptPath = row.transcriptPath)
             check(sourceStillMatches()) { "Selected conversation source changed" }
             projectStore.validateOwnerIndexes()
             check(!projectStore.state.value.storageUnavailable &&
@@ -1746,97 +1773,99 @@ internal fun RootScreen(
                     sourceStillMatches() && scopeStateValid == true && !projectStore.state.value.storageUnavailable
                 })
             check(sourceStillMatches()) { "Selected conversation source changed" }
-            coroutineScope {
-                val response = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
-                    withTimeoutOrNull(120_000L) {
-                        source.clientEvents.first { event ->
-                            (event is ClientEvent.SessionHandoffPrepared && event.requestId == requestId) ||
-                                (event is ClientEvent.SessionHandoffFailed && event.requestId == requestId)
-                        }
-                    }
-                }
-                sourceHandoffAdmitted = true
-                source.submitClientCommand(ClientCommand.PrepareSessionHandoff(requestId, targetMode.toDto()))
-                handoffCanCancel = true
-                when (val event = response.await()) {
-                    is ClientEvent.SessionHandoffPrepared -> {
-                        handoffCanCancel = false
-                        check(sourceStillMatches()) { "Selected conversation source changed" }
-                        check(canonicalSessionId(event.sourceSessionId) == canonicalSessionId(row.uuid) &&
-                            event.sourceMode.toUi() == row.mode && event.targetMode.toUi() == targetMode)
-                        val summary = event.summary.sourceText()
-                        check(summary.isNotBlank()) { resources.getString(R.string.drawer_continue_session_timeout) }
-                        projectStore.validateOwnerIndexes()
-                        targetLease = sessionHost.acquire(ConversationScope.Global, targetMode, null, reconnectToken) {
-                            EngineConversationSource.createInBackground(
-                                context = appContext,
-                                workspaceKey = ConversationScope.Global.persistenceKey(),
-                                sessionMode = targetMode,
-                                linuxRuntimeMode = settingsState.linuxRuntime.selectedMode,
-                                reuseProcessSource = false,
-                            )
-                        } ?: error(resources.getString(R.string.drawer_continue_session_timeout))
-                        val targetVm = checkNotNull(targetLease).viewModel
-                        val confirmed = kotlinx.coroutines.withTimeout(20_000L) {
-                            targetVm.state.first { it.sessionReady && it.session.id != "new" && it.sessionMode == targetMode }
-                        }
-                        val targetId = canonicalSessionId(confirmed.session.id)
-                        val targetSource = targetVm.engineSource.value
-                        val targetWorkspace = kotlinx.coroutines.withTimeout(20_000L) {
-                            targetSource.workspaceState.first { workspace -> workspace != null &&
-                                canonicalSessionId(workspace.sessionId) == targetId && workspace.transcriptPath.isNotBlank() }
-                        }
-                        check(targetVm.engineSource.value === targetSource)
-                        kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
-                            projectStore.validateOwnerIndexes()
-                            val targetStillMatches = {
-                                targetVm.engineSource.value === targetSource &&
-                                    targetSource.workspaceState.value == targetWorkspace &&
-                                    canonicalSessionId(targetVm.state.value.session.id) == targetId &&
-                                    targetVm.state.value.sessionMode == targetMode
-                            }
-                            check(targetStillMatches())
-                            check(!projectStore.state.value.storageUnavailable &&
-                                scopeStore.claimSessionOwner(targetId, ConversationScope.Global.persistenceKey(), targetMode) {
-                                    targetStillMatches() && scopeStateValid == true && !projectStore.state.value.storageUnavailable
-                                })
-                            sessionHost.register(targetVm, ConversationScope.Global, targetMode)
-                            check(projectStore.recordStartedSession(null, targetId, confirmed.session.title, targetMode,
-                                transcriptPath = checkNotNull(targetWorkspace).transcriptPath, allowCommit = targetStillMatches))
-                            targetIndexed = true
-                            val targetScope = ConversationScope.Global
-                            com.lingxi.code.conversation.completeHandoffDraft(
-                                summary = summary,
-                                persistHandoff = { text -> scopeStore.persistHandoffDraft(targetScope.persistenceKey(), targetId, text,
-                                    ScopeStateStore.ConversationHandoff(sessionScope.persistenceKey(), row.uuid,
-                                        row.mode, targetMode, event.cutoff, requestId)) },
-                                currentDraft = {
-                                    check(targetStillMatches())
-                                    val current = sessionHost.draftState(targetVm).value
-                                    current.takeIf { it.isNotEmpty() || sessionHost.draftOwnership(targetVm).loaded.value }
-                                },
-                                publishDraft = { text -> publishOwnerDraft(targetVm, targetScope, targetId, text) },
-                            )
-                        }
-                        if (navigationIntent == navigationSequence.get() && switchEngineScope(
-                                ConversationScope.Global, null, SessionRef(targetId, confirmed.session.title), false,
-                                sessionModeOverride = targetMode, navigationIntent = navigationIntent,
-                            ) && tabState.selectionRevision == tabRevision) tabState.showConversation(targetMode)
-                    }
-                    is ClientEvent.SessionHandoffFailed -> error(event.message)
-                    else -> {
-                        runCatching { source.submitClientCommand(ClientCommand.CancelSessionHandoff(requestId)) }
-                        error(resources.getString(R.string.drawer_continue_session_timeout))
-                    }
-                }
+            fun requestIsCurrent() = pendingHandoffRequest === request && scopeStateValid == true &&
+                navigationSequence.get() == navigationIntent && tabState.selectionRevision == tabRevision &&
+                sourceStillMatches()
+            val event = com.lingxi.code.conversation.prepareSessionHandoffWithRetry(
+                requestId, targetMode.toDto(), source.clientEvents,
+                submit = { command ->
+                    if (command !is ClientCommand.CancelSessionHandoff) sourceHandoffAdmitted = true
+                    source.submitClientCommand(command)
+                    handoffCanCancel = command !is ClientCommand.CancelSessionHandoff
+                },
+                isCurrent = {
+                    projectStore.validateOwnerIndexes()
+                    scopeStore.matchesSessionOwner(row.uuid, sessionScope.persistenceKey(), row.mode) && requestIsCurrent()
+                },
+                offerRetry = { message ->
+                    handoffCanCancel = false
+                    val prompt = HandoffRetryPrompt(message, ::requestIsCurrent)
+                    handoffRetry = prompt
+                    try { prompt.decision.await() } finally { if (handoffRetry === prompt) handoffRetry = null }
+                },
+                timeoutMessage = resources.getString(R.string.drawer_continue_session_timeout),
+            ) ?: return
+            handoffCanCancel = false
+            check(sourceStillMatches()) { "Selected conversation source changed" }
+            check(canonicalSessionId(event.sourceSessionId) == canonicalSessionId(row.uuid) &&
+                event.sourceMode.toUi() == row.mode && event.targetMode.toUi() == targetMode)
+            val summary = event.summary.sourceText()
+            check(summary.isNotBlank()) { resources.getString(R.string.drawer_continue_session_timeout) }
+            projectStore.validateOwnerIndexes()
+            targetLease = sessionHost.acquire(ConversationScope.Global, targetMode, null, reconnectToken) {
+                EngineConversationSource.createInBackground(
+                    context = appContext,
+                    workspaceKey = ConversationScope.Global.persistenceKey(),
+                    sessionMode = targetMode,
+                    linuxRuntimeMode = settingsState.linuxRuntime.selectedMode,
+                    reuseProcessSource = false,
+                )
+            } ?: error(resources.getString(R.string.drawer_continue_session_timeout))
+            val targetVm = checkNotNull(targetLease).viewModel
+            val confirmed = kotlinx.coroutines.withTimeout(20_000L) {
+                targetVm.state.first { it.sessionReady && it.session.id != "new" && it.sessionMode == targetMode }
             }
+            val targetId = canonicalSessionId(confirmed.session.id)
+            val targetSource = targetVm.engineSource.value
+            val targetWorkspace = checkNotNull(kotlinx.coroutines.withTimeout(20_000L) {
+                targetSource.workspaceState.first { workspace -> workspace != null &&
+                    canonicalSessionId(workspace.sessionId) == targetId && workspace.transcriptPath.startsWith('/') }
+            })
+            check(targetVm.engineSource.value === targetSource)
+            kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                projectStore.validateOwnerIndexes()
+                val targetStillMatches = {
+                    targetVm.engineSource.value === targetSource &&
+                        targetSource.workspaceState.value == targetWorkspace &&
+                        canonicalSessionId(targetVm.state.value.session.id) == targetId &&
+                        targetVm.state.value.sessionMode == targetMode
+                }
+                check(targetStillMatches())
+                check(!projectStore.state.value.storageUnavailable &&
+                    scopeStore.claimSessionOwner(targetId, ConversationScope.Global.persistenceKey(), targetMode) {
+                        targetStillMatches() && scopeStateValid == true && !projectStore.state.value.storageUnavailable
+                    })
+                sessionHost.register(targetVm, ConversationScope.Global, targetMode)
+                val targetScope = ConversationScope.Global
+                com.lingxi.code.conversation.completeHandoffDraft(
+                    summary = summary,
+                    persistHandoff = { text -> scopeStore.persistHandoffDraft(targetScope.persistenceKey(), targetId, text,
+                        ScopeStateStore.ConversationHandoff(sessionScope.persistenceKey(), row.uuid,
+                            row.mode, targetMode, event.cutoff, requestId)) },
+                    currentDraft = {
+                        check(targetStillMatches())
+                        val current = sessionHost.draftState(targetVm).value
+                        current.takeIf { it.isNotEmpty() || sessionHost.draftOwnership(targetVm).loaded.value }
+                    },
+                    publishDraft = { text -> publishOwnerDraft(targetVm, targetScope, targetId, text) },
+                )
+                // A tap in the list loads the backlink once. Publish the row
+                // only after its draft and backlink are durably available.
+                check(projectStore.recordStartedSession(null, targetId, confirmed.session.title, targetMode,
+                    transcriptPath = targetWorkspace.transcriptPath, allowCommit = targetStillMatches))
+                targetIndexed = true
+            }
+            // A late result stays indexed and editable in the destination list.
+            // Recheck the source and the exact target transcript inside the
+            // selection transaction and before changing the visible tab.
+            if (requestIsCurrent() && switchEngineScope(
+                    ConversationScope.Global, null, SessionRef(targetId, confirmed.session.title), false,
+                    sessionModeOverride = targetMode, navigationIntent = navigationIntent,
+                    selectedTranscriptPath = targetWorkspace.transcriptPath, requireSelectedTranscript = true,
+                    presentationIsCurrent = ::requestIsCurrent,
+                ) && requestIsCurrent() && sessionHost.selected.value === targetVm) tabState.showConversation(targetMode)
         } catch (error: Exception) {
-            if (error is kotlinx.coroutines.CancellationException) {
-                kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
-                    runCatching { summarySource?.submitClientCommand(ClientCommand.CancelSessionHandoff(requestId)) }
-                }
-                throw error
-            }
+            if (error is kotlinx.coroutines.CancellationException) throw error
             reportSessionActionFailure(error.message ?: error::class.simpleName.orEmpty())
         } finally {
             kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
@@ -1849,10 +1878,27 @@ internal fun RootScreen(
     }
 
     fun launchHandoff(ownerScope: ConversationScope, row: SessionRow, mode: SessionMode) {
-        if (handoffJob?.isActive == true) return
+        if (handoffJob?.isActive == true || row.mode == mode) return
+        queueCurrentDraft()
         val intent = nextNavigationIntent()
         val tabRevision = tabState.selectionRevision
         handoffJob = scope.launch { continueSessionInMode(ownerScope, row, mode, intent, tabRevision) }
+    }
+
+    fun continueCurrentConversation() {
+        val mode = state.sessionMode ?: return
+        if (state.sessionTransitioning || !state.sessionReady || pendingHandoffRequest != null) return
+        val path = currentWorkspace?.takeIf {
+            canonicalSessionId(it.sessionId) == canonicalSessionId(state.session.id)
+        }?.transcriptPath ?: currentEngineSource.recoverySpec?.transcriptPath
+        launchHandoff(sourceScope, SessionRow(
+            uuid = state.session.id,
+            title = state.session.title,
+            messageCount = state.messages.size,
+            relativeTime = "",
+            mode = mode,
+            transcriptPath = path,
+        ), if (mode == SessionMode.Chat) SessionMode.Code else SessionMode.Chat)
     }
 
     // Persist the mode-scoped last-active session once the engine confirms it.
@@ -1882,7 +1928,8 @@ internal fun RootScreen(
                 scopeStore.persistLastActiveSession(
                     active.sessionStateKey(activeSessionMode),
                     sessionId,
-                    allowCommit = { navigationSequence.get() == intent && owner.engineSource.value === source &&
+                    allowCommit = { navigationSequence.get() == intent && (viewModel != null || sessionHost.selected.value === owner) &&
+                        owner.engineSource.value === source &&
                         owner.sourceScope.value == active && owner.state.value.sessionMode == activeSessionMode &&
                         !projectStore.state.value.storageUnavailable && canonicalSessionId(owner.state.value.session.id) == sessionId },
                 )
@@ -2543,8 +2590,10 @@ internal fun RootScreen(
         val intent = nextNavigationIntent()
         val revision = tabState.selectionRevision
         scope.launch {
+            queueCurrentDraft()
             val opened = switchEngineScope(target, project, session, false,
                 sessionModeOverride = mode, navigationIntent = intent,
+                presentationIsCurrent = { tabState.selectionRevision == revision },
                 selectedTranscriptPath = transcriptPath, requireSelectedTranscript = true)
             if (tabState.selectionRevision != revision || intent != navigationSequence.get()) return@launch
             if (opened) tabState.showConversation(mode)
@@ -2552,9 +2601,22 @@ internal fun RootScreen(
         }
     }
 
+    fun openHandoffSource() {
+        sessionPanelOpen = false
+        val reference = handoffReference
+        val target = resolveLinkedScope(reference?.sourceScope)
+        if (reference == null || target == null || reference.targetMode != state.sessionMode) {
+            chatViewModel.reportConversationLaunchFailed()
+            return
+        }
+        val path = com.lingxi.code.conversation.sessionTranscriptPath(
+            target, reference.sourceSessionId, reference.sourceMode, projectStore.state.value, cronRepository.state.value.generatedSessions)
+        openSession(target, SessionRef(reference.sourceSessionId, ""), reference.sourceMode, path)
+    }
+
     /**
      * Start an independent conversation in [target] and [mode]. [carryDraft]
-     * moves what the user already typed into the new conversation.
+     * copies the visible draft only for an explicit workspace choice.
      */
     fun startNewSessionIn(
         target: ConversationScope,
@@ -2563,21 +2625,45 @@ internal fun RootScreen(
     ) {
         val project = projectSnapshotForScope(target)
         if (target is ConversationScope.Project && project == null) return
-        val carried = draft
+        val sourceId = state.session.id
+        val from = sourceScope
         val intent = nextNavigationIntent()
         val revision = tabState.selectionRevision
+        // Keep the text and image from the same tap. A user edit (including a
+        // photo arriving during the switch) leaves the source open for retry.
+        val textToCopy = draftCell.value.takeIf { carryDraft }
+        val imageToCopy = attachmentCell.value
+        val textRevision = draftRevision
+        val imageRevision = draftOwnership.attachmentRevision.longValue
+        fun stillVisible(): Boolean {
+            if (tabState.selectionRevision != revision) return false
+            if (!carryDraft) return true
+            val live = chatViewModel.state.value
+            return sessionHost.selected.value === chatViewModel && draftRevision == textRevision &&
+                draftOwnership.attachmentRevision.longValue == imageRevision &&
+                live.session.id == sourceId && live.sessionMode == mode && live.sessionReady &&
+                !live.sessionTransitioning && !live.streaming && chatViewModel.sourceScope.value == from &&
+                live.messages.none { it.role == com.lingxi.code.model.Role.User }
+        }
         scope.launch {
             queueCurrentDraft()
             if (switchEngineScope(engineScope = target, project = project, target = null,
-                    newSession = true, sessionModeOverride = mode, navigationIntent = intent) && intent == navigationSequence.get()) {
-                if (carryDraft) {
-                    val owner = sessionHost.selected.value
-                    val current = sessionHost.draftState(owner).value
-                    val combined = if (carried.isEmpty()) current else com.lingxi.code.conversation.mergeHandoffDraft(carried, current)
-                    publishOwnerDraft(owner, target, owner.state.value.session.id, combined)
-                }
+                    newSession = true, sessionModeOverride = mode, navigationIntent = intent,
+                    presentationIsCurrent = ::stillVisible, workspaceDraftText = textToCopy,
+                    onActivated = { owner, _ ->
+                        // Capture the admitted owner before indexing awaits I/O.
+                        // A subsequent navigation must never receive this copy.
+                        if (textToCopy != null) {
+                            publishOwnerDraft(owner, target, owner.state.value.session.id, textToCopy)
+                            imageToCopy?.let { image ->
+                                sessionHost.attachmentState(owner).value = image
+                                sessionHost.draftOwnership(owner).attachmentRevision.longValue++
+                            }
+                        }
+                    }) && intent == navigationSequence.get()) {
                 if (tabState.selectionRevision == revision) tabState.showConversation(mode)
-            } else if (intent == navigationSequence.get() && tabState.selectionRevision == revision && !tabState.conversationVisible) {
+            } else if (intent == navigationSequence.get() && tabState.selectionRevision == revision &&
+                (carryDraft || !tabState.conversationVisible)) {
                 android.widget.Toast.makeText(context, R.string.chat_new_session_failed, android.widget.Toast.LENGTH_LONG).show()
                 if (scopeStateValid == false) {
                     scopeStateValidationRetry++
@@ -3032,13 +3118,14 @@ internal fun RootScreen(
                     onSuggestionContext = chatViewModel::updatePromptSuggestionContext,
                     onSuggestionFeedback = chatViewModel::promptSuggestionFeedback,
                     pendingPermission = pendingPermission != null,
-                    effectivePermissionMode = settingsState.effectivePermissionMode,
+                    effectivePermissionMode = ownerControls.effectivePermissionMode.orEmpty(),
                     onOpenPermissionSettings = onOpenPermissionSettings,
                     state = state,
                     onRetryAuthoring = if (authoringRetryAvailable) chatViewModel::retryAuthoringBinding else null,
                     onSend = { text -> submitComposer(text, null) },
                     onSendPreflight = { text, attachment ->
-                        if (activeProjectSyncing) {
+                        if (!draftReady || (viewModel == null && sessionHost.selected.value !== chatViewModel)) false
+                        else if (activeProjectSyncing) {
                             chatViewModel.reportHostError(resources.getString(R.string.project_sync_in_progress_notice))
                             false
                         } else chatViewModel.admitComposerSend(text, attachment != null)
@@ -3057,6 +3144,11 @@ internal fun RootScreen(
                     sessionMode = activeSessionMode,
                     workspaceName = currentWorkspaceName,
                     onOpenSessionPanel = { sessionPanelOpen = true },
+                    onSwitchSpace = ::selectSessionMode,
+                    handoffSourceMode = handoffReference?.sourceMode,
+                    onOpenHandoffSource = ::openHandoffSource,
+                    onContinueInOtherMode = if (state.sessionReady && !state.sessionTransitioning &&
+                        state.sessionMode != null && pendingHandoffRequest == null) ::continueCurrentConversation else null,
                     onOpenSideChats = if (chatViewModel.supportsSideChats) chatViewModel::openSideChats else null,
                     onSelectNewChatMode = { mode ->
                         selectSessionMode(mode)
@@ -3190,6 +3282,7 @@ internal fun RootScreen(
                         )
                     },
                     draft = draft,
+                    draftReady = draftReady,
                     onDraftChange = ::updateCurrentDraft,
                     onCameraClick = onCameraClick,
                     attachment = attachment,
@@ -3396,6 +3489,18 @@ internal fun RootScreen(
         }
 
         // Above the lists and the project page: a handoff starts from a list as well as from the conversation.
+        handoffRetry?.let { prompt ->
+            LaunchedEffect(prompt, tabState.selectionRevision, scopeStateValid, projectState, ownerRevision,
+                currentWorkspace, currentEngineSource, reconnectToken) {
+                if (!prompt.isCurrent()) prompt.decision.complete(false)
+            }
+            com.lingxi.code.theme.ConfirmDialog(
+                title = pendingHandoffRequest?.sourceSessionTitle.orEmpty(),
+                body = prompt.message, confirm = stringResource(R.string.common_retry),
+                onConfirm = { prompt.decision.complete(prompt.isCurrent()) },
+                onDismiss = { prompt.decision.complete(false) },
+            )
+        }
         if (pendingHandoffRequest != null && handoffCanCancel) {
             Snackbar(
                 modifier = Modifier.align(Alignment.BottomCenter).padding(16.dp),
@@ -3525,18 +3630,6 @@ internal fun RootScreen(
             }
         }
         if (sessionPanelOpen) {
-            val panelRow = SessionRow(
-                uuid = state.session.id,
-                title = state.session.title,
-                messageCount = state.messages.size,
-                relativeTime = "",
-                mode = activeSessionMode,
-                transcriptPath = currentEngineSource.recoverySpec?.transcriptPath,
-            )
-            val otherMode = when (activeSessionMode) {
-                SessionMode.Chat -> SessionMode.Code
-                SessionMode.Code -> SessionMode.Chat
-            }
             SessionPanel(
                 model = SessionPanelModel(
                     title = state.session.title,
@@ -3545,34 +3638,23 @@ internal fun RootScreen(
                     workspaceName = currentWorkspaceName,
                     modelName = state.model.name,
                     effortLabel = state.reasoning?.let { effortLabel(it.selection) },
-                    permissionLabel = permissionModeLabel(settingsState.effectivePermissionMode),
+                    permissionLabel = permissionModeLabel(ownerControls.effectivePermissionMode.orEmpty())
+                        ?: stringResource(R.string.project_sync_state_syncing),
                     pinned = sessionList.sessionPinnedAt(state.session.id) != null,
                     canArchive = sourceScope != ConversationScope.Scheduled,
                     handoffSourceMode = handoffReference?.sourceMode,
                     handoffSourceId = handoffReference?.sourceSessionId,
                 ),
                 onDismiss = { sessionPanelOpen = false },
-                onSelectMode = ::selectSessionMode,
-                // Fork remains an explicit, separate action.
+                onSelectMode = { mode ->
+                    sessionPanelOpen = false
+                    selectSessionMode(mode)
+                },
                 onContinueInOtherMode = {
                     sessionPanelOpen = false
-                    launchHandoff(sourceScope, panelRow, otherMode)
+                    continueCurrentConversation()
                 },
-                onOpenHandoffSource = {
-                    sessionPanelOpen = false
-                    val reference = handoffReference
-                    val targetScope = resolveLinkedScope(reference?.sourceScope)
-                    if (reference != null && targetScope != null) {
-                        val intent = nextNavigationIntent()
-                        scope.launch {
-                            if (!switchEngineScope(targetScope, projectSnapshotForScope(targetScope),
-                                    SessionRef(reference.sourceSessionId, ""), false,
-                                    sessionModeOverride = reference.sourceMode, navigationIntent = intent)) {
-                                chatViewModel.reportConversationLaunchFailed()
-                            }
-                        }
-                    } else chatViewModel.reportConversationLaunchFailed()
-                },
+                onOpenHandoffSource = ::openHandoffSource,
                 onOpenPermissionSettings = {
                     sessionPanelOpen = false
                     onOpenPermissionSettings()

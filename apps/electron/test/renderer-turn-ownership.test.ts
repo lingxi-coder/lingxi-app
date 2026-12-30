@@ -169,6 +169,7 @@ function composerHarness() {
   const editor = { innerHTML: 'First prompt', replaceChildren() { this.innerHTML = ''; } };
   const context: any = { goalClearTerminals: { current: new SlashCommandTerminalRegistry() }, slashCommandTerminals: { current: new SlashCommandTerminalRegistry() }, ready: true, bot: undefined, flowModeRef: { current: false }, voiceState: 'idle', text: 'First prompt', selectedFiles: [], imageAttachments: images,
     draftSessionId: { current: 'A' }, draftsBySession: { current: new Map() }, imageDraftGeneration: { current: 1 }, composerDraftRevision: { current: 0 }, imageAttachmentsRef: { current: images },
+    persistedDraft: { reading: false, beginSubmit: () => (accepted: boolean) => { context.persisted = accepted; }, saveDetached() {} },
     input: { current: editor }, submittedDrafts: { current: new WeakMap() }, promptHistory: { current: { entries: ['First prompt'], index: 0, html: 'First prompt' } },
     richPromptSnapshot: () => ({ text: editor.innerHTML, files: [] }), promptWithFileMentions: (text: string) => text,
     isGoalClearCommand, sideCreationInput, onCreateSide: undefined,
@@ -288,6 +289,7 @@ test('a locally refused submission keeps the original editor intact', async () =
   const h = composerHarness();
   h.context.bridge.sendTrackedPrompt = () => null;
   await h.context.submit();
+  assert.equal(h.context.persisted, false);
   assert.equal(h.editor.innerHTML, 'First prompt');
   assert.deepEqual(h.notices, []);
   assert.equal(h.context.failure.sessionId, 'A');

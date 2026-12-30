@@ -25,7 +25,7 @@ struct SessionHomePage: View {
     let onOpenProject: (String) -> Void
     let onToggleSessionPinned: (String) -> Void
     let onToggleProjectPinned: (String) -> Void
-    let onContinueInMode: (ConversationScope, String, SessionMode, SessionMode) -> Void
+    let onContinueInMode: (ConversationScope, String, SessionMode, SessionMode, String?) -> Void
     let onOpenTerminal: () -> Void
     let onOpenApps: () -> Void
     let onResumeBot: (BotMarketHandoff) -> Void
@@ -56,7 +56,7 @@ struct SessionHomePage: View {
         onOpenProject: @escaping (String) -> Void,
         onToggleSessionPinned: @escaping (String) -> Void,
         onToggleProjectPinned: @escaping (String) -> Void,
-        onContinueInMode: @escaping (ConversationScope, String, SessionMode, SessionMode) -> Void,
+        onContinueInMode: @escaping (ConversationScope, String, SessionMode, SessionMode, String?) -> Void,
         onOpenTerminal: @escaping () -> Void,
         onOpenApps: @escaping () -> Void,
         onResumeBot: @escaping (BotMarketHandoff) -> Void
@@ -346,7 +346,7 @@ struct SessionHomePage: View {
                 onToggleSessionPinned(row.id)
             }
             Button(other == .chat ? "drawer_session_continue_chat" : "drawer_session_continue_code", systemImage: "arrow.triangle.branch") {
-                onContinueInMode(row.scope, row.id, row.mode, other)
+                onContinueInMode(row.scope, row.id, row.mode, other, row.transcriptPath)
             }
         }
     }

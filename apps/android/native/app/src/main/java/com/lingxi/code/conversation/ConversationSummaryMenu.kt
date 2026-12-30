@@ -16,6 +16,7 @@ import androidx.compose.ui.unit.dp
 import com.lingxi.code.R
 import com.lingxi.code.components.LXIcon
 import com.lingxi.code.components.LXIconName
+import com.lingxi.code.model.SessionMode
 
 internal enum class ConversationSummaryCategory(val title: Int, val empty: Int, val icon: LXIconName) {
     Changes(R.string.chat_summary_changes, R.string.chat_summary_changes_empty, LXIconName.Edit),
@@ -43,8 +44,10 @@ internal fun ConversationSummaryMenu(
     onOpenComputerUseSettings: (() -> Unit)? = null,
     onOpenSideChats: (() -> Unit)? = null,
     onOpenSettings: (() -> Unit)? = null,
+    onSwitchSpace: ((SessionMode) -> Unit)? = null,
+    onContinueInOtherMode: (() -> Unit)? = null,
 ) {
-    var expanded by remember { mutableStateOf(false) }
+    var expanded by remember(state.session.id) { mutableStateOf(false) }
     var selected by rememberSaveable(state.session.id) { mutableStateOf<ConversationSummaryCategory?>(null) }
     val detail = LocalConversationDetail.current
     Box {
@@ -62,8 +65,23 @@ internal fun ConversationSummaryMenu(
                 )
             }
             onOpenSideChats?.let { entry(R.string.side_chats_title, LXIconName.SideChat, "conversation.side-chats", it) }
+            if (state.sessionMode != null) {
+                val target = if (state.sessionMode == SessionMode.Chat) SessionMode.Code else SessionMode.Chat
+                if (onSwitchSpace != null) DropdownMenuItem(
+                    text = { Text(stringResource(R.string.session_switch_space_fmt, sessionModeLabel(target))) },
+                    leadingIcon = { LXIcon(if (target == SessionMode.Chat) LXIconName.Message else LXIconName.Terminal) },
+                    modifier = Modifier.testTag("conversation.switch-to.${target.wireValue}"),
+                    onClick = { expanded = false; onSwitchSpace(target) },
+                )
+                if (onContinueInOtherMode != null) DropdownMenuItem(
+                    text = { Text(stringResource(R.string.drawer_session_continue_in, sessionModeLabel(target))) },
+                    leadingIcon = { LXIcon(LXIconName.Share) },
+                    modifier = Modifier.testTag("conversation.continue-in.${target.wireValue}"),
+                    onClick = { expanded = false; onContinueInOtherMode() },
+                )
+            }
             onOpenFiles?.let { entry(R.string.files_files, LXIconName.Folder, "conversation.files", it) }
-            if (onOpenSideChats != null || onOpenFiles != null) HorizontalDivider()
+            if (onOpenSideChats != null || onOpenFiles != null || onSwitchSpace != null || onContinueInOtherMode != null) HorizontalDivider()
             ConversationSummaryCategory.entries.forEach { category ->
                 entry(category.title, category.icon, "conversation.summary.${category.name}") { selected = category }
             }

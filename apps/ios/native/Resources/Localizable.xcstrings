@@ -33781,13 +33781,13 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "继续到 Chat"
+            "value": "在 Chat 中继续"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "繼續到 Chat"
+            "value": "在 Chat 中繼續"
           }
         },
         "en": {
@@ -33815,13 +33815,13 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "继续到 Code"
+            "value": "在 Code 中继续"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "繼續到 Code"
+            "value": "在 Code 中繼續"
           }
         },
         "en": {
@@ -33849,7 +33849,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "继续到 %1$s"
+            "value": "在 %1$s 中继续"
           }
         },
         "zh-Hant": {
@@ -76340,6 +76340,74 @@
           "stringUnit": {
             "state": "translated",
             "value": "어제"
+          }
+        }
+      }
+    },
+    "session_switch_space %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "切换到 %@"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "切換到 %@"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Switch to %@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ に切り替える"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@(으)로 전환"
+          }
+        }
+      }
+    },
+    "session_switch_space_fmt": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "切换到 %1$s"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "切換到 %1$s"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Switch to %1$s"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$s に切り替える"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$s(으)로 전환"
           }
         }
       }

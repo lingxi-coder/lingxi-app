@@ -10,6 +10,14 @@ struct SessionHandoffReference: Codable, Equatable {
     let targetMode: SessionMode
     let cutoff: String
     let requestID: String
+
+    /// Resolve the source only inside its original local space. The caller must
+    /// still obtain the current exact transcript from the owning catalog.
+    func sourceScope(for mode: SessionMode) -> ConversationScope? {
+        guard mode == targetMode, sourceMode != targetMode,
+              !canonicalSessionID(sourceSessionID).isEmpty else { return nil }
+        return ConversationScope(workspaceKey: sourceScopeKey)
+    }
 }
 
 /// The engine's summary is UTF-16 data. A Swift String is only its display
@@ -28,6 +36,22 @@ enum SessionHandoffPresentationPolicy {
                                      ownerMatches: Bool, conversationVisible: Bool,
                                      switching: Bool) -> Bool {
         requestRevision == currentRevision && ownerMatches && conversationVisible && !switching
+    }
+}
+
+/// A retry belongs to the original runtime's retained capture. A replacement
+/// owner with the same conversation ID cannot take over that request.
+struct SessionHandoffCapture: Equatable {
+    let requestID: String
+    let ownerID: UUID
+    let sessionID: String
+    let source: SessionOwnerEvidence
+    let target: SessionMode
+
+    func matches(ownerID: UUID, sessionID: String, source: SessionOwnerEvidence, target: SessionMode) -> Bool {
+        !requestID.isEmpty && self.ownerID == ownerID && self.source == source &&
+            self.target == target && target != source.mode && source.transcriptPath.hasPrefix("/") &&
+            !self.sessionID.isEmpty && canonicalSessionID(self.sessionID) == canonicalSessionID(sessionID)
     }
 }
 
@@ -102,6 +126,75 @@ final class SessionHost {
             didSet { if draftSourceCodeUnits != oldValue { draftRevision &+= 1 } }
         }
         var handoffReference: SessionHandoffReference?
+
+        /// Several live, unindexed sessions can share a space. Only the owner
+        /// that last opened its blank slot may mirror edits or retire that slot.
+        fileprivate(set) var ownsBlankDraft = false
+
+        /// A failed restore changes the selection before the live source
+        /// changes. Never load the rollback target into the failed owner.
+        @discardableResult
+        func reloadDraft(in preferences: ProjectScopedPreferences, ownerID: String) -> Bool {
+            guard canonicalSessionID(ownerID) == canonicalSessionID(sessionID) else { return false }
+            if sessionID.isEmpty && !ownsBlankDraft {
+                draft = ""
+                draftSourceCodeUnits = nil
+                handoffReference = nil
+                return true
+            }
+            let owner = ownsBlankDraft && !preferences.hasDraft(
+                scope: scope, mode: mode, ownerSessionID: sessionID) ? "" : sessionID
+            draft = preferences.draft(scope: scope, mode: mode, ownerSessionID: owner)
+            draftSourceCodeUnits = preferences.draftSourceCodeUnits(scope: scope, mode: mode, ownerSessionID: owner)
+            handoffReference = preferences.handoffReference(sessionID: owner, scope: scope, mode: mode)
+            return true
+        }
+
+        func saveDraftText(in preferences: ProjectScopedPreferences) {
+            if !sessionID.isEmpty {
+                preferences.setDraft(draft, scope: scope, mode: mode, ownerSessionID: sessionID)
+            }
+            if ownsBlankDraft {
+                preferences.setDraft(draft, scope: scope, mode: mode, ownerSessionID: "")
+            }
+        }
+
+        func saveDraftUnits(in preferences: ProjectScopedPreferences) {
+            if !sessionID.isEmpty {
+                preferences.setDraftSourceCodeUnits(draftSourceCodeUnits, scope: scope, mode: mode, ownerSessionID: sessionID)
+            }
+            if ownsBlankDraft {
+                preferences.setDraftSourceCodeUnits(draftSourceCodeUnits, scope: scope, mode: mode, ownerSessionID: "")
+            }
+        }
+
+        func persistSessionDraft(in preferences: ProjectScopedPreferences, ownerID: String, indexed: Bool) {
+            guard !ownerID.isEmpty, sessionID.isEmpty || canonicalSessionID(sessionID) == canonicalSessionID(ownerID) else { return }
+            preferences.setDraft(draft, scope: scope, mode: mode, ownerSessionID: ownerID)
+            preferences.setDraftSourceCodeUnits(draftSourceCodeUnits, scope: scope, mode: mode, ownerSessionID: ownerID)
+            preferences.setHandoffReference(handoffReference, sessionID: ownerID, scope: scope, mode: mode)
+            guard indexed, ownsBlankDraft else { return }
+            ownsBlankDraft = false
+            // The user may already be in the other mode. Repoint this slot
+            // before clearing the mirror, unless another session was selected.
+            if preferences.activeSessionID(scope: scope, mode: mode).isEmpty {
+                preferences.setActiveSessionID(ownerID, scope: scope, mode: mode)
+            }
+            preferences.setDraft("", scope: scope, mode: mode, ownerSessionID: "")
+            preferences.setDraftSourceCodeUnits(nil, scope: scope, mode: mode, ownerSessionID: "")
+            preferences.setHandoffReference(nil, sessionID: "", scope: scope, mode: mode)
+        }
+
+        /// Only the explicit workspace picker on an unsent draft can request
+        /// this copy. A regular space switch never transfers composer state.
+        func workspaceDraft(to destination: ConversationScope, mode target: SessionMode) -> WorkspaceDraft? {
+            guard destination != scope, mode == target, source.model.isNew,
+                  !source.model.sessionTransitionPending else { return nil }
+            return WorkspaceDraft(ownerID: id, revision: draftRevision, text: draft,
+                sourceCodeUnits: draftSourceCodeUnits.flatMap {
+                    String(decoding: $0, as: UTF16.self).utf16.elementsEqual(draft.utf16) ? $0 : nil
+                }, attachment: attachment, reference: handoffReference)
+        }
         fileprivate var replacement: Entry?
         let voice: VoiceInteractionController
         fileprivate let execution = ConversationBackgroundExecutionController.live()
@@ -137,7 +230,19 @@ final class SessionHost {
         }
     }
 
+    /// A selected image is already in memory. Never copy workspace grants,
+    /// permissions, pending tools or engine state into the new project.
+    struct WorkspaceDraft {
+        let ownerID: UUID
+        let revision: UInt64
+        let text: String
+        let sourceCodeUnits: [UInt16]?
+        let attachment: ComposerAttachment?
+        let reference: SessionHandoffReference?
+    }
+
     private(set) var entries: [Entry] = []
+    private var lastSelection: [SessionMode: UUID] = [:]
     private final class PreparingClaim {
         weak var source: (any ConversationSource)?
         let scope: ConversationScope
@@ -402,6 +507,8 @@ final class SessionHost {
         next.attachment = previous.attachment
         next.draftSourceCodeUnits = previous.draftSourceCodeUnits
         next.handoffReference = previous.handoffReference
+        next.ownsBlankDraft = previous.ownsBlankDraft
+        previous.ownsBlankDraft = false
         previous.replacement = next
         return next
     }
@@ -451,6 +558,21 @@ final class SessionHost {
         }
         entry.workspaceWriteAuthority.setSelected(true)
         selectedEntryID = entry.id
+        lastSelection[entry.mode] = entry.id
+    }
+
+    func claimBlankDraft(for entry: Entry) {
+        guard entries.contains(where: { $0 === entry }) else { return }
+        for other in entries where other.scope == entry.scope && other.mode == entry.mode {
+            other.ownsBlankDraft = other === entry
+        }
+    }
+
+    /// Session IDs are not durable until the index write completes. Reuse the
+    /// exact resident entry so its draft, media and live turn survive A → B → A.
+    func lastSelectedEntry(in scope: ConversationScope, mode: SessionMode) -> Entry? {
+        guard let id = lastSelection[mode] else { return nil }
+        return entries.first { $0.id == id && $0.scope == scope && $0.mode == mode }
     }
 
     func refreshWorkspace(_ entry: Entry) {

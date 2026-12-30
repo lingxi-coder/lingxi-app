@@ -2,7 +2,7 @@
 
 Detailed design and current handoff: [Chat / Code context design](conversation-spaces-context-design.md), [2026-11-01 integration handoff](../plans/2026-11-01-conversation-spaces-handoff.md). The handoff distinguishes the intended protocol-32 contract from the current dependency and generated-binding state.
 
-Chat and Code are independent conversation spaces over one Harness and one transcript store. A session receives its mode when it is created; opening it, changing its directory or selecting another space never changes that mode. The top-level selector changes navigation, not an executor's prompt profile.
+Chat and Code are independent conversation spaces over one Harness and one transcript store. Each session keeps the mode it received when it was created. Desktop groups both spaces under AI in the left rail. Mobile offers both spaces in the drawer and a switch action in the conversation menu. Switching restores the destination's position and drafts without changing the source session.
 
 ## Product contract
 
@@ -42,7 +42,11 @@ Host instructions remain distinct from evidence. Documents, tool output, MCP pro
 
 ## Cross-space handoff
 
-Continue in another space prepares a linked, editable Global draft. It does not fork the source transcript or start the target Agent.
+Continue in another space prepares a fresh, linked, editable draft. The default destination is Global. Desktop also lets the user explicitly select an existing project in the target space before preparing the draft. The host validates that choice at admission and publication. On mobile, explicitly picking another project in an unsent draft carries its text, selected image and source reference into a fresh draft in the same mode. Choosing the current scope leaves the draft alone.
+
+Desktop stores ordinary Chat and Code drafts in private local files under the desktop profile. The storage namespace includes the account and workspace roots. Each record belongs to a registered session UUID, space and logical project. The draft list can reopen an earlier draft even after a handoff selects a new one. Each space can restore its selected unsent draft after a restart. Only an admitted user prompt commits transcript navigation.
+
+Drafts contain literal text, file references, context mentions and image bytes. Restoration rebuilds the editor from validated parts and never sends a prompt. Sidebar snapshots carry previews. Edits are debounced and flushed on navigation and normal window close. A successful send retires the submitted revision only. Clearing a draft, archiving its conversation or removing the project from that space removes the local copy. Drafts use local file permissions without application-level encryption or cross-device sync.
 
 1. Capture a committed transcript cutoff under the source writer's short transaction, without acquiring its turn gate.
 2. Reconstruct included evidence, respecting model-context exclusions. Do not inherit system instructions, Skill activations, approvals, pending tools, provider continuation or opaque reasoning.

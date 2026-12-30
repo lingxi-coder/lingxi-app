@@ -622,6 +622,19 @@ export class LocalAppHost {
     if (!saved || saved.state === 'completed') throw new Error('The pending Local App session is unavailable');
     return saved;
   }
+  /** Include newly allocated authoring sessions, even before their first source is registered. */
+  async isAuthoringProject(projectPath: string): Promise<boolean> {
+    return await this.isManagedSourceDirectory(projectPath)
+      || await this.authoringSessionIntents.hasProject(projectPath)
+      || (await this.store.findAuthoringSource(projectPath)) !== null;
+  }
+  private async isManagedSourceDirectory(path: string): Promise<boolean> {
+    let root: string;
+    try { root = await fs.realpath(this.options.appProjectsRoot); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false; throw error; }
+    const child = relative(root, path);
+    return child !== '..' && !child.startsWith(`..${sep}`) && !isAbsolute(child);
+  }
   async recordAuthoringSessionSource(requestId: string, source: AuthoringSessionSource): Promise<AuthoringSessionIntent> {
     return this.authoringSessionIntents.recordSource(requestId, source);
   }
@@ -742,14 +755,8 @@ export class LocalAppHost {
     const proof = await this.store.findAuthoringSource(resolved.sourceDirectory);
     if (!proof) {
       if (app?.authoring) throw new Error('Modify this application from its registered source Code session');
-      let managedRoot: string | undefined;
-      try { managedRoot = await fs.realpath(this.options.appProjectsRoot); }
-      catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
-      if (managedRoot) {
-        const child = relative(managedRoot, resolved.sourceDirectory);
-        if (child !== '..' && !child.startsWith(`..${sep}`) && !isAbsolute(child)) {
-          throw new Error('The managed Local App source has no verified authoring receipt');
-        }
+      if (await this.isManagedSourceDirectory(resolved.sourceDirectory)) {
+        throw new Error('The managed Local App source has no verified authoring receipt');
       }
       return;
     }

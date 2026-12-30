@@ -184,7 +184,7 @@ fun Composer(
     val t = LingXiTheme.palette
     val hasText = text.trim().isNotEmpty()
     val promptHistory = remember(historySessionKey) { ComposerPromptHistory() }
-    var editorValue by remember { mutableStateOf(TextFieldValue(text, TextRange(text.length))) }
+    var editorValue by remember(historySessionKey) { mutableStateOf(TextFieldValue(text, TextRange(text.length))) }
     // A programmatic draft replacement (send, voice, or follow-up) moves the
     // caret to its end; ordinary edits retain selection and IME composition.
     val fieldValue = if (editorValue.text == text) editorValue else TextFieldValue(text, TextRange(text.length))

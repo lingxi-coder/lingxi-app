@@ -819,7 +819,8 @@ async function assertRendererContract(page, leakPatterns, internal) {
   assert.equal(details.screenLabel, 'LingXi Code Desktop Beta');
   assert.equal(details.hasPrompt, true, 'desktop prompt composer must render');
   assert.match(details.bodyText, /LingXi/);
-  assert.equal(await evaluate(page, `document.querySelectorAll('.desktop-nav-rail .desktop-rail-chats').length === 1 && document.querySelectorAll('.desktop-nav-rail .desktop-rail-projects').length === 1 && !document.querySelector('.desktop-nav-rail button[title=Home]')`), true, 'Messages and Projects each have one navigation entry');
+  assert.equal(await evaluate(page, `document.querySelectorAll('.desktop-nav-rail .desktop-rail-chats').length === 1 && document.querySelectorAll('.desktop-nav-rail .desktop-rail-projects').length === 1 && !document.querySelector('.desktop-nav-rail button[title=Home]')`), true, 'Messages and AI each have one navigation entry');
+  assert.equal(await evaluate(page, `document.querySelector('.desktop-nav-rail .desktop-rail-projects')?.getAttribute('aria-label')`), 'AI');
   assert.equal(details.appsNavigationCount, internal ? 1 : 0, 'Apps navigation must match the signed edition');
   assert.equal(await evaluate(page, 'Boolean(window.lingxi.localApps)'), internal);
   if (!internal) {
@@ -829,14 +830,14 @@ async function assertRendererContract(page, leakPatterns, internal) {
   assert.equal(details.scheduledNavigationCount, 1, 'Scheduled tasks must have one main navigation entry');
   assert.equal(details.duplicateSidebarEntries, 0, 'the chat sidebar must not duplicate Apps or Scheduled');
   await evaluate(page, `document.querySelector('.desktop-rail-projects').click()`);
-  await waitFor(() => evaluate(page, `document.querySelector('.desktop-rail-projects')?.getAttribute('aria-current') === 'page' && document.querySelector('.projects-sidebar-section')?.offsetHeight > 0 && Boolean(document.querySelector('.sidebar-new-chat'))`), { label: 'Projects navigation and original project controls' });
+  await waitFor(() => evaluate(page, `document.querySelector('.desktop-rail-projects')?.getAttribute('aria-current') === 'page' && document.querySelector('.projects-sidebar-section')?.offsetHeight > 0 && Boolean(document.querySelector('.sidebar-new-chat'))`), { label: 'AI navigation and original project controls' });
   await evaluate(page, `document.querySelector('.desktop-rail-chats').click()`);
   await waitFor(() => evaluate(page, `document.querySelector('.desktop-rail-chats')?.getAttribute('aria-current') === 'page'
     && document.querySelector('.desktop-inbox-panel')?.offsetHeight > 0
     && !document.querySelector('[aria-label="Prompt"]')?.offsetHeight`), { label: 'Messages list opens without the Agent composer' });
   await evaluate(page, `document.querySelector('.desktop-rail-projects').click()`);
   await waitFor(() => evaluate(page, `document.querySelector('.desktop-rail-projects')?.getAttribute('aria-current') === 'page'
-    && document.querySelector('[aria-label="Prompt"]')?.offsetHeight > 0`), { label: 'Agent composer restored in Projects' });
+    && document.querySelector('[aria-label="Prompt"]')?.offsetHeight > 0`), { label: 'Agent composer restored in AI' });
   assert.match(details.bodyText, /workspace/);
   assert.equal(
     isExpectedBootstrapPromptPlaceholder(details.promptPlaceholder,
@@ -1695,14 +1696,14 @@ async function assertColdSessionOpen(page, sessionId, activateWindow) {
     'the saved session must have no live runtime before its first open');
   await checkColdHandshake(page, before.workspace.path, sessionId);
   // Opening a native session intentionally retains the Teams workspace. Select
-  // Projects explicitly before checking the ordinary Code transcript on reload.
-  await waitFor(() => evaluate(page, `Boolean(document.querySelector('.desktop-nav-rail .desktop-rail-projects')) && !document.querySelector('.desktop-nav-rail .desktop-rail-projects').disabled && document.querySelector('.desktop-nav-rail')?.getAttribute('aria-disabled') !== 'true'`), { label: 'cold-open renderer session admission before Projects navigation' });
+  // AI explicitly before checking the ordinary Code transcript on reload.
+  await waitFor(() => evaluate(page, `Boolean(document.querySelector('.desktop-nav-rail .desktop-rail-projects')) && !document.querySelector('.desktop-nav-rail .desktop-rail-projects').disabled && document.querySelector('.desktop-nav-rail')?.getAttribute('aria-disabled') !== 'true'`), { label: 'cold-open renderer session admission before AI navigation' });
   await evaluate(page, `document.querySelector('.desktop-nav-rail .desktop-rail-projects').click()`);
   // useSidebarMode treats an absent sidebar preference as Home.
   try {
-    await waitFor(() => evaluate(page, `window.lingxi.bootstrap().then(state => (state.settings.sidebar?.mode ?? 'home') === 'home' && document.querySelector('.desktop-nav-rail .desktop-rail-projects')?.getAttribute('aria-current') === 'page')`), { label: 'cold-open Projects workspace persisted' });
+    await waitFor(() => evaluate(page, `window.lingxi.bootstrap().then(state => (state.settings.sidebar?.mode ?? 'home') === 'home' && document.querySelector('.desktop-nav-rail .desktop-rail-projects')?.getAttribute('aria-current') === 'page')`), { label: 'cold-open AI workspace persisted' });
   } catch (error) {
-    log(`cold-open Projects navigation state: ${JSON.stringify(await evaluate(page, `(async () => ({ body: document.body?.innerText, home: document.querySelector('.desktop-nav-rail .desktop-rail-projects')?.outerHTML, rail: document.querySelector('.desktop-nav-rail')?.outerHTML, bootstrap: await window.lingxi.bootstrap() }))()`))}`);
+    log(`cold-open AI navigation state: ${JSON.stringify(await evaluate(page, `(async () => ({ body: document.body?.innerText, home: document.querySelector('.desktop-nav-rail .desktop-rail-projects')?.outerHTML, rail: document.querySelector('.desktop-nav-rail')?.outerHTML, bootstrap: await window.lingxi.bootstrap() }))()`))}`);
     throw error;
   }
   for (let reload = 0; reload < cycles; reload++) {
@@ -1786,15 +1787,15 @@ async function assertColdSessionOpen(page, sessionId, activateWindow) {
 
 async function openPackagedProjectDraft(page, projectPath) {
   // App source projects belong to the Apps workspace.
-  // Exercise the ordinary New chat action in Projects to prove its
+  // Exercise the ordinary New chat action in AI to prove its
   // Global draft is isolated from authoring.
   const active = await evaluate(page, 'window.lingxi.bootstrap().then(state => state.activeSession)');
   assert.equal(active?.projectPath, projectPath);
-  await waitFor(() => evaluate(page, `Boolean(document.querySelector('.desktop-nav-rail .desktop-rail-projects')) && !document.querySelector('.desktop-nav-rail .desktop-rail-projects').disabled && document.querySelector('.desktop-nav-rail')?.getAttribute('aria-disabled') !== 'true'`), { label: 'Projects navigation admission before ordinary New chat' });
+  await waitFor(() => evaluate(page, `Boolean(document.querySelector('.desktop-nav-rail .desktop-rail-projects')) && !document.querySelector('.desktop-nav-rail .desktop-rail-projects').disabled && document.querySelector('.desktop-nav-rail')?.getAttribute('aria-disabled') !== 'true'`), { label: 'AI navigation admission before ordinary New chat' });
   await evaluate(page, `document.querySelector('.desktop-nav-rail .desktop-rail-projects').click()`);
-  await waitFor(() => evaluate(page, `Boolean(document.querySelector('button.sidebar-new-chat:not(:disabled)'))`), { label: 'ordinary Projects New chat action' });
+  await waitFor(() => evaluate(page, `Boolean(document.querySelector('button.sidebar-new-chat:not(:disabled)'))`), { label: 'ordinary AI New chat action' });
   await evaluate(page, `document.querySelector('button.sidebar-new-chat').click()`);
-  await waitFor(() => evaluate(page, `window.lingxi.bootstrap().then(state => state.activeSession?.projectId === null && state.activeSession?.sessionId !== ${JSON.stringify(active.sessionId)})`), { label: 'ordinary Global chat draft opened from Projects' });
+  await waitFor(() => evaluate(page, `window.lingxi.bootstrap().then(state => state.activeSession?.projectId === null && state.activeSession?.sessionId !== ${JSON.stringify(active.sessionId)})`), { label: 'ordinary Global chat draft opened from AI' });
 }
 
 async function showPackagedAppLibrary(page) {
@@ -1825,7 +1826,7 @@ async function assertPackagedAppDraftWithoutReload(page, probe, created, session
   assert.ok(draft.includes(created.id) && draft.includes(marker));
   const newChat = async () => {
     await evaluate(page, `document.querySelector('.desktop-nav-rail .desktop-rail-projects').click()`);
-    await waitFor(() => evaluate(page, `Boolean(document.querySelector('button.sidebar-new-chat:not(:disabled)'))`), { label: 'Projects new-chat action' });
+    await waitFor(() => evaluate(page, `Boolean(document.querySelector('button.sidebar-new-chat:not(:disabled)'))`), { label: 'AI new-chat action' });
     await evaluate(page, `document.querySelector('button.sidebar-new-chat').click()`);
     await waitFor(() => evaluate(page, `window.lingxi.bootstrap().then(state => typeof state.activeSession?.sessionId === 'string' && state.activeSession.sessionId !== ${JSON.stringify(sessionId)} && Boolean(document.querySelector('[aria-label="Prompt"][contenteditable="true"]')) && document.querySelector('.desktop-nav-rail')?.getAttribute('aria-disabled') !== 'true' && !document.querySelector('[aria-label="Prompt"]').innerText.includes(${JSON.stringify(created.id)}) && !document.querySelector('[aria-label="Prompt"]').innerText.includes(${JSON.stringify(marker)}) && !document.querySelector('.local-app-chat-card'))`), { label: 'unrelated live chat excludes App draft and transcript' });
   };

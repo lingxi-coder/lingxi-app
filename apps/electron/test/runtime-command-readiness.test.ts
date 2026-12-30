@@ -5,6 +5,7 @@ import { SessionRuntimeManager } from '../src/main/sessionRuntimeManager.js';
 import { SessionRuntime } from '../src/main/bridge.js';
 import { ipcMain, CH_COMMAND, CH_APPROVE, CH_CANCEL, CH_MOD_UI_CONTROL, CH_MOD_UI_OPERATION } from '../src/main/bridgeIpc.js';
 import { SessionInterruptedError, unwrapSessionReply } from '../src/shared/sessionIpc.js';
+import { CH_SESSION_MODEL_ACCOUNT } from '../src/shared/sessionModelAccount.js';
 import { RemoteCommands } from '../src/main/remoteControl/remoteCommands.js';
 import { newClock, permissionRequest, questionRequest } from './remote-session-helpers.js';
 
@@ -34,6 +35,7 @@ async function fixture(t: TestContext, maxCachedRuntimes?: number) {
   runtime.cancelTurn = turn => { interactions.push(['cancel', turn]); };
   return { manager, runtime, ref, event, sent, interactions,
     invoke: (channel: string, id = ref.sessionId) => handlers.get(channel)!(event, id, { type: 'list_models' }),
+    account: (id = ref.sessionId, change?: unknown) => handlers.get(CH_SESSION_MODEL_ACCOUNT)!(event, id, change),
     command: () => handlers.get(CH_COMMAND)!(event, ref.sessionId, { type: 'list_models' }).then(unwrapSessionReply),
     approve: () => handlers.get(CH_APPROVE)!(event, ref.sessionId, 42, { behavior: 'allow' }),
     cancel: () => handlers.get(CH_CANCEL)!(event, ref.sessionId, 7) };
@@ -58,6 +60,64 @@ test('IPC reports lifecycle cancellation to the caller without failing Electron 
   }
   assert.deepEqual(h.sent, []);
   await h.runtime.dispose();
+});
+
+test('model account IPC interrupts stale reads and queued changes without accessing the newly selected chat', async t => {
+  const h = await fixture(t), gate = deferred();
+  const next = { ...h.ref, sessionId: '22222222-3333-4444-8555-666666666666' };
+  const other = await h.manager.ensure(next, false);
+  h.manager.activateSession(h.ref);
+  const calls: string[] = [];
+  for (const runtime of [h.runtime, other]) {
+    runtime.sessionAccountState = () => {
+      calls.push('read ' + runtime.sessionId);
+      return { lastUsed: { accountId: runtime.sessionId, identityGeneration: 1 } };
+    };
+    runtime.changeSessionAccount = async () => { calls.push('change ' + runtime.sessionId); };
+  }
+  h.runtime.waitForLifecycle = () => gate.promise;
+  const queued = h.account(h.ref.sessionId, { pinned: null });
+  h.manager.activateSession(next);
+  gate.resolve();
+  for (const reply of structuredClone(await Promise.all([queued, h.account()]))) {
+    assert.deepEqual(reply, { interrupted: 'Session changed.' });
+    assert.throws(() => unwrapSessionReply(reply), SessionInterruptedError);
+  }
+  assert.deepEqual(calls, []);
+  assert.deepEqual(unwrapSessionReply(structuredClone(await h.account(next.sessionId))), {
+    lastUsed: { accountId: next.sessionId, identityGeneration: 1 },
+  });
+  assert.deepEqual(calls, ['read ' + next.sessionId]);
+});
+
+test('model account IPC rechecks ownership after an in-flight account change before reading state', async t => {
+  const h = await fixture(t);
+  h.manager.activateSession(h.ref);
+  h.runtime.changeSessionAccount = async (_input, authorize) => {
+    authorize();
+    h.manager.clearActiveSelection();
+  };
+  h.runtime.sessionAccountState = () => assert.fail('stale account state must not be read');
+  assert.deepEqual(await h.account(h.ref.sessionId, { pinned: null }), { interrupted: 'Session changed.' });
+});
+
+test('model account IPC returns a successful change and keeps validation errors as handler failures', async t => {
+  const h = await fixture(t);
+  h.manager.activateSession(h.ref);
+  await assert.rejects(h.account('invalid'), /invalid session id/);
+  await assert.rejects(h.account(h.ref.sessionId, {}), /Session is not ready to change accounts/);
+  const change = { pinned: null, order: [] };
+  const state = { lastUsed: { accountId: 'fixture', identityGeneration: 1 } };
+  let changed = false;
+  h.runtime.changeSessionAccount = async (input, authorize) => {
+    authorize();
+    assert.deepEqual(input, change);
+    changed = true;
+  };
+  h.runtime.sessionAccountState = () => changed ? state : {};
+  assert.deepEqual(unwrapSessionReply(structuredClone(await h.account(h.ref.sessionId, change))), state);
+  h.runtime.changeSessionAccount = async () => { throw new Error('Session changed.'); };
+  await assert.rejects(h.account(h.ref.sessionId, change), /Session changed/);
 });
 
 test('normal IPC commands wait for startup and owned resume while approval and cancel remain available', async t => {

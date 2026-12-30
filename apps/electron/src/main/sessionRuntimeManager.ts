@@ -1183,21 +1183,22 @@ export class SessionRuntimeManager {
       this.assertSender(event);
       return sessionReply(() => this.requireById(sessionId).dispatchModUiOperation(operation));
     });
-    ipcMain.handle(CH_SESSION_MODEL_ACCOUNT, async (event: IpcMainInvokeEvent, sessionId: unknown, change?: unknown) => {
+    ipcMain.handle(CH_SESSION_MODEL_ACCOUNT, (event: IpcMainInvokeEvent, sessionId: unknown, change?: unknown) => sessionReply(async () => {
       this.assertSender(event);
       const runtime = this.requireById(sessionId);
       const authorize = () => {
         this.assertSender(event);
-        if (this.activeSessionId !== sessionId || this.requireById(sessionId) !== runtime) throw new Error('Session changed.');
+        if (this.activeSessionId !== sessionId || this.requireById(sessionId) !== runtime) throw new SessionInterruptedError('Session changed.');
       };
       authorize();
       if (change !== undefined) {
         await this.waitForRuntimeReadiness(runtime, event, sessionId);
         authorize();
         await runtime.changeSessionAccount(change, authorize);
+        authorize();
       }
       return runtime.sessionAccountState();
-    });
+    }));
     ipcMain.handle(CH_CONNECTION_STATE, (event: IpcMainInvokeEvent, sessionId: unknown) => {
       this.assertSender(event);
       return this.requireById(sessionId).connectionState;

@@ -11,7 +11,7 @@ import { DESKTOP_BRIDGE_GLOBAL } from '../shared/desktopBridge.js';
 import { CH_SESSION_RECOVERY, type SessionRecoveryDiagnostic } from '../shared/sessionRecovery.js';
 import type { ProviderAccountSnapshot } from '../shared/providerAccounts.js';
 import { CH_SESSION_HISTORY, CH_SESSION_HISTORY_CANCEL, CH_SESSION_IMAGE, CH_SESSION_IMAGE_CANCEL, CH_SESSION_RESUME_PREVIEW, CH_STARTUP_RESTORE_CHANGED, type SessionHistoryPreview, type SessionImagePayload, type SessionImageSize, type SessionResumePreview, type TranscriptHistoryCursor, type TranscriptHistoryRead } from '../shared/sessionHistory.js';
-import { CH_SESSION_MODEL_ACCOUNT } from '../shared/sessionModelAccount.js';
+import { CH_SESSION_MODEL_ACCOUNT, type SessionAccountState } from '../shared/sessionModelAccount.js';
 import { CH_PROVIDER_IDENTITIES, CH_PROVIDER_SIGN_IN_PROGRESS, type ProviderAccountsApi } from '../shared/providerAccounts.js';
 import { CH_LOCAL_APPS, CH_LOCAL_APPS_CHANGED, CH_LOCAL_APP_LOG, type LocalAppsApi, type LocalAppEditRequest } from '../shared/localApps.js';
 import { CH_IMAGE_SAVE, type ImageSaveRequest } from '../shared/imageSave.js';
@@ -807,7 +807,8 @@ const api: LingxiApi = {
   getSessionUsageContext: revision => ipcRenderer.invoke(CH_SESSION_USAGE_CONTEXT, revision),
   providerAccounts: {
     onSignInProgress: callback => subscribe(CH_PROVIDER_SIGN_IN_PROGRESS, callback),
-    sessionAccount: (sessionId, change) => ipcRenderer.invoke(CH_SESSION_MODEL_ACCOUNT, sessionId, change),
+    sessionAccount: (sessionId, change) => ipcRenderer.invoke(CH_SESSION_MODEL_ACCOUNT, sessionId, change)
+      .then(unwrapSessionReply<SessionAccountState>),
     displayIdentities: (providerId, scope, revision, mode) => ipcRenderer.invoke(CH_PROVIDER_IDENTITIES, providerId, scope, revision, mode),
     accountLimits: key => ipcRenderer.invoke('lingxi:usage:account-limits', key),
     accountWeek: key => ipcRenderer.invoke('lingxi:usage:account-week', key),

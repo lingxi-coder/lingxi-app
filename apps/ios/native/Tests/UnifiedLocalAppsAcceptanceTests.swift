@@ -1,18 +1,12 @@
 import Foundation
 import XCTest
-import Darwin
 @testable import LingxiCode
-
-@_silgen_name("mlr_ish_boot_json")
-private func acceptanceNativeBoot(_ config: UnsafePointer<CChar>?) -> UnsafeMutablePointer<CChar>?
-@_silgen_name("mlr_ish_configure_mounts_json")
-private func acceptanceNativeMounts(_ config: UnsafePointer<CChar>?, _ mounts: UnsafePointer<CChar>?) -> UnsafeMutablePointer<CChar>?
-@_silgen_name("mlr_ish_free_string")
-private func acceptanceNativeFree(_ value: UnsafeMutablePointer<CChar>?)
 
 /// Requires a signed product on a physical iPhone. Simulator success is not Linux proof.
 @MainActor
 final class UnifiedLocalAppsAcceptanceTests: XCTestCase {
+    // Run separately from the engine fixtures. The SDK binds one kernel
+    // configuration per process and this case uses the installed image.
     func testWorkspaceAndExternalOverlayNeverModifyHiddenHomeOnDevice() async throws {
         #if targetEnvironment(simulator)
         throw XCTSkip("Physical iPhone iSH filesystem routing acceptance")
@@ -25,12 +19,19 @@ final class UnifiedLocalAppsAcceptanceTests: XCTestCase {
         let projects = try MobileUserStorage.prepareProjectsDirectory()
         let marker = "overlay-acceptance-" + UUID().uuidString
         let projectSentinel = projects.appendingPathComponent(marker)
-        try Data("keep-workspace-source".utf8).write(to: projectSentinel)
         let homeGuest = storage.guestHome + "/" + marker
         let guest = "/tmp/" + marker
         let hidden = try UnifiedLocalApps.hostSourceDirectory(homeGuest)
         let external = URL(fileURLWithPath: ConversationSourceFactory.appSandboxRoot())
             .appendingPathComponent(marker, isDirectory: true)
+        for fixture in [hidden, external, projectSentinel] {
+            addTeardownBlock {
+                if FileManager.default.fileExists(atPath: fixture.path) {
+                    try FileManager.default.removeItem(at: fixture)
+                }
+            }
+        }
+        try Data("keep-workspace-source".utf8).write(to: projectSentinel)
         for directory in [hidden, external, external.appendingPathComponent("ro"), external.appendingPathComponent("writable")] {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         }
@@ -107,16 +108,14 @@ final class UnifiedLocalAppsAcceptanceTests: XCTestCase {
             XCTAssertFalse(FileManager.default.fileExists(atPath: hidden.appendingPathComponent("soft.txt").path))
             XCTAssertFalse(FileManager.default.fileExists(atPath: hidden.appendingPathComponent("pipe").path))
             phase = "workspace-read-only"
-            _ = try await runtime.configureMounts(mounts: [MobileLinuxMountSpecFfi(
-                hostPath: projects.path, guestPath: storage.projectsGuestPath, readOnly: true, purpose: .workspace)])
-            try await run("""
-            import os, errno
-            try:
-                os.truncate('\(storage.projectsGuestPath)/\(marker)', 0)
-                raise AssertionError('default workspace ignored read-only request')
-            except OSError as error:
-                assert error.errno == errno.EROFS, str(error)
-            """)
+            do {
+                _ = try await runtime.configureMounts(mounts: [MobileLinuxMountSpecFfi(
+                    hostPath: projects.path, guestPath: storage.projectsGuestPath, readOnly: true, purpose: .workspace)])
+                XCTFail("Managed workspaces must reject a read-only override")
+            } catch MobileLinuxOperationFfiError.InvalidRequest(let message) {
+                XCTAssertTrue(message.contains("managed workspace mounts must be writable"), message)
+            }
+            XCTAssertEqual(try Data(contentsOf: projectSentinel), Data("keep-workspace-source".utf8))
 
             // Adding and removing an ancestor rebuilds the child's physical /
             // table-only representation, without stranding its mount owner.
@@ -138,54 +137,20 @@ final class UnifiedLocalAppsAcceptanceTests: XCTestCase {
             print("IOS_LOCAL_APP_OVERLAY PASS cold-stat truncate hardlink fake-symlink readlink fifo readonly nearest-RW ancestor-transition HOME-and-workspace-preserved")
         } catch {
             print("IOS_LOCAL_APP_OVERLAY_FAILURE phase=\(phase) type=\(String(reflecting: type(of: error))) error=\(error) cancelled=\(Task.isCancelled)")
-            // Preserve the native error envelope even if the async FFI caller
-            // only surfaces cancellation. This runs only after the test failed.
-            var nativeConfig = ["brand_id": storage.brandId,
-                                "linux_user": storage.linuxUser,
-                                "config_dir_name": storage.configDirName,
-                                "managed_root": LXISHDefaultWorkspace.managedRootPath(),
-                                "workspace_host_path": projects.path,
-                                "stable_workspace_id": LXISHDefaultWorkspace.stableID(),
-                                "abi": "arm64", "rootfs_version": metadata.rootfsVersion]
-            projects.path.withCString { path in
-                if let resolved = realpath(path, nil) {
-                    nativeConfig["workspace_host_path"] = String(cString: resolved)
-                    free(resolved)
+            // Inspect the running host even if the failed call was cancelled.
+            // Calling the SDK's private C entry points from XCTest links another
+            // copy of its static runtime into the same process.
+            await Task.detached {
+                do {
+                    let status = try await runtime.status()
+                    print("IOS_LOCAL_APP_NATIVE_STATUS state=\(status.state) error=\(status.lastError ?? "none")")
+                } catch {
+                    print("IOS_LOCAL_APP_NATIVE_STATUS_FAILED error=\(error)")
                 }
-            }
-            nativeConfig["archive_sha256"] = metadata.archiveSha256
-            nativeConfig["authorization_file"] = LXISHRuntimeBundleResources.authorizationManifestURL()?.path
-            for (key, environmentKey) in [("rootfs_archive_path", LXISHRuntimeResourceBootstrap.archiveEnvironmentKey),
-                                           ("default_mount_path", LXISHRuntimeResourceBootstrap.defaultMountEnvironmentKey),
-                                           ("rootfs_patch_path", LXISHRuntimeResourceBootstrap.rootfsPatchEnvironmentKey)] {
-                if let value = getenv(environmentKey) { nativeConfig[key] = String(cString: value) }
-            }
-            if let data = try? JSONSerialization.data(withJSONObject: nativeConfig),
-               let config = String(data: data, encoding: .utf8) {
-                let diagnostics = await Task.detached {
-                    config.withCString { pointer -> [String] in
-                        var values: [String] = []
-                        if let response = acceptanceNativeBoot(pointer) {
-                            values.append("IOS_LOCAL_APP_NATIVE_BOOT_DIAGNOSTIC " + String(cString: response))
-                            acceptanceNativeFree(response)
-                        }
-                        #"{"mounts":[]}"#.withCString { mounts in
-                            if let response = acceptanceNativeMounts(pointer, mounts) {
-                                values.append("IOS_LOCAL_APP_NATIVE_MOUNT_DIAGNOSTIC " + String(cString: response))
-                                acceptanceNativeFree(response)
-                            }
-                        }
-                        return values
-                    }
-                }.value
-                for diagnostic in diagnostics { print(diagnostic) }
-            }
-            _ = try? await runtime.configureMounts(mounts: [])
+                _ = try? await runtime.configureMounts(mounts: [])
+            }.value
             throw error
         }
-        try FileManager.default.removeItem(at: hidden)
-        try FileManager.default.removeItem(at: external)
-        try FileManager.default.removeItem(at: projectSentinel)
         #endif
     }
 

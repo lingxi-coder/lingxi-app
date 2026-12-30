@@ -49,6 +49,8 @@ jobs:
           python3 scripts/tests/test_client_build_inputs.py
           python3 scripts/tests/test_android_jni_promotion.py
           python3 scripts/tests/test_android_phase_reports.py
+          python3 scripts/tests/test_android_emulator_transport.py
+          python3 scripts/tests/test_android_git_fixture.py
           python3 scripts/tests/test_product_data_build.py
           python3 scripts/tests/test_mobile_gstreamer_cargo.py
           python3 scripts/tests/test_store_compliance.py

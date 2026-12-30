@@ -54,7 +54,7 @@ def run_paired_gradle(command, cwd):
                           text=True, errors="replace") as process:
         for line in process.stdout:
             print(line, end="", flush=True)
-            if line.strip() == "Error Output: adb: device offline":
+            if re.fullmatch(r"Error Output: adb: device (?:offline|'emulator-[0-9]+' not found)", line.strip()):
                 offline = True
     result = subprocess.CompletedProcess(command, process.returncode)
     result.device_offline = offline

@@ -367,8 +367,11 @@ def android_regressions(command, results, paired_direct_apps):
         from android_skill_fixture import android_skill
         from android_agent_fixture import android_mcp
         from android_browser_fixture import browser_fixture
-        with browser_fixture(), android_skill() as args, android_mcp() as mcp:
+        from android_git_fixture import android_bad_cert
+        with (browser_fixture(), android_skill() as args, android_mcp() as mcp,
+              android_bad_cert() as git):
             args.update(mcp)
+            args.update(git)
             flags = [f"-Pandroid.testInstrumentationRunnerArguments.{k}={v}" for k, v in args.items()]
             regression, cases, unreadable = android_phase(
                 "paired-regression", [*command, *filters, *flags], results,

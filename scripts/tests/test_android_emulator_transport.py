@@ -19,7 +19,15 @@ CASE = '<testcase classname="' + runner.APP_TEST_PACKAGE + 'Sample" name="testEx
 
 class EmulatorTransportTest(unittest.TestCase):
     def test_detects_only_gradle_offline_diagnostic_and_retains_exit_code(self):
-        for message, expected in [("adb: device offline", False), ("Error Output: adb: device offline", True)]:
+        for message, expected in [
+            ("adb: device offline", False),
+            ("Error Output: adb: device offline", True),
+            (" Error Output: adb: device 'emulator-5554' not found", True),
+            ("adb: device 'emulator-5554' not found", False),
+            ("Error Output: adb: device 'physical-device' not found", False),
+            ("Error Output: adb: device 'emulator-abc' not found", False),
+            ("Error Output: adb: device 'emulator-5554' not found in assertion", False),
+        ]:
             with redirect_stdout(StringIO()):
                 execution = transport.run_paired_gradle(
                     [sys.executable, "-c", f"print({message!r}); raise SystemExit(3)"], Path.cwd())
@@ -33,6 +41,12 @@ class EmulatorTransportTest(unittest.TestCase):
             self.assertIsNone(transport.interrupted_case([ET.fromstring(CASE.format(detail))], runner.junit_assumption, runner.ANDROID_TEST_NAMESPACE))
         bad = ET.fromstring(CASE.format('<failure/>').replace('testExample', 'testExample INVALID'))
         self.assertIsNone(transport.interrupted_case([bad], runner.junit_assumption, runner.ANDROID_TEST_NAMESPACE))
+        # Losing the AVD after a real assertion must not erase that failure.
+        interrupted = ET.fromstring(CASE.format("<failure/>"))
+        assertion = ET.fromstring(CASE.format('<failure type="java.lang.AssertionError"/>')
+                                  .replace("testExample", "testAssertion"))
+        self.assertIsNone(transport.interrupted_case(
+            [assertion, interrupted], runner.junit_assumption, runner.ANDROID_TEST_NAMESPACE))
 
     def test_browser_cleanup_cannot_replace_the_suite_failure(self):
         from android_browser_fixture import browser_fixture
@@ -76,6 +90,7 @@ class EmulatorTransportTest(unittest.TestCase):
         with (patch("android_agent_fixture.android_mcp", return_value=nullcontext({})),
               patch("android_skill_fixture.android_skill", return_value=nullcontext({})),
               patch("android_browser_fixture.browser_fixture", return_value=nullcontext()),
+              patch("android_git_fixture.android_bad_cert", return_value=nullcontext({})),
               patch.dict(os.environ, ANDROID_REQUIRED_REPLAY=required),
               patch.object(runner, "android_phase", return_value=(execution, cases, unreadable))):
             runner.android_regressions(["gradle"], Path("."), True)

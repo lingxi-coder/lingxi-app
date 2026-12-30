@@ -390,7 +390,7 @@ export function isBotSkillSelectionId(id: string): boolean {
   const key = id.slice(separator + 1);
   if (source === 'project' || source === 'local') return /^[a-f0-9]{24}\/[^/]+$/u.test(key);
   if (source === 'account') return /^[^/]+\/lingxi-skills:[^/]+$/u.test(key);
-  return ['builtin', 'bundled', 'user', 'user-command', 'plugin', 'managed', 'mcp'].includes(source);
+  return ['builtin', 'bundled', 'user', 'user-command', 'plugin-skill', 'plugin-command', 'managed', 'mcp'].includes(source);
 }
 
 // Keep the profile below the 2 MiB launch-envelope budget and independent

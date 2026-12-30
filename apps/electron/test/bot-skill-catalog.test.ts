@@ -47,6 +47,22 @@ test('same-name workspace switches preserve only exact file grants across offlin
   }
 });
 
+test('custom Bot grants never transfer between a plugin skill and a same-name command', async () => {
+  const name = 'demo:report';
+  const skill = 'plugin-skill/' + name;
+  const command = 'plugin-command/' + name;
+  const { entries } = await collectBotSkills(read({ ...entry(name, false), source: 'plugin', id: skill }), []);
+  assert.equal(entries[0]?.id, skill);
+  const untyped = { mode: 'custom' as const, enabled: ['plugin/' + name] };
+  assert.throws(() => parseSkillProfile(untyped), /invalid skill profile/);
+  assert.deepEqual(selectedSkills(untyped, entries), new Set());
+  const profile = parseSkillProfile({ mode: 'custom', enabled: [command] });
+  const selected = selectedSkills(profile, entries);
+  assert.deepEqual(selected, new Set([command]));
+  const edited = parseSkillProfile(customSkills(selected, skill));
+  assert.deepEqual(selectedSkills(edited, entries), new Set([command, skill]));
+});
+
 test('settings observe completion from their Bot only and unsubscribe when closed', async () => {
   let publish: ((id: string) => void) | undefined;
   let reads = 0;

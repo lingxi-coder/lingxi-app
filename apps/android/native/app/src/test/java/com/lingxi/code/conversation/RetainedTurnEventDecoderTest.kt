@@ -83,6 +83,20 @@ class RetainedTurnEventDecoderTest {
     }
 
     @Test
+    fun retainedAgentStartRequiresARecognizedIconWhenPresent() {
+        fun replay(icon: String) = retainedTurnEventToReply(
+            """{"type":"tool_use_started","id":"agent-1","tool":"Agent","input_json":"{}","header":{"verb":"task","icon":"$icon","label":"Agent","title":"Agent"}}""",
+        )
+
+        assertNull(replay("unsupported"))
+        val started = replay("agent") as ReplyEvent.ToolActivity
+        assertEquals("agent-1", started.id)
+        assertEquals("Agent", started.tool)
+        assertEquals(AgentToolStatus.Running, started.status)
+        assertEquals(ToolVerbUi.Task, started.header?.verb)
+    }
+
+    @Test
     fun retainedToolEventsWithoutCurrentCarriersAreNotProjected() {
         assertNull(
             retainedTurnEventToReply(

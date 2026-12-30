@@ -1813,7 +1813,7 @@ import Combine
         }
 
         func testColdToolOnlyRetainedReplayDoesNotAcquireLeaseBeforeResume() async throws {
-            for (index, tool) in ["Read", "Shell"].enumerated() {
+            for (index, tool) in ["Read", "Shell", "Agent"].enumerated() {
                 let sandboxRoot = try makeSandboxRoot(), turnID = UInt64(710 + index)
                 let firstSource = makeSource(appSandboxRoot: sandboxRoot)
                 try await firstSource.beginDurableTurnForTesting(turnId: turnID, sessionId: "session-a")
@@ -1821,18 +1821,21 @@ import Combine
                 let retained = String(decoding: try JSONSerialization.data(withJSONObject: [
                     "type": "tool_use_started", "id": "retained-tool", "tool": tool,
                     "input_json": tool == "Shell" ? #"{"command":"pwd"}"# : "{}",
-                    "header": ["verb": "read", "label": tool, "title": tool],
+                    "header": tool == "Agent"
+                        ? ["verb": "task", "icon": "agent", "label": tool, "title": tool]
+                        : ["verb": "read", "label": tool, "title": tool],
                 ]), as: UTF8.self)
                 source.setCommandSubmitterForTesting { command in
                     switch command {
                     case .attachTurn:
                         source.applyForTesting(.turnRecoveryState(snapshot: TurnRecoverySnapshotDto(
                             sessionId: "session-a", turnId: turnID, state: .pausedRecoverable,
-                            firstSequence: 1, lastSequence: 5, safeToResume: true, reason: nil
+                            firstSequence: 1, lastSequence: 6, safeToResume: true, reason: nil
                         )))
                         for (index, empty) in [
                             #"{"type":"unknown"}"#,
                             #"{"type":"tool_use_started","id":"missing-carrier"}"#,
+                            #"{"type":"tool_use_started","id":"invalid-icon","tool":"Agent","input_json":"{}","header":{"verb":"task","icon":"unsupported","label":"Agent","title":"Agent"}}"#,
                             #"{"type":"thinking_delta","thinking":""}"#,
                             #"{"type":"system_notice","message":""}"#,
                         ].enumerated() {
@@ -1841,7 +1844,7 @@ import Combine
                         }
                         XCTAssertTrue(source.model.items.isEmpty, "unknown, malformed and empty replay must not create a run")
                         source.applyForTesting(.turnEventReplay(sessionId: "session-a", turnId: turnID,
-                            sequence: 5, eventJson: retained))
+                            sequence: 6, eventJson: retained))
                         XCTAssertFalse(source.model.streaming)
                         XCTAssertTrue(source.model.hasInactiveDurableRecovery)
                         XCTAssertFalse(source.model.requiresBackgroundExecution,
@@ -1850,6 +1853,11 @@ import Combine
                             if case let .run(run) = item { return run }; return nil
                         }.first
                         XCTAssertEqual(restored?.status, .restored)
+                        if tool == "Agent" {
+                            XCTAssertEqual(restored?.tools.first?.tool, "Agent")
+                            XCTAssertEqual(restored?.tools.first?.header?.verb, .task)
+                            XCTAssertEqual(restored?.tools.first?.header?.icon, .agent)
+                        }
                         source.model.backgroundTasks = [BackgroundTaskSnapshot(
                             id: "independent-task", descriptionText: "Independent work", status: .running)]
                         XCTAssertTrue(source.model.requiresBackgroundExecution)
@@ -1870,7 +1878,7 @@ import Combine
                     case .resumeTurn:
                         source.applyForTesting(.turnRecoveryState(snapshot: TurnRecoverySnapshotDto(
                             sessionId: "session-a", turnId: turnID, state: .running,
-                            firstSequence: 1, lastSequence: 5, safeToResume: true, reason: nil
+                            firstSequence: 1, lastSequence: 6, safeToResume: true, reason: nil
                         )))
                         source.applyForTesting(.turnStarted(turnId: turnID))
                     default: break

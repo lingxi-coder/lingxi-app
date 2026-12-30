@@ -79,6 +79,16 @@ fn path_key(path: &Path) -> String {
 
 fn skill_id(command: &SlashCommand, name: &str) -> Option<String> {
     let source = source(command);
+    // A plugin can register both a directory skill and a command under
+    // the same name. Preview and live registration both retain the skill root.
+    if source == "plugin" {
+        let kind = if command.skill_root.is_some() {
+            "plugin-skill"
+        } else {
+            "plugin-command"
+        };
+        return Some(format!("{kind}/{name}"));
+    }
     // Never let an enabled Bot copy silently select a shadowed command.
     if source == "user" && command.loaded_from.as_deref() == Some("commands_DEPRECATED") {
         return Some(format!("user-command/{name}"));
@@ -344,8 +354,18 @@ mod tests {
         }
         let mut plugin = command.clone();
         plugin.source = command_api::CommandSource::Plugin;
-        assert!(grant("plugin/packages:web:daily".into()).allows(&plugin));
-        assert!(!grant("plugin/daily".into()).allows(&plugin));
+        plugin.skill_root = Some(folder);
+        let skill = grant("plugin-skill/packages:web:daily".into());
+        let markdown = grant("plugin-command/packages:web:daily".into());
+        let untyped = grant("plugin/packages:web:daily".into());
+        assert!(skill.allows(&plugin));
+        assert!(!markdown.allows(&plugin));
+        assert!(!untyped.allows(&plugin));
+        assert!(!grant("plugin-skill/daily".into()).allows(&plugin));
+        plugin.skill_root = None;
+        assert!(markdown.allows(&plugin));
+        assert!(!skill.allows(&plugin));
+        assert!(!untyped.allows(&plugin));
         command.disable_model_invocation = true;
         assert!(!grant(format!("project/{file_key}/daily")).allows(&command));
     }

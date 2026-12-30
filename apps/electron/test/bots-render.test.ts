@@ -503,7 +503,7 @@ test('a saved custom selection can be removed while unavailable, and offline row
     catalog: { sessions: 0, incomplete: false, entries: [
       { id: 'bundled/simplify', name: 'simplify', source: 'bundled', chat: true, code: true, loaded: 0 },
     ] },
-    profile: { mode: 'custom', enabled: ['plugin/plugin:absent'] },
+    profile: { mode: 'custom', enabled: ['plugin-skill/plugin:absent'] },
     disabled: false, onChange: noop, refresh: noop, importButton: null,
   }));
   assert.match(html, /No running sessions/);

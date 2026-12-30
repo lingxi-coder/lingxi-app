@@ -41,7 +41,7 @@ class AndroidGitFixtureTest(unittest.TestCase):
               patch.object(fixture, "emulator_reverse", return_value=nullcontext()) as reverse,
               patch.dict(os.environ, ANDROID_REQUIRED_REPLAY=""),
               patch.object(runner, "android_phase") as phase):
-            case = ET.fromstring('<testcase classname="com.lingxi.code.Sample" name="example"/>')
+            case = ET.Element("testcase", classname=runner.APP_TEST_PACKAGE + "Sample", name="example")
             phase.return_value = subprocess.CompletedProcess(["gradle"], 0), [case], False
             runner.android_regressions(["gradle"], Path("."), True)
             reverse.assert_called_once_with("tcp:4567", "tcp:4567")

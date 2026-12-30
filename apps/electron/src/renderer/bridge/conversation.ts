@@ -631,6 +631,7 @@ function reduceConversationEvent(state: ConversationState, event: ClientEvent, n
           id,
           text: pending.salvageText,
           role: 'assistant',
+          sentAt: now,
           streamed: true,
           blockKey: event.block_key,
           ...(state.serverFallbackModel ? { servedModel: state.serverFallbackModel } : {}),
@@ -802,6 +803,7 @@ function reduceConversationEvent(state: ConversationState, event: ClientEvent, n
           id: itemId(nextId),
           text: event.text,
           role: 'assistant',
+          sentAt: now,
           streamed: true,
           ...(state.assistantBlockKey === null ? {} : { blockKey: state.assistantBlockKey }),
           ...(state.serverFallbackModel ? { servedModel: state.serverFallbackModel } : {}),
@@ -1203,7 +1205,7 @@ function reduceConversationEvent(state: ConversationState, event: ClientEvent, n
         });
         else if (hasOutput) items.push({
           type: 'narration', id: itemId(next.nextId), role: 'assistant',
-          text: event.display, ...(event.is_error ? { tone: 'danger' as const } : {}),
+          text: event.display, notice: true, ...(event.is_error ? { tone: 'danger' as const } : {}),
         });
         return {
           ...next, items, commandResult: null,
@@ -1479,6 +1481,7 @@ export function conversationFromMessages(
               skillName: message.role === 'user' ? message.skill_name ?? undefined : undefined,
               strong: message.role === 'user',
               role: message.role === 'user' ? 'user' : 'assistant',
+              ...(message.role !== 'assistant' && message.role !== 'user' ? { notice: true } : {}),
               sentAt,
               ...(!attachedImages && images.length ? { images } : {}),
               ...(!attachedContext && visualizationContext ? { visualizationContext } : {}),
@@ -1787,7 +1790,7 @@ function pushError(state: ConversationState, message: string): ConversationState
 function pushNotice(state: ConversationState, message: string): ConversationState {
   const items = state.items.slice();
   closeThinking(items, state.openThinkingIndex);
-  items.push({ type: 'narration', id: itemId(state.nextId), text: message, role: 'assistant' });
+  items.push({ type: 'narration', id: itemId(state.nextId), text: message, role: 'assistant', notice: true });
   return {
     ...state,
     items,

@@ -1235,6 +1235,7 @@ export function App() {
                 {/* The transcript keeps all remaining height; Todos live in Summary. */}
                 {bridge.sessionLoading && bridge.sessionResumePreview && <p role="status" style={{ margin: 0, padding: '6px 16px', color: palette.text3, fontSize: 12 }}>{tr('desktop_shell_loading_session')}</p>}
                 <BotProposalAction.Provider value={botsAvailable && !bridge.sessionLoading ? reviewBotProposal : undefined}><Stage
+                  replyAudio={page === 'chat' && !bridge.sessionLoading && settledSession ? { bridge, bot: activeBot } : undefined}
                   history={bridge.sessionLoading ? undefined : bridge.history}
                   onReopenHistory={() => bridge.restartBridge(bridge.activeSession?.sessionId)}
                   onPrepareHistory={bridge.prepareHistory}

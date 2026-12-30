@@ -88,9 +88,11 @@ export interface NarrationRunItem {
   readonly tone?: 'muted' | 'danger';
   readonly strong?: boolean;
   readonly role?: 'user' | 'assistant';
+  /** Informational and command output can share assistant alignment without being a reply. */
+  readonly notice?: boolean;
   /**
-   * Epoch ms the user submitted this prompt, stamped by the renderer when it
-   * echoes the message, or restored from the persisted transcript timestamp.
+   * Epoch ms the prompt was submitted or the first reply text arrived,
+   * or restored from the persisted transcript timestamp.
    * Rows without a recorded timestamp omit the clock.
    */
   readonly sentAt?: number;

@@ -16,6 +16,67 @@ function request(extra = {}) {
 const response = { sendStatus: code => code, status: code => ({ json: body => ({ code, ...body }) }) };
 const verify = async () => ({ uid: 'private' });
 
+function reactionRequest(extra = {}) {
+  const body = { response_id: randomUUID(), revision: 1, rating: 'good', platform: 'web', ...extra };
+  return { ...request(), path: '/v1/telemetry/reaction', body, rawBody: Buffer.from(JSON.stringify(body)) };
+}
+
+test('reaction revisions carry only approved dimensions and deduplicate per account', async () => {
+  const stored = new Map();
+  const handle = telemetryHandler(async uid => ({ uid }), async (id, events) => {
+    if (stored.has(id)) throw Object.assign(new Error(), { code: 6 });
+    stored.set(id, events);
+  });
+  for (const platform of ['android', 'ios', 'desktop', 'web']) {
+    const response_id = randomUUID();
+    const req = reactionRequest({ response_id, platform });
+    const before = Date.now();
+    const first = await handle(req, response);
+    assert.equal(first.code, 200);
+    assert.equal(first.accepted, 1);
+    const [{ timestamp }] = stored.get(first.id);
+    assert.ok(Date.parse(timestamp) >= before && Date.parse(timestamp) <= Date.now());
+    assert.deepEqual(stored.get(first.id), [{ name: 'assistant_response_reaction', timestamp, ...req.body }]);
+    assert.deepEqual(await handle(reactionRequest({ response_id: response_id.toUpperCase(), platform }), response), first);
+    assert.notEqual((await handle({ ...req, get: () => 'Bearer another' }, response)).id, first.id);
+    for (const [revision, rating] of [[3, 'none'], [2, 'bad']]) {
+      const receipt = await handle(reactionRequest({ response_id, revision, rating, platform }), response);
+      assert.equal(stored.get(receipt.id)[0].rating, rating);
+    }
+  }
+  assert.equal(stored.size, 16);
+});
+
+test('reactions require authorization, quota and a strict payload without content', async () => {
+  const handle = telemetryHandler(verify, assert.fail);
+  const req = reactionRequest();
+  assert.equal(await handle({ ...req, get: () => undefined }, response), 401);
+  assert.equal(await handle({ ...req, method: 'GET' }, response), 405);
+  assert.equal(await handle({ ...req, is: () => false }, response), 415);
+  assert.equal(await handle({ ...req, rawBody: Buffer.alloc(1025) }, response), 413);
+  assert.equal(await handle({ ...req, path: '/api/event_logging/v2/batch' }, response), 400);
+  assert.equal(await handle({ ...request(), path: req.path }, response), 400);
+  for (const extra of [
+    { text: 'private' }, { message_id: randomUUID() }, { timestamp: new Date().toISOString() },
+    { response_id: 'f4d1433b-aa56-11ef-97ef-2123c37fa206' }, { response_id: 'sensitive' },
+    { revision: 0 }, { revision: 1.5 }, { revision: 2147483648 }, { revision: '1' },
+    { platform: 'unknown' }, { rating: 'free-form' },
+  ]) assert.equal(await handle(reactionRequest(extra), response), 400);
+  const limited = telemetryHandler(verify, assert.fail, async uid => { assert.equal(uid, 'private'); return 5; });
+  assert.equal(await limited(req, { ...response, set: (name, value) => {
+    assert.equal(name, 'Retry-After');
+    assert.equal(value, '5');
+  } }), 429);
+});
+
+test('Hosting routes the reaction endpoint to telemetry before the catalog catch-all', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { hosting } = JSON.parse(readFileSync(new URL('../../../firebase.json', import.meta.url), 'utf8'));
+  const index = hosting.rewrites.findIndex(rule => rule.source === '/v1/telemetry/reaction');
+  assert.ok(index >= 0 && index < hosting.rewrites.findIndex(rule => rule.source === '/v1/**'));
+  assert.deepEqual(hosting.rewrites[index].function, { functionId: 'telemetryApi', region: 'us-central1' });
+});
+
 test('only approved dimensions reach storage and exact retries are idempotent', async () => {
   const stored = new Map();
   const handle = telemetryHandler(verify, async (id, events) => {

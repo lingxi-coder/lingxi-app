@@ -57,6 +57,12 @@
   "chat_compact_during_turn": "チャットの実行中はコンパクトできません",
   "chat_message_copy": "コピー",
   "chat_message_copied": "コピーしました",
+  "chat_response_feedback": "回答を評価",
+  "chat_response_good": "良い回答",
+  "chat_response_bad": "良くない回答",
+  "chat_response_stop": "読み上げを停止",
+  "chat_response_read_failed": "この回答を読み上げられませんでした。",
+  "chat_response_copy_plain": "プレーンテキストとしてコピー",
   "chat_recovery_replay_truncated": "一部の応答が一時的に表示されていません。タスク終了後に会話を開き直すと、履歴全体を確認できます。",
   "__info_plist__": {
     "CFBundleDisplayName": "LingXi",

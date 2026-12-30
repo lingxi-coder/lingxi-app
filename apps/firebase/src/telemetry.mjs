@@ -10,6 +10,14 @@ const completed = z.strictObject({
   cc_prompt_id: z.uuid(), duration_ms: count, first_token_ms: count.optional(),
   outcome: z.enum(['completed', 'cancelled', 'error', 'interrupted']),
 });
+// Clients generate a fresh pseudonym for each rated reply. No transcript IDs,
+// text, model names or free-form metadata belong in this event.
+const reaction = z.strictObject({
+  response_id: z.uuidv4().toLowerCase(),
+  revision: z.int().min(1).max(2147483647),
+  rating: z.enum(['good', 'bad', 'none']),
+  platform: z.enum(['desktop', 'web', 'ios', 'android']),
+});
 const batch = z.strictObject({
   events: z.array(z.strictObject({
     event_type: z.literal('ClaudeCodeInternalEvent'),
@@ -87,9 +95,10 @@ export function telemetryHandler(verify, save, quota = async () => 0) {
   }
   return async (req, res) => {
     if (req.method !== 'POST') return res.sendStatus(405);
-    if (req.path !== '/api/event_logging/v2/batch') return res.sendStatus(404);
+    const isReaction = req.path === '/v1/telemetry/reaction';
+    if (!isReaction && req.path !== '/api/event_logging/v2/batch') return res.sendStatus(404);
     if (!req.is('application/json')) return res.sendStatus(415);
-    if (req.rawBody.length > 65536) return res.sendStatus(413);
+    if (req.rawBody.length > (isReaction ? 1024 : 65536)) return res.sendStatus(413);
     const token = /^Bearer (\S+)$/.exec(req.get('authorization') ?? '')?.[1];
     if (!token) return res.sendStatus(401);
     const current = Math.floor(Date.now() / 1000);
@@ -101,13 +110,18 @@ export function telemetryHandler(verify, save, quota = async () => 0) {
     }
     let events;
     try {
-      events = batch.parse(req.body).events.map(({ event_data: data }) => {
+      events = isReaction ? [{
+        name: 'assistant_response_reaction', timestamp: new Date().toISOString(), ...reaction.parse(req.body),
+      }] : batch.parse(req.body).events.map(({ event_data: data }) => {
         const schema = data.event_name === 'tengu_input_prompt' ? prompt : completed;
         const fields = schema.parse(JSON.parse(Buffer.from(data.additional_metadata, 'base64').toString('utf8')));
         return { name: data.event_name, timestamp: data.client_timestamp, ...data.env, ...fields };
       });
     } catch { return res.sendStatus(400); }
-    const id = createHash('sha256').update(uid).update('\0').update(req.rawBody).digest('hex');
+    // First write wins for each reaction revision, including reordered JSON
+    // and UUIDs serialized in different cases. Keep existing batch IDs stable.
+    const key = isReaction ? `reaction:${events[0].response_id}:${events[0].revision}` : req.rawBody;
+    const id = createHash('sha256').update(uid).update('\0').update(key).digest('hex');
     try {
       const retry = await quota(uid);
       if (retry) return limited(res, retry);
@@ -115,7 +129,7 @@ export function telemetryHandler(verify, save, quota = async () => 0) {
     try {
       await save(id, events);
     } catch (err) {
-      if (err.code !== 6) return res.sendStatus(503); // ALREADY_EXISTS acknowledges an identical retry.
+      if (err.code !== 6) return res.sendStatus(503); // ALREADY_EXISTS acknowledges a retry.
     }
     return res.status(200).json({ accepted: events.length, id });
   };

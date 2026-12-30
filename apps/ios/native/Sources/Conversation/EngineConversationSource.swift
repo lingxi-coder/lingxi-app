@@ -771,7 +771,8 @@ final class EngineConversationSource: ConversationSource {
             let images = old.images.map { image in
                 image.url == reference ? MessageImage(id: image.id, mediaType: mediaType, url: url) : image
             }
-            var replacement = Message(id: old.id, role: old.role, tag: old.tag, text: old.text, images: images)
+            var replacement = Message(id: old.id, role: old.role, tag: old.tag, text: old.text,
+                                      images: images, isNotice: old.isNotice)
             replacement.transcriptUUID = old.transcriptUUID
             replacement.sentAtMs = old.sentAtMs
             replacement.loopWakeupStreak = old.loopWakeupStreak
@@ -1219,7 +1220,8 @@ final class EngineConversationSource: ConversationSource {
             id: oldMessage.id,
             role: message.role,
             tag: message.tag,
-            text: message.text
+            text: message.text,
+            isNotice: message.isNotice
         )
         stableMessage.sentAtMs = message.sentAtMs ?? oldMessage.sentAtMs
         stableMessage.streamed = true
@@ -1249,7 +1251,8 @@ final class EngineConversationSource: ConversationSource {
             appendMessage(message, detail: detail)
             return
         }
-        var stableMessage = Message(id: id, role: message.role, tag: message.tag, text: message.text)
+        var stableMessage = Message(id: id, role: message.role, tag: message.tag, text: message.text,
+                                    isNotice: message.isNotice)
         stableMessage.streamed = message.streamed || model.messages[messageIndex].streamed
         stableMessage.sentAtMs = message.sentAtMs ?? model.messages[messageIndex].sentAtMs
         stableMessage.transcriptUUID = message.transcriptUUID ?? model.messages[messageIndex].transcriptUUID
@@ -4443,7 +4446,7 @@ final class EngineConversationSource: ConversationSource {
             if inMessages {
                 if raw.split(whereSeparator: \.isWhitespace).first?.lowercased() == "/fusion" {
                     if !displayText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        appendMessage(Message(role: .ai, text: displayText))
+                        appendMessage(Message(role: .ai, text: displayText, isNotice: true))
                     }
                 } else {
                     model.items.append(.commandOutput(output))
@@ -4510,7 +4513,7 @@ final class EngineConversationSource: ConversationSource {
         case let .scheduledTaskFire(message):
             // This session notice precedes turnStarted. Keep the ordinary
             // turn-event gate intact for SystemNotice and stale turn data.
-            appendMessage(Message(role: .ai, text: message))
+            appendMessage(Message(role: .ai, text: message, isNotice: true))
 
         case let .loopWakeup(message, companion, streak, _):
             // A scheduled fire precedes turn_started, so it must bypass
@@ -4527,7 +4530,7 @@ final class EngineConversationSource: ConversationSource {
                 wakeup.loopFoldedItemIDs = Set(rows[start...].map(\.id))
             }
             appendMessage(wakeup)
-            if let companion { appendMessage(Message(role: .ai, text: companion)) }
+            if let companion { appendMessage(Message(role: .ai, text: companion, isNotice: true)) }
 
         case let .systemNotice(message, isError):
             guard acceptTurnEvent(event) else { return }
@@ -5852,6 +5855,7 @@ final class EngineConversationSource: ConversationSource {
         } else {
             let buffer = ClientTextBuffer()
             var opened = Message(role: .ai, text: buffer.append(delta.codeUnits))
+            if !allowInactiveReplay { opened.sentAtMs = Int64(Date().timeIntervalSince1970 * 1_000) }
             opened.streamed = true
             appendMessage(opened)
             streamingIndex = model.messages.count - 1
@@ -6130,6 +6134,7 @@ final class EngineConversationSource: ConversationSource {
         let role: Role = (dto.role == "user") ? .user : .ai
         var segments: [RenderedMessage] = []
         var narrative: [ConversationMessageBlock] = []
+        var hasResponseText = false
         var attachedImages = false
 
         func flush() {
@@ -6138,7 +6143,8 @@ final class EngineConversationSource: ConversationSource {
             var message = Message(
                 role: role,
                 text: text(from: narrative),
-                images: attachedImages ? [] : uiMessageImages(from: dto.images)
+                images: attachedImages ? [] : uiMessageImages(from: dto.images),
+                isNotice: role == .ai && (dto.role != "assistant" || !hasResponseText)
             )
             message.sentAtMs = dto.sentAtMs
             message.skillName = role == .user ? dto.skillName : nil
@@ -6147,12 +6153,14 @@ final class EngineConversationSource: ConversationSource {
             segments.append(RenderedMessage(message: message, detail: detail))
             attachedImages = true
             narrative = []
+            hasResponseText = false
         }
 
         for block in dto.blocks {
             switch block {
             case .text, .compactBoundary, .page:
                 if let lowered = messageBlock(from: block) {
+                    if case .text = block { hasResponseText = true }
                     narrative.append(lowered)
                 }
             case let .visualization(reference):
@@ -6555,7 +6563,7 @@ final class EngineConversationSource: ConversationSource {
                 out.messages.append(wakeup)
                 out.items.append(.message(wakeup))
                 if let companion = fire.companion {
-                    var row = Message(id: stableUUID(messageIdentity + "|companion"), role: .ai, text: companion)
+                    var row = Message(id: stableUUID(messageIdentity + "|companion"), role: .ai, text: companion, isNotice: true)
                     row.transcriptUUID = dto.transcriptUuid.flatMap(UUID.init(uuidString:))
                     out.messages.append(row)
                     out.items.append(.message(row))
@@ -6587,6 +6595,7 @@ final class EngineConversationSource: ConversationSource {
                 ensurePendingRun()
             }
             var narrative: [ConversationMessageBlock] = []
+            var hasResponseText = false
             var narrativeSequence = 0
             var reasoningSequence = 0
             let dtoImages = uiMessageImages(from: dto.images)
@@ -6599,7 +6608,8 @@ final class EngineConversationSource: ConversationSource {
                     id: stableUUID("\(messageIdentity)|narrative|\(narrativeSequence)"),
                     role: role,
                     text: text(from: narrative),
-                    images: attachedImages ? [] : dtoImages
+                    images: attachedImages ? [] : dtoImages,
+                    isNotice: role == .ai && (!isAssistant || !hasResponseText)
                 )
                 message.sentAtMs = dto.sentAtMs
                 message.skillName = role == .user ? dto.skillName : nil
@@ -6618,6 +6628,7 @@ final class EngineConversationSource: ConversationSource {
                     ))
                 }
                 narrative = []
+                hasResponseText = false
             }
 
             for block in dto.blocks {
@@ -6727,6 +6738,7 @@ final class EngineConversationSource: ConversationSource {
                             ))
                             pendingRun?.reasoning += text
                         } else {
+                            if case .text = block { hasResponseText = true }
                             narrative.append(lowered)
                         }
                     }

@@ -60,6 +60,22 @@ final class VoiceInteractionControllerTests: XCTestCase {
         XCTAssertEqual(controller.capturePhase, .idle)
     }
 
+    func testOldTranscriptCannotStopAnotherReadAloud() async {
+        let ownership = VoiceInteractionOwnership()
+        let player = GatedAutomaticSpeechPlayer()
+        let preview = VoicePreviewPlayback(player: player, ownership: ownership)
+        let request = VoiceSpeechRequest(text: "second reply", voiceIdentifier: "auto", languageIdentifier: "en", speed: 1)
+        let playback = Task { try await preview.play(request, requestID: UUID()) }
+        await settle()
+        XCTAssertFalse(ownership.available)
+        await preview.stop(requestID: UUID())
+        XCTAssertFalse(player.stopStarted)
+        XCTAssertFalse(ownership.available)
+        player.finishPlayback()
+        _ = await playback.result
+        XCTAssertTrue(ownership.available)
+    }
+
     func testPreviewStopIsSharedAndFailedStopKeepsTheClaimUntilRetry() async {
         let ownership = VoiceInteractionOwnership()
         let player = GatedAutomaticSpeechPlayer(stopSucceeds: false)

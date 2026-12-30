@@ -1,5 +1,6 @@
 import './support/remoteSharedUi';
 import assert from 'node:assert/strict';
+import { AssistantActions } from '../../../packages/chat-ui/AssistantActions';
 import test from 'node:test';
 import type { VaultProvider } from '../../../packages/llm-vault/contracts';
 import { createRequire } from 'node:module';
@@ -170,7 +171,9 @@ test('provider dictation caps GLM capture at the sample boundary and cancels whe
   function Controls({ scope }: { scope: string }) {
     const audio = useWebAudio({ client, locale: 'en', uid: 'user', scope, active: glm.id, providers: [glm],
       insert: text => drafts.push(text) });
-    return createElement(Fragment, null, audio.controls, audio.notice, audio.readButton('reply', 'test'));
+    return createElement(Fragment, null, audio.controls, audio.notice, createElement(AssistantActions, {
+      locale: 'en', messageKey: 'reply', text: 'test', speech: audio.readAction('reply', 'test'),
+    }));
   }
   let tree: any;
   const click = (label: string) => act(async () => { tree.root.findByProps({ 'aria-label': label, type: 'button' }).props.onClick(); });

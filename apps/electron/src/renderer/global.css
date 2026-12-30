@@ -11,6 +11,7 @@
 @import './components/ErrorBanner.css';
 @import './components/DesktopUpdateReminder.css';
 @import './components/DesktopConversationRows.css';
+@import '../../../../packages/chat-ui/assistant-actions.css';
 
 /* The same toggle is used in Bot controls before Settings is opened. */
 .settings-toggle:disabled { opacity: .5; }

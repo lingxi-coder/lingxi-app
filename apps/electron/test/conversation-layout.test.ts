@@ -13,6 +13,18 @@ test('conversation items keep user and assistant roles for split message layout'
   assert.equal(assistant.role, 'assistant');
 });
 
+test('the reply clock comes from the first text delta or the saved timestamp', () => {
+  const start = reduceEvent(emptyConversation(), { type: 'text_delta', text: 'Hi' }, 1234);
+  const streamed = reduceEvent(start, { type: 'text_delta', text: '!' }, 5678).items[0];
+  const saved = conversationFromMessages([
+    { role: 'assistant', sent_at_ms: 1234, blocks: [{ type: 'text', text: 'Hi!' }] },
+  ]).items[0];
+  for (const row of [streamed, saved]) {
+    assert.equal(row.type, 'narration');
+    assert.equal(row.sentAt, 1234);
+  }
+});
+
 test('an echoed prompt records the send instant, and resumed history does not invent one', () => {
   const sentAt = Date.parse('2026-08-26T23:35:00.000Z');
   const item = appendUserPrompt(emptyConversation(), 'hello', [], sentAt).items[0];

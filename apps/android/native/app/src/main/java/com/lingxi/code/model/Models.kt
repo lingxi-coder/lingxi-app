@@ -486,6 +486,8 @@ data class Message(
     val originLabel: String? = null,
     /** Live replies keep their open disclosure after completion, like Desktop. */
     val streamed: Boolean = false,
+    /** Local commands and status notices share AI alignment but cannot be rated as answers. */
+    val isNotice: Boolean = false,
 )
 
 /** A unified "session" reference used by the conversation title bar. */

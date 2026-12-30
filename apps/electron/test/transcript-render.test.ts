@@ -269,14 +269,14 @@ test('ordinary historical assistant messages stay fully visible', () => {
     type: 'narration', id: 'i1', role: 'assistant',
     text: 'A'.repeat(NARRATION_COLLAPSE_MAX_CHARS + 1),
   });
-  assert.doesNotMatch(html, /aria-expanded=/);
+  assert.doesNotMatch(html, /narration-disclosure-trigger|aria-controls="narration-content-/);
   assert.doesNotMatch(html, /Show more|Show less/);
   assert.doesNotMatch(html, /max-height:13\.6em/);
 });
 
 test('short messages render no disclosure affordance', () => {
   const html = renderStage({ type: 'narration', id: 'i1', role: 'assistant', text: 'Short answer.' });
-  assert.doesNotMatch(html, /aria-expanded=/);
+  assert.doesNotMatch(html, /narration-disclosure-trigger|aria-controls="narration-content-/);
   assert.doesNotMatch(html, /Show more|Show less/);
 });
 
@@ -289,20 +289,14 @@ test('user messages use a neutral rounded Codex-style bubble', () => {
   assert.doesNotMatch(html, /accentBg/);
 });
 
-test('only a user row becomes a column; an assistant reply keeps its left-aligned row', () => {
-  // The two roles shared ONE row layout until the user bubble needed the actions
-  // underneath it. Both still have to be asserted: a row→column change that
-  // leaked into the assistant branch would re-align every reply in silence.
-  // Adjacent pairs, not two separate one-property matches: the pair is what
-  // differs between the roles, and it cannot be satisfied by a property that
-  // happens to live on some other element in the Stage chrome.
+test('actions sit underneath each message, with user bubbles aligned right and replies left', () => {
   const user = renderStage({ type: 'narration', id: 'i1', role: 'user', text: 'A question.' });
   assert.match(user, /class="transcript-run-item transcript-user-message"/);
   assert.match(user, /flex-direction:column;align-items:flex-end/);
 
   const assistant = renderStage({ type: 'narration', id: 'i1', role: 'assistant', text: 'An answer.' });
   assert.match(assistant, /class="transcript-run-item"/);
-  assert.match(assistant, /flex-direction:row;justify-content:flex-start/);
+  assert.match(assistant, /flex-direction:column;justify-content:flex-start/);
   assert.doesNotMatch(assistant, /transcript-user-message/);
 });
 
@@ -319,6 +313,23 @@ test('a user message carries its clock and copy affordance under the bubble', ()
   // can brighten the icon; an inline colour would win over it.
   assert.match(html, /--user-message-action:/);
   assert.match(html, /--user-message-action-hover:/);
+});
+
+test('completed replies put copy, feedback, playback, more and the recorded clock under the answer', () => {
+  const sentAt = new Date(2026, 7, 26, 21, 19).getTime();
+  const item = { type: 'narration', id: 'i2', role: 'assistant', text: 'An answer.', sentAt } as const;
+  const reply = renderStage(item);
+  assert.match(reply, /An answer\.[\s\S]*class="assistant-actions"[\s\S]*aria-label="Copy"[\s\S]*aria-label="Rate response"[\s\S]*aria-label="Read aloud"[\s\S]*aria-label="More"[\s\S]*<time>9:19 PM<\/time>/);
+  assert.doesNotMatch(renderStage({ ...item, sentAt: undefined }), /<time>/);
+  for (const other of [{ role: 'user' }, { notice: true }, { tone: 'danger' }, { loopWakeupStreak: 0 }, { text: ' ' }] as const) {
+    assert.doesNotMatch(renderStage({ ...item, ...other }), /class="assistant-actions"/);
+  }
+  const streaming = render(React.createElement(Stage, { running: true, liveItems: [{ ...item, streamed: true }] }));
+  assert.doesNotMatch(streaming, /class="assistant-actions"/);
+  const notices = conversationFromMessages([{ role: 'system', blocks: [{ type: 'text', text: 'Runtime notice' }] }]);
+  const restored = render(React.createElement(Stage, { liveItems: notices.items }));
+  assert.match(restored, /Runtime notice/);
+  assert.doesNotMatch(restored, /class="assistant-actions"/);
 });
 
 test('the actions row keeps its box without a clock and never joins an assistant row', () => {

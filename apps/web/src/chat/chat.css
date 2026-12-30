@@ -179,8 +179,7 @@
 .agent-reasoning summary { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px; background: var(--surface-2); cursor: pointer; list-style: none; }
 .agent-reasoning summary::-webkit-details-marker { display: none; }
 .agent-reasoning p { margin: 8px 0 0; padding-left: 12px; border-left: 2px solid var(--line); line-height: 1.7; white-space: pre-wrap; }
-.agent-answer-tools { display: flex; align-items: center; gap: 2px; margin-top: 6px; margin-left: -8px; }
-.agent-answer-model { margin-left: 6px; color: var(--ink-3); font-size: 12px; }
+.agent-answer .rc-md > :last-child { margin-bottom: 0; }
 .agent-stopped { margin: 4px 0 0; color: var(--ink-3); font-size: 13px; }
 .agent-typing { display: inline-flex; gap: 4px; padding: 8px 0; }
 .agent-typing i { width: 6px; height: 6px; border-radius: 50%; background: var(--ink-3); animation: agent-dot 1.1s infinite ease-in-out; }

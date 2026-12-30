@@ -117,6 +117,24 @@ async function main() {
         }
       }
     }
+    // The real Stage forwards only the anonymous choice to the preload boundary.
+    await run(`window.feedback = []; window.lingxi.recordAssistantFeedback = async value => { window.feedback.push(value); }; void 0`);
+    for (const [revision, choice] of [[1, 0], [2, 1], [3, 1]]) {
+      await run(`document.querySelector('.assistant-actions > button:nth-child(2)').click()`);
+      await settle();
+      assert.deepEqual(await run(`Array.from(document.querySelectorAll('.assistant-action-menu > button'), item => item.textContent)`),
+        ['Good response', 'Bad response']);
+      if (revision === 1 && process.env.LINGXI_DELIVERY_SCREENSHOTS) {
+        await writeFile(process.env.LINGXI_DELIVERY_SCREENSHOTS + '/assistant-feedback.png', (await window.webContents.capturePage()).toPNG());
+      }
+      await run(`document.querySelectorAll('.assistant-action-menu > button')[${choice}].click()`);
+      await settle();
+      assert.equal(await run('document.querySelector(".assistant-action-menu") === null'), true);
+    }
+    const feedback = await run('window.feedback');
+    const response_id = feedback[0].response_id;
+    assert.match(response_id, /^[0-9a-f-]{36}$/);
+    assert.deepEqual(feedback, ['good', 'bad', 'none'].map((rating, i) => ({ response_id, revision: i + 1, rating })));
     // The clock/copy affordance occupies the inter-message gap and reveals on
     // hover without changing the message's height under the reader's pointer.
     const messageBox = `(() => {

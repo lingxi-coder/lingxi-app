@@ -102,6 +102,18 @@ private struct SessionThumbnailPlaceholder: View {
     }
 }
 
+extension Message {
+    func hasResponseActions(detail: ConversationMessageDetail? = nil) -> Bool {
+        guard role == .ai, !isNotice, loopWakeupStreak == nil, visualization == nil,
+              text.contains(where: { !$0.isWhitespace }) else { return false }
+        guard let detail, !detail.blocks.isEmpty else { return true }
+        return detail.blocks.contains { block in
+            guard case let .text(prose) = block else { return false }
+            return prose.contains { !$0.isWhitespace }
+        }
+    }
+}
+
 // MARK: - Message bubble (user right-aligned, AI left)
 struct MessageBubble: View, Equatable {
     @Environment(\.theme) private var t
@@ -109,6 +121,8 @@ struct MessageBubble: View, Equatable {
     @Environment(\.messageBodySize) private var bodySize
     private var collapsedHeight: CGFloat { bodySize * 1.6 * 8 }
     let message: Message
+    // Message.streamed also stays true after completion to preserve disclosure state.
+    var isStreamingTail = false
     var detail: ConversationMessageDetail? = nil
     var expandedToolBlocks: Set<String> = []
     var onToggleToolBlock: (String) -> Void = { _ in }
@@ -124,6 +138,7 @@ struct MessageBubble: View, Equatable {
 
     static func == (lhs: MessageBubble, rhs: MessageBubble) -> Bool {
         lhs.message == rhs.message &&
+            lhs.isStreamingTail == rhs.isStreamingTail &&
             lhs.detail == rhs.detail &&
             lhs.expandedToolBlocks == rhs.expandedToolBlocks &&
             // Without this the fold toggle would change no observed property
@@ -211,31 +226,35 @@ struct MessageBubble: View, Equatable {
                             alignment: .top
                         )
                         .clipped()
-                    HStack(spacing: 4) {
-                        SafetyReportButton(kind: .ai, reference: (message.transcriptUUID ?? message.id).uuidString)
-                            .labelStyle(.iconOnly)
-                            .foregroundStyle(.secondary)
-                            .frame(minWidth: 44, minHeight: 44)
-                        if assistantIsCollapsible {
-                            Button {
-                                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) {
-                                    onToggleAssistantExpanded()
-                                }
-                            } label: {
-                                HStack(spacing: 4) {
-                                    LXIcon(name: .chevron, size: 11, color: t.accent, stroke: 2)
-                                        .rotationEffect(.degrees(isAssistantExpanded ? 180 : 0))
-                                    Text(isAssistantExpanded
-                                        ? String(localized: "chat_run_collapse")
-                                        : String(localized: "chat_run_expand"))
-                                        .font(.system(size: 11.5, weight: .medium))
-                                        .foregroundColor(t.accent)
-                                }
-                                .frame(minHeight: 28)
-                                .contentShape(Rectangle())
+                    if assistantIsCollapsible {
+                        Button {
+                            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) {
+                                onToggleAssistantExpanded()
                             }
-                            .buttonStyle(.plain)
-                            .accessibilityIdentifier("conversation.message.assistant.toggle")
+                        } label: {
+                            HStack(spacing: 4) {
+                                LXIcon(name: .chevron, size: 11, color: t.accent, stroke: 2)
+                                    .rotationEffect(.degrees(isAssistantExpanded ? 180 : 0))
+                                Text(isAssistantExpanded
+                                    ? String(localized: "chat_run_collapse")
+                                    : String(localized: "chat_run_expand"))
+                                    .font(.system(size: 11.5, weight: .medium))
+                                    .foregroundColor(t.accent)
+                            }
+                            .frame(minHeight: 28)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("conversation.message.assistant.toggle")
+                    }
+                    if !isStreamingTail {
+                        if message.hasResponseActions(detail: detail) {
+                            AssistantMessageActions(message: message)
+                        } else {
+                            SafetyReportButton(kind: .ai, reference: (message.transcriptUUID ?? message.id).uuidString)
+                                .labelStyle(.iconOnly)
+                                .foregroundStyle(.secondary)
+                                .frame(minWidth: 44, minHeight: 44)
                         }
                     }
                 }
@@ -1179,43 +1198,61 @@ struct AIText: View, Equatable {
 }
 
 
+extension Message {
+    private static let displayClock: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = .autoupdatingCurrent
+        formatter.dateFormat = "h:mm a"
+        return formatter
+    }()
+
+    var displayTime: String? {
+        guard let milliseconds = sentAtMs else { return nil }
+        return Self.displayClock.string(from: Date(timeIntervalSince1970: Double(milliseconds) / 1_000))
+    }
+}
+
 private struct UserMessageActions: View {
     @Environment(\.theme) private var t
     let message: Message
-    @State private var copyRevision = 0
-    @State private var copied = false
-
-    private var clock: String? {
-        guard let milliseconds = message.sentAtMs else { return nil }
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "h:mm a"
-        return formatter.string(from: Date(timeIntervalSince1970: Double(milliseconds) / 1_000))
-    }
 
     var body: some View {
         HStack(spacing: 8) {
-            if let clock {
+            if let clock = message.displayTime {
                 Text(clock)
                     .monospacedDigit()
                     .accessibilityIdentifier("conversation.message.user.time")
             }
-            Button {
-                UIPasteboard.general.string = message.text
-                copied = true
-                copyRevision += 1
-            } label: {
+            MessageCopyButton(text: message.text) { copied in
                 LXIcon(name: copied ? .check : .copy, size: 13, color: t.text3)
                     .frame(width: 28, height: 28)
                     // Keep a 44pt hit region without a tall metadata row.
                     .contentShape(.rect.inset(by: -8))
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(Text(String(localized: copied ? "chat_message_copied" : "chat_message_copy")))
             .accessibilityIdentifier("conversation.message.user.copy")
         }
         .font(.system(size: 11))
         .foregroundStyle(t.text3)
+    }
+}
+
+struct MessageCopyButton<Label: View>: View {
+    let text: String
+    let label: (Bool) -> Label
+    @State private var copyRevision = 0
+    @State private var copied = false
+
+    var body: some View {
+        Button {
+            UIPasteboard.general.string = text
+            copied = true
+            copyRevision += 1
+        } label: {
+            label(copied)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text(String(localized: copied ? "chat_message_copied" : "chat_message_copy")))
         .task(id: copyRevision) {
             guard copyRevision > 0 else { return }
             #if DEBUG && targetEnvironment(simulator)

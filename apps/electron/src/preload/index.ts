@@ -190,6 +190,7 @@ const CH_DIAGNOSTICS_GET = 'lingxi:diagnostics:get';
 const CH_DIAGNOSTICS_COPY = 'lingxi:diagnostics:copy';
 const CH_DIAGNOSTICS_EXPORT = 'lingxi:diagnostics:export';
 const CH_CLIPBOARD_WRITE_TEXT = 'lingxi:clipboard:writeText';
+const CH_ASSISTANT_FEEDBACK = 'lingxi:telemetry:assistant-feedback';
 const CH_PROJECT_SESSIONS_LIST = 'lingxi:project-sessions:list';
 const CH_SESSION_NEW = 'lingxi:session:new';
 const CH_SESSION_OPEN = 'lingxi:session:open';
@@ -370,6 +371,7 @@ export interface LingxiApi {
   reportSessionRecovery(sample: SessionRecoveryDiagnostic): void;
   copyDiagnostics(): Promise<void>;
   copyText(text: string): Promise<void>;
+  recordAssistantFeedback(feedback: import('../../../../packages/chat-ui/responseReaction.js').ResponseReaction): Promise<void>;
   setInterfaceLocale(locale: string, followSystem: boolean): Promise<void>;
   exportDiagnostics(): Promise<string | null>;
   listProjectSessions(projectPath: string, scope?: SessionCatalogScope): Promise<ProjectSessionCatalogState & { projectPath: string; conversationSpaces: ConversationSpacesSnapshot }>;
@@ -836,6 +838,7 @@ const api: LingxiApi = {
   reportSessionRecovery,
   copyDiagnostics: () => ipcRenderer.invoke(CH_DIAGNOSTICS_COPY) as Promise<void>,
   copyText: (text) => ipcRenderer.invoke(CH_CLIPBOARD_WRITE_TEXT, text) as Promise<void>,
+  recordAssistantFeedback: feedback => ipcRenderer.invoke(CH_ASSISTANT_FEEDBACK, feedback) as Promise<void>,
   setInterfaceLocale: (locale, followSystem) => ipcRenderer.invoke(CH_INTERFACE_LOCALE, locale, followSystem) as Promise<void>,
   exportDiagnostics: () => ipcRenderer.invoke(CH_DIAGNOSTICS_EXPORT) as Promise<string | null>,
   listProjectSessions: (projectPath, scope) => ipcRenderer.invoke(CH_PROJECT_SESSIONS_LIST, projectPath, scope) as Promise<ProjectSessionCatalogState & { projectPath: string; conversationSpaces: ConversationSpacesSnapshot }>,

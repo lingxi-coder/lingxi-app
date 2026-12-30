@@ -9,6 +9,7 @@ struct ConversationTimelineView: View {
     @Environment(\.sessionImageLoader) private var imageLoader
     @ScaledMetric(relativeTo: .body) private var spacingScale: CGFloat = 1
     @State private var imagePrefetcher = SessionThumbnailPrefetcher()
+    @State private var responses = AssistantResponseStore()
 
     let groups: [ConversationTimelineGroup]
     var liveToolIDs: Set<String>? = nil
@@ -29,16 +30,25 @@ struct ConversationTimelineView: View {
     var onResultVisibility: ((String, UUID, Bool) -> Void)?
 
     var body: some View {
+        @Bindable var actions = responses
         let segments = timelineSegments
         let thumbnails = Self.thumbnailLayout(segments)
         LazyVStack(alignment: .leading, spacing: 0) {
             ForEach(Array(segments.enumerated()), id: \.element.id) { index, segment in
-                visibleSegment(segment)
+                visibleSegment(segment, streamingTail: streaming && hasLiveOwner && index == segments.count - 1)
                     .background(t.accent.opacity(highlightedRowID == segment.id ? 0.12 : 0), in: .rect(cornerRadius: 10))
                     .padding(.top, index == 0 ? 0 : Self.spacing(before: segments[index - 1], current: segment) * spacingScale)
             }
         }
         .scrollTargetLayout()
+        .environment(responses)
+        .onChange(of: visualizationSessionId) { _, _ in
+            responses.stopReading()
+            responses = AssistantResponseStore()
+        }
+        .alert("chat_response_read_failed", isPresented: $actions.readFailed) {
+            Button("common_close", role: .cancel) {}
+        }
         .onChange(of: thumbnails, initial: true) { _, layout in
             updateThumbnails(layout)
         }
@@ -46,7 +56,10 @@ struct ConversationTimelineView: View {
             imagePrefetcher.stopRequests()
             updateThumbnails(thumbnails)
         }
-        .onDisappear { imagePrefetcher.reset() }
+        .onDisappear {
+            imagePrefetcher.reset()
+            responses.stopReading()
+        }
     }
 
     /// Keep related rows close on iPhone without depending on activity visibility.
@@ -84,7 +97,7 @@ struct ConversationTimelineView: View {
         )
     }
 
-    private func visibleSegment(_ segment: Segment) -> some View {
+    private func visibleSegment(_ segment: Segment, streamingTail: Bool) -> some View {
         func visibilityChanged(_ visible: Bool) {
             if let onResultVisibility, case let .message(_, message) = segment, message.role == .ai,
                let uuid = message.transcriptUUID {
@@ -92,7 +105,7 @@ struct ConversationTimelineView: View {
             }
             imagePrefetcher.setVisible(segment.id, visible)
         }
-        return segmentView(segment)
+        return segmentView(segment, streamingTail: streamingTail)
             .onScrollVisibilityChange(threshold: 0.01, visibilityChanged)
             .onDisappear { visibilityChanged(false) }
     }
@@ -131,7 +144,7 @@ struct ConversationTimelineView: View {
     }
 
     @ViewBuilder
-    private func segmentView(_ segment: Segment) -> some View {
+    private func segmentView(_ segment: Segment, streamingTail: Bool) -> some View {
         switch segment {
         case let .skillInstructions(rowID, message, name):
             ConversationSkillInstructionsRow(name: name, text: message.text,
@@ -148,6 +161,7 @@ struct ConversationTimelineView: View {
         case let .message(rowID, message):
             MessageBubble(
                 message: message,
+                isStreamingTail: streamingTail,
                 detail: messageDetails[message.id],
                 expandedToolBlocks: ConversationToolExpansionKey.structuredToolIDs(
                     in: expandedToolCalls,

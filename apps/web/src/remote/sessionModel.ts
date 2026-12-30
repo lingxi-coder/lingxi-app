@@ -91,6 +91,13 @@ export class TranscriptBuilder {
   static from(messages: readonly MessageDto[], records: readonly RemoteSeqRecord[]): TranscriptBuilder {
     const builder = new TranscriptBuilder(messages);
     for (const { record } of records) builder.apply(record);
+    // Replayed deltas have no wire timestamp. The local replay time is not
+    // the reply time. Keep the stored message clocks and future live arrivals.
+    if (records.length) {
+      const { conversation } = builder;
+      builder.conversation = { ...conversation, items: conversation.items.map(item =>
+        item.type === 'narration' && item.streamed ? { ...item, sentAt: undefined } : item) };
+    }
     return builder;
   }
 

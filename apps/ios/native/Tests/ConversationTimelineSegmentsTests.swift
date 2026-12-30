@@ -8,6 +8,52 @@ import SwiftUI
 /// `ForEach` id, SwiftUI tears the row down and rebuilds it, which moves the
 /// scroll position under the reader.
 final class ConversationTimelineSegmentsTests: XCTestCase {
+    func testResponseActionsRequireAssistantProse() {
+        var reply = Message(role: .ai, text: "Reply")
+        XCTAssertTrue(reply.hasResponseActions())
+        XCTAssertFalse(Message(role: .user, text: "Prompt").hasResponseActions())
+        XCTAssertFalse(Message(role: .ai, text: "   \n").hasResponseActions())
+        XCTAssertFalse(Message(role: .ai, text: "Scheduled", isNotice: true).hasResponseActions())
+        let status = ConversationMessageBlock.compactBoundary(messagesBefore: 2, messagesAfter: 1, summary: "Compacted")
+        XCTAssertFalse(reply.hasResponseActions(detail: .init(blocks: [status, .redactedThinking, .text(" ")])))
+        XCTAssertTrue(reply.hasResponseActions(detail: .init(blocks: [status, .text("Reply")])))
+        reply.loopWakeupStreak = 0
+        XCTAssertFalse(reply.hasResponseActions())
+    }
+
+    @MainActor
+    func testStreamingTailBecomesActionableEvenIfItsLastDeltaWasTheFinalReply() {
+        var reply = Message(role: .ai, text: "Done")
+        reply.streamed = true
+        let streaming = MessageBubble(message: reply, isStreamingTail: true)
+        let complete = MessageBubble(message: reply, isStreamingTail: false)
+        XCTAssertNotEqual(streaming, complete)
+        XCTAssertEqual(complete, MessageBubble(message: reply))
+    }
+
+    func testAssistantRatingsSwitchClearAndSendOnlyAnonymousResponseFields() throws {
+        let first = AssistantResponseReaction(selecting: .good, after: nil)
+        let changed = AssistantResponseReaction(selecting: .bad, after: first)
+        let cleared = AssistantResponseReaction(selecting: .bad, after: changed)
+        XCTAssertEqual([first.revision, changed.revision, cleared.revision], [1, 2, 3])
+        XCTAssertEqual([first.rating, changed.rating, cleared.rating], [.good, .bad, .unrated])
+        XCTAssertEqual(changed.responseID, first.responseID)
+        XCTAssertEqual(cleared.responseID, first.responseID)
+        XCTAssertNotEqual(AssistantResponseReaction(selecting: .good, after: nil).responseID, first.responseID)
+        XCTAssertEqual(first.responseID.uuid.6 >> 4, 4)
+        let request = try cleared.request(token: "login-token")
+        XCTAssertEqual(request.httpMethod, "POST")
+        XCTAssertEqual(request.url?.path, "/telemetryApi/v1/telemetry/reaction")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer login-token")
+        let body = try XCTUnwrap(request.httpBody)
+        let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
+        XCTAssertEqual(Set(fields.keys), ["response_id", "revision", "rating", "platform"])
+        XCTAssertEqual(fields["response_id"] as? String, first.responseID.uuidString)
+        XCTAssertEqual(fields["rating"] as? String, "none")
+        XCTAssertEqual(fields["revision"] as? Int, 3)
+        XCTAssertEqual(fields["platform"] as? String, "ios")
+    }
+
     @MainActor
     func testThinkingFirstAndMixedToolsRenderOneStableActivityHeader() throws {
         let thought = ConversationTimelineGroup(id: "thought", runID: "R1",

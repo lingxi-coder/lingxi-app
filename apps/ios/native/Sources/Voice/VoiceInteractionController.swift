@@ -34,6 +34,25 @@ struct VoiceSpeechRequest: Equatable {
     var configurationRevision: UInt64? = nil
     var configurationSnapshot: AudioConfigurationSnapshot? = nil
     var audioOwner: IOSAudioOwner? = nil
+
+    @MainActor
+    static func assistantReply(_ text: String, snapshot: AudioConfigurationSnapshot, owner: IOSAudioOwner?) -> Self {
+        let route = AudioConfigurationRuntime.route(kind: .speech, snapshot: snapshot)
+        return Self(
+            text: text,
+            voiceIdentifier: route.effective?.voiceId ?? VoiceOptionIdentity.systemDefault,
+            languageIdentifier: resolveAudioLanguageForNativeDevice(
+                configured: snapshot.configuration.language,
+                deviceLocale: Locale.autoupdatingCurrent.identifier
+            ),
+            speed: snapshot.configuration.rate,
+            route: route,
+            maxPayloadBytes: IOSAudioService.shared.maximumPayloadBytes,
+            configurationRevision: snapshot.revision,
+            configurationSnapshot: snapshot,
+            audioOwner: owner
+        )
+    }
 }
 
 struct VoiceSpeechConfiguration: Equatable {
@@ -464,7 +483,7 @@ final class SystemVoiceSpeechStream: NSObject, VoiceSpeechStreamingSession, AVSp
     }
 }
 
-/// Process-wide owner for settings/onboarding previews. A preview can outlive
+/// Process-wide owner for previews and manual read-aloud. A request can outlive
 /// its SwiftUI row, so the task and player live here and can be stopped and
 /// awaited before Flow Mode tries to acquire the microphone lease.
 @MainActor
@@ -474,6 +493,7 @@ final class VoicePreviewPlayback {
     private let player: any VoiceSpeechPlaying
     private let ownership: VoiceInteractionOwnership
     private var activeID: UUID?
+    private var activeRequestID: UUID?
     private var activeTask: Task<VoiceSpeechPlaybackOutcome, Error>?
     private var stopping: Task<Bool, Never>?
     private var needsStopConfirmation = false
@@ -483,7 +503,8 @@ final class VoicePreviewPlayback {
         self.ownership = ownership ?? .shared
     }
 
-    func play(_ request: VoiceSpeechRequest) async throws -> VoiceSpeechPlaybackOutcome {
+    func play(_ request: VoiceSpeechRequest, requestID: UUID = UUID()) async throws -> VoiceSpeechPlaybackOutcome {
+        try Task.checkCancellation()
         guard await stop() else { throw AudioServiceFailure.busy }
         try Task.checkCancellation()
         let id = try ownership.acquirePreview()
@@ -493,13 +514,16 @@ final class VoicePreviewPlayback {
             return try await player.speak(request)
         }
         activeID = id
+        activeRequestID = requestID
         activeTask = task
         defer { if !needsStopConfirmation { clearIfCurrent(id) } }
         return try await task.value
     }
 
     @discardableResult
-    func stop() async -> Bool {
+    func stop(requestID: UUID? = nil) async -> Bool {
+        // A disappearing transcript must not stop a newer preview or another reply.
+        if let requestID, requestID != activeRequestID { return true }
         if let stopping { return await stopping.value }
         guard let task = activeTask, let id = activeID else { return true }
         needsStopConfirmation = true
@@ -518,6 +542,7 @@ final class VoicePreviewPlayback {
     private func clearIfCurrent(_ id: UUID) {
         guard activeID == id else { return }
         activeID = nil
+        activeRequestID = nil
         activeTask = nil
         needsStopConfirmation = false
         ownership.releasePreview(id)
@@ -2146,21 +2171,7 @@ final class VoiceInteractionController {
         pendingAutomaticCompletion = nil
 
         let operation = nextGeneration()
-        let route = AudioConfigurationRuntime.route(kind: .speech, snapshot: snapshot)
-        let request = VoiceSpeechRequest(
-            text: text,
-            voiceIdentifier: route.effective?.voiceId ?? VoiceOptionIdentity.systemDefault,
-            languageIdentifier: resolveAudioLanguageForNativeDevice(
-                configured: snapshot.configuration.language,
-                deviceLocale: Locale.autoupdatingCurrent.identifier
-            ),
-            speed: snapshot.configuration.rate,
-            route: route,
-            maxPayloadBytes: IOSAudioService.shared.maximumPayloadBytes,
-            configurationRevision: snapshot.revision,
-            configurationSnapshot: snapshot,
-            audioOwner: audioOwner
-        )
+        let request = VoiceSpeechRequest.assistantReply(text, snapshot: snapshot, owner: audioOwner)
         speechTask?.cancel()
         speechTask = Task { @MainActor [weak self] in
             guard let self else { return }
@@ -2394,7 +2405,7 @@ final class VoiceInteractionController {
         #endif
     }
 
-    private static func spokenText(from markdown: String) -> String {
+    static func spokenText(from markdown: String) -> String {
         markdown
             .replacingOccurrences(of: "```", with: "")
             .replacingOccurrences(of: "`", with: "")

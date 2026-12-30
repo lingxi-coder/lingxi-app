@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { VoicePicker } from '../../../../../packages/chat-ui/VoicePicker';
 import { audioGlyphs } from '../../../../../packages/chat-ui/audioGlyphs';
 import type { VaultProvider } from '../../../../../packages/llm-vault/contracts';
@@ -319,13 +319,17 @@ export function useWebAudio({ locale, uid, scope, client, providers = [], active
       {' · '}{input?.label ?? t('System', '系统')}</span>
     <button type="button" onClick={stop}>{t('Cancel', '取消')}</button>
   </div> : null;
-  const readButton = (id: string, text: string) => {
+  // A streaming token must not invalidate the read controls on older answers.
+  const activeSpeak = useRef(speak);
+  useLayoutEffect(() => { activeSpeak.current = speak; });
+  const providerLabel = selectedProviders['speech']?.label;
+  const readAction = useCallback((id: string, text: string) => {
     const title = playing === id ? t('Stop reading', '停止朗读') : t('Read aloud', '朗读');
-    return <button type="button" className="chat-icon-button" aria-label={title} title={[title, selectedProviders['speech']?.label].filter(Boolean).join(' · ')}
-      disabled={!!phase && phase !== 'playing'} onClick={() => void speak(id, text)}>
-      {playing === id ? glyph('stop') : <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-        <path d="M11 4 5 9H2v6h3l6 5zM15 9a4 4 0 0 1 0 6M18 5a9 9 0 0 1 0 14" /></svg>}
-    </button>;
-  };
-  return { controls, dictation, busy: !!phase, notice, readButton, stop };
+    return {
+      title: [title, providerLabel].filter(Boolean).join(' · '),
+      playing: playing === id, disabled: !!phase && phase !== 'playing',
+      toggle: () => void activeSpeak.current(id, text),
+    };
+  }, [locale, playing, phase, providerLabel]);
+  return { controls, dictation, busy: !!phase, notice, readAction, stop };
 }

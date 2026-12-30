@@ -215,6 +215,10 @@
         "function": { "functionId": "safetyApi", "region": "us-central1" }
       },
       {
+        "source": "/v1/telemetry/reaction",
+        "function": { "functionId": "telemetryApi", "region": "us-central1" }
+      },
+      {
         "source": "/v1/inbox{,/**}",
         "function": {
           "functionId": "inboxApi",

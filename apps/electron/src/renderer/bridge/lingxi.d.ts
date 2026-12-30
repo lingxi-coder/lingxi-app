@@ -253,6 +253,7 @@ export interface LingxiApi {
   reportSessionRecovery?(sample: import('../../shared/sessionRecovery').SessionRecoveryDiagnostic): void;
   copyDiagnostics(): Promise<void>;
   copyText(text: string): Promise<void>;
+  recordAssistantFeedback?(feedback: import('../../../../../packages/chat-ui/responseReaction').ResponseReaction): Promise<void>;
   setInterfaceLocale(locale: string, followSystem: boolean): Promise<void>;
   exportDiagnostics(): Promise<string | null>;
   listProjectSessions(projectPath: string, scope?: SessionCatalogScope): Promise<ProjectSessionCatalogState & { projectPath: string; conversationSpaces: ConversationSpacesSnapshot }>;

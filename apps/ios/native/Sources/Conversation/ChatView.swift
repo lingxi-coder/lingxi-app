@@ -874,6 +874,7 @@ struct ChatView: View {
                 )
             }
         }
+        .environment(\.responseAudioOwner, source.voiceAudioOwner)
         .sheet(item: $convo.deepLinkRuntimeTarget) { target in
             DeepLinkRuntimeDetail(target: target, source: source, convo: convo)
         }

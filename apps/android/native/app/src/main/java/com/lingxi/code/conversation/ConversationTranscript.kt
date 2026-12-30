@@ -76,7 +76,7 @@ fun transcriptFromDtos(
             }
         }
         messages.add(message)
-        build.loopWakeup?.companion?.let { messages.add(Message(role = Role.Ai, text = it)) }
+        build.loopWakeup?.companion?.let { messages.add(Message(role = Role.Ai, text = it, isNotice = true)) }
     }
     return messages
 }
@@ -147,6 +147,7 @@ private class MessageBuild(
     val role: Role = if (wireRole.equals("user", ignoreCase = true)) Role.User else Role.Ai
     val textParts = mutableListOf<String>().apply { loopWakeup?.let { add(it.message) } }
     val blocks = mutableListOf<MessageContent>()
+    private var hasResponseText = false
 
     /**
      * True when the message has anything to show — i.e. exactly what
@@ -170,6 +171,7 @@ private class MessageBuild(
         sentAtMs = sentAtMs,
         skillName = skillName?.takeIf { role == Role.User },
         role = role,
+        isNotice = role == Role.Ai && !hasResponseText,
         text = textParts.filter { it.isNotBlank() }.joinToString("\n\n"),
         images = messageImages(images),
         remoteImages = images.filter { it.url.isNotBlank() && !it.url.startsWith("data:") },
@@ -202,7 +204,11 @@ private class MessageBuild(
         orphanHost: () -> MessageBuild?,
     ) {
         when (block) {
-            is MessageBlockDto.Text -> addText(block.text.displayText())
+            is MessageBlockDto.Text -> {
+                val text = block.text.displayText()
+                if (text.isNotBlank()) hasResponseText = true
+                addText(text)
+            }
             // Only live reasoning has a Thinking row. Ignoring these blocks
             // also keeps tool groups contiguous across historical reasoning.
             is MessageBlockDto.Thinking, is MessageBlockDto.RedactedThinking -> Unit

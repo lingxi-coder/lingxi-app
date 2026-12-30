@@ -152,6 +152,7 @@ function SignedIn({ uid, locale, route }: { uid: string; locale: Locale; route: 
       );
       return (
         <SessionView
+          uid={uid}
           key={`${uid}:${hostId}:${target.sessionId}`}
           locale={locale}
           client={remote.client}

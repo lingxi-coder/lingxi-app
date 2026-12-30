@@ -896,7 +896,7 @@ class ChatViewModel(
                 _state.update { state ->
                     if (state.session.id != session) state else state.copy(
                         messages = state.messages + Message(role = Role.User, text = raw) +
-                            listOfNotNull(output.takeIf(String::isNotBlank)?.let { Message(role = Role.Ai, text = it) }),
+                            listOfNotNull(output.takeIf(String::isNotBlank)?.let { Message(role = Role.Ai, text = it, isNotice = true) }),
                     )
                 }
                 return
@@ -981,7 +981,7 @@ class ChatViewModel(
             }
             is ClientEvent.ScheduledTaskFire -> _state.update { current ->
                 // Session notice arrives before TurnStarted and is not a loop-fold marker.
-                current.copy(messages = current.messages + Message(role = Role.Ai, text = event.message))
+                current.copy(messages = current.messages + Message(role = Role.Ai, text = event.message, isNotice = true))
             }
             is ClientEvent.LoopWakeup -> _state.update { current ->
                 val rows = buildChatRenderItems(current)
@@ -994,7 +994,7 @@ class ChatViewModel(
                     role = Role.Ai, text = event.message,
                     loopWakeupStreak = event.streak, loopFoldedItemIds = folded,
                     loopPreexistingItemIds = rows.map { it.key }.toSet(),
-                ) + listOfNotNull(event.companion?.let { Message(role = Role.Ai, text = it) }))
+                ) + listOfNotNull(event.companion?.let { Message(role = Role.Ai, text = it, isNotice = true) }))
             }
             is ClientEvent.AskUserQuestion -> {
                 var inserted = false
@@ -3781,7 +3781,9 @@ class ChatViewModel(
                 _state.update { state ->
                     state.copy(
                         streaming = false,
-                        messages = if (inMessages && event.display.isNotBlank()) state.messages + Message(role = Role.Ai, text = event.display) else state.messages,
+                        messages = if (inMessages && event.display.isNotBlank()) {
+                            state.messages + Message(role = Role.Ai, text = event.display, isNotice = true)
+                        } else state.messages,
                         commandResult = if (!inMessages && event.display.isNotBlank()) ConversationCommandOutput(pending?.raw.orEmpty(), event.display, event.isError) else null,
                         streamingMessage = null,
                         statusLine = null,
@@ -3891,6 +3893,7 @@ class ChatViewModel(
                     val uuids = assistantTranscriptUuidsByIdentity[identity].orEmpty().ifEmpty { pendingAssistantTranscriptUuids.toList() }
                     val completed = (state.streamingMessage?.let { live -> message.copy(id = live.id, streamed = true) } ?: message)
                         .copy(transcriptUuid = message.transcriptUuid ?: uuids.firstOrNull(), transcriptAliases = message.transcriptAliases + uuids)
+                        .withReceiptTime()
                     pendingAssistantTranscriptUuids.clear()
                     if (identity != null) assistantRowsByIdentity[identity] = completed.id
                     // Some hosts emit MessageComplete before TurnEnded. Settle
@@ -3970,7 +3973,7 @@ class ChatViewModel(
                     val settled = s.settleTurn(
                         run = (s.agentRun ?: AgentRunState(turnId = token))
                             .finish(AgentRunOutcome.Completed),
-                        settling = completed,
+                        settling = completed.withReceiptTime(),
                     )
                     s.copy(
                         streaming = false,
@@ -4001,7 +4004,7 @@ class ChatViewModel(
                         } else {
                             run
                         },
-                        settling = it.streamingMessage?.withoutPendingVisualizations(),
+                        settling = it.streamingMessage?.withoutPendingVisualizations()?.withReceiptTime(),
                     )
                     it.copy(
                         streaming = false,
@@ -4015,6 +4018,10 @@ class ChatViewModel(
         }
         reportBackgroundTurnState()
     }
+
+    // Only a live completion supplies a fallback. Restoring history keeps absent times absent.
+    private fun Message.withReceiptTime() =
+        if (sentAtMs == null) copy(sentAtMs = System.currentTimeMillis()) else this
 
     override fun onCleared() {
         pendingAuthoringRetry = null

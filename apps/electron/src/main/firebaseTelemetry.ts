@@ -2,8 +2,12 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { randomBytes, randomUUID } from 'node:crypto';
 import type { PromptSource } from './bridgeTypes.js';
 import { firebaseTelemetryEnabled, telemetryPrivacyDisabled } from './telemetryPolicy.js';
+import type { ResponseReaction } from '../../../../packages/chat-ui/responseReaction.js';
 
-const endpoint = 'https://us-central1-lingxi-5e4b2.cloudfunctions.net/telemetryApi/api/event_logging/v2/batch';
+const endpoints = {
+  batch: 'https://us-central1-lingxi-5e4b2.cloudfunctions.net/telemetryApi/api/event_logging/v2/batch',
+  reaction: 'https://us-central1-lingxi-5e4b2.cloudfunctions.net/telemetryApi/v1/telemetry/reaction',
+};
 type EventName = 'tengu_input_prompt' | 'tengu_orchestrator_turn_streaming_completed';
 type Fields = Record<string, string | boolean | number>;
 export interface TelemetryAccount {
@@ -65,6 +69,8 @@ export class FirebaseTelemetry {
   private readonly env: Fields;
   private readonly abort = new AbortController();
   private readonly queue: { enqueued: number; events: [WireEvent, WireEvent] }[] = [];
+  private readonly reactions = new Map<string, ResponseReaction>();
+  private sendingReactions?: Promise<void>;
   private readonly counts = {
     generated: 0, acknowledged: 0, overflow: 0, expired: 0, revoked: 0, rejected: 0,
     timedOut: 0, exhausted: 0, inFlight: 0, peak: 0, retries: 0,
@@ -72,7 +78,7 @@ export class FirebaseTelemetry {
   private pending?: Promise<void>;
   private timer?: NodeJS.Timeout;
   private nextReport = 0;
-  private cooldown = 0;
+  private cooldown = { batch: 0, reaction: 0 };
   private epoch?: number;
   private readonly defaultSession = { id: randomUUID(), index: 0 };
 
@@ -91,8 +97,48 @@ export class FirebaseTelemetry {
   }
 
   private active(epoch: number) {
-    return !this.abort.signal.aborted && !telemetryPrivacyDisabled(process.env)
+    return !this.abort.signal.aborted && !telemetryPrivacyDisabled(process.env) && firebaseTelemetryEnabled(process.env)
       && this.account.epoch() === epoch;
+  }
+
+  private selectEpoch(epoch: number) {
+    if (this.epoch === epoch) return;
+    this.counts.revoked += this.queue.length * 2;
+    this.queue.length = 0;
+    this.reactions.clear();
+    this.cooldown = { batch: 0, reaction: 0 };
+    this.epoch = epoch;
+  }
+
+  // Votes have their own endpoint and revision order. Never put a vote in a
+  // turn pair or attach the turn's prompt ID, session or environment to it.
+  recordAssistantFeedback(feedback: ResponseReaction) {
+    const epoch = this.account.epoch();
+    if (epoch === undefined || !this.active(epoch)) return;
+    this.selectEpoch(epoch);
+    const previous = this.reactions.get(feedback.response_id);
+    if (previous ? previous.revision >= feedback.revision : this.reactions.size >= 32) return;
+    this.reactions.set(feedback.response_id, feedback);
+    if (!this.sendingReactions) void this.flushReactions();
+  }
+
+  private async flushReactions() {
+    while (this.sendingReactions || this.reactions.size) {
+      this.sendingReactions ??= this.drainReactions().finally(() => { this.sendingReactions = undefined; });
+      await this.sendingReactions;
+    }
+  }
+
+  private async drainReactions() {
+    while (this.reactions.size) {
+      if (this.cooldown.reaction > Date.now()) await this.waitForCooldown('reaction');
+      const feedback = this.reactions.values().next().value;
+      if (!feedback) return;
+      const { response_id, revision, rating } = feedback;
+      this.reactions.delete(response_id);
+      const body = JSON.stringify({ response_id, revision, rating, platform: 'desktop' });
+      await this.send(this.epoch!, body, 'reaction').catch(() => {});
+    }
   }
 
   private event(name: EventName, fields: Fields, session: string, interactive: boolean) {
@@ -119,12 +165,7 @@ export class FirebaseTelemetry {
       finish: (outcome: string) => {
         this.counts.generated += 2;
         if (!this.active(epoch)) { this.counts.revoked += 2; return; }
-        if (this.epoch !== epoch) {
-          this.counts.revoked += this.queue.length * 2;
-          this.queue.length = 0;
-          this.cooldown = 0;
-          this.epoch = epoch;
-        }
+        this.selectEpoch(epoch);
         this.expireOldPairs();
         if (this.queue.length >= 128) {
           this.counts.overflow += 2;
@@ -143,22 +184,22 @@ export class FirebaseTelemetry {
     };
   }
 
-  private async send(epoch: number, body: string): Promise<Result> {
+  private async send(epoch: number, body: string, destination: keyof typeof endpoints = 'batch'): Promise<Result> {
     let remaining = this.deadlineMs;
     for (let attempt = 0; attempt < 2; attempt++) {
       if (!this.active(epoch)) return 'revoked';
-      if (attempt) await this.waitForCooldown();
+      if (attempt) await this.waitForCooldown(destination);
       if (this.abort.signal.aborted) return 'revoked';
       if (remaining <= 0) return 'timedOut';
       const started = performance.now();
       const signal = AbortSignal.any([this.abort.signal, AbortSignal.timeout(Math.ceil(remaining))]);
       try {
         if (!this.active(epoch)) return 'revoked';
-        if (attempt) this.counts.retries++;
+        if (attempt && destination === 'batch') this.counts.retries++;
         const token = await waitForToken(this.account.token(), signal);
         if (!this.active(epoch)) return 'revoked';
         if (!token) return 'rejected';
-        const response = await fetch(endpoint, {
+        const response = await fetch(endpoints[destination], {
           method: 'POST', redirect: 'error', body,
           signal: AbortSignal.any([signal, AbortSignal.timeout(5000)]),
           headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
@@ -166,11 +207,11 @@ export class FirebaseTelemetry {
         void response.body?.cancel().catch(() => undefined);
         if (response.ok) return 'acknowledged';
         if (response.status < 500 && response.status !== 429) return 'rejected';
-        if (this.epoch === epoch) this.cooldown = Date.now() + backoff(response.headers.get('retry-after'));
+        if (this.epoch === epoch) this.cooldown[destination] = Date.now() + backoff(response.headers.get('retry-after'));
       } catch {
         if (!this.active(epoch)) return 'revoked';
         if (signal.aborted) return 'timedOut';
-        if (this.epoch === epoch) this.cooldown = Date.now() + backoff(null);
+        if (this.epoch === epoch) this.cooldown[destination] = Date.now() + backoff(null);
       } finally {
         remaining -= performance.now() - started;
       }
@@ -180,8 +221,8 @@ export class FirebaseTelemetry {
 
   // Server-directed cooldown does not consume active I/O time. Leave
   // subsequent batches queued so no unattempted event is counted as timed out.
-  private async waitForCooldown() {
-    const wait = this.cooldown - Date.now();
+  private async waitForCooldown(destination: keyof typeof endpoints) {
+    const wait = this.cooldown[destination] - Date.now();
     if (wait > 0) await delay(Math.min(wait, 60_000), undefined, { signal: this.abort.signal }).catch(() => {});
   }
 
@@ -195,7 +236,7 @@ export class FirebaseTelemetry {
 
   private async drain() {
     while (this.queue.length) {
-      if (this.cooldown > Date.now()) await this.waitForCooldown();
+      if (this.cooldown.batch > Date.now()) await this.waitForCooldown('batch');
       this.expireOldPairs();
       if (!this.queue.length) { this.publish(); break; }
       const events = this.queue.splice(0, 16).flatMap(pair => pair.events);
@@ -214,11 +255,13 @@ export class FirebaseTelemetry {
       this.pending ??= this.drain().finally(() => { this.pending = undefined; });
       await this.pending;
     }
+    await this.flushReactions();
   }
 
   disable() {
     clearTimeout(this.timer);
     this.abort.abort();
+    this.reactions.clear();
     this.counts.revoked += this.queue.length * 2;
     this.queue.length = 0;
   }

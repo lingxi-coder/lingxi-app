@@ -1,6 +1,8 @@
-import { ReportButton } from './SafetyReport';
+import { AssistantActions, ResponseReactionScope } from '../../../../../packages/chat-ui/AssistantActions';
+import { useTranscriptSpeech, type TranscriptAudio } from '../audio/transcriptSpeech';
+import { assistantReportAction, ReportButton, ReportForm } from './SafetyReport';
 import { computerPreview, LiveWorkPreview } from './LiveWorkPreview';
-import { tr } from '../i18n/locale';
+import { currentLocale, tr } from '../i18n/locale';
 import { EMPTY_TRANSCRIPT_HISTORY, type TranscriptHistoryState } from '../../shared/sessionHistory';
 import { crossSessionMessage } from './messageOrigin';
 import { goalRowObjective } from './goalPresentation';
@@ -324,6 +326,7 @@ import { foldOwners, visibleRows } from './loopFold';
 
 // ─── STAGE (the agent run scrollback) ────────────────────────
 interface StageProps {
+  replyAudio?: TranscriptAudio;
   history?: TranscriptHistoryState | { before: boolean; loading: false; error?: never; stale?: never; tooLarge?: never };
   onLoadMoreHistory?(): Promise<void>;
   onPrepareHistory?(): void;
@@ -395,8 +398,11 @@ const EMPTY_SUBMITTED_PLANS: readonly SubmittedPlan[] = [];
 const EMPTY_RUN_ITEMS: RunItem[] = [];
 const EMPTY_FOLDED_ITEM_IDS: readonly string[] = [];
 
-export function Stage({ history = EMPTY_TRANSCRIPT_HISTORY, onLoadMoreHistory, onPrepareHistory, onReopenHistory, messageTarget: requestedTarget, onMessageLocated: notifyLocated, onReadingPosition, readingPreview, readingOwner, activityView = false, turnFileScope, onReviewFiles, submittedPlans = EMPTY_SUBMITTED_PLANS, onOpenPlan, liveItems = EMPTY_RUN_ITEMS, running = false, pendingActivity, apiRetry, emptyMessage = 'Start a new conversation when the engine is ready.', sessionKey = '', modUiSessionId = '', historyImageSessionId = modUiSessionId, welcomeProject, agents, onOpenAgent, activeAgentId, foldedItemIds = EMPTY_FOLDED_ITEM_IDS, visualizationSessionId, onVisualizationFollowup }: StageProps) {
+export function Stage({ replyAudio, history = EMPTY_TRANSCRIPT_HISTORY, onLoadMoreHistory, onPrepareHistory, onReopenHistory, messageTarget: requestedTarget, onMessageLocated: notifyLocated, onReadingPosition, readingPreview, readingOwner, activityView = false, turnFileScope, onReviewFiles, submittedPlans = EMPTY_SUBMITTED_PLANS, onOpenPlan, liveItems = EMPTY_RUN_ITEMS, running = false, pendingActivity, apiRetry, emptyMessage = 'Start a new conversation when the engine is ready.', sessionKey = '', modUiSessionId = '', historyImageSessionId = modUiSessionId, welcomeProject, agents, onOpenAgent, activeAgentId, foldedItemIds = EMPTY_FOLDED_ITEM_IDS, visualizationSessionId, onVisualizationFollowup }: StageProps) {
   const t = useT();
+  const speech = useTranscriptSpeech(replyAudio, sessionKey);
+  const [report, setReport] = useState<{ sessionKey: string; excerpt: string }>();
+  useEffect(() => setReport(undefined), [sessionKey]);
   const [reopening, setReopening] = useState(false);
   const [recovery, setRecovery] = useState<{ sessionKey: string; before: typeof history.before; uuid: string }>();
   const restoring = !requestedTarget && recovery?.sessionKey === sessionKey && recovery.before !== history.before
@@ -1017,6 +1023,7 @@ export function Stage({ history = EMPTY_TRANSCRIPT_HISTORY, onLoadMoreHistory, o
           inserted, which is exactly what a streaming transcript does.
         */}
         {windowing.enabled && <div ref={windowing.beforeRef} className="transcript-window-spacer" aria-hidden="true" style={{ height: windowing.before }} />}
+        <ResponseReactionScope key={JSON.stringify([readingOwner, sessionKey])}>
         {presentationRows.slice(windowing.start, windowing.end).map((row, mountedIndex) => {
           const item = liveStageRow(row, layoutTail, liveTail);
           const planDocument = item.type === 'narration' ? plansById.get(item.id) : undefined;
@@ -1043,8 +1050,9 @@ export function Stage({ history = EMPTY_TRANSCRIPT_HISTORY, onLoadMoreHistory, o
                 onSetOpen={setOpen}
               />
               : <NarrationLine item={displayItem} open={narrationOpen} onSetOpen={setOpen} sessionId={historyImageSessionId} />;
-            // A user row is a COLUMN so the actions sit under the bubble and
-            // share its right edge; an assistant row stays a single line.
+            const answer = item.role === 'assistant' && !item.tone && !item.notice && item.loopWakeupStreak === undefined;
+            const showActions = answer && !(running && item.streamed && item.id === liveTail?.id) && !!item.text.trim();
+            const reportAction = showActions && assistantReportAction(() => setReport({ sessionKey, excerpt: item.text }));
             return (
               <div
                 className={user ? 'transcript-run-item transcript-user-message' : 'transcript-run-item'}
@@ -1052,10 +1060,10 @@ export function Stage({ history = EMPTY_TRANSCRIPT_HISTORY, onLoadMoreHistory, o
                 key={item.id}
                 style={{
                   display: 'flex',
-                  flexDirection: user ? 'column' : 'row',
+                  flexDirection: user || answer ? 'column' : 'row',
                   alignItems: user ? 'flex-end' : undefined,
                   justifyContent: user ? undefined : 'flex-start',
-                  gap: user ? 4 : 10, width: '100%', animation: 'transcript-message-appear 0.3s ease',
+                  gap: user ? 4 : answer ? 0 : 10, width: '100%', animation: 'transcript-message-appear 0.3s ease',
                 }}
               >
                 {user && (peer || item.origin?.kind === 'device') && <div className="message-origin-caption" style={{ color: t.text3, display: 'flex', alignItems: 'flex-start', justifyContent: 'flex-end', gap: '0.4em', maxWidth: 'min(700px, 90%)', padding: '0 4px 2px', fontSize: 12, lineHeight: 1.5, textAlign: 'end', overflowWrap: 'anywhere' }}>
@@ -1064,7 +1072,16 @@ export function Stage({ history = EMPTY_TRANSCRIPT_HISTORY, onLoadMoreHistory, o
                 </div>}
                 {user && item.visualizationContext && <VisualizationContextBadge chip={item.visualizationContext} />}
                 {narration}
-                {item.role === 'assistant' && item.text && <ReportButton key={sessionKey} compact kind="ai" excerpt={item.text} />}
+                {showActions && <AssistantActions
+                  locale={currentLocale()} tr={tr} dark={t.dark}
+                  messageKey={JSON.stringify([sessionKey, item.id, item.streamed ? item.sentAt : item.transcriptUuid ?? item.sentAt])}
+                  text={item.text} time={formatClockTime(item.sentAt) || undefined}
+                  copy={typeof window !== 'undefined' ? window.lingxi?.copyText : undefined}
+                  speech={speech?.(item.id, item.text)}
+                  more={reportAction ? [reportAction] : undefined}
+                  onFeedback={reaction => { void window.lingxi?.recordAssistantFeedback?.(reaction).catch(() => {}); }}
+                />}
+                {!answer && item.role === 'assistant' && item.text && <ReportButton key={sessionKey} compact kind="ai" excerpt={item.text} />}
                 {/*
                   Keyed by the SESSION, not just by the item: ids restart at `i1`
                   for every session, so switching straight from one resumed
@@ -1184,6 +1201,8 @@ export function Stage({ history = EMPTY_TRANSCRIPT_HISTORY, onLoadMoreHistory, o
             style={{ ...(windowing.enabled && mountedIndex === 0 ? { marginTop: `${transcriptRowGap(presentationRows[index - 1], item)}rem` } : {}),
               ...(uuid && uuid === messageTarget && !isChatMessage ? { outline: `2px solid ${t.text3}`, outlineOffset: 4, borderRadius: 8 } : {}) }}>{content}</div>;
         })}
+        </ResponseReactionScope>
+        {report?.sessionKey === sessionKey && <ReportForm target={{ kind: 'ai', excerpt: report.excerpt }} close={() => setReport(undefined)} />}
         {windowing.enabled && <div className="transcript-window-spacer" aria-hidden="true" style={{ height: windowing.after }} />}
         {running && modUiSessionId && <LiveWorkPreview key={modUiSessionId} session={modUiSessionId} app={preview} />}
         <div ref={historyTailSpace} className="transcript-history-tail-space" aria-hidden="true" />

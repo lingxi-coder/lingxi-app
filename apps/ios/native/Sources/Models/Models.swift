@@ -549,6 +549,8 @@ struct Message: Identifiable, Equatable {
     /// Host-authored Skill identity; presentation only.
     var skillName: String? = nil
     let role: Role
+    /// A command or host notification can use the AI bubble without being a model reply.
+    let isNotice: Bool
     var tag: String? = nil
     let text: String
     let images: [MessageImage]
@@ -563,9 +565,10 @@ struct Message: Identifiable, Equatable {
     /// The widget a user message followed up on, shown as a chip.
     var visualizationContext: VisualizationContextChip? = nil
 
-    init(id: UUID = UUID(), role: Role, tag: String? = nil, text: String, images: [MessageImage] = []) {
+    init(id: UUID = UUID(), role: Role, tag: String? = nil, text: String, images: [MessageImage] = [], isNotice: Bool = false) {
         self.id = id
         self.role = role
+        self.isNotice = isNotice
         self.tag = tag
         self.text = text
         self.images = images

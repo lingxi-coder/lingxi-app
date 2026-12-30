@@ -1981,6 +1981,7 @@ class ChatViewModelReducerTest {
         assertEquals(streamingId, state.messages.last().id)
         assertEquals("final", state.messages.last().text)
         assertTrue(state.messages.last().streamed)
+        assertTrue((state.messages.last().sentAtMs ?: 0L) > 0)
     }
 
     @Test
@@ -1988,8 +1989,9 @@ class ChatViewModelReducerTest {
         val vm = newVm()
         vm.reduce(ReplyEvent.Delta("draft"))
         val streamingId = vm.state.value.streamingMessage?.id
-        vm.reduce(ReplyEvent.MessageComplete(Message(role = Role.Ai, text = "final")))
+        vm.reduce(ReplyEvent.MessageComplete(Message(role = Role.Ai, text = "final", sentAtMs = 9876L)))
         assertEquals(streamingId, vm.state.value.messages.last().id)
+        assertEquals(9876L, vm.state.value.messages.last().sentAtMs)
         assertTrue(vm.state.value.messages.last().streamed)
         assertFalse(Message(role = Role.Ai, text = "restored history").streamed)
     }
@@ -3225,6 +3227,7 @@ class ChatViewModelReducerTest {
 
             val settled = vm.state.value.messages.single()
             assertEquals("查完了", settled.text)
+            assertTrue((settled.sentAtMs ?: 0L) > 0)
             assertEquals(listOf("查完了"), settled.blocks.filterIsInstance<MessageContent.Text>().map { it.text })
             assertEquals("g1", settled.blocks.filterIsInstance<MessageContent.Tool>().single().call.id)
             assertTrue(vm.state.value.agentRun!!.tools.isEmpty())

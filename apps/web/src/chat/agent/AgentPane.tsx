@@ -1,3 +1,5 @@
+import { AssistantActions, ResponseReactionScope } from '../../../../../packages/chat-ui/AssistantActions';
+import { recordResponseFeedback, responseTime } from '../responseFeedback';
 import { teamsFeatures } from '../../../../../packages/teams/releaseFeatures.js';
 import { wantsDataTools } from './dataIntent';
 import { useWebAudio } from './WebAudio';
@@ -9,7 +11,7 @@ import { PersonalDatasetPicker } from '../../../../../packages/teams/PersonalDat
 import type { TeamsApi } from '../../../../../packages/teams/index';
 import { ShareLinkButton } from '../../../../../packages/teams/ShareLinkButton';
 import type { ChatTarget } from '../../app/router';
-import { IconArrowUp, IconCopy, IconRefresh, IconSliders, IconStop, IconTrash } from '../../components/Icons';
+import { IconArrowUp, IconRefresh, IconSliders, IconStop, IconTrash } from '../../components/Icons';
 import { Markdown } from '../../remote/markdown';
 import { LlmError, type DatasetAttachment, type DatasetTurn, type DatasetTurnRequest, type LlmClient } from './client';
 import { DatasetTurnControls } from './DatasetTurnControls';
@@ -470,7 +472,7 @@ function AgentPane({ uid, name, locale, target, client, datasetApi, history, ope
     <div className="agent-scroll" ref={scroller}>
       {chat.messages.length > visibleCount && <button type="button" className="chat-button chat-button-quiet"
         onClick={showEarlier}>{t('Show earlier messages', '加载更早的消息')}</button>}
-      <ol className="agent-transcript" aria-live="polite">
+      <ResponseReactionScope key={JSON.stringify([uid, chat.id])}><ol className="agent-transcript" aria-live="polite">
         {chat.messages.slice(-visibleCount).map(message => message.id === liveAnswer?.id
           ? <LiveAnswer key={message.id} source={liveAnswer} zh={zh} />
           : message.role === 'user'
@@ -486,14 +488,20 @@ function AgentPane({ uid, name, locale, target, client, datasetApi, history, ope
             {message.content ? <AnswerText text={message.content} /> : streaming && message === last && !message.reasoning ? <span className="agent-typing" aria-label={t('Answering', '正在回答')}><i /><i /><i /></span> : null}
             {message.error ? <p className="agent-status agent-status-error" role="alert">{errorText(message.error, zh)}</p> : null}
             {message.stopped ? <p className="agent-stopped">{t('Stopped', '已停止')}</p> : null}
-            {!(streaming && message === last) ? <div className="agent-answer-tools">
-              {message.content ? <button type="button" className="chat-icon-button" aria-label={t('Copy', '复制')} onClick={() => void navigator.clipboard?.writeText(message.content).catch(() => undefined)}><IconCopy width={15} height={15} /></button> : null}
-              {message.content && voice.readButton(message.id, message.content)}
-              {message === last && !pendingData ? <button type="button" className="chat-icon-button" aria-label={t('Retry', '重新回答')} onClick={retry} disabled={!selected}><IconRefresh width={15} height={15} /></button> : null}
-              {message.model ? <span className="agent-answer-model">{message.model}</span> : null}
-            </div> : null}
+            {!(streaming && message === last) && (message.content.trim() ? (
+              <AssistantActions messageKey={message.id} text={message.content} locale={locale}
+                time={responseTime(message.at, locale)} model={message.model}
+                onFeedback={reaction => void recordResponseFeedback(uid, reaction)}
+                speech={voice.readAction(message.id, message.content)}
+                more={message === last && !pendingData ? [
+                  { label: t('Retry', '重新回答'), icon: 'retry', onSelect: retry, disabled: !selected || deletingChat },
+                ] : undefined} />
+            ) : message === last && !pendingData ? (
+              <button type="button" className="chat-icon-button" aria-label={t('Retry', '重新回答')} onClick={retry}
+                disabled={!selected || deletingChat}><IconRefresh width={15} height={15} /></button>
+            ) : null)}
           </li>)}
-      </ol>
+      </ol></ResponseReactionScope>
     </div>
     <div className="agent-dock">{setupCard}
       {pendingData && client.datasetTurn ? <DatasetTurnControls zh={zh} id={pendingData.id} busy={!!streaming}

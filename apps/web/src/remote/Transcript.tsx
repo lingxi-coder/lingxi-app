@@ -1,3 +1,6 @@
+import { AssistantActions, ResponseReactionScope } from '../../../../packages/chat-ui/AssistantActions';
+import { recordResponseFeedback, responseTime } from '../chat/responseFeedback';
+import { useWebAudio } from '../chat/agent/WebAudio';
 import { fileTypeIcon, transcriptRowUuids } from './reuse';
 import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type RefObject } from 'react';
 import { useRemoteWindow } from './useRemoteWindow';
@@ -18,6 +21,7 @@ function FileTypeIcon({ path }: { path: string }) {
 type FetchImage = (ref: string, size?: 'thumbnail' | 'original', signal?: AbortSignal) => Promise<string>;
 
 interface TranscriptViewProps {
+  uid?: string;
   viewport?: RefObject<HTMLDivElement>;
   following?: MutableRefObject<boolean>;
   locale: Locale;
@@ -62,7 +66,9 @@ function retainGroup(previous: AgentTranscriptRow | undefined, next: AgentTransc
 
 /** Structural changes rebuild placement. A token for the same open block
  * only substitutes that block in the mounted slice, even with trailing agents. */
-export const TranscriptView = memo(function TranscriptView({ viewport, following, locale, transcript, running, deviceName, fetchImage }: TranscriptViewProps) {
+export const TranscriptView = memo(function TranscriptView({ uid, viewport, following, locale, transcript, running, deviceName, fetchImage }: TranscriptViewProps) {
+  // Remote responses use the browser speech route and its shared audio lease.
+  const voice = useWebAudio({ locale, scope: 'remote-transcript', insert: () => {} });
   const choices = useRef(new Map<string, boolean>());
   const previous = useRef(new Map<string, AgentTranscriptRow>());
   const structure = transcript.stream ?? transcript;
@@ -87,17 +93,31 @@ export const TranscriptView = memo(function TranscriptView({ viewport, following
   }, [rows, transcript.truncatedTools]);
   const live = transcript.stream && transcript.conversation.items[transcript.stream.index];
   const { feed, start, end, before, after } = useRemoteWindow(rows, viewport, following);
-  return <Choices.Provider value={choices.current}>
+  const streaming = running ? transcript.conversation.items[transcript.conversation.openAssistantIndex]?.id : undefined;
+  return <ResponseReactionScope key={uid}><Choices.Provider value={choices.current}>
     <div className="rc-transcript" ref={feed} style={{ paddingBlockStart: before, paddingBlockEnd: after }}>
       {rows.slice(start, end).map((base, index) => {
         const row = live?.id === base.id && (live.type === 'narration' || live.type === 'thinking') ? live : base;
         return <div key={row.id} data-remote-row={row.id} style={{ paddingTop: start + index === 0 ? 0 : row.type === 'narration' && row.role === 'user' ? 24 : 12 }}>
           <Row locale={locale} row={row} meta={transcript.promptMeta.get(row.id)}
             trimmed={trimmedByGroup.get(row.id)} deviceName={deviceName} fetchImage={fetchImage} />
+          {row.type === 'narration' && row.role === 'assistant' && row.id !== streaming &&
+            <RemoteActions locale={locale} uid={uid} row={row} readAction={voice.readAction} />}
         </div>;
       })}
     </div>
-  </Choices.Provider>;
+    {voice.notice}
+  </Choices.Provider></ResponseReactionScope>;
+});
+
+const RemoteActions = memo(function RemoteActions({ uid, locale, row, readAction }: {
+  uid?: string; locale: Locale; row: Extract<RunItem, { type: 'narration' }>;
+  readAction: ReturnType<typeof useWebAudio>['readAction'];
+}) {
+  if (row.tone || row.notice || row.loopWakeupStreak !== undefined || !row.text.trim() || isProviderDiagnostic(row.text)) return null;
+  return <AssistantActions locale={locale} messageKey={JSON.stringify([row.id, row.streamed ? row.sentAt : row.transcriptUuid ?? row.sentAt])}
+    text={row.text} time={responseTime(row.sentAt, locale)} speech={readAction(row.id, row.text)}
+    onFeedback={uid ? reaction => void recordResponseFeedback(uid, reaction) : undefined} />;
 });
 
 const Row = memo(function Row({ locale, row, meta, trimmed, deviceName, fetchImage }: {
@@ -167,6 +187,10 @@ function CompactionElapsed({ locale, startedAt }: { locale: Locale; startedAt: n
   return <span className="rc-compaction-elapsed" role="timer">{t(locale, 'compactionElapsed', { seconds: String(seconds) })}</span>;
 }
 
+// Older Desktop builds replay this diagnostic as an ordinary assistant text block.
+function isProviderDiagnostic(text: string) {
+  return /^all provider accounts are unavailable: \[.*\]; earliest recovery \(unix ms\): (?:None|Some\(\d+\))$/u.test(text.trim());
+}
 function Narration({ locale, item, meta, deviceName, fetchImage }: { locale: Locale; item: Extract<RunItem, { type: 'narration' }>; meta: PromptMeta | undefined; deviceName: string; fetchImage: FetchImage }) {
   if (item.role === 'user') {
     return (
@@ -180,8 +204,7 @@ function Narration({ locale, item, meta, deviceName, fetchImage }: { locale: Loc
     );
   }
   if (item.role === 'assistant') {
-    // Older Desktop builds replay this diagnostic as an ordinary assistant text block.
-    if (/^all provider accounts are unavailable: \[.*\]; earliest recovery \(unix ms\): (?:None|Some\(\d+\))$/u.test(item.text.trim())) {
+    if (isProviderDiagnostic(item.text)) {
       return <p className="rc-note rc-danger" role="status" data-inbox-uuids={transcriptRowUuids(item).join(' ') || undefined}>
         {t(locale, 'providerAccountsUnavailable')}
       </p>;

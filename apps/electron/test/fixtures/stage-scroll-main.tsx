@@ -127,7 +127,7 @@ function Fixture() {
         // (clock and copy button) — the layout guard is about the row's box, and
         // a missing clock would make it a different box.
         { type: 'narration', id: 'delivery-message', role: 'user', text: long ? 'A long follow-up message that wraps across several lines. '.repeat(10) : 'merge dev to main', delivery, sentAt: new Date(2026, 7, 26, 23, 35).getTime() },
-        { type: 'narration', id: 'after-delivery', role: 'assistant', text: 'The following message must not move.' },
+        { type: 'narration', id: 'after-delivery', role: 'assistant', text: 'The following message must not move.', sentAt: new Date(2026, 7, 26, 21, 19).getTime() },
       ]));
     },
     insert() {

@@ -252,10 +252,11 @@ final class MockConversationSource: ConversationSource {
             )
             let toolTraces = cancelledRun ? [webSearchTrace, shellTrace] : [shellTrace, readTrace, searchTrace]
             let user = Message(role: .user, text: "Hello")
-            let assistant = Message(
+            var assistant = Message(
                 role: .ai,
                 text: "Hello! I'm ready to help with your software engineering tasks."
             )
+            assistant.sentAtMs = 1_792_706_340_000
             let run = ConversationExecutionRun(
                 id: "ui-run",
                 sessionId: fixtureID,

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { PromptSource } from './bridgeTypes.js';
 import type { FirebaseTelemetry, TelemetryUploads } from './firebaseTelemetry.js';
+import type { ResponseReaction } from '../../../../packages/chat-ui/responseReaction.js';
 import { ROOT_CONTEXT, SpanStatusCode, type Span } from '@opentelemetry/api';
 import { resourceFromAttributes } from '@opentelemetry/resources';
 import { BasicTracerProvider, BatchSpanProcessor, type SpanExporter } from '@opentelemetry/sdk-trace-base';
@@ -56,21 +57,31 @@ export class DesktopTelemetry {
     } catch { this.allowed = false; }
   }
 
-  beginTurn(turnId?: number, promptLength?: number, origin?: PromptSource['origin']): BridgeTraceContext | undefined {
-    if (!this.allowed || !this.provider || telemetryPrivacyDisabled(process.env) || this.turns.size >= 64) return undefined;
-    const span = this.provider.getTracer('lingxi.desktop').startSpan('lingxi.desktop.request', {}, ROOT_CONTEXT);
-    const context = span.spanContext();
+  private acquireFirebase() {
     const firebase = this.uploads?.acquire();
     if (firebase !== this.firebase) {
       this.firebase = firebase;
       this.session = { id: randomUUID(), index: 0 };
     }
+    return firebase;
+  }
+
+  beginTurn(turnId?: number, promptLength?: number, origin?: PromptSource['origin']): BridgeTraceContext | undefined {
+    if (!this.allowed || !this.provider || telemetryPrivacyDisabled(process.env) || this.turns.size >= 64) return undefined;
+    const span = this.provider.getTracer('lingxi.desktop').startSpan('lingxi.desktop.request', {}, ROOT_CONTEXT);
+    const context = span.spanContext();
+    const firebase = this.acquireFirebase();
     const remote = promptLength === undefined ? undefined : firebase?.begin(promptLength, this.session, origin);
     this.turns.set(context.spanId, { span, turnId, remote, firstText: false, failed: false });
     // Submitted follow-ups may queue behind the foreground request. Their roots
     // remain open independently until their own turn becomes active and ends.
     this.activeSpanId ??= context.spanId;
     return { traceparent: `00-${context.traceId}-${context.spanId}-${context.traceFlags.toString(16).padStart(2, '0')}` };
+  }
+
+  recordAssistantFeedback(feedback: ResponseReaction): void {
+    if (!this.allowed || this.closing) return;
+    this.acquireFirebase()?.recordAssistantFeedback(feedback);
   }
 
   onEvent(event: ClientEvent): void {

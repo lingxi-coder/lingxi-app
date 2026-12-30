@@ -101,7 +101,7 @@ fun MessageBubble(
     modifier: Modifier = Modifier,
     dimmed: Boolean = false,
     bottomSpacing: Dp = 18.dp,
-    onShare: (String) -> Unit = {},
+    onShare: (String) -> Unit = com.lingxi.code.share.rememberShare(),
     onOpenLink: (String) -> Unit = {},
     /** Tool-use ids whose result body/diff is expanded — owned by `ChatState`. */
     expandedToolCalls: Set<String> = emptySet(),
@@ -235,7 +235,6 @@ fun MessageBubble(
                         }
                     }
                 }
-                if (!streaming) ReportButton(ReportKind.AI, message.id)
                 if (isCollapsible) {
                     val toggleLabel = stringResource(
                         if (expanded) R.string.chat_run_collapse else R.string.chat_run_expand,
@@ -264,6 +263,10 @@ fun MessageBubble(
                             fontWeight = FontWeight.Medium,
                         )
                     }
+                }
+                if (!streaming) {
+                    if (message.hasResponseActions()) AssistantMessageActions(message, onShare)
+                    else ReportButton(ReportKind.AI, message.id)
                 }
             }
         }

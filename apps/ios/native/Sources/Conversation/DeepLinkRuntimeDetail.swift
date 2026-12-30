@@ -59,7 +59,9 @@ struct DeepLinkRuntimeDetail: View {
         case "activity":
             if !identifier.isEmpty && identifier == convo.activeSessionId {
                 ConversationTimelineView(groups: ConversationRenderLayout.timelineGroups(convo.items), messageDetails: convo.messageDetails, expandedToolCalls: convo.expandedToolCalls,
-                    onToggleToolCall: { convo.toggleTranscriptDisclosure($0) })
+                    onToggleToolCall: { convo.toggleTranscriptDisclosure($0) },
+                    streaming: convo.streaming, visualizationSessionId: convo.activeSessionId)
+                    .environment(\.responseAudioOwner, source.voiceAudioOwner)
                     .accessibilityIdentifier("deeplink.runtime.activity")
             } else { missing }
         default: missing

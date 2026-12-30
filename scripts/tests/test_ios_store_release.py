@@ -95,10 +95,13 @@ class IOSStoreReleaseTests(unittest.TestCase):
                                       "FileTimestamp": ["C617.1", "3B52.1"],
                                       "SystemBootTime": ["8FFB.1", "35F9.1"]})
             self.assertTrue(data["NSPrivacyCollectedDataTypes"])
+            reactions = "NSPrivacyCollectedDataTypeProductInteraction"
+            self.assertIn(reactions, {item["NSPrivacyCollectedDataType"] for item in data["NSPrivacyCollectedDataTypes"]})
             for item in data["NSPrivacyCollectedDataTypes"]:
                 self.assertIs(item["NSPrivacyCollectedDataTypeTracking"], False)
                 self.assertIs(item["NSPrivacyCollectedDataTypeLinked"], True)
-                self.assertEqual(item["NSPrivacyCollectedDataTypePurposes"], ["NSPrivacyCollectedDataTypePurposeAppFunctionality"])
+                purpose = "Analytics" if item["NSPrivacyCollectedDataType"] == reactions else "AppFunctionality"
+                self.assertEqual(item["NSPrivacyCollectedDataTypePurposes"], ["NSPrivacyCollectedDataTypePurpose" + purpose])
 
     def test_apple_and_google_are_paired(self):
         form = source("Account/LingxiAccountSection.swift")

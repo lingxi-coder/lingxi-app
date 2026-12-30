@@ -27,7 +27,7 @@ export function knownPlaybackWarning(target?: CallTarget) {
   return problem && botVoiceProblemLabel(problem);
 }
 
-function personalSpeech(target: PersonalCall, text: string): CallPlayback {
+export function personalSpeech(target: PersonalCall, text: string): CallPlayback {
   const body = sanitizeSpeakableText(text);
   let lease: NativeBotReplyLease | undefined;
   let preparing = true;

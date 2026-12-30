@@ -52,7 +52,7 @@ internal class VoiceSpeechPlayer(
         mayStart: () -> Boolean = { true },
         retryBusy: Boolean = false,
         onError: (DeviceAudioError) -> Unit = {},
-    ) {
+    ): Job {
         val preceding = playbackJob
         val token = generation.get()
         val job = lifecycleScope.launch(start = CoroutineStart.LAZY) {
@@ -117,6 +117,7 @@ internal class VoiceSpeechPlayer(
         job.invokeOnCompletion { speechJobs.remove(job) }
         playbackJob = job
         job.start()
+        return job
     }
 
     /** Explicit microphone input takes priority over another owner's automatic reply. */

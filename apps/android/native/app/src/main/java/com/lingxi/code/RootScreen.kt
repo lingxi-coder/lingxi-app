@@ -3217,6 +3217,13 @@ internal fun RootScreen(
                         pendingComposerRestore = null
                     },
                     onShare = onShare,
+                    onReadAloud = { text ->
+                        voiceSpeechPlayer.yieldAutomaticPlayback()
+                        voiceSpeechPlayer.speakAsync(text, foregroundUserInitiated = true, onError = { error ->
+                            voiceNotices.request(com.lingxi.code.voice.AudioSetupGuidance.fromError(
+                                error.kind.name, error.message), voiceNotices.routes.speech)
+                        })
+                    },
                     onStop = chatViewModel::cancel,
                     onDiscardRecoveredTurn = chatViewModel::discardRecoveredTurn,
                     onDismissError = chatViewModel::dismissError,

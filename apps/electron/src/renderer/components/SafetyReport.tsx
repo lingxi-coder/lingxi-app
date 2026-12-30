@@ -15,6 +15,10 @@ interface Target {
 
 const safetyApi = () => typeof window === 'undefined' ? undefined : window[DESKTOP_BRIDGE_GLOBAL]?.safety;
 
+export function assistantReportAction(onSelect: () => void) {
+  return safetyApi() ? { label: safetyCopy[currentLocale()].report, icon: 'report' as const, onSelect } : undefined;
+}
+
 export function ReportButton(props: Target) {
   return safetyApi() ? <ReportControl {...props} /> : null;
 }
@@ -31,7 +35,7 @@ function ReportControl(props: Target) {
   </>;
 }
 
-function ReportForm({ target, close }: { target: Target; close(): void }) {
+export function ReportForm({ target, close }: { target: Target; close(): void }) {
   const t = useT();
   const copy = safetyCopy[currentLocale()];
   const id = useId();

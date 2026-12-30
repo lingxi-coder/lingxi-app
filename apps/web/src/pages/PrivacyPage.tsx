@@ -5,7 +5,7 @@ import { SafetyReportForm } from './SafetyReportForm';
 import './privacy.css';
 
 export const privacyContact = 'support.lingxi@gmail.com';
-export const privacyUpdated = '2026-12-28';
+export const privacyUpdated = '2026-12-30';
 
 const sections = [
   {
@@ -42,6 +42,11 @@ const sections = [
     id: 'diagnostics', en: 'Crash reports', zh: '崩溃诊断',
     enText: 'Release builds on Android and iOS and supported macOS packages automatically send crash and error diagnostics to Google Firebase Crashlytics to find and fix failures. These can include stack traces, installation identifiers, app and system versions, device and binary details, and native crash data. This can happen without signing in. Firebase starts removing crash traces, extracted crash data and associated identifiers after 90 days. Deleting an account does not immediately erase installation-based reports.',
     zhText: 'Android、iOS 正式版及支持此功能的 macOS 安装包会自动向 Google Firebase Crashlytics 发送崩溃和错误诊断，以发现和修复故障。数据可能包括堆栈、安装标识、应用和系统版本、设备及二进制信息和原生崩溃数据。未登录时也可能发生。Firebase 在 90 天后开始清理堆栈、提取的崩溃数据与关联标识。删除账号不会立即清除按安装标识记录的诊断。',
+  },
+  {
+    id: 'answer-feedback', en: 'AI answer ratings', zh: 'AI 回答评价',
+    enText: 'When you rate an AI answer while signed in, LingXi can record your choice, any change or removal, the platform and the time to measure answer quality. A random identifier and revision number link changes to the same rating. These events exclude the question, answer and conversation ID. The service uses your account to authenticate requests, limit submissions and remove duplicates. Rating events are set to expire after 30 days. Database cleanup can take additional time.',
+    zhText: '登录后主动评价 AI 回答时，灵犀可记录好评、差评、改选或取消操作，以及平台和时间，用于统计回答质量。随机编号和版本号用于识别同一次评价的变更。评价事件不含提问、回答正文或会话标识。服务使用登录账号验证请求、限制提交频率并去重。评价事件在 30 天后到期，数据库实际清理可能稍晚。',
   },
   {
     id: 'safety', en: 'Reports and abuse prevention', zh: '举报与防滥用',

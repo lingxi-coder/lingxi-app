@@ -42,6 +42,40 @@ final class LingxiCodeUITests: XCTestCase {
         XCTAssertEqual(editor.frame, editorFrame)
     }
 
+    func testAssistantResponseActionsAndFeedbackMenu() {
+        app.terminate()
+        app.launchArguments = ["-AppleLanguages", "(en)"]
+        app.launchEnvironment["UI_TEST_HOLD_COPY_FEEDBACK"] = "1"
+        app.launch()
+        let prefix = "conversation.message.assistant."
+        let copy = app.buttons[prefix + "copy"]
+        let feedback = app.buttons[prefix + "feedback"]
+        let read = app.buttons[prefix + "read"]
+        let more = app.buttons[prefix + "more"]
+        let clock = app.staticTexts[prefix + "time"]
+        XCTAssertTrue(copy.waitForExistence(timeout: 10), app.debugDescription)
+        for (lhs, rhs) in [(copy, feedback), (feedback, read), (read, more), (more, clock)] {
+            XCTAssertLessThan(lhs.frame.midX, rhs.frame.midX)
+            XCTAssertEqual(lhs.frame.midY, rhs.frame.midY, accuracy: 2)
+        }
+        copy.tap()
+        XCTAssertTrue(copy.wait(for: \.label, toEqual: "Copied", timeout: 3))
+        for (choice, selected) in [("Good response", "Good response"), ("Bad response", "Bad response"), ("Bad response", "")] {
+            feedback.tap()
+            let good = app.buttons[prefix + "feedback.good"]
+            let bad = app.buttons[prefix + "feedback.bad"]
+            XCTAssertTrue(good.waitForExistence(timeout: 3), app.debugDescription)
+            XCTAssertEqual(good.label, "Good response")
+            XCTAssertEqual(bad.label, "Bad response")
+            XCTAssertLessThan(good.frame.midY, bad.frame.midY)
+            (choice == good.label ? good : bad).tap()
+            XCTAssertTrue(good.waitForNonExistence(timeout: 3))
+            XCTAssertEqual(feedback.value as? String ?? "", selected)
+        }
+        more.tap()
+        XCTAssertTrue(app.buttons["safety.report.ai"].waitForExistence(timeout: 3))
+    }
+
     func testCompactTranscriptSpacingAndIconOnlyCopy() {
         app.terminate()
         app.launchEnvironment["LINGXI_UI_TEST_COMPACT_TRANSCRIPT"] = "1"

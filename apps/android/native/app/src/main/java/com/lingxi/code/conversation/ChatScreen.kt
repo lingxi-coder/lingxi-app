@@ -188,7 +188,7 @@ fun ChatScreen(
     onRetryAuthoring: (() -> Unit)? = null,
     attachments: List<ComposerAttachment> = emptyList(),
     onRemoveAttachmentAt: (Int) -> Unit = {},
-    onShare: (String) -> Unit = {},
+    onShare: (String) -> Unit = com.lingxi.code.share.rememberShare(),
     onStop: () -> Unit = {},
     onDiscardRecoveredTurn: () -> Unit = {},
     onDismissError: () -> Unit = {},
@@ -255,6 +255,7 @@ fun ChatScreen(
     inboxActivityCursor: Long = 0,
     inboxReadThrough: Long = 0,
     readOnly: Boolean = false,
+    onReadAloud: ((String) -> kotlinx.coroutines.Job)? = null,
 ) {
     val suggestionLifecycle = LocalLifecycleOwner.current.lifecycle
     val suggestionInputEmpty = draft.isEmpty() && attachment == null && state.visualizationChip == null
@@ -489,6 +490,7 @@ fun ChatScreen(
             OfflineBanner(visible = showOfflineBanner, onDismiss = onDismissOffline, onRetry = onRetryOffline)
             Box(modifier = Modifier.weight(1f)) {
                 CompositionLocalProvider(
+                    LocalResponseActions provides rememberResponseActions(state.session.id, onReadAloud),
                     LocalToolImageHost provides ToolImageHost(remoteImageCacheKey, loadRemoteImage),
                     LocalVisualizationContext provides visualizationContext,
                     LocalAppCardHost provides localAppCardLinks,

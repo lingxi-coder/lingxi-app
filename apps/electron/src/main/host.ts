@@ -6,6 +6,7 @@ import type { DecisionHost } from './decision.js';
 import type { ProviderAccountSnapshot } from '../shared/providerAccounts.js';
 import { CH_SESSION_HISTORY, CH_SESSION_HISTORY_CANCEL, CH_SESSION_IMAGE, CH_SESSION_IMAGE_CANCEL, CH_SESSION_RESUME_PREVIEW, CH_STARTUP_RESTORE_CHANGED, historyCursor, isHistoryImageReference, type SessionHistoryPreview, type SessionResumePreview, type TranscriptHistoryPage } from '../shared/sessionHistory.js';
 import type { UsageAccountKey, UsageReport, ReportQuery } from '../../../../packages/usage/model.js';
+import { isResponseReaction } from '../../../../packages/chat-ui/responseReaction.js';
 import { CH_PROVIDER_ACCOUNTS, CH_PROVIDER_ACCOUNTS_CANCEL, CH_PROVIDER_IDENTITIES, CH_PROVIDER_SIGN_IN_PROGRESS, CH_USAGE_REPORT, CH_USAGE_WEEK, CH_USAGE_LIMITS, CH_USAGE_QUERY, CH_USAGE_SYNC, type ProviderAccountCommand, type ProviderSignInProgress } from '../shared/providerAccounts.js';
 import type { DesktopProviderAccounts } from './provider-accounts.js';
 import { ProviderVaultClient, ProviderVaultError, vaultIdForAccount, vaultInstallPlan, vaultUpsertFor } from './provider-vault.js';
@@ -163,6 +164,7 @@ export const CH_DIAGNOSTICS_GET = 'lingxi:diagnostics:get';
 export const CH_DIAGNOSTICS_COPY = 'lingxi:diagnostics:copy';
 export const CH_DIAGNOSTICS_EXPORT = 'lingxi:diagnostics:export';
 export const CH_CLIPBOARD_WRITE_TEXT = 'lingxi:clipboard:writeText';
+export const CH_ASSISTANT_FEEDBACK = 'lingxi:telemetry:assistant-feedback';
 export const CH_OPEN_SYSTEM_SETTINGS = 'lingxi:openSystemSettings';
 export const CH_MICROPHONE_ACCESS_GET = 'lingxi:microphone-access:get';
 export const CH_PROJECT_SESSIONS_LIST = 'lingxi:project-sessions:list';
@@ -2312,6 +2314,11 @@ export class HostController {
     this.ipc.handle(CH_CLIPBOARD_WRITE_TEXT, (event: IpcMainInvokeEvent, text: unknown) => {
       this.assertSender(event);
       clipboard.writeText(validateClipboardText(text));
+    });
+    this.ipc.handle(CH_ASSISTANT_FEEDBACK, (event: IpcMainInvokeEvent, feedback: unknown) => {
+      this.assertSender(event);
+      if (!isResponseReaction(feedback)) throw new TypeError('Invalid assistant feedback');
+      this.bridge.foregroundRuntime?.recordAssistantFeedback(feedback);
     });
     this.ipc.handle(CH_INTERFACE_LOCALE, (event: IpcMainInvokeEvent, locale: unknown, followSystem: unknown) => {
       this.assertSender(event);
@@ -4679,7 +4686,7 @@ export class HostController {
       CH_PLUGIN_INSTALL_COUNTS,
       CH_PLUGIN_SECRET_GET, CH_PLUGIN_SECRET_SET, CH_PLUGIN_SECRET_CLEAR, CH_PLUGIN_SECRET_CLEANUP,
       CH_BRIDGE_RESTART, CH_DIAGNOSTICS_GET, CH_MICROPHONE_ACCESS_GET,
-      CH_DIAGNOSTICS_COPY, CH_DIAGNOSTICS_EXPORT, CH_CLIPBOARD_WRITE_TEXT, CH_INTERFACE_LOCALE, CH_OPEN_SYSTEM_SETTINGS,
+      CH_DIAGNOSTICS_COPY, CH_DIAGNOSTICS_EXPORT, CH_CLIPBOARD_WRITE_TEXT, CH_ASSISTANT_FEEDBACK, CH_INTERFACE_LOCALE, CH_OPEN_SYSTEM_SETTINGS,
       CH_REALTIME_AUDIO_COMMAND, CH_BOT_SPEECH_INPUT, CH_NATIVE_AUDIO_REQUEST, CH_NATIVE_AUDIO_OPERATION, CH_NATIVE_AUDIO_CANCEL, CH_NATIVE_AUDIO_FINISH_LISTEN,
     ]) this.ipc.removeHandler(channel);
     this.offNativeAudio?.();

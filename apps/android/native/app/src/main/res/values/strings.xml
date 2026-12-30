@@ -58,6 +58,12 @@
     <string name="chat_compact_during_turn">对话进行中，暂时无法压缩上下文</string>
     <string name="chat_message_copy">复制</string>
     <string name="chat_message_copied">已复制</string>
+    <string name="chat_response_feedback">评价回答</string>
+    <string name="chat_response_good">回答得好</string>
+    <string name="chat_response_bad">回答得不好</string>
+    <string name="chat_response_stop">停止朗读</string>
+    <string name="chat_response_read_failed">无法朗读这条回答。</string>
+    <string name="chat_response_copy_plain">复制为纯文本</string>
     <string name="chat_recovery_replay_truncated">部分回复暂未显示。任务结束后，重新打开对话可查看完整记录。</string>
     <string name="app_intent_ask_description">把来自 Siri、快捷指令或其他 App 的文本带入新对话。</string>
     <string name="app_intent_ask_title">向灵犀提问</string>

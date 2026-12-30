@@ -25,6 +25,7 @@ import type { ConnectionState } from './viewerConnection';
 const RemoteRead = lazy(() => import('../inbox/RemoteRead').then(module => ({ default: module.RemoteRead })));
 
 interface SessionViewProps {
+  uid?: string;
   locale: Locale;
   client: RemoteClient;
   hostId?:string;
@@ -42,7 +43,7 @@ function isNearLatest(element: HTMLElement): boolean {
   return element.scrollHeight - element.scrollTop - element.clientHeight < 48;
 }
 
-export function SessionView({ locale, client, sessionId, hostId, connection, deviceName, onBack }: SessionViewProps) {
+export function SessionView({ uid, locale, client, sessionId, hostId, connection, deviceName, onBack }: SessionViewProps) {
   const controller = useMemo(() => client.session(sessionId), [client, sessionId]);
   const state = useStore(controller)!;
   const imageEpoch = state.status === 'live' ? controller.imageEpoch : undefined;
@@ -149,7 +150,7 @@ export function SessionView({ locale, client, sessionId, hostId, connection, dev
   const empty = live && !running && !state.hasOlder && state.outgoing.length === 0
     && state.transcript.conversation.items.length === 0 && state.transcript.extras.length === 0;
 
-  if(preview && target)return <RemoteNoticePreview client={client} sessionId={sessionId} target={target} hostId={hostId} live={live} locale={locale} deviceName={deviceName} onReturn={()=>{
+  if(preview && target)return <RemoteNoticePreview uid={uid} client={client} sessionId={sessionId} target={target} hostId={hostId} live={live} locale={locale} deviceName={deviceName} onReturn={()=>{
     const url=new URL(location.href);
     for(const key of ['through','preview','message','messageId','task','taskId','noticeId','kind'])url.searchParams.delete(key);
     history.replaceState(history.state,'',url);setTimeline(true);
@@ -217,7 +218,7 @@ export function SessionView({ locale, client, sessionId, hostId, connection, dev
                 </button>
               ) : null}
               {!approval && empty ? <div className="rc-welcome"><h2>{t(locale, 'emptyConversation')}</h2></div> : null}
-              {!approval && !empty ? <TranscriptView key={sessionId} viewport={scroller} following={stickToBottom} locale={locale} transcript={state.transcript} running={running} deviceName={deviceName} fetchImage={fetchImage} /> : null}
+              {!approval && !empty ? <TranscriptView key={sessionId} uid={uid} viewport={scroller} following={stickToBottom} locale={locale} transcript={state.transcript} running={running} deviceName={deviceName} fetchImage={fetchImage} /> : null}
               {state.outgoing.map((prompt) => (
                 <div key={prompt.id} className="rc-user">
                   <div className={`rc-bubble rc-outgoing${prompt.status === 'failed' ? ' rc-failed' : ''}`}>
@@ -309,8 +310,8 @@ export function TransportBadge({ locale, transport }: { locale: Locale; transpor
   );
 }
 
-function RemoteNoticePreview({ client, sessionId, target, hostId, live, locale, deviceName, onReturn }: {
-  client: RemoteClient; sessionId: string; target: InboxNoticeTarget; hostId?: string; live: boolean;
+function RemoteNoticePreview({ uid, client, sessionId, target, hostId, live, locale, deviceName, onReturn }: {
+  uid?: string; client: RemoteClient; sessionId: string; target: InboxNoticeTarget; hostId?: string; live: boolean;
   locale: Locale; deviceName: string; onReturn(): void;
 }) {
   const tr = useTeamsText(locale);
@@ -355,7 +356,7 @@ function RemoteNoticePreview({ client, sessionId, target, hostId, live, locale, 
     : value?.status === 'input' ? tr('teams_task_waiting')
     : value?.status === 'failure' ? tr('inbox_preview_task_failed') : undefined;
   return <section className="rc-session"><header className="rc-session-head"><h1>{tr('inbox_notice')}</h1></header>
-    {value?.body ? <TranscriptView locale={locale} transcript={value.body} running={false} deviceName={deviceName} fetchImage={client.session(sessionId).fetchImage} />
+    {value?.body ? <TranscriptView uid={uid} locale={locale} transcript={value.body} running={false} deviceName={deviceName} fetchImage={client.session(sessionId).fetchImage} />
       : status ? <p>{status}</p>
       : value ? <p role="alert">{tr('inbox_notice_unavailable')}</p>
       : <p role="status">{tr('inbox_notice_loading')}</p>}

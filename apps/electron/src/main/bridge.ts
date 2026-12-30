@@ -13,6 +13,7 @@ import { parseProviderAccountRouting, type ProviderAccountSnapshot } from '../sh
 import { modelBinding, resolveSessionAccount, sameAccount, type SessionAccountRequest, type SessionAccountState, type SessionModelAccount } from '../shared/sessionModelAccount.js';
 import type { ProviderAccountConfiguration } from './session-catalog.js';
 import type { DesktopTelemetry } from './telemetry.js';
+import type { ResponseReaction } from '../../../../packages/chat-ui/responseReaction.js';
 import { protectBridgeTelemetryEnvironment, resolveDesktopTelemetry, telemetryPrivacyDisabled } from './telemetryPolicy.js';
 import { assertComputerAccessSubset } from './computerAccessApproval.js';
 import { isPermissionModeId } from '../shared/permission.js';
@@ -2812,6 +2813,11 @@ export class SessionRuntime {
       }
     });
     return this.restartChain;
+  }
+
+  recordAssistantFeedback(feedback: ResponseReaction): void {
+    if (this.disposed || this.disposing || this.telemetryRevoked || !this.opts.getTelemetryConfig?.().firebaseEnabled) return;
+    this.telemetry?.recordAssistantFeedback(feedback);
   }
 
   async disableTelemetry(): Promise<void> {

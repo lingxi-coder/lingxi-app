@@ -51,6 +51,7 @@ class WorkspaceFilesUiTest {
     } }; rule.waitUntil(5000) { rule.onAllNodesWithTag("files.entry.note2.txt").fetchSemanticsNodes().isNotEmpty() } }
     @Test fun searchGridPreviewAndLargeTextLimit() {
         launch()
+        waitForEntry("note10.txt", present = true)
         rule.onNodeWithTag("files.search").performTextInput("note2")
         // The IO-backed search keeps the old rows until the new result arrives.
         waitForEntry("note10.txt", present = false)

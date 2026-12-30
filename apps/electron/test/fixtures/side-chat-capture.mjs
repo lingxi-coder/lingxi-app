@@ -13,7 +13,7 @@ const vite = await createServer({ root: join(root, 'test/fixtures'), cacheDir: j
 let child;
 try {
   await vite.listen();
-  child = spawn(electron, [...electronTestSwitches, join(root, 'test/fixtures/side-chat-electron.mjs'), `http://127.0.0.1:${vite.httpServer.address().port}/side-chat-fixture.html`], { cwd: root, env: { ...process.env, ELECTRON_ENABLE_LOGGING: '0', LINGXI_TEST_USER_DATA: join(temporaryRoot, 'user-data'), LINGXI_VISUAL_OUTPUT: resolve(process.argv[2] || '/tmp/lingxi-side-visual') }, stdio: 'inherit' });
+  child = spawn(electron, [...electronTestSwitches, join(root, 'test/fixtures/side-chat-electron.mjs'), `http://127.0.0.1:${vite.httpServer.address().port}/side-chat-fixture.html`], { cwd: root, env: { ...process.env, LINGXI_TEST_USER_DATA: join(temporaryRoot, 'user-data'), LINGXI_VISUAL_OUTPUT: resolve(process.argv[2] || '/tmp/lingxi-side-visual') }, stdio: 'inherit' });
   process.exitCode = await new Promise((resolveExit, reject) => {
     const timer = setTimeout(() => { child.kill('SIGTERM'); reject(new Error('Side fixture timed out')); }, 120000);
     child.once('error', (error) => { clearTimeout(timer); reject(error); }); child.once('exit', (code) => { clearTimeout(timer); resolveExit(code ?? 1); });

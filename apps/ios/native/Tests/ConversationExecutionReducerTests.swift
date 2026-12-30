@@ -1002,10 +1002,10 @@ import Combine
         func testWorkspaceAttachmentPathsAreScopedAndDeduplicated() {
             let source = makeSource()
             source.model.activeSessionId = "session-a"
-            for path in ["sub/LINGXI.md", "sub/LINGXI.md", "  ", "other/LINGXI.md"] {
+            for path in ["sub/notes.md", "sub/notes.md", "  ", "other/notes.md"] {
                 source.applyForTesting(.attachment(attachment: .nestedMemory(displayPath: path)))
             }
-            XCTAssertEqual(source.model.workspaceAttachments, ["sub/LINGXI.md", "other/LINGXI.md"])
+            XCTAssertEqual(source.model.workspaceAttachments, ["sub/notes.md", "other/notes.md"])
             XCTAssertTrue(ConversationSummarySheet.hasResources(source.model))
             source.model.activeSessionId = "session-b"
             XCTAssertTrue(source.model.workspaceAttachments.isEmpty)

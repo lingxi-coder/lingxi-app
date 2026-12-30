@@ -2,6 +2,7 @@ import { createRoot } from 'react-dom/client';
 import { App } from '../../src/renderer/App';
 import { LANGUAGE_STORAGE_KEY } from '../../src/renderer/i18n/locale';
 import type { ConversationSpace, OwnedConversation } from '../../src/shared/conversationSpaces';
+import { DESKTOP_BRIDGE_GLOBAL } from '../../src/shared/desktopBridge';
 import { fixtureAccountSnapshot } from './provider-accounts-mock';
 import '../../src/renderer/global.css';
 
@@ -57,7 +58,7 @@ function select(owner: OwnedConversation) {
   return snapshot();
 }
 
-(window as any).lingxi = {
+(window as any)[DESKTOP_BRIDGE_GLOBAL] = {
   platform: 'darwin', isElectron: true,
   onEvent: () => () => {}, onConnectionStateChanged: () => () => {},
   onPermission: () => () => {}, onComputerAccess: () => () => {},

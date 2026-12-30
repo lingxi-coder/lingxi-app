@@ -1,3 +1,4 @@
+import './support/remoteSharedUi';
 import assert from 'node:assert/strict';
 import { createElement } from 'react';
 import test from 'node:test';

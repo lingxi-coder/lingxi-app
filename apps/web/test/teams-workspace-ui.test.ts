@@ -320,13 +320,13 @@ async function open(setup: (fake: FakeTeams) => void = () => {}) {
   fake.teams = [team('team-aaaa', { name: 'Acme', role: 'owner' }), team('team-bbbb', { name: 'Beta', generation: 2 })];
   fake.bots = [bot];
   fake.conversations.set('team-aaaa', [
-    conversation('chan-general', { title: 'general', participants: ['user:alice', 'user:bob', `shared_bot:${bot.sharedBotId}`], lastSeq: 7, lastReadSeq: 3, lastMessage: { id: 'message-7', seq: 7, at: at(40), preview: 'Ship it', author: { kind: 'user', uid: 'bob' } } }),
+    conversation('chan-general', { title: 'general', participants: ['user:alice', 'user:bob', `shared_bot:${bot.sharedBotId}`], lastSeq: 7, lastReadSeq: 3, unreadCount: 2, lastMessage: { id: 'message-7', seq: 7, at: at(40), preview: 'Ship it', author: { kind: 'user', uid: 'bob' } } }),
     conversation('dm-bob', { kind: 'dm', title: 'Alice, Bob', lastSeq: 1, lastReadSeq: 1, lastMessage: { id: 'dm-1', seq: 1, at: at(10), preview: 'Lunch?', author: { kind: 'user', uid: 'alice' } } }),
     conversation('group-bob', { kind: 'group', title: 'Alice, Bob', lastSeq: 1, lastReadSeq: 1, lastMessage: { id: 'dm-1', seq: 1, at: at(10), preview: 'Lunch?', author: { kind: 'user', uid: 'alice' } } }),
     conversation('bot-chat', { kind: 'bot_dm', title: 'Fixture Bot', participants: ['user:alice', `shared_bot:${bot.sharedBotId}`], lastSeq: 2, lastReadSeq: 2 }),
     conversation('group-1', { kind: 'group', title: 'Alice, Bob, Owner', participants: ['user:alice', 'user:bob', 'user:owner', `shared_bot:${bot.sharedBotId}`] }),
   ]);
-  fake.conversations.set('team-bbbb', [conversation('chan-b', { lastSeq: 4, lastReadSeq: 1 })]);
+  fake.conversations.set('team-bbbb', [conversation('chan-b', { lastSeq: 4, lastReadSeq: 1, unreadCount: 3 })]);
   fake.threads.set('chan-general', [
     message(1, { text: 'Morning', createdAt: at(0) }),
     message(2, { text: 'Standup in five', createdAt: at(1) }),
@@ -371,7 +371,7 @@ test('sidebar: team switcher, three sections with their add buttons, rows with p
   assert.match(markup, /class="tw-row-title">Fixture Bot</); assert.match(markup, /class="tw-row-title">Bob, Owner</, 'a group without a chosen name lists the others');
   assert.match(markup, /class="tw-row-byline">Bob<\/span><span class="tw-row-preview">Ship it</, 'channels name the sender'); assert.match(markup, /class="tw-row-byline">You<\/span><span class="tw-row-preview">Lunch\?</);
   assert.match(markup, /class="tw-row-lead"[^>]*><span class="tw-avatar"[^>]*>G</, 'channels have a named avatar');
-  assert.match(markup, /role="img" aria-label="4 unread">4</, 'unread = lastSeq - lastReadSeq');
+  assert.match(markup, /role="img" aria-label="2 unread">2</, 'the recipient count excludes the viewer’s message and the recall');
   assert.match(markup, /<time class="tw-row-time" dateTime="[^"]+">11:40/, 'a row shows its newest message time'); assert.doesNotMatch(markup, /aria-label="0 unread"/);
   assert.match(markup, /data-unread="true" data-kind="channel"/); assert.doesNotMatch(markup, /Teams connected/);
   assert.doesNotMatch(markup, /tw-row-more/);
@@ -395,7 +395,7 @@ test('sidebar: unread rows have a row menu, zh text, and details when the host o
   const zh = html(sidebar(workspace, snapshot(), { locale: 'zh-Hans' }));
   for (const text of ['频道', '群聊', 'Bot 对话', '新建频道', '与 Bot 对话']) assert.ok(zh.includes(text), text);
   assert.doesNotMatch(zh, /已连接/);
-  assert.match(zh, /aria-label="4 条未读"/); assert.match(zh, /class="tw-row-byline">你<\/span><span class="tw-row-preview">Lunch\?</);
+  assert.match(zh, /aria-label="2 条未读"/); assert.match(zh, /class="tw-row-byline">你<\/span><span class="tw-row-preview">Lunch\?</);
   // The details panel has one button, the conversation header's. The sidebar reaches the panel through the team menu (an entry that
   // needs a host to open it, driven in teams-workspace-interaction.test.ts) and has no second always-visible button for it.
   const withHost = html(sidebar(workspace, snapshot(), { onOpenSettings() {} }));

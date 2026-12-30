@@ -32,7 +32,6 @@ G1	apps/android/native/app/build.gradle.kts	LINGXI_
 G1	apps/android/native/app/src/androidTest/java/com/lingxi/code/NativeSettingsEngineRoundtripTest.kt	\.lingxi(?![A-Za-z0-9_.\-])
 G1	apps/android/native/app/src/main/java/com/lingxi/code/runtimeintegration/EngineEnvironmentOverrides.kt	LINGXI_
 G1	apps/android/native/app/src/main/java/com/lingxi/code/settings/GeneralSettingsPage.kt	\.lingxi(?![A-Za-z0-9_.\-])
-G1	apps/android/native/app/src/main/java/com/lingxi/code/settings/PermissionModeSettingsRepository.kt	\.lingxi(?![A-Za-z0-9_.\-])
 G1	apps/android/native/app/src/test/java/com/lingxi/code/plugins/PluginCatalogTest.kt	\.lingxi(?![A-Za-z0-9_.\-])
 G1	apps/android/native/app/src/test/java/com/lingxi/code/runtimeintegration/EngineEnvironmentOverridesTest.kt	LINGXI_
 G1	apps/android/native/app/src/test/java/com/lingxi/code/settings/DesktopSettingsContractTest.kt	\.claude(?![A-Za-z0-9_.\-])
@@ -199,7 +198,6 @@ G1	apps/ios/native/Sources/Settings/DesktopSettingsRepository.swift	\.lingxi(?![
 G1	apps/ios/native/Sources/Settings/SimplePages.swift	\.lingxi(?![A-Za-z0-9_.\-])
 G1	apps/ios/native/Sources/Theme/Theme.swift	LINGXI_
 G1	apps/ios/native/Tests/LXISHRuntimeBundleManifestTests.swift	LINGXI_
-G1	apps/ios/native/Tests/MCPConfigurationRepositoryTests.swift	\.lingxi(?![A-Za-z0-9_.\-])
 G1	apps/ios/native/Tests/NativeSettingsEngineRoundtripTests.swift	\.lingxi(?![A-Za-z0-9_.\-])
 G1	apps/ios/native/Tests/PluginCatalogTests.swift	\.lingxi(?![A-Za-z0-9_.\-])
 G1	apps/ios/native/UITests/DesktopSettingsUITests.swift	LINGXI_
@@ -261,7 +259,6 @@ G3	apps/android/native/app/src/androidTest/java/com/lingxi/code/runtime/MobileLi
 G3	apps/android/native/app/src/main/java/com/lingxi/code/plugins/PluginDetails.kt	.lingxi-plugin
 G3	apps/android/native/app/src/main/java/com/lingxi/code/project/SafProjectSynchronizer.kt	.lingxi
 G3	apps/android/native/app/src/main/java/com/lingxi/code/settings/ModelRecentsStore.kt	.lingxi
-G3	apps/android/native/app/src/main/java/com/lingxi/code/settings/PermissionModeSettingsRepository.kt	.lingxi
 G3	apps/android/native/app/src/test/java/com/lingxi/code/plugins/PluginCatalogTest.kt	.lingxi
 G3	apps/android/native/app/src/test/java/com/lingxi/code/plugins/PluginDetailsTest.kt	.lingxi-plugin
 G3	apps/android/native/app/src/test/java/com/lingxi/code/settings/DesktopSettingsContractTest.kt	.lingxi
@@ -404,7 +401,6 @@ G3	apps/ios/ffi/src/lib/tests/tests.rs	.lingxi
 G3	apps/ios/ffi/src/mobile_linux_sdk.rs	.lingxi
 G3	apps/ios/native/Sources/Plugins/PluginDetails.swift	.lingxi-plugin
 G3	apps/ios/native/Sources/Settings/DesktopSettingsRepository.swift	.lingxi
-G3	apps/ios/native/Tests/MCPConfigurationRepositoryTests.swift	.lingxi
 G3	apps/ios/native/Tests/MobileLinuxProductAcceptanceTests.swift	.lingxi-*
 G3	apps/ios/native/Tests/NativeSettingsEngineRoundtripTests.swift	.lingxi
 G3	apps/ios/native/Tests/PluginCatalogTests.swift	.lingxi

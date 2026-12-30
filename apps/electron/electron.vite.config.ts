@@ -56,6 +56,7 @@ export default defineConfig(({ command, mode }) => {
       server: { fs: { allow: [
         searchForWorkspaceRoot(resolve(__dirname, 'src/renderer')),
         resolve(__dirname, '../../assets/brand/provider-icons'),
+        resolve(__dirname, '../../resources/extension-artwork/drawable-nodpi'),
       ] } },
       build: {
         rollupOptions: {

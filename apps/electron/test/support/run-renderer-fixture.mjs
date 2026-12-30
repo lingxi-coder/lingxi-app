@@ -5,12 +5,14 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import react from '@vitejs/plugin-react';
-import { createServer } from 'vite';
+import { createServer, searchForWorkspaceRoot } from 'vite';
 import { electronTestSwitches } from '../fixtures/electron-test-environment.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const fixtures = join(root, 'test', 'fixtures');
 const electronCli = join(root, 'node_modules/electron/cli.js');
+// Resolve shared packages/teams imports from the app, as in electron.vite.config.ts.
+export const rendererDedupe = ['react', 'react-dom', 'firebase', 'qrcode-generator', 'livekit-client'];
 
 // Each driver emits one JSON result on the last line of stdout. Drivers with
 // their own quit handshake use settings-screen-process.mjs instead.
@@ -41,7 +43,7 @@ export async function runRendererFixture(name, {
   driver = `${name}-electron.mjs`,
   timeoutMs = 20_000,
   optimizeEntry = false,
-  dedupe = ['react', 'react-dom'],
+  dedupe = [],
   executable,
   runProcess,
   switches = [],
@@ -58,10 +60,20 @@ export async function runRendererFixture(name, {
       cacheDir,
       configFile: false,
       logLevel: 'error',
-      server: { host: '127.0.0.1', port: 0, strictPort: false, hmr: false },
+      server: {
+        host: '127.0.0.1', port: 0, strictPort: false, hmr: false,
+        fs: { allow: [
+          searchForWorkspaceRoot(fixtures),
+          resolve(root, '../../assets/brand/provider-icons'),
+          resolve(root, '../../resources/extension-artwork/drawable-nodpi'),
+        ] },
+      },
       plugins: [react()],
       ...(optimizeEntry ? { optimizeDeps: { entries: [page] } } : {}),
-      resolve: { alias: { '@renderer': resolve(root, 'src/renderer') }, dedupe },
+      resolve: {
+        alias: { '@renderer': resolve(root, 'src/renderer') },
+        dedupe: [...new Set([...rendererDedupe, ...dedupe])],
+      },
     });
     await vite.listen();
     const address = vite.httpServer?.address();

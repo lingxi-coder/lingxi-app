@@ -1,4 +1,5 @@
 import { electronTestSwitches } from './fixtures/electron-test-environment.mjs';
+import { rendererDedupe } from './support/run-renderer-fixture.mjs';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -14,7 +15,11 @@ test('real Electron @ menu shares slash geometry and preserves complete referenc
   const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
   const fixture = join(root, 'test/fixtures');
   const userData = mkdtempSync(join(tmpdir(), 'lingxi-mention-menu-'));
-  const server = await createServer({ root: fixture, configFile: false, logLevel: 'error', plugins: [react()], resolve: { alias: { '@renderer': join(root, 'src/renderer') } }, server: { host: '127.0.0.1', port: 0, hmr: false } });
+  const server = await createServer({
+    root: fixture, configFile: false, logLevel: 'error', plugins: [react()],
+    resolve: { alias: { '@renderer': join(root, 'src/renderer') }, dedupe: rendererDedupe },
+    server: { host: '127.0.0.1', port: 0, hmr: false },
+  });
   let child;
   try {
     await server.listen();

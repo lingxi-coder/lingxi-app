@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import type { ComposerDraftContent } from '../../shared/composerDraft';
 import type { ConversationSpacesSnapshot } from '../../shared/conversationSpaces';
+import { DESKTOP_BRIDGE_GLOBAL } from '../../shared/desktopBridge';
 import type { ImageAttachment } from '../bridge/imageInput';
 import { decodeComposerDraft, encodeComposerDraft } from './composerDraftCodec';
 
@@ -23,7 +24,7 @@ type Options = {
 // is visible now) for delayed writes, navigation cleanup and send acknowledgements.
 export function useComposerDraftPersistence(options: Options) {
   const { index, sessionId, input, images, text, files, attachments } = options;
-  const api = typeof window === 'undefined' ? undefined : window.lingxi;
+  const api = typeof window === 'undefined' ? undefined : window[DESKTOP_BRIDGE_GLOBAL];
   const scope = api ? index?.scope : undefined;
   const [failures, setFailures] = useState(() => new Set<string>());
   const [retryCount, retry] = useState(0);

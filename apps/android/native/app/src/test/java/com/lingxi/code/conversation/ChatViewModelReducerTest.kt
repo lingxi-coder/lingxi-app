@@ -2486,11 +2486,11 @@ class ChatViewModelReducerTest {
         val vm = newVm()
         fun attach(path: String) = vm.reduceClientEvent(ClientEvent.Attachment(
             com.lingxi.code.bindings.client.AttachmentDto.NestedMemory(path)))
-        attach("sub/LINGXI.md")
-        attach("sub/LINGXI.md")
+        attach("sub/notes.md")
+        attach("sub/notes.md")
         attach("   ")
-        attach("other/LINGXI.md")
-        assertEquals(listOf("sub/LINGXI.md", "other/LINGXI.md"), vm.state.value.workspaceAttachments.toList())
+        attach("other/notes.md")
+        assertEquals(listOf("sub/notes.md", "other/notes.md"), vm.state.value.workspaceAttachments.toList())
         vm.applyActivatedSession(ActivatedSession("other", emptyList(), SessionActivationKind.Resumed,
             com.lingxi.code.model.SessionMode.Code))
         assertTrue(vm.state.value.workspaceAttachments.isEmpty())

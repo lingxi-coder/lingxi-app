@@ -310,7 +310,6 @@ G3	apps/cli/tui/src/bottom_pane/screen_view.rs	.lingxi
 G3	apps/cli/tui/src/bottom_pane/screen_view.rs	LINGXI.md
 G3	apps/cli/tui/src/chat_widget.rs	.lingxi
 G3	apps/cli/tui/src/chat_widget.rs	LINGXI.md
-G3	apps/cli/tui/src/chat_widget.rs	LINGXI_CONFIG_DIR
 G3	apps/cli/tui/src/command.rs	.lingxi
 G3	apps/cli/tui/src/command.rs	LINGXI.md
 G3	apps/cli/tui/src/files.rs	.lingxi

@@ -778,10 +778,67 @@ pub trait RemoteMediaControlChannel: Send + Sync {
     async fn playback_receipt(&self, receipt: RemoteMediaPlaybackReceipt) -> Result<(), RpcError>;
 }
 
+/// Register before reading the queue. A producer may call `notify_waiters`
+/// immediately after the queue lock is released, before the first await.
+#[cfg(any(feature = "native-media", test))]
+pub(crate) async fn observe_events<T, E>(
+    events: &tokio::sync::Notify,
+    wait_ms: Option<u64>,
+    mut collect: impl FnMut() -> Result<(T, bool), E>,
+) -> Result<T, E> {
+    let notified = events.notified();
+    let (batch, empty) = collect()?;
+    let wait = std::time::Duration::from_millis(wait_ms.unwrap_or(0));
+    if !empty || wait.is_zero() {
+        return Ok(batch);
+    }
+    let _ = tokio::time::timeout(wait, notified).await;
+    Ok(collect()?.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[tokio::test(start_paused = true)]
+    async fn observation_does_not_miss_a_wakeup_between_snapshot_and_wait() {
+        let events = tokio::sync::Notify::new();
+        let mut count = 0;
+        let start = tokio::time::Instant::now();
+        let result = observe_events(&events, Some(120_000), || {
+            let snapshot = count;
+            if snapshot == 0 {
+                count += 1;
+                events.notify_waiters();
+            }
+            Ok::<_, ()>((snapshot, snapshot == 0))
+        })
+        .await;
+        assert_eq!(result, Ok(1));
+        assert!(start.elapsed().is_zero());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn observation_waits_only_for_empty_long_polls_and_rechecks_at_timeout() {
+        let events = tokio::sync::Notify::new();
+        let start = tokio::time::Instant::now();
+        for (empty, wait) in [(false, Some(10)), (true, None), (true, Some(0))] {
+            assert_eq!(
+                observe_events(&events, wait, || Ok::<_, ()>((1, empty))).await,
+                Ok(1)
+            );
+        }
+        assert!(start.elapsed().is_zero());
+        let mut calls = 0;
+        let result = observe_events(&events, Some(10), || {
+            calls += 1;
+            Ok::<_, ()>((calls, true))
+        })
+        .await;
+        assert_eq!(result, Ok(2));
+        assert!(start.elapsed() >= std::time::Duration::from_millis(10));
+    }
 
     fn offer(mode: RemoteMediaMode) -> RemoteMediaOffer {
         let (audio, video) = match mode {

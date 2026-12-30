@@ -113,7 +113,26 @@ class RemoteChat internal constructor(
     }
     internal val attachments = mutableStateListOf<ComposerAttachment>()
 
-    internal fun updateDraft(value: String) { savedDraft = value }
+    private var draftInitialized = false
+    internal var persistDraft: (String) -> Unit = {}
+
+    internal suspend fun restoreDraft(load: suspend () -> String) {
+        if (draftInitialized) return
+        val value = load()
+        currentCoroutineContext().ensureActive()
+        // An edit followed by a send or clear is authoritative, even when empty.
+        if (draftInitialized) return
+        draftInitialized = true
+        savedDraft = value
+    }
+
+    internal fun updateDraft(value: String) {
+        if (draftInitialized && value == savedDraft) return
+        draftInitialized = true
+        savedDraft = value
+        // Queue the write before navigation can dispose the screen.
+        persistDraft(value)
+    }
 
     internal var restoring by mutableStateOf(false)
         private set
@@ -223,7 +242,7 @@ internal fun RemoteSessionScreen(
 ) {
     val context = LocalContext.current
     val t = LingXiTheme.palette
-    val ownerUid by manager.uid.collectAsState()
+    val ownerUid = manager.uid.collectAsState().value
     // The parent tab's lifecycle-aware account collector can still hold its previous value.
     // Keep source creation safe at this boundary too, including while a retained page leaves.
     if (ownerUid == null) {
@@ -237,24 +256,22 @@ internal fun RemoteSessionScreen(
     val key = "$ownerUid/$hostId/$sessionId"
     val strings = remember(context) { conversationStrings(context.applicationContext) }
     val deviceName = remember { RemoteControl.deviceName() }
+    val inbox = remember(context) { com.lingxi.code.inbox.InboxController.get(context.applicationContext) }
     val remote = remember(key) {
         holder.open(
             key = key,
             create = { RemoteConversationSource(manager.sessionPort(hostId, sessionId), sessionId, deviceName, strings, hostId) },
-            onCreated = { it.chat.beginExternalLoading(SessionRef(sessionId, title ?: sessionId)) },
+            onCreated = { owner ->
+                owner.persistDraft = { text -> inbox.saveRemoteDraft(ownerUid, hostId, sessionId, text) }
+                owner.chat.beginExternalLoading(SessionRef(sessionId, title ?: sessionId))
+            },
             strings = strings,
         )
     }
-    val inbox = remember(context) { com.lingxi.code.inbox.InboxController.get(context.applicationContext) }
     val inboxState by inbox.state.collectAsState()
     val inboxRow = inboxState.rows.let { inbox.remoteAssistant(hostId, sessionId) }
     LaunchedEffect(key) {
-        val uid = ownerUid ?: return@LaunchedEffect
-        if (remote.savedDraft.isEmpty()) {
-            val saved = inbox.restoreRemoteDraft(uid, hostId, sessionId)
-            if (remote.savedDraft.isEmpty()) remote.updateDraft(saved)
-        }
-        androidx.compose.runtime.snapshotFlow { remote.savedDraft }.collect { inbox.saveRemoteDraft(uid, hostId, sessionId, it) }
+        remote.restoreDraft { inbox.restoreRemoteDraft(ownerUid, hostId, sessionId) }
     }
     val remoteSessions by manager.sessions.collectAsState()
     val assistantActivity = remember(remoteSessions, hostId, sessionId) {

@@ -12,6 +12,7 @@ import {
   type InboxSignalSnapshot,
 } from '../../../packages/inbox/contracts';
 import { InboxController } from '../../../packages/inbox/controller';
+import { createInboxRequest } from '../../../packages/inbox/client';
 import { shareInboxWatch, watchInbox } from '../../../packages/inbox/firestore';
 import type { InboxMetadata, InboxStorage } from '../../../packages/inbox/storage';
 import { memoryInbox as memory } from './support/inboxMemory';
@@ -211,6 +212,39 @@ test('browser and cached Firestore disconnects expire cloud previews and preserv
       if (descriptor) Object.defineProperty(globalThis, name, descriptor);
       else Reflect.deleteProperty(globalThis, name);
   }
+});
+
+test('a truncated success response leaves the same read in the outbox until confirmed', async () => {
+  const { storage } = memory();
+  const commands: InboxCommand[] = [];
+  const request = createInboxRequest('/v1/inbox', async () => 'token', async (_, init) => {
+    commands.push(JSON.parse(String(init?.body)));
+    return commands.length === 1 ? new Response('{"item":') : Response.json({ item: row(1, { readThrough: 7 }) });
+  });
+  const model = new InboxController({ uid: 'alice', request, storage });
+  try {
+    model.startOutbox();
+    await model.markRead(row(1));
+    assert.equal(model.getSnapshot().pending, 1);
+    assert.equal(model.getSnapshot().error, 'INBOX_REQUEST_FAILED');
+    await model.markRead(row(2));
+    assert.deepEqual(commands[1], commands[0]);
+    assert.equal(model.getSnapshot().pending, 1, 'an acknowledgement for another row is not success');
+  } finally { model.close(); }
+});
+
+test('bulk read requires a result for each requested row and keeps explicit refusals', async () => {
+  const entries = [freezeRead(row(1)), freezeRead(row(2))];
+  const command = { action: 'markAllRead' as const, entries };
+  const first = { key: entries[0]!.key, ok: true };
+  const second = { key: entries[1]!.key, ok: false, code: 'STALE_MEMBERSHIP' };
+  const send = (value: unknown, status = 200) =>
+    createInboxRequest('/v1/inbox', async () => 'token', async () => Response.json(value, { status }))(command);
+  for (const results of [[first], [first, first], [first, { key: second.key }]]) {
+    await assert.rejects(send({ results }), /INBOX_REQUEST_FAILED/);
+  }
+  await assert.rejects(send(null, 401), /INVALID_SESSION/);
+  assert.deepEqual(await send({ results: [first, second] }), { results: [first, second] });
 });
 
 test('a queue-only entry replays durable reads when reopened without listing the inbox', async () => {

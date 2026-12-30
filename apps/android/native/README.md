@@ -2,13 +2,15 @@
 
 Current SDK/rootfs release and clean-machine build steps: [build from RC3](../../../docs/mobile-linux/build-from-release.md).
 
-A Jetpack Compose port of the LingXi mobile experience (`lingxi-iphone.html` /
-the iOS client), built as a Material 3 single-Activity app. This is the **UI
-shell** milestone (M10 A3): every surface is rendered against verbatim mock
-data with a clean `ConversationSource` seam for future UniFFI/engine wiring — no
-network or engine calls happen yet.
+The Android app uses Jetpack Compose and Material 3. Local conversations use
+the Rust engine through generated UniFFI bindings. Remote conversations use
+the selected desktop. Signed-in features such as Teams and Inbox contact
+network services.
 
-Application id: `com.lingxi.code` (debug variant: `com.lingxi.code.debug`).
+| Distribution | Release application ID | Debug application ID |
+|---|---|---|
+| Play | `com.lingxi.code` | `com.lingxi.code.debug` |
+| Direct | `com.lingxi.code.direct` | `com.lingxi.code.direct.debug` |
 
 For isolated Inbox acceptance, build `:app:assemblePlayDebug -PlingxiInboxQa=true`.
 This uses the registered Firebase app `com.lingxi.code.inboxqa.debug`, labelled
@@ -18,31 +20,19 @@ uninstalling, clearing, or signing out of the normal app.
 
 ## Surfaces
 
-Mirrors the iPhone design 1:1, adapted to idiomatic Compose:
+The drawer opens separate Chat and Code session lists, Teams, Friends, Bots,
+scheduled tasks, notifications and settings. The conversation surface handles
+streamed responses, model selection, attachments and voice input.
 
-- **Conversation** — top bar (drawer / theme toggle / new chat), workflow chip
-  bar, message list with streaming "thinking" dots + new-chat empty state, and
-  a pill composer with a model picker and press-and-hold mic.
-- **Drawer** (`ModalNavigationDrawer`) — 对话 / 项目 / 定时 tabs, workspace
-  pills, search, knowledge/memory shortcuts, and the account row that opens
-  settings.
-- **Voice flow** — immersive full-screen overlay driven by a press-and-hold
-  gesture (松开发送).
-- **Settings** — a full-surface overlay hosting a Navigation-Compose `NavHost`
-  push-nav stack: account, LLM providers / web search / web fetch / voice,
-  Skills, MCP, Dream, knowledge / memory / workflows, appearance, language,
-  notifications, input, and privacy. System back pops one page or closes at the
-  root.
-
-Theme + accent persist through a DataStore-backed `AppearanceStore`; the dark +
-light palettes and the 6 brand accents reuse the exact oklch→sRGB color values
-shared with the iOS client (see `theme/DesignTokens.kt`).
+The DataStore-backed `AppearanceStore` persists theme and accent choices.
+See `theme/DesignTokens.kt` for the Android palette and typography.
 
 ## Requirements
 
 | Tool | Version |
 |---|---|
 | JDK | 17 |
+| Python | 3.11+ as `python3` for SDK source resolution and test fixtures |
 | Gradle | 9.6.1 (via the checked-in wrapper — use `./gradlew`) |
 | Android Gradle Plugin | 9.4.1 |
 | Kotlin | 2.4.21 |
@@ -61,7 +51,13 @@ echo "sdk.dir=$ANDROID_HOME" > local.properties
 
 All commands run from `apps/android/native/`.
 
+On a fresh checkout or after an FFI change, build the native payload and
+regenerate the Kotlin bindings for the distribution you are testing. A stale
+binding can cause unresolved Kotlin methods even in device-free unit tests.
+Use `--variant direct` for Direct or `--variant both` to prepare both builds.
+
 ```bash
+bash scripts/build-mobile-linux-native.sh --variant play
 # Assemble a Play debug APK.
 ./gradlew :app:assemblePlayDebug
 ```
@@ -109,50 +105,41 @@ adb shell am start -n com.lingxi.code.debug/com.lingxi.code.MainActivity
 The headless CI gate is **both distribution variants' assemble and unit-test
 tasks**. The flavor dimension makes the abbreviated `assembleDebug` and
 `testDebugUnitTest` task names ambiguous, so use the explicit variant names.
-These tests run on the plain JVM (no emulator) and cover the data/color
-invariants:
+These JVM tests cover session ownership, network recovery, notifications,
+draft persistence, settings and rendering models.
 
 ```bash
 ./gradlew :app:assembleDirectDebug :app:assemblePlayDebug \
   :app:testDirectDebugUnitTest :app:testPlayDebugUnitTest
 ```
 
-What they assert:
-- **`DesignTokensTest`** — the dark/light palettes match the canonical
-  oklch→sRGB values copied from the iOS `DesignTokens.swift`, alpha is carried
-  on the border/ambient tokens, status colors are shared across appearances,
-  and `palette()` / `withAccent()` behave. The epsilon tolerates Compose's
-  8-bit (1/255) sRGB channel quantization.
-- **`AccentsTest`** — the 6 accent swatches, their canonical oklch id strings,
-  order, colors, the default id, and the lookup fallback.
-- **`MockDataTest`** — counts + ids for workspaces / chats / projects /
-  sessions / crons / models / default messages, the flattened `allSessions`
-  lookup, and `session()` fallback — pinned against the prototype.
-- **`SettingsMockTest`** — provider / skill / MCP counts, enabled/default
-  splits, preset catalog sizes, `ConnStatus` labels, `NotifConfig.enabledCount`,
-  and the `newProvider` add-flow.
+For a focused Direct regression run covering reconnects, push notifications
+and remote drafts, select the relevant test classes.
+
+```bash
+./gradlew :app:testDirectDebugUnitTest \
+  --tests 'com.lingxi.code.push.FirestoreRecoveryTest' \
+  --tests 'com.lingxi.code.inbox.NotificationsPerformanceTest' \
+  --tests 'com.lingxi.code.remote.RemoteSessionHolderTest'
+```
 
 HTML reports: `app/build/reports/tests/testDirectDebugUnitTest/index.html` and
 `app/build/reports/tests/testPlayDebugUnitTest/index.html`.
 
-### Instrumented Compose UI tests — require an emulator
+### Instrumented Compose UI tests
 
-The UI tests in `app/src/androidTest/` use `createAndroidComposeRule` against the
-real `MainActivity`, so they need a **connected device or running emulator** and
-are therefore **not** part of the headless CI gate.
+The Compose UI tests in `app/src/androidTest/` run on a **connected device
+or running emulator**. Select the distribution matching the native payload.
 
 ```bash
 # With an emulator/device connected:
-./gradlew :app:connectedDebugAndroidTest
+./gradlew :app:connectedPlayDebugAndroidTest
+# Direct distribution
+./gradlew :app:connectedDirectDebugAndroidTest
 ```
 
-`AppFlowUiTest` covers:
-- **Drawer tab switch** — open the drawer, switch 对话 → 项目 → 定时 → 对话 and
-  assert the mock content for each tab.
-- **Settings push-nav + back** — open settings from the account row, push to 外观
-  (Appearance), then system-back to the settings root.
-- **Theme + accent toggle** — flip the 浅色/深色 theme radio and pick a non-default
-  accent swatch on the Appearance page.
+`AppFlowUiTest` checks production drawer destinations, back navigation,
+project recovery and composer visibility when the keyboard opens.
 
 Icon-only affordances are tagged via `components/UiTags.kt`; everything else is
 found by its visible label.
@@ -165,8 +152,11 @@ app/src/main/java/com/lingxi/code/
   RootScreen.kt          ModalNavigationDrawer + conversation + voice overlay
   components/            shared UI atoms (icons, toggle, pill, UiTags)
   conversation/          ChatScreen, composer, message bubbles, ConversationSource seam
-  drawer/                drawer content + hoisted DrawerUiState
-  model/                 domain models + verbatim mock data (Models, SettingsModels)
+  drawer/                session home and recent sessions
+  model/                 domain models and session catalog
+  inbox/                 message state, notification receipts and draft storage
+  remote/                remote desktop connections and sessions
+  teams/                 team membership and conversation state
   settings/              settings NavHost, pages, and the SettingsStore
   theme/                 DesignTokens (oklch→sRGB), Theme, AppearanceStore
   voice/                 immersive voice-flow overlay + hold gesture

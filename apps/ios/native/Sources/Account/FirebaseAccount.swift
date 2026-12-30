@@ -178,6 +178,60 @@ final class FirebaseAccount {
     }
 }
 
+/// One probe per Firestore client. Each screen that requests it can keep
+/// the probe alive, even if the first screen closes or comes back online.
+@MainActor
+final class FirestoreRecovery<Reader: AnyObject> {
+    @MainActor
+    final class Readers {
+        private struct Waiter {
+            weak var reader: Reader?
+            let deadline: Int
+        }
+        private var waiting: [ObjectIdentifier: Waiter] = [:]
+        private(set) var attempt = 0
+        var hasRequests: Bool { !waiting.isEmpty }
+
+        func add(_ reader: Reader) {
+            // A late request gets a full window without resetting the backoff.
+            waiting[ObjectIdentifier(reader)] = Waiter(reader: reader, deadline: attempt + 122)
+        }
+
+        func stillWaiting(_ test: (Reader) -> Bool) -> Bool {
+            waiting = waiting.filter { $0.value.reader.map(test) == true }
+            return hasRequests
+        }
+
+        func advance() {
+            attempt += 1
+            waiting = waiting.filter { $0.value.deadline > attempt }
+        }
+    }
+
+    private var active: (readers: Readers, task: Task<Void, Never>)?
+
+    @discardableResult
+    func request(_ reader: Reader, probe: @escaping @MainActor (Readers) async -> Void) -> Task<Void, Never> {
+        if let active {
+            active.readers.add(reader)
+            return active.task
+        }
+        let readers = Readers()
+        readers.add(reader)
+        let task = Task { [weak self] in
+            if !Task.isCancelled { await probe(readers) }
+            if self?.active?.readers === readers { self?.active = nil }
+        }
+        active = (readers, task)
+        return task
+    }
+
+    func cancel() {
+        active?.task.cancel()
+        active = nil
+    }
+}
+
 /// The default Firestore cache is a shared read projection, not the HTTP outbox.
 /// Rotate on the main actor so no new listener can open the retiring disk store.
 @MainActor
@@ -273,7 +327,7 @@ final class AccountFirestoreCache {
         else if !persistOwner() { purge() }
     }
 
-    private var recovery: Task<Void, Never>?
+    private let recovery = FirestoreRecovery<TeamMessagingModel>()
     private var lastRestart: ContinuousClock.Instant?
 
     /// Only an established watch that fell back to cache may request recovery.
@@ -281,10 +335,9 @@ final class AccountFirestoreCache {
     /// result against logout, database rotation and views that have gone away.
     static func recover(_ db: Firestore, reader: TeamMessagingModel) {
         guard let cache = clients[ObjectIdentifier(db.app)], db === cache.current,
-              !cache.clearing, !cache.needsRetry, cache.recovery == nil else { return }
-        cache.recovery = Task { [weak reader, weak cache] in
+              !cache.clearing, !cache.needsRetry else { return }
+        cache.recovery.request(reader) { [weak cache] readers in
             guard let cache else { return }
-            defer { cache.recovery = nil }
             guard let endpoint = cache.recoveryEndpoint else { return }
             let config = URLSessionConfiguration.ephemeral
             config.urlCache = nil
@@ -294,9 +347,10 @@ final class AccountFirestoreCache {
             defer { session.invalidateAndCancel() }
             // A stalled route can remain satisfied without a path transition.
             // Keep a bounded recovery window for the active reader.
-            for attempt in 0..<122 {
+            while readers.hasRequests {
+                defer { readers.advance() }
                 let delay: Int
-                switch attempt {
+                switch readers.attempt {
                 case 0..<3: delay = 2
                 case 3..<6: delay = 3
                 case 6..<10: delay = 4
@@ -304,13 +358,14 @@ final class AccountFirestoreCache {
                 default: delay = 8
                 }
                 do { try await Task.sleep(for: .seconds(delay)) } catch { return }
-                guard !Task.isCancelled, reader?.awaitingNetwork == true else { return }
+                guard !Task.isCancelled, readers.stillWaiting({ $0.awaitingNetwork }) else { return }
                 var request = URLRequest(url: endpoint, timeoutInterval: 2)
                 request.httpMethod = "HEAD"
                 guard let (_, response) = try? await session.data(for: request),
                       let http = response as? HTTPURLResponse, [200, 404].contains(http.statusCode) else { continue }
                 guard !Task.isCancelled, db === cache.current, !cache.clearing,
-                      reader?.awaitingNetwork == true, cache.owner == cache.auth.currentUser?.uid else { return }
+                      readers.stillWaiting({ $0.awaitingNetwork }),
+                      cache.owner == cache.auth.currentUser?.uid else { return }
                 if let last = cache.lastRestart, last.duration(to: .now) < .seconds(10) { continue }
                 cache.lastRestart = .now
                 // Recreate a stalled channel without deleting the authorized
@@ -346,7 +401,7 @@ final class AccountFirestoreCache {
     private func purge() { retire(delete: true) }
 
     private func retire(delete: Bool) {
-        recovery?.cancel()
+        recovery.cancel()
         if delete {
             deletionRequired = true
             UserDefaults.standard.removeObject(forKey: key)

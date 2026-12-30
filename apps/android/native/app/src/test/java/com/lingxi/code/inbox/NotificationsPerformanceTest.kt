@@ -5,6 +5,7 @@ import android.database.sqlite.SQLiteFullException
 import com.lingxi.code.teams.MessageDwell
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -581,6 +582,45 @@ class NotificationsPerformanceTest {
         assertEquals(50, model.state.value.entries.size)
         assertEquals(11, calls.count { it == "notices" })
         assertEquals(96, model.count.value)
+    }
+
+    @Test fun alertCheckCannotResurrectAnUnloadedNotificationAfterItWasRemoved() = runTest {
+        val item = entry(1)
+        val response = CompletableDeferred<JSONObject>()
+        val model = NotificationsModel(Disk(), 1, backgroundScope, { _, cmd ->
+            assertEquals("notice", cmd.getString("action"))
+            response.await()
+        }, StandardTestDispatcher(testScheduler)) { 1_000 + testScheduler.currentTime }
+        model.accountChanged("alice", "device")
+        model.badges(mapOf("0" to NotificationShard(1, 1, emptyMap())))
+        runCurrent()
+        val pending = async { model.peekAuthorized("alice", item.id) }
+        runCurrent()
+        model.badges(mapOf("0" to NotificationShard(0, 2, mapOf(item.id to "removed"))))
+        runCurrent()
+        response.complete(JSONObject().put("item", item.json()))
+        assertNull(pending.await())
+    }
+
+    @Test fun exactReceiptSuppressesConcurrentAlertChecksEvenIfTheRowIsNotLoaded() = runTest {
+        val item = entry(1)
+        val responses = List(2) { CompletableDeferred<JSONObject>() }
+        var calls = 0
+        val model = NotificationsModel(Disk(), 1, backgroundScope, { _, cmd ->
+            assertEquals("notice", cmd.getString("action"))
+            responses[calls++].await()
+        }, StandardTestDispatcher(testScheduler)) { 1_000 + testScheduler.currentTime }
+        model.accountChanged("alice", "device")
+        model.badges(mapOf("0" to NotificationShard(1, 1, emptyMap())))
+        runCurrent()
+        val pending = List(2) { async { model.peekAuthorized("alice", item.id) } }
+        runCurrent()
+        model.badges(mapOf("0" to NotificationShard(0, 2, mapOf(item.id to "seen"), setOf(item.id))))
+        runCurrent()
+        responses.forEachIndexed { index, response ->
+            response.complete(JSONObject().put("item", item.json()))
+            assertEquals(item.copy(seen = true), pending[index].await())
+        }
     }
 
     @Test fun exactReceiptForAnUnloadedRowMergesIntoTheInFlightPage() = runTest {

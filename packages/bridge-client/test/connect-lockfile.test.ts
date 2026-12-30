@@ -68,6 +68,27 @@ test('closing during asynchronous discovery cannot open a late socket', async ()
   assert.equal(client.discoveredLockfile, null);
 });
 
+for (const reason of ['cancel', 'timeout', 'timeout followed by close'] as const) {
+  test(`a ${reason} while opening ends preconnect reads without an unhandled socket error`, { timeout: 5_000 }, async t => {
+    const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+    t.after(() => server.close());
+    await once(server, 'listening');
+    const address = server.address();
+    assert.ok(address && typeof address !== 'string');
+    const client = new BridgeClient();
+    const read = client.events().next();
+    if (reason !== 'cancel') t.mock.timers.enable({ apis: ['setTimeout'] });
+    const connecting = client.connect({ path: join(tmpdir(), `${address.port}.lock`), port: address.port,
+      body: { pid: process.pid, workspaceFolders: [], ideName: 'fixture',
+        transport: 'ws', runningInWindows: false, authToken: 'opening-fixture' } });
+    if (reason !== 'cancel') t.mock.timers.tick(10_000);
+    if (reason !== 'timeout') client.close();
+    await assert.rejects(connecting, reason === 'cancel' ? /connect failed/ : /timed out/);
+    assert.deepEqual(await read, { value: undefined, done: true });
+    await new Promise(resolve => setImmediate(resolve));
+  });
+}
+
 test('a socket closing during fresh discovery leaves replacement events live and old owners terminal', { timeout: 5_000 }, async t => {
   const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
   const sockets: WebSocket[] = [];

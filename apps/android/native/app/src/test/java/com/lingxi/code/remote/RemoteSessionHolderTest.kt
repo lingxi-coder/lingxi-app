@@ -78,6 +78,8 @@ class RemoteSessionHolderTest {
         val port = FakeRemoteSessionPort()
         port.sendGate = CompletableDeferred()
         val owner = open(holder, port)
+        val writes = mutableListOf<String>()
+        owner.persistDraft = { writes.add(it) }
         port.updates.emit(remoteUpdate(replace = true))
         var draft = "submitted"
         owner.updateDraft(draft)
@@ -91,8 +93,29 @@ class RemoteSessionHolderTest {
         holder.release("account/host/s1")
         val reopened = open(holder, port)
         assertSame(owner, reopened)
+        reopened.restoreDraft { error("already submitted") }
         assertEquals("", reopened.savedDraft)
+        assertEquals(listOf("submitted", ""), writes)
         port.sendGate!!.complete(Unit)
+    }
+
+    @Test fun aLateRestoreCannotResurrectTheDraftAfterAnEditAndClear() = runTest(dispatcher) {
+        val owner = open(RemoteSessionHolder(), FakeRemoteSessionPort())
+        val load = CompletableDeferred<String>()
+        val restore = launch { owner.restoreDraft { load.await() } }
+        owner.updateDraft("edited")
+        owner.updateDraft("")
+        load.complete("old draft")
+        restore.join()
+        assertEquals("", owner.savedDraft)
+    }
+
+    @Test fun restoringTheInitialDraftDoesNotRewriteIt() = runTest(dispatcher) {
+        val owner = open(RemoteSessionHolder(), FakeRemoteSessionPort())
+        owner.persistDraft = { error("unexpected write") }
+        owner.restoreDraft { "unsent" }
+        owner.restoreDraft { error("duplicate read") }
+        assertEquals("unsent", owner.savedDraft)
     }
 
     @Test fun idleDraftReleasesSubscriptionAndReopeningFollowsExactlyOnce() = runTest(dispatcher) {

@@ -2,8 +2,9 @@
 
 Product entrypoints share one pinned Harness runtime. Electron uses the
 Rust Bridge service; iOS and Android use their platform-local Rust FFI wrappers.
-The current Web app is the public website and SDK documentation, with retained
-prototype screens; it does not establish a deployed browser Agent service.
+The Web app includes the public website, SDK documentation, authenticated
+workspaces and remote access. See [Web build scope](web/README.md) for the
+features included in public and internal builds.
 Each platform directory owns its interface and build entrypoints.
 
 | Directory | Responsibility |
@@ -13,7 +14,7 @@ Each platform directory owns its interface and build entrypoints.
 | [`android/native/`](android/native/README.md), [`android/ffi/`](android/ffi/) | Kotlin/Gradle application and the `android-aar` Rust wrapper. |
 | [`cli/host/`](cli/host/), [`cli/tui/`](cli/tui/), [`cli/tui-core/`](cli/tui-core/) | CLI entrypoint and its terminal interface. |
 | [`bridge-server/`](bridge-server/) | Local Rust service consumed by the Electron desktop client. |
-| [`web/`](web/) | Public website, SDK documentation and retained prototype screens. |
+| [`web/`](web/) | Public website, SDK documentation, Chat, Teams, Inbox and remote access. |
 | [`../packages/bridge-client/`](../packages/bridge-client/) | Private `@lingxi/bridge-client` package: protocol types and Node `BridgeClient`. |
 | [`../packages/mobile-ffi/`](../packages/mobile-ffi/) | Shared Rust source for mobile Remote, audio and common native callback conversion; compiled into each existing UniFFI component. |
 | [`../packages/host-identity/`](../packages/host-identity/) | Product identity and endpoint policy shared by CLI and Bridge. |
@@ -23,6 +24,11 @@ Each platform directory owns its interface and build entrypoints.
 The repository root remains the Cargo workspace. Select Rust packages with
 `cargo -p`; platform UI builds continue to use npm, Gradle or Xcode. Use npm
 and the checked-in `package-lock.json` in each JavaScript package.
+
+The SDK source resolvers and test fixtures import `tomllib`. Use Python 3.11
+or newer as `python3` on the PATH inherited by Node and Gradle. Run
+`python3 -c 'import sys, tomllib; print(sys.executable)'` in the build shell
+to check which interpreter can load it.
 
 ## One-command setup
 

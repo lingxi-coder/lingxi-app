@@ -2441,13 +2441,18 @@ actor ModelStore {
             try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
             defer { try? FileManager.default.removeItem(at: staging) }
             try checkInstallActive(modelID, token: token)
-            try await download(model: model, archive: archive, token: token)
+            let outcome = try await download(model: model, archive: archive, token: token)
             try checkInstallActive(modelID, token: token)
             try await updateState(modelID, state: .verifying, token: token)
             try checkInstallActive(modelID, token: token)
             let digest = try await ModelStore.sha256(of: archive)
             try checkInstallActive(modelID, token: token)
             if digest != model.sha256 {
+                // With a wildcard total, a valid prefix and a corrupt archive
+                // are indistinguishable. Preserve the prefix for a later retry.
+                if outcome == .unknownLength {
+                    throw HelperError.download("the model download may be incomplete; retry to resume")
+                }
                 try discardPartialDownload(modelID: modelID, archive: archive)
                 throw HelperError.checksum("the downloaded model failed checksum verification")
             }
@@ -2587,13 +2592,38 @@ actor ModelStore {
         ))
     }
 
-    private func download(model: GeneratedOfflineModelEntry, archive: URL, token: UUID) async throws {
+    private func download(model: GeneratedOfflineModelEntry, archive: URL, token: UUID) async throws -> ModelArchiveDownload.Outcome {
         if let downloadOverride {
             try await downloadOverride(model, archive)
-            return
+            return .complete
         }
         guard let url = URL(string: model.sourceURL) else { throw HelperError.download("the model URL is invalid") }
-        let existingBytes = (try? FileManager.default.attributesOfItem(atPath: archive.path)[.size] as? NSNumber)?.int64Value ?? 0
+        var offset = (try? FileManager.default.attributesOfItem(atPath: archive.path)[.size] as? NSNumber)?.int64Value ?? 0
+        var restarted = false
+        // Bound a single install even if the server keeps advertising a
+        // growing total or sends tiny fragments. Retrying resumes from disk.
+        for _ in 0..<128 {
+            try checkInstallActive(model.id, token: token)
+            let outcome = try await downloadRange(model: model, url: url, archive: archive, existingBytes: offset, token: token)
+            try checkInstallActive(model.id, token: token)
+            switch outcome {
+            case .complete, .unknownLength:
+                return outcome
+            case .nextRange(let next):
+                offset = next
+            case .restart:
+                guard !restarted else { throw HelperError.download("the server rejected the model range again") }
+                try discardPartialDownload(modelID: model.id, archive: archive)
+                restarted = true
+                offset = 0
+            }
+        }
+        throw HelperError.download("the server returned too many model ranges; retry to resume")
+    }
+
+    private func downloadRange(
+        model: GeneratedOfflineModelEntry, url: URL, archive: URL, existingBytes: Int64, token: UUID
+    ) async throws -> ModelArchiveDownload.Outcome {
         let existingMetadata = loadPartialMetadata(for: model.id)
         var request = URLRequest(url: url)
         if existingBytes > 0 {
@@ -2607,14 +2637,8 @@ actor ModelStore {
             archive: archive, metadata: metadataURL(for: model.id),
             offset: existingBytes, estimate: model.approxSizeBytes
         )
-        let outcome = try await transfer.run(request: request, configuration: downloadSession.configuration) { received, total in
+        return try await transfer.run(request: request, configuration: downloadSession.configuration) { received, total in
             try? await self.updateState(model.id, state: .downloading(receivedBytes: received, totalBytes: total), token: token)
-        }
-        try checkInstallActive(model.id, token: token)
-        if case .restart = outcome {
-            // A rejected non-empty range can only be retried once, from zero.
-            try discardPartialDownload(modelID: model.id, archive: archive)
-            try await download(model: model, archive: archive, token: token)
         }
     }
 

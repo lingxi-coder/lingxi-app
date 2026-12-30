@@ -230,6 +230,78 @@ final class TeamsStreamLogicTests: XCTestCase {
     }
 }
 
+@MainActor
+final class FirestoreRecoveryTests: XCTestCase {
+    private final class Reader {
+        var awaitingNetwork = true
+    }
+
+    func testSecondOfflineScreenKeepsTheSharedProbeAlive() async {
+        let recovery = FirestoreRecovery<Reader>()
+        let first = Reader(), second = Reader()
+        let probe = recovery.request(first) { readers in
+            XCTAssertTrue(readers.stillWaiting { $0.awaitingNetwork })
+            second.awaitingNetwork = false
+            XCTAssertFalse(readers.stillWaiting { $0.awaitingNetwork })
+        }
+        recovery.request(second) { _ in XCTFail("Started a second probe") }
+        recovery.request(second) { _ in XCTFail("Duplicate request started another probe") }
+        first.awaitingNetwork = false
+        await probe.value
+        withExtendedLifetime(first) {}
+    }
+
+    func testLateJoinGetsTheEntireWindowWithoutExtendingTheFirstScreen() async {
+        let recovery = FirestoreRecovery<Reader>()
+        let first = Reader(), late = Reader()
+        let probe = recovery.request(first) { readers in
+            for _ in 0..<121 { readers.advance() }
+            XCTAssertTrue(readers.hasRequests)
+            recovery.request(late) { _ in XCTFail("Started a second probe") }
+            readers.advance()
+            XCTAssertTrue(readers.stillWaiting { reader in
+                XCTAssertTrue(reader === late)
+                return true
+            })
+            for _ in 0..<120 { readers.advance() }
+            XCTAssertTrue(readers.hasRequests)
+            readers.advance()
+            XCTAssertFalse(readers.hasRequests)
+        }
+        await probe.value
+        withExtendedLifetime(first) {}
+    }
+
+    func testProbeDoesNotKeepClosedScreensAlive() async {
+        let recovery = FirestoreRecovery<Reader>()
+        let probe = recovery.request(Reader()) { readers in
+            XCTAssertFalse(readers.stillWaiting { _ in true })
+        }
+        await probe.value
+    }
+
+    func testOldProbeCannotClearNewRequestAfterRotation() async {
+        let recovery = FirestoreRecovery<Reader>()
+        let old = Reader(), current = Reader()
+        var replacement: Task<Void, Never>?
+        let first = recovery.request(old) { _ in
+            recovery.cancel()
+            replacement = recovery.request(current) { readers in
+                XCTAssertTrue(readers.stillWaiting { reader in
+                    XCTAssertTrue(reader === current)
+                    return true
+                })
+                let joined = recovery.request(current) { _ in XCTFail("Lost the new probe") }
+                XCTAssertEqual(joined, replacement)
+            }
+            XCTAssertTrue(Task.isCancelled)
+        }
+        await first.value
+        await replacement?.value
+        XCTAssertNotNil(replacement)
+    }
+}
+
 #if DEBUG && targetEnvironment(simulator)
 import CryptoKit
 import FirebaseCore

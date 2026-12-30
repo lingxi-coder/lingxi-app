@@ -17,6 +17,24 @@ private final class AudioHelperOutputProbe: @unchecked Sendable {
     }
 }
 
+private final class ModelSegmentsURLProtocol: URLProtocol, @unchecked Sendable {
+    static let requests = AudioHelperOutputProbe()
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        let range = request.value(forHTTPHeaderField: "Range") ?? "full"
+        Self.requests.append(Data(range.utf8))
+        let start = range == "bytes=3-" ? 3 : 6
+        let total = request.value(forHTTPHeaderField: "If-Range") == "unknown" ? "*" : "9"
+        let response = HTTPURLResponse(url: request.url!, statusCode: 206, httpVersion: "HTTP/1.1",
+                                       headerFields: ["Content-Range": "bytes \(start)-\(start + 2)/\(total)", "ETag": "segment"])!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data([4, 5, 6]))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
+}
+
 private final class ModelRetryURLProtocol: URLProtocol, @unchecked Sendable {
     static let requests = AudioHelperOutputProbe()
     override class func canInit(with request: URLRequest) -> Bool { true }
@@ -648,6 +666,50 @@ struct AudioHelperEncodingTests {
 
         await state.cancelOperation(identity)
         #expect(await state.pendingListenFinishCount() == 0)
+    }
+
+    @Test
+    func modelDownloadRequestsAllSegmentsBeforeVerifying() async throws {
+        let model = try #require(GeneratedVoiceModelCatalog.all.first)
+        let root = FileManager.default.temporaryDirectory.appending(path: "lingxi-model-segments-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [ModelSegmentsURLProtocol.self]
+        let session = URLSession(configuration: configuration)
+        defer { session.invalidateAndCancel() }
+        let store = ModelStore(root: root, writer: LineWriter(emit: { _ in }), downloadSession: session) { emptyHelperSnapshot() }
+        let archive = root.appending(path: ".download-\(model.id).part")
+        try Data([1, 2, 3]).write(to: archive)
+        try await store.install(modelID: model.id)
+        for _ in 0..<200 {
+            if case .failed(let message) = await store.snapshots().first(where: { $0.modelId == model.id })?.state {
+                // The complete nine-byte fixture intentionally fails checksum verification.
+                #expect(message.contains("checksum"))
+                break
+            }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        await store.cancel(modelID: model.id)
+        #expect(ModelSegmentsURLProtocol.requests.values.map { String(decoding: $0, as: UTF8.self) } == ["bytes=3-", "bytes=6-"])
+        #expect(!FileManager.default.fileExists(atPath: archive.path))
+
+        // A wildcard total cannot prove the archive is complete. A failed
+        // digest should preserve these six bytes without retrying forever.
+        try Data([1, 2, 3]).write(to: archive)
+        try Data("{\"etag\":\"unknown\"}".utf8).write(to: root.appending(path: ".download-\(model.id).json"))
+        try await store.install(modelID: model.id)
+        var stopped = false
+        for _ in 0..<200 {
+            if case .failed = await store.snapshots().first(where: { $0.modelId == model.id })?.state {
+                stopped = true
+                break
+            }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        await store.cancel(modelID: model.id)
+        #expect(stopped)
+        #expect(ModelSegmentsURLProtocol.requests.values.count == 3)
+        #expect(try Data(contentsOf: archive) == Data([1, 2, 3, 4, 5, 6]))
     }
 
     @Test

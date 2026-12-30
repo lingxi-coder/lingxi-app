@@ -106,6 +106,39 @@ test('a read already under way answers every ask for the same Bot', async () => 
   assert.deepEqual(h.calls, ['a', 'a'], 'once it has finished, the next ask reads again');
 });
 
+test('a turn ending during a listing refreshes once even if several events arrive', async () => {
+  const h = host({ a: [row('old', T0)] });
+  const store = new BotSessionsController(h.api);
+  const stop = store.watch(undefined);
+  store.show(['a']);
+  // listSessions already captured the old snapshot, but the reply has not arrived.
+  h.sessions.set('a', [row('new', T0 + 1)]);
+  store.noteRuntimes([{ sessionId: 'new', botId: 'a', turnActive: true }]);
+  store.noteRuntimes([]);
+  h.showSession('a', 'new');
+  h.sendPrompt('new');
+  assert.deepEqual(h.calls, ['a']);
+  await settle();
+  assert.deepEqual(h.calls, ['a', 'a']);
+  assert.equal(store.getSnapshot().entries.a?.sessions?.[0]?.uuid, 'new');
+  stop();
+});
+
+test('pending refreshes do not outlive a hidden or replaced Bot', async () => {
+  const h = host();
+  const store = new BotSessionsController(h.api);
+  const stop = store.watch(undefined);
+  h.hold('a');
+  store.show(['a', 'b']);
+  h.sendPrompt('new');
+  store.noteBots([bot('b')]);
+  store.show(['a']);
+  h.release('a');
+  await settle();
+  assert.deepEqual(h.calls, ['a', 'b', 'a']);
+  stop();
+});
+
 test('a Bot that is not on show is not read when something asks for it', async () => {
   const h = host({ a: [row('s1', T0)] });
   const store = new BotSessionsController(h.api);

@@ -1,5 +1,6 @@
 import { EventEmitter } from 'node:events';
 import { randomUUID } from 'node:crypto';
+import { checkInboxMutationReceipt } from '../../../../../packages/inbox/client.js';
 import { watchInbox, watchNotifications } from '../../../../../packages/inbox/firestore.js';
 import {
   INBOX_PAGE_SIZE,
@@ -876,10 +877,11 @@ export class InboxService {
     this.check(uid, epoch);
     if (!response.ok)
       throw Object.assign(new Error(
-        typeof value.error === 'string'
+        typeof value?.error === 'string'
           ? value.error
-          : (value.error?.code ?? (response.status === 401 ? 'INVALID_SESSION' : 'INBOX_REQUEST_FAILED')),
+          : (value?.error?.code ?? (response.status === 401 ? 'INVALID_SESSION' : 'INBOX_REQUEST_FAILED')),
       ), { status: response.status });
+    checkInboxMutationReceipt(command, value);
     return value;
   }
   private localProjection(): Promise<LocalProjection> {

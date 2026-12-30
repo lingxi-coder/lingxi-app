@@ -7,6 +7,7 @@ import { initializeTestEnvironment, assertFails, assertSucceeds } from '@firebas
 import * as sdk from 'firebase/firestore';
 import { doc, getDoc, getDocs, collection, setDoc } from 'firebase/firestore';
 import { watchInbox } from '../../../packages/inbox/firestore.ts';
+import { createInboxRequest } from '../../../packages/inbox/client.ts';
 import { InboxStore } from '../src/inbox-store.mjs';
 import { InboxDelivery } from '../src/inbox-delivery.mjs';
 import { TeamMessagesStore } from '../src/team-messages.mjs';
@@ -991,6 +992,25 @@ test('legacy Bot visualizations stay counted before and after a recount', option
   assert.equal((await get()).unreadCount, 2);
   await store.execute('me', read(1));
   assert.equal((await get()).unreadCount, 1);
+});
+
+test('the shared Inbox client accepts real single, mixed batch and global read receipts', options, async () => {
+  await seed(3);
+  const request = createInboxRequest('/v1/inbox', async () => 'fixture', async (_, init) =>
+    Response.json(await store.execute('me', JSON.parse(init.body))));
+  assert.equal((await request(read(1))).item.readThrough, 1);
+  const unread = await request({ action: 'markUnread', key, generation: 1, expectedManualUnreadRevision: 0,
+    operationId: 'receipt_unread' });
+  assert.equal(unread.item.manualUnread, true);
+  const prefs = await request({ action: 'preferences', key, generation: 1, expectedPreferencesRevision: 0,
+    operationId: 'receipt_preferences', patch: { archived: true } });
+  assert.equal(prefs.item.archived, true);
+  const entry = { key, generation: 1, through: 2, manualUnreadRevision: 1 };
+  const { results } = await request({ action: 'markAllRead', entries: [entry, { ...entry, generation: 2 }] });
+  assert.deepEqual(results.map(result => result.ok), [true, false]);
+  const job = await request({ action: 'markAllReadSnapshot', operationId: 'receipt_snapshot', requestedAt: now });
+  assert.equal(job.state, 'queued');
+  assert.deepEqual(await request({ action: 'readBatchStatus', jobId: job.jobId }), job);
 });
 
 test('ordered fold, duplicates, 99+ partial reads, frozen manual revision, and legacy healing', options, async () => {

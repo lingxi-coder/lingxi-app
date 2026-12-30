@@ -1602,18 +1602,7 @@ impl MediaSession for NativeRemoteMediaSession {
                 events.is_empty() || events.iter().all(|event| event.sequence <= after),
             ))
         };
-        let (batch, empty) = collect()?;
-        if !empty || wait_ms.unwrap_or(0) == 0 {
-            return Ok(batch);
-        }
-        let notified = self.event_notify.notified();
-        if timeout(Duration::from_millis(wait_ms.unwrap_or(0)), notified)
-            .await
-            .is_err()
-        {
-            return Ok(collect()?.0);
-        }
-        Ok(collect()?.0)
+        crate::media::observe_events(&self.event_notify, wait_ms, collect).await
     }
 
     async fn stop(&self, context: MediaOperationContext) -> Result<MediaSessionStatus, MediaError> {

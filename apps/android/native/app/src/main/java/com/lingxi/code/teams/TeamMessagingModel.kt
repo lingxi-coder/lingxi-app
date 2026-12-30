@@ -35,6 +35,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -208,6 +209,10 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
     private val signalWatch = Watch()
     private var membershipReady = false
     private var directoryCached = true
+    // Multiple teams can share one delivery scope. Keep their two recovery
+    // triggers independent and replace repeat requests for the same trigger.
+    private val directoryRecovery = Any()
+    private val networkRecovery = Any()
     private var directoryEpoch = 0L
     private var messagesCached = true
     private var submissionFailure: String? = null
@@ -449,8 +454,8 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
         }
         if (!directoryCached && cached) {
             directoryEpoch++
-            AccountFirestoreCache.recover(db, scope) {
-                teamWatchCurrent(life) && directoryCached && mutable.value.selected.isNotEmpty()
+            AccountFirestoreCache.recover(db, directoryRecovery) {
+                scope.isActive && teamWatchCurrent(life) && directoryCached && mutable.value.selected.isNotEmpty()
             }
         }
         directoryCached = cached
@@ -643,9 +648,9 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
     // offline-to-online transition may start another one, never grant access.
     fun networkRestored() {
         val life = lifecycle
-        fun waiting() = teamWatchCurrent(life) && mutable.value.selected.isNotEmpty() &&
+        fun waiting() = scope.isActive && teamWatchCurrent(life) && mutable.value.selected.isNotEmpty() &&
             (directoryCached || messagesCached)
-        if (waiting()) AccountFirestoreCache.recover(db, scope, ::waiting)
+        if (waiting()) AccountFirestoreCache.recover(db, networkRecovery, ::waiting)
     }
 
     /** The banner's Reconnect skips the wait for a terminal listener and asks the server again. */

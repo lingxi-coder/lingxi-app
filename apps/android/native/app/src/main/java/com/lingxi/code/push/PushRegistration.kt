@@ -32,7 +32,11 @@ import com.lingxi.code.settings.NotificationPrefsStore
 import com.lingxi.code.settings.disabledInboxKinds
 import com.lingxi.code.teams.VisualizationBundleCache
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
@@ -258,6 +262,56 @@ class PushRegistrationWorker(context: Context, params: WorkerParameters) : Corou
     }
 }
 
+/** Main-thread only. One transport probe serves every reader of this database. */
+internal class FirestoreRecovery(private val scope: CoroutineScope) {
+    private class Waiter(val waiting: () -> Boolean, val deadline: Long)
+    private val readers = mutableMapOf<Any, Waiter>()
+    private var job: Job? = null
+    private var attempt = 0L
+
+    fun request(key: Any, waiting: () -> Boolean, reachable: suspend () -> Boolean, restart: () -> Boolean) {
+        // A late arrival gets its own retry budget, even near the end of a previous outage.
+        readers[key] = Waiter(waiting, attempt + 122)
+        if (job?.isActive == true) return
+        job = scope.launch {
+            try {
+                while (readers.isNotEmpty()) {
+                    val seconds = when {
+                        attempt < 3 -> 2L
+                        attempt < 6 -> 3L
+                        attempt < 10 -> 4L
+                        attempt < 20 -> 5L
+                        else -> 8L
+                    }
+                    delay(seconds * 1000)
+                    readers.values.removeAll { !it.waiting() }
+                    if (readers.isEmpty()) break
+                    val online = reachable()
+                    if (!isActive) break
+                    // A reader may leave, or another team may join, during the HTTP check.
+                    if (online && readers.values.any { it.waiting() } && restart()) break
+                    attempt++
+                    readers.values.removeAll { it.deadline <= attempt }
+                }
+            } finally {
+                // Retirement may have already started a new recovery for the next account.
+                if (job === coroutineContext[Job]) clear()
+            }
+        }
+    }
+
+    fun cancel() {
+        job?.cancel()
+        clear()
+    }
+
+    private fun clear() {
+        job = null
+        readers.clear()
+        attempt = 0
+    }
+}
+
 // The default Firestore database is a shared read projection. HTTP intent
 // journals live elsewhere. Never unlink SQLite files or reset live SDK clients.
 internal class AccountFirestoreCache private constructor(
@@ -277,7 +331,7 @@ internal class AccountFirestoreCache private constructor(
     private val readers = java.util.WeakHashMap<Any, Reader>()
     private var owner = auth.currentUser?.uid.orEmpty()
     private val settings = initial.firestoreSettings
-    private var recovery: kotlinx.coroutines.Job? = null
+    private val recovery = FirestoreRecovery(CoroutineScope(Dispatchers.Main.immediate))
     private var lastRestart: Long? = null
     private var deletionRequired = false
     private var retryDeletion = false
@@ -287,8 +341,8 @@ internal class AccountFirestoreCache private constructor(
         fun install(db: FirebaseFirestore, auth: FirebaseAuth) = AccountFirestoreCache(auth, db).also { it.start() }
         fun resolve(db: FirebaseFirestore) = clients[db]?.current ?: db
         fun signedOut(db: FirebaseFirestore) { clients[db]?.accountChanged() }
-        fun recover(db: FirebaseFirestore, scope: kotlinx.coroutines.CoroutineScope, waiting: () -> Boolean) {
-            clients[db]?.recover(scope, waiting)
+        fun recover(db: FirebaseFirestore, key: Any, waiting: () -> Boolean) {
+            clients[db]?.recover(key, waiting)
         }
         fun revoke(db: FirebaseFirestore, uid: String) {
             val cache = clients[db] ?: return
@@ -333,8 +387,8 @@ internal class AccountFirestoreCache private constructor(
         else if (!prefs.edit().putString("uid", next).commit()) purge()
     }
 
-    private fun recover(scope: kotlinx.coroutines.CoroutineScope, waiting: () -> Boolean) {
-        if (clearing || retryDeletion || recovery?.isActive == true) return
+    private fun recover(key: Any, waiting: () -> Boolean) {
+        if (clearing || retryDeletion) return
         val db = current
         val host = settings.host
         val endpoint = when {
@@ -346,42 +400,29 @@ internal class AccountFirestoreCache private constructor(
         }
         // No token, user data or redirects. A reachable endpoint only restarts
         // the SDK transport; membership still requires an authorized snapshot.
-        recovery = scope.launch {
-            // A stalled route can stay "validated" throughout the outage.
-            // Bound probes to about fifteen minutes for a waiting reader.
-            for (attempt in 0 until 122) {
-                val seconds = when {
-                    attempt < 3 -> 2L
-                    attempt < 6 -> 3L
-                    attempt < 10 -> 4L
-                    attempt < 20 -> 5L
-                    else -> 8L
-                }
-                kotlinx.coroutines.delay(seconds * 1000)
-                if (!waiting()) return@launch
-                val reachable = withContext(Dispatchers.IO) {
+        recovery.request(key, waiting, reachable = {
+            withContext(Dispatchers.IO) {
+                try {
+                    val connection = endpoint.openConnection() as HttpURLConnection
                     try {
-                        val connection = endpoint.openConnection() as HttpURLConnection
-                        try {
-                            connection.instanceFollowRedirects = false
-                            connection.useCaches = false
-                            connection.requestMethod = "HEAD"
-                            connection.connectTimeout = 2000
-                            connection.readTimeout = 2000
-                            connection.responseCode in setOf(200, 404)
-                        } finally { connection.disconnect() }
-                    } catch (_: java.io.IOException) { false }
-                }
-                if (!reachable) continue
-                if (db !== current || clearing || !waiting() || auth.currentUser?.uid != owner) return@launch
-                val now = android.os.SystemClock.elapsedRealtime()
-                if (lastRestart?.let { now - it < 10_000 } == true) continue
-                lastRestart = now
-                // Toggling network does not cancel a stalled HTTP/2 handshake.
-                // Reopen the same store, unless revocation wins during termination.
-                restartTransport()
-                return@launch
+                        connection.instanceFollowRedirects = false
+                        connection.useCaches = false
+                        connection.requestMethod = "HEAD"
+                        connection.connectTimeout = 2000
+                        connection.readTimeout = 2000
+                        connection.responseCode in setOf(200, 404)
+                    } finally { connection.disconnect() }
+                } catch (_: java.io.IOException) { false }
             }
+        }) {
+            if (db !== current || clearing || auth.currentUser?.uid != owner) return@request true
+            val now = android.os.SystemClock.elapsedRealtime()
+            if (lastRestart?.let { now - it < 10_000 } == true) return@request false
+            lastRestart = now
+            // Toggling network does not cancel a stalled HTTP/2 handshake.
+            // Reopen the same store, unless revocation wins during termination.
+            restartTransport()
+            true
         }
     }
 
@@ -413,7 +454,7 @@ internal class AccountFirestoreCache private constructor(
     }
 
     private fun retire(delete: Boolean) {
-        recovery?.cancel()
+        recovery.cancel()
         val replacingMemory = clearing
         clearing = true
         if (delete) markForDeletion()

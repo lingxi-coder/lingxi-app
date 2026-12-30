@@ -444,6 +444,13 @@ export class BridgeClient extends EventEmitter {
       headers: { [AUTH_HEADER_NAME]: lockfile.body.authToken },
       maxPayload: MAX_BRIDGE_FRAME_BYTES,
     });
+    // Discovery can finish before the old peer closes. End its feed now,
+    // but let the actual socket close settle its in-flight writes.
+    if (this.ws) {
+      this.closeStream();
+      this.ws.close();
+    }
+    this.serverHello = null;
     if (this.streamClosed) {
       // Old iterators keep their closed feed and any remaining backlog. The
       // replacement gets independent ownership, including after an old socket
@@ -461,9 +468,10 @@ export class BridgeClient extends EventEmitter {
     await new Promise<void>((resolve, reject) => {
       const timer = setTimeout(() => {
         ws.off('open', onOpen);
-        ws.off('error', onError);
-        ws.close();
         reject(new Error('bridge connect timed out'));
+        // Closing a CONNECTING WebSocket emits an asynchronous error.
+        // Keep the one-shot listener installed to consume it.
+        ws.close();
       }, 10_000);
       timer.unref?.();
       const onOpen = () => {
@@ -474,6 +482,9 @@ export class BridgeClient extends EventEmitter {
       const onError = (err: Error) => {
         clearTimeout(timer);
         ws.off('open', onOpen);
+        // close() may already have invalidated this attempt's generation.
+        // No steady-state close handler exists until the socket opens.
+        if (this.ws === ws) this.closeStream();
         reject(new Error(`bridge connect failed: ${err.message}`));
       };
       ws.once('open', onOpen);
@@ -1280,7 +1291,8 @@ export class BridgeClient extends EventEmitter {
   /** Close the WebSocket connection. */
   close(): void {
     ++this.connectionGeneration;
-    if (!this.ws) this.closeStream();
+    // A socket closed before open has no steady-state close listener yet.
+    if (!this.ws || this.ws.readyState === WebSocket.CONNECTING) this.closeStream();
     this.ws?.close();
   }
 }

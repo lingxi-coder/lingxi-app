@@ -1028,6 +1028,19 @@ test('a rejected summary or receipt request is reported once without scanning ot
   }
 });
 
+test('cloud Inbox writes reject unreadable or mismatched confirmations', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'inbox-cloud-ack-'));
+  const read = { action: 'markRead' as const, key: 'team:source:chat', generation: 1, through: 12, manualUnreadRevision: 0 };
+  const responses = [new Response('{'), Response.json({ item: { key: read.key, ref: { generation: 2 } } }),
+    Response.json({ results: [] })];
+  const { service } = fixture('owner', [], dir, { fetcher: async () => responses.shift()! });
+  t.after(() => closeAndRemove(dir, service));
+  await assert.rejects(service.request('owner', read), /INBOX_REQUEST_FAILED/);
+  await assert.rejects(service.request('owner', read), /INBOX_REQUEST_FAILED/);
+  const { action, ...entry } = read;
+  await assert.rejects(service.request('owner', { action: 'markAllRead', entries: [entry] }), /INBOX_REQUEST_FAILED/);
+});
+
 test('an interrupted successful receipt response is retryable and a malformed response stays invalid', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'inbox-body-timeout-'));
   let interrupted = true;
@@ -1309,6 +1322,27 @@ test('a never-synced excluded conversation does not disclose even its ID when gl
   await f.service.setSummarySync('owner', true);
   assert.ok(!f.calls.some((c) => c.conversationId === 'never-publish'));
   assert.ok(f.calls.some((c) => c.conversationId === 'public'));
+});
+
+test('an unconfirmed global read cannot advance local rows until the same job is acknowledged', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'inbox-unconfirmed-batch-'));
+  const id = 'read-job', complete = { jobId: id, state: 'complete', processed: 0 };
+  const responses = [new Response('{'), Response.json({ ...complete, jobId: 'another-job' }),
+    Response.json({ ...complete, state: 'unknown' }), Response.json(complete)];
+  const { service } = fixture('owner', [row()], dir, { fetcher: async () => responses.shift()! });
+  t.after(() => closeAndRemove(dir, service));
+  const through = async () => (await service.request<{ item: InboxItem }>('owner', { action: 'get', key })).item.readThrough;
+  const poll = () => service.request('owner', { action: 'readBatchStatus', jobId: id });
+  await assert.rejects(service.request('owner', {
+    action: 'markAllReadSnapshot', operationId: id, requestedAt: Date.now(),
+  }), /INBOX_REQUEST_FAILED/);
+  assert.equal(await through(), 10);
+  for (let i = 0; i < 2; i++) {
+    await assert.rejects(poll(), /INBOX_REQUEST_FAILED/);
+    assert.equal(await through(), 10);
+  }
+  await poll();
+  assert.equal(await through(), 12);
 });
 
 test('global job freezes unpaged local rows at admission, never absorbs later rows or a subsequent manual flag on replay', async (t) => {

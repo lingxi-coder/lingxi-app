@@ -31,6 +31,8 @@ export class BotSessionsController extends ObservableState<BotSessionsState> {
   private shown: ReadonlySet<string> = new Set();
   /** The read under way for a Bot. */
   private readonly reads = new Map<string, Promise<void>>();
+  /** Changes that may have missed a snapshot already being read. */
+  private readonly invalidated = new Set<string>();
   /** Counts the times a Bot was dropped, so that a read still under way for it can tell. */
   private readonly generations = new Map<string, number>();
   /** When the last read of a Bot began, in epoch milliseconds. */
@@ -53,7 +55,7 @@ export class BotSessionsController extends ObservableState<BotSessionsState> {
   watch(target: EventSource | undefined = typeof globalThis.window === 'undefined' ? undefined : globalThis.window): () => void {
     const stops = [
       this.api.onPromptSent?.((prompt) => this.promptSent(prompt)),
-      this.api.onSessionShown?.((session) => { void this.load(session.botId); }),
+      this.api.onSessionShown?.((session) => this.refresh(session.botId)),
     ];
     const focused = () => this.loadShown();
     target?.addEventListener('focus', focused);
@@ -67,7 +69,7 @@ export class BotSessionsController extends ObservableState<BotSessionsState> {
   show(botIds: readonly string[]): void {
     const added = botIds.filter((botId) => !this.shown.has(botId));
     this.shown = new Set(botIds);
-    for (const botId of new Set(added)) void this.load(botId);
+    for (const botId of new Set(added)) this.refresh(botId);
   }
 
   /** Read a Bot's chats now. Nothing happens for a Bot that is not on show, and a read already under way is the one that answers. */
@@ -75,9 +77,19 @@ export class BotSessionsController extends ObservableState<BotSessionsState> {
     if (!this.shown.has(botId)) return Promise.resolve();
     const running = this.reads.get(botId);
     if (running) return running;
-    const read: Promise<void> = this.read(botId).finally(() => { if (this.reads.get(botId) === read) this.reads.delete(botId); });
+    const read: Promise<void> = this.read(botId).finally(() => {
+      if (this.reads.get(botId) !== read) return;
+      this.reads.delete(botId);
+      if (this.invalidated.delete(botId)) return this.load(botId);
+    });
     this.reads.set(botId, read);
     return read;
+  }
+
+  private refresh(botId: string): void {
+    if (!this.shown.has(botId)) return;
+    if (this.reads.has(botId)) this.invalidated.add(botId);
+    else void this.load(botId);
   }
 
   /** Read again the Bots whose chat just finished a turn: it has added to the chat, or made one. */
@@ -87,7 +99,7 @@ export class BotSessionsController extends ObservableState<BotSessionsState> {
     // A chat that is gone while its turn was going has ended the turn as much as one that says so.
     for (const [sessionId, before] of this.turns) if (before.active && !now.get(sessionId)?.active) finished.add(before.botId);
     this.turns = now;
-    for (const botId of finished) void this.load(botId);
+    for (const botId of finished) this.refresh(botId);
   }
 
   /**
@@ -101,7 +113,7 @@ export class BotSessionsController extends ObservableState<BotSessionsState> {
     for (const botId of known) if (!listed.has(botId)) this.drop(botId);
     for (const bot of bots) {
       const started = this.readStarted.get(bot.botId);
-      if (bot.lastActivityAt !== undefined && started !== undefined && bot.lastActivityAt > started) void this.load(bot.botId);
+      if (bot.lastActivityAt !== undefined && started !== undefined && bot.lastActivityAt > started) this.refresh(bot.botId);
     }
   }
 
@@ -130,20 +142,21 @@ export class BotSessionsController extends ObservableState<BotSessionsState> {
     this.shown = new Set([...this.shown].filter((shown) => shown !== botId));
     this.generations.set(botId, (this.generations.get(botId) ?? 0) + 1);
     this.reads.delete(botId);
+    this.invalidated.delete(botId);
     this.readStarted.delete(botId);
     for (const [sessionId, turn] of this.turns) if (turn.botId === botId) this.turns.delete(sessionId);
     this.update({ entries: Object.fromEntries(Object.entries(this.getSnapshot().entries).filter(([id]) => id !== botId)) });
   }
 
   private loadShown(): void {
-    for (const botId of this.shown) void this.load(botId);
+    for (const botId of this.shown) this.refresh(botId);
   }
 
   /** The host sent a prompt to a chat. It names the chat and not the Bot: the Bot is the one that lists it, or any on show when the chat is new. */
   private promptSent(prompt: BotPromptSentUi): void {
     const owner = Object.entries(this.getSnapshot().entries).find(([, entry]) => entry.sessions?.some((row) => row.uuid === prompt.sessionId))?.[0];
     if (owner === undefined) this.loadShown();
-    else void this.load(owner);
+    else this.refresh(owner);
   }
 }
 

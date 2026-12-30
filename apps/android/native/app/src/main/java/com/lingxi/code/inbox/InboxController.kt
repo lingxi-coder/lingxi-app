@@ -1439,8 +1439,9 @@ internal class InboxController private constructor(
         catch (_: Exception) { }
     }
 
-    suspend fun restoreRemoteDraft(uid: String, host: String, session: String): String = withContext(Dispatchers.IO) {
-        store.value(uid, "remoteDraft:$host:$session").orEmpty()
+    suspend fun restoreRemoteDraft(uid: String, host: String, session: String): String = draftLock.withLock {
+        // A quick reopen must observe any queued clear from the previous owner.
+        withContext(Dispatchers.IO) { store.value(uid, "remoteDraft:$host:$session").orEmpty() }
     }
 
     fun saveRemoteDraft(uid: String, host: String, session: String, text: String) {

@@ -8,15 +8,23 @@ private final class ModelChunkProtocol: URLProtocol, @unchecked Sendable {
 
     override func startLoading() {
         let mode = request.url!.lastPathComponent
-        let isPartial = mode == "resume" || mode == "misaligned"
+        let isPartial = ["resume", "misaligned", "truncated", "overlong", "invalid"].contains(mode)
         let range = request.value(forHTTPHeaderField: "Range") ?? ""
         let offset = Int(range.dropFirst("bytes=".count).dropLast()) ?? 0
         let end = offset + 6 * 64 * 1024
+        let contentRange: String
+        switch mode {
+        case "misaligned": contentRange = "bytes 4-9/10"
+        case "truncated": contentRange = "bytes \(offset)-\(end)/\(end + 1)"
+        case "overlong": contentRange = "bytes \(offset)-\(end - 2)/\(end - 1)"
+        case "invalid": contentRange = "bytes \(offset)-\(end)/\(end)"
+        default: contentRange = "bytes \(offset)-\(end - 1)/\(end)"
+        }
         let response = HTTPURLResponse(
             url: request.url!, statusCode: isPartial ? 206 : 200, httpVersion: "HTTP/1.1",
             headerFields: [
                 "ETag": "model-test",
-                "Content-Range": mode == "misaligned" ? "bytes 4-9/10" : "bytes \(offset)-\(end - 1)/\(end)",
+                "Content-Range": contentRange,
             ]
         )!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
@@ -96,7 +104,7 @@ struct OfflineModelTests {
         #expect(next == "loaded")
     }
 
-    @Test(arguments: ["resume", "ignore", "misaligned", "interrupt"])
+    @Test(arguments: ["resume", "ignore", "misaligned", "interrupt", "truncated", "overlong", "invalid"])
     func chunkDownloadPreservesOrRestartsPartialFiles(_ mode: String) async throws {
         let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -141,12 +149,16 @@ struct OfflineModelTests {
             #expect(resumed.count == partial.count + 6 * 64 * 1024)
             return
         }
-        if mode == "misaligned" {
+        if ["misaligned", "invalid", "truncated", "overlong"].contains(mode) {
             do {
                 _ = try await task.value
-                Issue.record("A mismatched range must not be appended")
+                Issue.record("A mismatched range must not complete the archive")
             } catch HelperError.download { }
-            #expect(try Data(contentsOf: archive) == seed)
+            let partial = try Data(contentsOf: archive)
+            #expect(partial.starts(with: seed))
+            if ["misaligned", "invalid"].contains(mode) { #expect(partial == seed) }
+            if mode == "truncated" { #expect(partial.count == seed.count + 6 * 64 * 1024) }
+            if mode == "overlong" { #expect(partial.count < seed.count + 6 * 64 * 1024) }
             return
         }
         let outcome = try await task.value

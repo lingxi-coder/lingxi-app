@@ -8,7 +8,7 @@ final class ModelArchiveDownload: NSObject, URLSessionDataDelegate, @unchecked S
         let etag: String?
         let lastModified: String?
     }
-    enum Outcome { case complete, restart }
+    enum Outcome: Equatable { case complete, unknownLength, restart, nextRange(Int64) }
     private let archive: URL
     private let metadata: URL
     private let offset: Int64
@@ -25,6 +25,8 @@ final class ModelArchiveDownload: NSObject, URLSessionDataDelegate, @unchecked S
     private var lastPublished: Int64 = 0
     private var failure: Error?
     private var restart = false
+    private var rangeEnd: Int64?
+    private var archiveSize: Int64?
 
     init(archive: URL, metadata: URL, offset: Int64, estimate: Int64) {
         self.archive = archive
@@ -74,10 +76,16 @@ final class ModelArchiveDownload: NSObject, URLSessionDataDelegate, @unchecked S
             case 200:
                 written = 0 // The server ignored Range. Never append the full body.
             case 206:
-                guard response.value(forHTTPHeaderField: "Content-Range")?.lowercased()
-                    .hasPrefix("bytes \(offset)-") == true else {
+                let prefix = "bytes \(offset)-"
+                let header = response.value(forHTTPHeaderField: "Content-Range")?.lowercased() ?? ""
+                let parts = header.dropFirst(prefix.count).split(separator: "/", omittingEmptySubsequences: false)
+                guard header.hasPrefix(prefix), parts.count == 2,
+                      let last = Int64(parts[0]), last >= offset, last < Int64.max,
+                      parts[1] == "*" || (Int64(parts[1]) ?? 0) > last else {
                     throw HelperError.download("the server returned an unexpected model range")
                 }
+                rangeEnd = last + 1
+                archiveSize = Int64(parts[1])
                 written = offset
             default:
                 throw HelperError.download("the model download failed")
@@ -99,7 +107,7 @@ final class ModelArchiveDownload: NSObject, URLSessionDataDelegate, @unchecked S
                 lastModified: response.value(forHTTPHeaderField: "Last-Modified")
             )
             try JSONEncoder().encode(validators).write(to: metadata, options: .atomic)
-            expected = max(estimate, written + min(Int64.max - written, max(0, response.expectedContentLength)))
+            expected = archiveSize ?? max(estimate, written + min(Int64.max - written, max(0, response.expectedContentLength)))
             publishProgress()
             completionHandler(.allow)
         } catch {
@@ -111,6 +119,9 @@ final class ModelArchiveDownload: NSObject, URLSessionDataDelegate, @unchecked S
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
         guard let handle, failure == nil, dataTask.state != .canceling else { return }
         do {
+            if let rangeEnd, Int64(data.count) > rangeEnd - written {
+                throw HelperError.download("the downloaded model exceeded its advertised range")
+            }
             try handle.write(contentsOf: data)
             written += Int64(data.count)
             if written - lastPublished >= 256 * 1024 { publishProgress() }
@@ -134,9 +145,17 @@ final class ModelArchiveDownload: NSObject, URLSessionDataDelegate, @unchecked S
             result = .success(.restart)
         } else if let error = failure ?? error {
             result = .failure(error)
+        } else if let rangeEnd, written != rangeEnd {
+            result = .failure(HelperError.download("the downloaded model range was incomplete"))
         } else if handle != nil {
             publishProgress()
-            result = .success(.complete)
+            // A server can cap an open-ended Range request. Only verify
+            // the archive after receiving the last advertised segment.
+            if let archiveSize {
+                result = .success(archiveSize > written ? .nextRange(written) : .complete)
+            } else {
+                result = .success(rangeEnd == nil ? .complete : .unknownLength)
+            }
         } else {
             result = .failure(HelperError.download("the model download failed"))
         }

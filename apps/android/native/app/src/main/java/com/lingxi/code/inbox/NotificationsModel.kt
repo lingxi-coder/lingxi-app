@@ -560,15 +560,24 @@ internal class NotificationsModel(
             return entry.takeIf { life == epoch }
         }
         val owner = uid ?: return null
+        return trackingLookup(id, life) { openRemote(owner, id, life) }
+    }
+
+    // Keep removals and exact receipts until all in-flight lookups for this
+    // notification finish, including push checks on rows outside the page.
+    private suspend fun <T> trackingLookup(id: String, life: Long, lookup: suspend () -> T): T {
         opening[id] = opening.getOrDefault(id, 0) + 1
         try {
-            return openRemote(owner, id, life)
+            return lookup()
         } finally {
             if (life == epoch) {
                 val remaining = opening.getValue(id) - 1
                 if (remaining == 0) {
                     opening.remove(id)
-                    if (reload?.isActive != true) receiptsInFlight.remove(id)
+                    if (reload?.isActive != true) {
+                        receiptsInFlight.remove(id)
+                        edits.remove(id)
+                    }
                 } else opening[id] = remaining
             }
         }
@@ -830,10 +839,12 @@ internal class NotificationsModel(
         val revision = sequence
         if (!connected) error("Notification authorization requires a connection")
         if (owner != uid) return null
-        val result = request(owner, JSONObject().put("action", "notice").put("id", id))
-        if (life != epoch || access != authority || (edits[id] ?: 0L) > revision) return null
-        return result.optJSONObject("item")?.let(NotificationEntry::parse)?.takeIf { it.id == id }
-            ?.let(::mergeReadState)
+        return trackingLookup(id, life) {
+            val result = request(owner, JSONObject().put("action", "notice").put("id", id))
+            if (life != epoch || access != authority || (edits[id] ?: 0L) > revision) return@trackingLookup null
+            result.optJSONObject("item")?.let(NotificationEntry::parse)?.takeIf { it.id == id }
+                ?.let(::mergeReadState)
+        }
     }
 
     private fun publish() {

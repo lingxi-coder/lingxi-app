@@ -211,6 +211,26 @@ test('an admitted metadata write waits past the ordinary RPC deadline for its ac
   assert.equal(settled, true);
 });
 
+test('reconnecting retires the old socket and separates its queued events and subscribers', { timeout: 5_000 }, async (t) => {
+  const { client, sockets } = await wireFixture(t);
+  const previous = client.events();
+  const send = async (socket: WebSocket, text: string) => {
+    const delivered = once(client, 'event');
+    socket.send(JSON.stringify({ type: 'event', payload: { type: 'text_delta', text } }));
+    await delivered;
+  };
+  await send(sockets[0]!, 'old');
+  const closed = once(sockets[0]!, 'close');
+  await client.connect();
+  const current = client.events();
+  await send(sockets[1]!, 'new');
+  assert.deepEqual(await current.next(), { done: false, value: { type: 'text_delta', text: 'new' } });
+  assert.deepEqual(await previous.next(), { done: false, value: { type: 'text_delta', text: 'old' } });
+  assert.deepEqual(await previous.next(), { done: true, value: undefined });
+  await closed;
+  assert.equal(sockets[1]!.readyState, WebSocket.OPEN);
+});
+
 test('a replaced socket never receives the previous metadata receipt release', { timeout: 5_000 }, async (t) => {
   const fixture = await wireFixture(t);
   const { owner } = await capture(fixture);
@@ -250,6 +270,8 @@ for (const stage of ['capture', 'mutation'] as const) {
     let oldSettled = false;
     const oldOutcome = outcomeWithin<unknown>(pending.finally(() => { oldSettled = true; }));
     const oldRequest = await fixture.next();
+    // Keep the old close handshake pending while both responses are sent.
+    oldRequest.socket.pause();
     await fixture.client.connect();
     const newPending = fixture.client.captureSessionMetadataOwner(source);
     let newSettled = false;

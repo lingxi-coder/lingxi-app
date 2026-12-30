@@ -149,6 +149,20 @@ internal class QueuedConversationTurns(
         }
     }
 
+    suspend fun withdraw(sessionId: String, id: Long, withdrawNative: suspend () -> Boolean): Boolean = mutex.withLock {
+        val session = canonicalSessionId(sessionId)
+        val key = session to id
+        if (currentSession()?.let(::canonicalSessionId) != session || key in inFlight ||
+            id !in store.state(session).queuedTurnIds || !withdrawNative()) return@withLock false
+        rejectionHandlers.remove(key)
+        // A positive receipt has already retired the prompt. A failed local
+        // cleanup is repairable using the settled runtime fact on recovery.
+        if (currentSession()?.let(::canonicalSessionId) == session) {
+            runCatching { store.removeQueued(session, id) }
+        }
+        true
+    }
+
     private suspend fun facts(session: String, state: DurableConversationTurnState): List<QueuedTurnAdmission> {
         val ids = (listOfNotNull(state.active?.turnId) + state.queuedTurnIds).distinct()
         if (ids.isEmpty()) return emptyList()

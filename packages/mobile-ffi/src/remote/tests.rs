@@ -516,14 +516,14 @@ fn bots_map_status_waiting_chats_and_activity() {
 }
 
 #[test]
-fn the_bots_state_keeps_unknown_unsupported_and_no_bots_apart() {
+fn the_bots_state_keeps_unknown_unavailable_and_no_bots_apart() {
     assert_eq!(
         bots_state_to_ffi(&BotsState::Unknown),
         RemoteBotsStateFfi::Unknown
     );
     assert_eq!(
-        bots_state_to_ffi(&BotsState::Unsupported),
-        RemoteBotsStateFfi::Unsupported
+        bots_state_to_ffi(&BotsState::Unavailable),
+        RemoteBotsStateFfi::Unavailable
     );
     assert_eq!(
         bots_state_to_ffi(&BotsState::Bots(Vec::new())),
@@ -2350,7 +2350,7 @@ async fn bots_their_chats_and_the_bot_of_a_prompt_over_the_tunnel() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_computer_from_before_bots_reads_as_unsupported_and_is_asked_nothing_more() {
+async fn a_failed_bot_watch_blocks_subsequent_bot_requests() {
     let rig = rig();
     let client = &rig.client;
     let heard = BotsRecorder::default();
@@ -2358,8 +2358,8 @@ async fn a_computer_from_before_bots_reads_as_unsupported_and_is_asked_nothing_m
         config.respond = Some(Arc::new(|method: &str, _params: &Value| match method {
             "bots.watch" | "bot.threads.list" | "bot.thread.create" | "bot.workspaces.list" => {
                 Some(Err(RpcError::new(
-                    RemoteErrorCode::InvalidParams,
-                    format!("unknown method {method}"),
+                    RemoteErrorCode::Internal,
+                    "directory unavailable",
                 )))
             }
             "sessions.watch" => Some(Ok(json!({ "sessions": [] }))),
@@ -2379,14 +2379,14 @@ async fn a_computer_from_before_bots_reads_as_unsupported_and_is_asked_nothing_m
     .await;
     let conn_id = rig.host.conns()[0].conn_id.clone();
     rig.host.approve(&conn_id).await;
-    until("Unsupported", || {
+    until("Unavailable", || {
         heard.all().contains(&SeenBots::Bots(
             host_id.clone(),
-            RemoteBotsStateFfi::Unsupported,
+            RemoteBotsStateFfi::Unavailable,
         ))
     })
     .await;
-    assert_eq!(client.bots_state(), RemoteBotsStateFfi::Unsupported);
+    assert_eq!(client.bots_state(), RemoteBotsStateFfi::Unavailable);
 
     // A screen may still ask; nothing reaches the computer, and a new chat fails at once.
     client.activate_bot_threads("b1".into()).await.unwrap();
@@ -2487,7 +2487,7 @@ async fn bots_calls_reach_the_listener_in_order_and_old_connections_are_dropped(
     out.send(Out::Bots(
         1,
         "old-host".into(),
-        RemoteBotsStateFfi::Unsupported,
+        RemoteBotsStateFfi::Unavailable,
     ))
     .unwrap();
     out.send(Out::BotThreads(
@@ -2497,7 +2497,7 @@ async fn bots_calls_reach_the_listener_in_order_and_old_connections_are_dropped(
         chats.clone(),
     ))
     .unwrap();
-    out.send(Out::Bots(2, "host".into(), RemoteBotsStateFfi::Unsupported))
+    out.send(Out::Bots(2, "host".into(), RemoteBotsStateFfi::Unavailable))
         .unwrap();
     out.send(Out::Sessions(2, "host".into(), vec![])).unwrap();
     out.send(Out::BotThreads(
@@ -2512,7 +2512,7 @@ async fn bots_calls_reach_the_listener_in_order_and_old_connections_are_dropped(
     assert_eq!(
         heard.all(),
         [
-            SeenBots::Bots("host".into(), RemoteBotsStateFfi::Unsupported),
+            SeenBots::Bots("host".into(), RemoteBotsStateFfi::Unavailable),
             SeenBots::Threads("host".into(), "b1".into(), chats)
         ]
     );
@@ -2544,7 +2544,7 @@ async fn bots_calls_are_dropped_while_no_listener_is_set_and_follow_a_replaced_o
     send(RemoteBotsStateFfi::Unknown);
     settle().await;
     *slot.lock().unwrap() = Some(Arc::new(first.clone()));
-    send(RemoteBotsStateFfi::Unsupported);
+    send(RemoteBotsStateFfi::Unavailable);
     settle().await;
     *slot.lock().unwrap() = Some(Arc::new(second.clone()));
     send(RemoteBotsStateFfi::Bots { bots: Vec::new() });
@@ -2557,7 +2557,7 @@ async fn bots_calls_are_dropped_while_no_listener_is_set_and_follow_a_replaced_o
         first.all(),
         [SeenBots::Bots(
             "host".into(),
-            RemoteBotsStateFfi::Unsupported
+            RemoteBotsStateFfi::Unavailable
         )]
     );
     assert_eq!(
@@ -2581,7 +2581,7 @@ fn the_relay_forwards_bots_and_their_chats_only_while_its_connection_is_current(
         generation: 3,
         host_id: "host".into(),
     };
-    relay.on_bots(&BotsState::Unsupported);
+    relay.on_bots(&BotsState::Unavailable);
     relay.on_bot_threads("b1", &BotThreadsState::default());
     current.store(4, Ordering::SeqCst);
     relay.on_bots(&BotsState::Unknown);
@@ -2591,7 +2591,7 @@ fn the_relay_forwards_bots_and_their_chats_only_while_its_connection_is_current(
         Ok(Out::Bots(generation, host_id, state)) => {
             assert_eq!(generation, 3);
             assert_eq!(host_id, "host");
-            assert_eq!(state, RemoteBotsStateFfi::Unsupported);
+            assert_eq!(state, RemoteBotsStateFfi::Unavailable);
         }
         _ => panic!("the Bots were not forwarded first"),
     }

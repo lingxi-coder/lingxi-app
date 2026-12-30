@@ -70,11 +70,6 @@ enum TeamsListLogic {
             .replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
     }
 
-    /// `max(0, lastSeq - lastReadSeq)`; edits and recalls never advance `lastSeq`.
-    static func unreadCount(_ conversation: TeamMessageConversation) -> Int {
-        max(0, conversation.lastSeq - conversation.lastReadSeq)
-    }
-
     /// Newest `lastMessage.at` first. Rows without a time follow, by `lastSeq` (newest first), then the
     /// numeric-collated title, then the id (ordinal). Negative = `a` first.
     static func compareConversations(_ a: TeamMessageConversation, _ b: TeamMessageConversation) -> Int {

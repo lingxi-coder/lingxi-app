@@ -39,7 +39,7 @@ final class IOSAudioCallbackCloudTests: XCTestCase {
 
     private func attachedProvider(_ host: CallbackCloudHost, engine: CallbackTestEngine) throws
         -> (IOSAudioProviderService, IOSAudioOwner, IOSMediaAttachmentIdentity) {
-        let provider = IOSAudioProviderService()
+        let provider = host.makeProvider()
         let attachment = try XCTUnwrap(IOSMediaAttachmentIdentity(hostID: UUID().uuidString.lowercased(), generation: 1))
         let owner = IOSAudioOwner.attached(attachment: attachment, logicalOwner: .session(sessionID: "session-a"))
         provider.claimSessionContext(ownerID: "engine")
@@ -173,7 +173,8 @@ final class IOSAudioCallbackCloudTests: XCTestCase {
     func testServiceQuotaPrecedesDirectoryConfirmationAndRecoveryForSameAccount() throws {
         let accounts = ["A", "B"].map {
             ProviderAccount(accountId: $0, providerId: "openai", displayName: $0, authKind: "api_key",
-                executionBindingId: "openai", enabled: true, userPriority: 0, configRevision: 1, identityGeneration: 1)
+                executionBindingId: "openai", enabled: true, userPriority: 0, configRevision: 1, identityGeneration: 1,
+                credentialRef: .init(storeScope: "home"))
         }
         func health(_ id: String, _ status: String, _ revision: UInt64, until: UInt64? = nil) -> ProviderAccountHealth {
             ProviderAccountHealth(accountId: id, identityGeneration: 1, status: status,
@@ -217,7 +218,8 @@ final class IOSAudioCallbackCloudTests: XCTestCase {
         let scope = #"{"store_scope":"home","account_id":"A","identity_generation":1}"#
         for (store, enabled, generation) in [("home", true, 2), ("home", false, 1), ("other", true, 1), ("home", true, 1)] {
             let row = ProviderAccount(accountId: "A", providerId: "openai", displayName: "A", authKind: "api_key",
-                executionBindingId: "openai", enabled: enabled, userPriority: 0, configRevision: 1, identityGeneration: UInt64(generation))
+                executionBindingId: "openai", enabled: enabled, userPriority: 0, configRevision: 1, identityGeneration: UInt64(generation),
+                credentialRef: .init(storeScope: store))
             let service = IOSAudioProviderService(accounts: {
                 .init(storeScope: store, configRevision: 1, accounts: [row], health: [])
             })
@@ -242,7 +244,8 @@ final class IOSAudioCallbackCloudTests: XCTestCase {
         defer { withExtendedLifetime(engine) {} }
         func account(_ id: String, _ version: UInt64 = 1) -> ProviderAccount {
             ProviderAccount(accountId: id, providerId: "openai", displayName: "Studio \(id)", authKind: "api_key",
-                executionBindingId: "openai", enabled: true, userPriority: 0, configRevision: 1, identityGeneration: version)
+                executionBindingId: "openai", enabled: true, userPriority: 0, configRevision: 1, identityGeneration: version,
+                credentialRef: .init(storeScope: "home"))
         }
         func depleted(_ id: String, until: UInt64? = nil) -> ProviderAccountHealth {
             ProviderAccountHealth(accountId: id, identityGeneration: 1, status: "quota_exhausted",
@@ -250,8 +253,8 @@ final class IOSAudioCallbackCloudTests: XCTestCase {
         }
         var directory = ProviderAccountSnapshot(storeScope: "home", configRevision: 1,
             accounts: [account("A"), account("B")], health: [depleted("A")])
-        let provider = IOSAudioProviderService(accounts: { directory })
         let host = CallbackCloudHost()
+        let provider = host.makeProvider(accounts: { directory })
         let attachment = try XCTUnwrap(IOSMediaAttachmentIdentity(hostID: UUID().uuidString.lowercased(), generation: 1))
         let owner = IOSAudioOwner.attached(attachment: attachment, logicalOwner: .session(sessionID: "session-a"))
         provider.claimSessionContext(ownerID: "source")
@@ -382,7 +385,7 @@ final class IOSAudioCallbackCloudTests: XCTestCase {
                 _ = provider.setSessionContext(sessionID: "session-a", profileID: "other", accountScope: "b",
                     ownerID: "engine", engineAttachmentIdentity: attachment, engine: engine)
             }
-            if quota { host.synthesisResponse = #"{"error":{"reasonCode":"quota_exhausted"}}"# }
+            if quota { host.synthesisResponse = #"{"error":{"kind":"provider_error","reasonCode":"quota_exhausted"}}"# }
             let playback = CallbackPlaybackDriver()
             let stream = IOSCloudSpeechStream(cloud: pinned, provider: provider, maximumBytes: 1024, playback: playback) {}
             stream.enqueue("first")
@@ -446,6 +449,24 @@ final class IOSAudioCallbackCloudTests: XCTestCase {
         XCTAssertFalse(status.playing)
     }
 
+    func testDeniedSharingStopsCaptureAndPlaybackBeforeDispatch() async throws {
+        let host = CallbackCloudHost()
+        host.allowSharing = false
+        let fixture = try makeFixture(host: host)
+        let listen = await fixture.service.execute(request(fixture.service, .listen(language: "en-US")))
+        let speech = await fixture.service.execute(request(fixture.service, .speak(text: "hello", language: nil, rate: nil, voice: nil)))
+        for result in [listen, speech] {
+            guard case let .failed(failure) = result else { return XCTFail("denied sharing must block dispatch") }
+            XCTAssertEqual(failure.kind, .cancelled)
+        }
+        XCTAssertEqual(host.sharingRoutes.count, 2)
+        XCTAssertEqual(Set(host.sharingRoutes.map(\.digest)).count, 2)
+        XCTAssertEqual(fixture.recorder.startCount, 0)
+        XCTAssertTrue(fixture.playback.playedBytes.isEmpty)
+        XCTAssertTrue(host.transcribedAudio.isEmpty)
+        XCTAssertTrue(host.synthesisTexts.isEmpty)
+    }
+
     func testKnownQuotaStopsCaptureAndPlaybackBeforeDispatch() async throws {
         let host = CallbackCloudHost()
         host.exhausted = true
@@ -456,6 +477,7 @@ final class IOSAudioCallbackCloudTests: XCTestCase {
             guard case let .failed(failure) = result else { return XCTFail("quota must block before dispatch") }
             XCTAssertEqual(AudioSetupGuidance.fromError(failure.message), .quota)
         }
+        XCTAssertTrue(host.sharingRoutes.isEmpty)
         XCTAssertEqual(fixture.recorder.startCount, 0)
         XCTAssertTrue(fixture.playback.playedBytes.isEmpty)
         XCTAssertTrue(host.transcribedAudio.isEmpty)
@@ -501,12 +523,17 @@ final class IOSAudioCallbackCloudTests: XCTestCase {
         configuration.recognition = AudioRecognitionPreference(source: .provider, cloud: cloud)
         configuration.speech = AudioSpeechPreference(source: .provider, cloud: cloud)
         _ = try store.save(configuration, expectedRevision: store.revision)
-        let provider = IOSAudioProviderService()
-        provider.installHostBuilder { _, _ in host }
+        let provider = host.makeProvider()
         provider.setSessionContext(sessionID: "session-a", profileID: "openai:work", accountScope: "account-a")
         let recorder = CallbackRecordingDriver()
         let playback = CallbackPlaybackDriver()
-        let service = IOSAudioService(configurationStore: store, recorder: recorder, pcmPlayback: playback, providerService: provider, serviceEpoch: 72)
+        let coordinator = VoiceAudioSessionCoordinator(sessionDriver: CallbackAudioSessionDriver())
+        let stt = SttImpl(coordinator: coordinator, speechAuthorization: {
+            XCTFail("Cloud callbacks must not request system speech recognition")
+            return false
+        })
+        let service = IOSAudioService(configurationStore: store, stt: stt, recorder: recorder, coordinator: coordinator,
+            pcmPlayback: playback, providerService: provider, serviceEpoch: 72)
         return (service, provider, recorder, playback)
     }
 
@@ -517,6 +544,20 @@ final class IOSAudioCallbackCloudTests: XCTestCase {
 
 @MainActor
 private final class CallbackCloudHost: IOSAudioProviderHostDriving {
+    var allowSharing = true
+    private(set) var sharingRoutes: [AISharingRoute] = []
+
+    func makeProvider(accounts: @escaping @MainActor () -> ProviderAccountSnapshot = { .empty }) -> IOSAudioProviderService {
+        let provider = IOSAudioProviderService(accounts: accounts)
+        provider.installHostBuilder { _, _ in self }
+        provider.installSharingDecisionForTesting { [weak self] route in
+            guard let self, !Task.isCancelled else { return false }
+            sharingRoutes.append(route)
+            return allowSharing && !route.recipients.isEmpty
+        }
+        return provider
+    }
+
     var onCapabilities: (() -> Void)?
     var onTranscribe: (() -> Void)?
     var transcriptionResponse: String?
@@ -567,6 +608,15 @@ private final class CallbackCloudHost: IOSAudioProviderHostDriving {
 private final class CallbackTestEngine: MobileEngineHandle, @unchecked Sendable {
     required init(unsafeFromHandle handle: UInt64) { super.init(unsafeFromHandle: handle) }
     init() { super.init(noHandle: .init()) }
+}
+
+private struct CallbackAudioSessionDriver: VoiceAudioSessionDriving {
+    func activate(_ purpose: VoiceAudioSessionCoordinator.Purpose) throws {
+        XCTFail("Cloud callbacks must not activate the device audio session for \(purpose)")
+        throw AudioServiceFailure.unavailable
+    }
+    func deactivate() {}
+    func deactivateWithReceipt() -> Bool { true }
 }
 
 private final class CallbackRecordingDriver: AudioRecordingDriving, @unchecked Sendable {

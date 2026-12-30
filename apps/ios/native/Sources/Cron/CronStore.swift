@@ -116,12 +116,12 @@ private struct CronExpression {
             return CronField(allowed: Set(min...max), wildcard: true)
         }
         var values = Set<Int>()
-        for segment in raw.split(separator: ",") {
+        for segment in raw.split(separator: ",", omittingEmptySubsequences: false) {
             let parts = segment.split(separator: "/", omittingEmptySubsequences: false)
             guard !parts.isEmpty else { throw CronStoreError.invalidExpression(raw) }
             let base = String(parts[0])
             let step = parts.count == 2 ? Int(parts[1]) : nil
-            if parts.count > 2 || (parts.count == 2 && (step == nil || step == 0)) {
+            if parts.count > 2 || (parts.count == 2 && (step ?? 0) <= 0) {
                 throw CronStoreError.invalidExpression(raw)
             }
             let range: ClosedRange<Int>
@@ -130,7 +130,8 @@ private struct CronExpression {
             } else if let dash = base.firstIndex(of: "-") {
                 guard
                     let start = Int(base[..<dash]),
-                    let end = Int(base[base.index(after: dash)...])
+                    let end = Int(base[base.index(after: dash)...]),
+                    start <= end
                 else {
                     throw CronStoreError.invalidExpression(raw)
                 }
@@ -147,11 +148,40 @@ private struct CronExpression {
             var current = range.lowerBound
             while current <= range.upperBound {
                 values.insert(weekday && current == 7 ? 0 : current)
+                if strideValue > range.upperBound - current { break }
                 current += strideValue
             }
         }
         guard !values.isEmpty else { throw CronStoreError.invalidExpression(raw) }
         return CronField(allowed: values, wildcard: false)
+    }
+}
+
+/// Estimate runs per active day. Keep the hour and day constraints unchanged
+/// when offering the desktop editor's 15-minute shortcut.
+struct CronTimingAdvice: Equatable {
+    let days: Int
+    let slower: String?
+
+    init?(_ cron: String, recurring: Bool) {
+        let fields = cron.split(whereSeparator: \.isWhitespace)
+        guard recurring, fields.count == 5 else { return nil }
+        // A density estimate only needs the hour and minute. Preserve advanced day
+        // and month expressions, and interpret n/step as n-max/step for estimates.
+        func densityField(_ field: Substring, maximum: Int) -> String {
+            field.split(separator: ",", omittingEmptySubsequences: false).map { segment in
+                let pair = segment.split(separator: "/", omittingEmptySubsequences: false)
+                guard pair.count == 2, Int(pair[0]) != nil else { return String(segment) }
+                return "\(pair[0])-\(maximum)/\(pair[1])"
+            }.joined(separator: ",")
+        }
+        let minutes = densityField(fields[0], maximum: 59)
+        let hours = densityField(fields[1], maximum: 23)
+        guard let parsed = try? CronExpression("\(minutes) \(hours) * * *") else { return nil }
+        let runs = parsed.minute.allowed.count * parsed.hour.allowed.count
+        guard runs >= 24 else { return nil }
+        days = runs > 96 ? 1 : 7
+        slower = runs > 96 ? "*/15 " + fields.dropFirst().joined(separator: " ") : nil
     }
 }
 
@@ -192,6 +222,7 @@ actor JsonCronStoreClient: CronStoreClient {
 
     func saveConfigured(draft: CronTaskDraft) async throws -> CronTaskRecord {
         let expression = try CronExpression(draft.cron)
+        try draft.validateExpiry(now: now())
         var tasks = try readTasks()
         let previous = tasks.first { $0.id == draft.taskID }
         if draft.taskID != nil && previous == nil { throw CronStoreError.missingTask(draft.taskID!) }
@@ -200,8 +231,9 @@ actor JsonCronStoreClient: CronStoreClient {
             prompt: draft.prompt.trimmingCharacters(in: .whitespacesAndNewlines),
             createdAtMs: previous?.createdAtMs ?? now(), lastFiredAtMs: previous?.lastFiredAtMs,
             recurring: draft.recurring,
-            nextFireMs: draft.automation.status == .active ? expression.nextFire(after: now(), calendar: calendar) : nil,
-            human: expression.humanDescription(), automation: draft.automation
+            nextFireMs: draft.automation.status == .active ? expression.nextFire(after: now(), calendar: calendar)
+                .flatMap { next in draft.expiresAtMs.map { next < $0 } == false ? nil : next } : nil,
+            human: expression.humanDescription(), automation: draft.automation, expiresAtMs: draft.expiresAtMs
         )
         tasks.removeAll { $0.id == record.id }
         tasks.append(record)
@@ -214,10 +246,12 @@ actor JsonCronStoreClient: CronStoreClient {
         guard let index = tasks.firstIndex(where: { $0.id == taskID }) else { throw CronStoreError.missingTask(taskID) }
         let previousStatus = tasks[index].status
         tasks[index].automation = automation
+        try validateCronExpiry(tasks[index].expiresAtMs, status: automation.status, now: now())
         if automation.status != .active {
             tasks[index].nextFireMs = nil
         } else if previousStatus != .active {
-            tasks[index].nextFireMs = try CronExpression(tasks[index].cron).nextFire(after: now(), calendar: calendar)
+            let next = try CronExpression(tasks[index].cron).nextFire(after: now(), calendar: calendar)
+            tasks[index].nextFireMs = next.flatMap { tasks[index].isExpired(at: $0) ? nil : $0 }
         }
         try writeTasks(tasks)
         return tasks[index]
@@ -233,14 +267,14 @@ actor JsonCronStoreClient: CronStoreClient {
 
     func nextFireTime() async throws -> UInt64? {
         try readTasks()
-            .filter(\.mobileSupported)
+            .filter { $0.mobileSupported && !$0.isExpired(at: now()) }
             .compactMap(\.nextFireMs)
             .min()
     }
 
     func dueOccurrences(nowMs: UInt64) async throws -> [CronOccurrence] {
         var occurrences: [CronOccurrence] = []
-        for task in try readTasks().sorted(by: taskSort) where task.mobileSupported {
+        for task in try readTasks().sorted(by: taskSort) where task.mobileSupported && !task.isExpired(at: nowMs) {
             guard let firstDue = task.nextFireMs else { continue }
             guard firstDue <= nowMs else { continue }
             var nextDue = firstDue
@@ -274,9 +308,10 @@ actor JsonCronStoreClient: CronStoreClient {
         if task.recurring {
             let expr = try CronExpression(task.cron)
             task.nextFireMs = expr.nextFire(after: scheduledAtMs, calendar: calendar)
+                .flatMap { task.isExpired(at: $0) ? nil : $0 }
         } else {
             task.nextFireMs = nil
-            var automation = task.configuration
+            var automation = task.automation
             automation.status = .completed
             task.automation = automation
         }

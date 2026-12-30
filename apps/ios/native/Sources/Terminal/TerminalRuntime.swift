@@ -1,11 +1,6 @@
 import Foundation
 import Observation
 
-enum TerminalRuntimeMode: Equatable, Sendable {
-    case legacy
-    case mobileLinux
-}
-
 enum TerminalMountPurpose: Equatable, Sendable {
     case workspace
     case memory
@@ -47,7 +42,6 @@ enum TerminalEventKind: Equatable, Sendable {
 }
 
 struct TerminalRuntimeConfig: Equatable, Sendable {
-    var mode: TerminalRuntimeMode
     var managedRoot: String
     var workspaceHostPath: String
     var stableWorkspaceId: String
@@ -96,7 +90,6 @@ struct TerminalRuntimeDescriptor: Equatable, Sendable {
 
 extension TerminalRuntimeDescriptor {
     static func make(
-        appSandboxRoot: String,
         project: ProjectSnapshot?,
         linuxRuntime: LinuxRuntimeState,
         initialCommand: String? = nil,
@@ -111,23 +104,10 @@ extension TerminalRuntimeDescriptor {
         let workspaceHostPath = LXISHDefaultWorkspace.hostPath()
         let workspaceGuestPath = project?.workspace.guestPath
             ?? LXISHDefaultWorkspace.guestWorkspace
-        // Same directory the Linux runtime page installs into. The old fallback
-        // hung off `appSandboxRoot`, which carries a `LingxiCode` component the
-        // Settings path does not, so a terminal opened before Settings looked
-        // for the rootfs somewhere it was never installed.
-        //
-        // SINGLE AUTHORITY: always the configured constant, never the probe's
-        // `linuxRuntime.managedRoot` echo. Settings (`LinuxRuntimeBridge
-        // .config()`) and its HandleCache key use the constant unconditionally;
-        // a `?? `-style probe-first read here kept a second authority alive —
-        // if the runtime ever reports a canonicalized spelling (/var vs
-        // /private/var), the terminal would boot one root while Settings
-        // installs/repairs another. That two-directory divergence is the
-        // failure mode this constant exists to kill.
+        // Settings and Terminal share one managed root even before the first probe.
         let managedRoot = LXISHDefaultWorkspace.managedRootPath()
 
         let config = manifest.map { manifest in TerminalRuntimeConfig(
-            mode: .mobileLinux,
             managedRoot: managedRoot,
             workspaceHostPath: workspaceHostPath,
             stableWorkspaceId: workspaceID,
@@ -293,7 +273,6 @@ extension TerminalRuntimeDescriptor {
 struct TerminalCapabilitySnapshot: Equatable, Sendable {
     var available: Bool
     var backend: String
-    var mode: TerminalRuntimeMode
     var reason: String?
     var streamingOutput: Bool
     var backgroundProcesses: Bool
@@ -305,7 +284,6 @@ struct TerminalCapabilitySnapshot: Equatable, Sendable {
 struct TerminalStatusSnapshot: Equatable, Sendable {
     var state: TerminalRootfsState
     var backend: String
-    var mode: TerminalRuntimeMode
     var platform: String
     var abi: String
     var version: String?
@@ -385,8 +363,8 @@ enum TerminalRuntimeError: LocalizedError, Equatable, Sendable {
 }
 
 protocol TerminalRuntimeClient: Sendable {
-    func probe(config: TerminalRuntimeConfig?) async -> TerminalCapabilitySnapshot
-    func status(config: TerminalRuntimeConfig?) async -> TerminalStatusSnapshot
+    func probe(config: TerminalRuntimeConfig?) async throws -> TerminalCapabilitySnapshot
+    func status(config: TerminalRuntimeConfig?) async throws -> TerminalStatusSnapshot
     func listTasks(config: TerminalRuntimeConfig?) async throws -> [TerminalTaskSnapshot]
     func openPty(config: TerminalRuntimeConfig?, request: TerminalPtyOpenRequest) async throws -> TerminalPtySession
     func readEvents(config: TerminalRuntimeConfig?, afterSequence: UInt64?, limit: UInt32?) async throws -> [TerminalStreamEvent]
@@ -412,8 +390,8 @@ struct LinuxRuntimeTaskOperationFailure: LocalizedError, Equatable, Sendable {
 }
 
 protocol LinuxRuntimeTaskOperating: Sendable {
-    func refreshTasks(mode: LinuxRuntimeMode) async throws -> LinuxRuntimeTaskOperationResult
-    func stopTask(mode: LinuxRuntimeMode, taskID: String) async throws -> LinuxRuntimeTaskOperationResult
+    func refreshTasks() async throws -> LinuxRuntimeTaskOperationResult
+    func stopTask(taskID: String) async throws -> LinuxRuntimeTaskOperationResult
 }
 
 @MainActor
@@ -433,26 +411,26 @@ final class LinuxRuntimeTaskOperationsModel {
         busyOperation == .stopTask(taskID)
     }
 
-    func refreshTasks(mode: LinuxRuntimeMode) async -> LinuxRuntimeTaskOperationResult? {
+    func refreshTasks() async -> LinuxRuntimeTaskOperationResult? {
         guard busyOperation == nil else { return nil }
         busyOperation = .refreshTasks
         errorMessage = nil
         defer { busyOperation = nil }
         do {
-            return try await adapter.refreshTasks(mode: mode)
+            return try await adapter.refreshTasks()
         } catch {
             errorMessage = error.localizedDescription
             return nil
         }
     }
 
-    func stopTask(mode: LinuxRuntimeMode, taskID: String) async -> LinuxRuntimeTaskOperationResult? {
+    func stopTask(taskID: String) async -> LinuxRuntimeTaskOperationResult? {
         guard busyOperation == nil else { return nil }
         busyOperation = .stopTask(taskID)
         errorMessage = nil
         defer { busyOperation = nil }
         do {
-            return try await adapter.stopTask(mode: mode, taskID: taskID)
+            return try await adapter.stopTask(taskID: taskID)
         } catch {
             errorMessage = error.localizedDescription
             return nil

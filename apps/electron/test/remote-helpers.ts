@@ -351,13 +351,13 @@ export function linkPair(connId: string): { host: FakePeerLink; viewer: Fragment
 
 /** Stands in for `PeerHost`: answers like a page would, or fails, and hands out the host's link ends. */
 export class FakePeers {
-  readonly answers: Array<{ connId: string; offerSdp: string; ice: readonly string[] }> = [];
+  readonly answers: Array<{ connId: string; offerSdp: string; ice: readonly import('../src/shared/remoteRtc.js').RtcIceServer[] }> = [];
   readonly pairs = new Map<string, ReturnType<typeof linkPair>>();
   failWith: Error | undefined;
   shutdowns = 0;
   disposed = false;
 
-  async answer(connId: string, offerSdp: string, ice: readonly string[]): Promise<string> {
+  async answer(connId: string, offerSdp: string, ice: readonly import('../src/shared/remoteRtc.js').RtcIceServer[]): Promise<string> {
     this.answers.push({ connId, offerSdp, ice });
     if (this.failWith) throw this.failWith;
     this.pairs.set(connId, linkPair(connId));

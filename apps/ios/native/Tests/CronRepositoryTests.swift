@@ -9,6 +9,178 @@ import harness_runtimeFFI
 
 @MainActor
 final class CronRepositoryTests: XCTestCase {
+    func testProjectCatalogOnlyDefaultsAnUntouchedModelInItsOwnScope() {
+        let scope = CronScope(scopeID: "p", projectID: "p", projectName: "Project",
+                              projectCwd: "/tmp/p", guestWorkspacePath: "/home/p")
+        let repository = makeRepository(scopes: [scope])
+        repository.state.scopes = [scope]
+        let project = CronProjectCatalog(models: ["p/vendor/model"], current: "p/vendor/model", details: [:], eligible: nil)
+        repository.beginCreate(scopeID: scope.scopeID)
+        repository.applyProjectDefault(project, for: scope)
+        XCTAssertEqual(repository.draft.automation.model, "p/vendor/model")
+        XCTAssertFalse(repository.hasUnsavedChanges)
+        repository.draft.automation.model = "custom/manual"
+        repository.applyProjectDefault(project, for: scope)
+        XCTAssertEqual(repository.draft.automation.model, "custom/manual")
+        repository.selectProject(globalCronScopeID)
+        repository.applyProjectDefault(project, for: scope)
+        XCTAssertNil(repository.draft.automation.model)
+        let denied = CronProjectCatalog(models: project.models, current: "p/vendor/model", details: [:], eligible: [])
+        XCTAssertNil(denied.current)
+        XCTAssertEqual(denied.models, [])
+    }
+
+    func testProjectModelAuthorizationIsExplicitAndUsesTheScheduledDefaultRoute() async {
+        let scope = CronScope(scopeID: "p", projectID: "p", projectName: "Project",
+                              projectCwd: "/tmp/p", guestWorkspacePath: "/home/p")
+        let executor = ProjectModelAuthorizationExecutor()
+        let repository = makeRepository(scopes: [scope], executor: executor)
+        repository.state.scopes = [scope]
+        repository.beginCreate(scopeID: scope.scopeID)
+        repository.draft.automation.model = "different/draft-model"
+        let before = repository.draft
+        let passive = await repository.projectModels(for: scope)
+        XCTAssertNil(passive)
+        XCTAssertTrue(executor.requests.isEmpty)
+        let denied = await repository.projectModels(for: scope, requestingAuthorization: true)
+        XCTAssertNil(denied)
+        XCTAssertEqual(executor.requests, [nil])
+        XCTAssertEqual(executor.readCount, 1)
+        executor.allow = true
+        let refreshed = await repository.projectModels(for: scope, requestingAuthorization: true)
+        XCTAssertEqual(refreshed?.models, ["project/model"])
+        XCTAssertEqual(executor.requests, [nil, nil])
+        XCTAssertEqual(repository.draft, before)
+        executor.onRequest = { [weak repository] in repository?.draft.scopeID = globalCronScopeID }
+        let stale = await repository.projectModels(for: scope, requestingAuthorization: true)
+        XCTAssertNil(stale)
+        XCTAssertEqual(executor.readCount, 2)
+    }
+
+    func testProjectModelsHonorHostEligibilityAndKeepProviderBindingsDistinct() {
+        let account = ProviderAccount(accountId: "id", providerId: "p", displayName: "P", authKind: "api_key",
+            executionBindingId: "a", enabled: true, userPriority: 0, configRevision: 1, identityGeneration: 1,
+            credentialRef: .init(storeScope: "a"))
+        func row(_ binding: String, _ model: String, _ eligible: [String]) -> ProviderAccountModelAvailability {
+            ProviderAccountModelAvailability(providerId: "p", executionBindingId: binding, modelId: model,
+                eligibleAccountIds: eligible, confirmedAccountIds: [], unverifiedAccountIds: [], forbiddenAccountIds: [])
+        }
+        var snapshot = ProviderAccountSnapshot(storeScope: "a", configRevision: 1, accounts: [account], health: [])
+        XCTAssertNil(cronProjectModels(.empty))
+        XCTAssertEqual(cronProjectModels(snapshot), [])
+        snapshot.modelAvailability = [
+            row("a", "shared", ["id"]), row("a", "shared", ["id"]),
+            row("b", "shared", ["id"]), row("b", "blocked", []),
+        ]
+        XCTAssertEqual(cronProjectModels(snapshot), ["a/shared", "b/shared"])
+    }
+
+    func testTemplatesOpenEditableUnscheduledDraftsWithDesktopTimesAndWeekdays() {
+        let repository = makeRepository()
+        XCTAssertEqual(CronTemplate.all.map(\.cron),
+                       ["0 9 * * *", "0 9 * * 5", "0 9 * * 4", "0 16 * * 5", "0 10 * * 0", "0 9 * * *"])
+        for template in CronTemplate.all {
+            repository.beginCreate(scopeID: "project", template: template)
+            XCTAssertEqual(repository.draft.scopeID, "project")
+            XCTAssertNil(repository.draft.automation.model)
+            XCTAssertEqual(repository.draft.automation.name, template.title)
+            XCTAssertEqual(repository.draft.prompt, template.instructions)
+            XCTAssertEqual(repository.draft.cron, template.cron)
+            XCTAssertTrue(repository.draft.recurring)
+            XCTAssertFalse(repository.hasUnsavedChanges)
+            XCTAssertTrue(repository.state.tasks.isEmpty)
+            repository.popRoute()
+        }
+    }
+
+    func testEditorRoundTripsDesktopSchedulesWithoutChangingCustomExpressions() {
+        XCTAssertEqual(CronTaskDraft.create().cron, "0 8 * * 1-5")
+        var weekdays = CronEditorSchedule(CronTaskDraft.create().cron)
+        XCTAssertEqual(weekdays.frequency, .weekdays)
+        weekdays.frequency = .daily
+        XCTAssertEqual(weekdays.expression, "0 8 * * *")
+        for day in 0...6 {
+            var weekly = CronEditorSchedule("  05  09 * * \(day) ")
+            XCTAssertEqual(weekly.frequency, .weekly)
+            XCTAssertEqual(weekly.weekday, day)
+            XCTAssertEqual(weekly.expression, "5 9 * * \(day)")
+            weekly.hour = 23
+            weekly.minute = 59
+            XCTAssertEqual(weekly.expression, "59 23 * * \(day)")
+        }
+        for raw in ["*/15 * * * *", "1 9 15 1 *", "60 0 * * *", "0 24 * * *", "0 8 * * 7", "1 2 3", "+5 9 * * *"] {
+            XCTAssertEqual(CronEditorSchedule(raw).frequency, .custom)
+            XCTAssertNil(CronEditorSchedule(raw).expression)
+        }
+    }
+
+    func testChangingModelKeepsCompatibleReasoningOtherwiseUsesTheTypedDefault() {
+        let high = ReasoningSelectionDto.level(id: "high")
+        let budget = ReasoningSelectionDto.tokenBudget(tokens: 8192)
+        var automation = CronAutomation()
+        automation.reasoning = CronReasoning(high)
+        automation.notificationPolicy = .failed
+        XCTAssertFalse(automation.selectModel("b", supported: [high], providerDefault: budget))
+        XCTAssertEqual(automation.model, "b")
+        XCTAssertEqual(automation.reasoning.dto, high)
+        XCTAssertTrue(automation.selectModel("c", supported: [budget], providerDefault: budget))
+        XCTAssertEqual(automation.reasoning.dto, budget)
+        XCTAssertEqual(automation.notificationPolicy, .failed)
+        XCTAssertFalse(automation.selectModel("c", supported: [], providerDefault: .automatic))
+        XCTAssertEqual(automation.reasoning.dto, budget)
+    }
+
+    func testTaskFilterFindsTrimmedCronExpressionsInTheSelectedStatus() {
+        var automation = CronAutomation()
+        automation.name = "Check"
+        automation.status = .paused
+        let task = CronTaskRecord(id: "id", cron: "30 8 * * 1-5", prompt: "Summarize", createdAtMs: 0,
+                                  recurring: true, human: "", automation: automation)
+        let scoped = CronScopedTask(scope: .global(appSandboxRoot: "/tmp"), task: task, activeRun: nil, lastRun: nil)
+        XCTAssertTrue(scoped.matches(filter: "all", query: "  30 8 * * 1-5  "))
+        XCTAssertTrue(scoped.matches(filter: "paused", query: "CHECK"))
+        XCTAssertFalse(scoped.matches(filter: "active", query: "30 8"))
+        XCTAssertFalse(scoped.matches(filter: "all", query: "30 9"))
+    }
+
+    func testSaveRefusesChangedTimeZoneAndKeepsDraft() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let repository = CronRepository(appSandboxRoot: directory.path, storeProvider: JsonCronStoreProvider())
+        await repository.refresh()
+        repository.beginCreate()
+        repository.draft.prompt = "Keep this prompt"
+        repository.draft.automation.model = "provider/model"
+        repository.draft.timeZoneIdentifier = "not-the-current-zone"
+        let draft = repository.draft
+        await repository.saveDraft()
+        XCTAssertEqual(repository.state.errorMessage, String(localized: "cron_timezone_changed"))
+        XCTAssertEqual(repository.draft, draft)
+        XCTAssertTrue(repository.state.tasks.isEmpty)
+        XCTAssertTrue(repository.hasUnsavedChanges)
+    }
+
+    func testCustomScheduleRejectsReversedRangesAndInvalidStepsWithoutWriting() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = JsonCronStoreClient(fileURL: directory.appendingPathComponent("tasks.json"),
+                                        now: { 1_000 }, makeID: { "test" }, calendar: .current)
+        var draft = CronTaskDraft.create()
+        draft.prompt = "Check status"
+        draft.automation.model = "provider/model"
+        for expression in ["59-0 8 * * *", "*/-1 8 * * *", "0,,30 8 * * *", "0 8 * * 1-5/0"] {
+            draft.cron = expression
+            do {
+                _ = try await store.saveConfigured(draft: draft)
+                XCTFail("Unexpectedly saved \(expression)")
+            } catch {
+                XCTAssertFalse(error.localizedDescription.isEmpty)
+            }
+        }
+        let tasks = try await store.list()
+        XCTAssertTrue(tasks.isEmpty)
+    }
+
     func testReceiptStagingDoesNotBlockOtherOwnersOrReleaseItsReservation() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -372,11 +544,11 @@ final class CronRepositoryTests: XCTestCase {
         await repository.saveDraft()
         let savedTasks = try await store.list()
         let saved = try XCTUnwrap(savedTasks.first)
-        XCTAssertEqual(saved.configuration.runMode, .newSession)
-        XCTAssertNil(saved.configuration.ownedSessionId)
-        XCTAssertNil(saved.configuration.ownedSessionTranscriptPath)
-        XCTAssertNil(saved.configuration.ownedSessionMode)
-        XCTAssertNil(saved.configuration.ownedSessionScopeKey)
+        XCTAssertEqual(saved.automation.runMode, .newSession)
+        XCTAssertNil(saved.automation.ownedSessionId)
+        XCTAssertNil(saved.automation.ownedSessionTranscriptPath)
+        XCTAssertNil(saved.automation.ownedSessionMode)
+        XCTAssertNil(saved.automation.ownedSessionScopeKey)
     }
     func testGeneratedOwnerIndexJoinsCatalogAndPreservesConflicts() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -755,7 +927,7 @@ final class CronRepositoryTests: XCTestCase {
         repository.editorMode = .chat
         await repository.saveDraft()
         let tasks = try await store.list()
-        let saved = try XCTUnwrap(tasks.first?.configuration)
+        let saved = try XCTUnwrap(tasks.first?.automation)
         XCTAssertEqual(saved.targetSessionId, id)
         XCTAssertEqual(saved.targetSessionTranscriptPath, path)
         XCTAssertEqual(saved.targetSessionMode, .chat)
@@ -775,7 +947,7 @@ final class CronRepositoryTests: XCTestCase {
         await repository.saveDraft()
         let store = try await provider.store(for: .global(appSandboxRoot: root.path), appSandboxRoot: root.path)
         let tasks = try await store.list()
-        let saved = try XCTUnwrap(tasks.first?.configuration)
+        let saved = try XCTUnwrap(tasks.first?.automation)
         XCTAssertEqual(saved.sessionMode, .chat)
         XCTAssertEqual(saved.sessionScopeKey, ConversationScope.scheduled.workspaceKey)
     }
@@ -814,6 +986,51 @@ final class CronRepositoryTests: XCTestCase {
         try JSONEncoder().encode([row, conflicting]).write(to: index)
         XCTAssertThrowsError(try CronRepository.scheduledTranscriptPath(appSandboxRoot: root.path, sessionID: id, mode: .chat))
     }
+    func testExpirySuggestionsDeduplicateRangesAndPreserveScheduleRestrictions() {
+        let dense = CronTimingAdvice("*/5 0-20 * * 1-5", recurring: true)
+        XCTAssertEqual(dense?.days, 1)
+        XCTAssertEqual(dense?.slower, "*/15 0-20 * * 1-5")
+        let normal = CronTimingAdvice("*/15,0,15 * * * *", recurring: true)
+        XCTAssertEqual(normal?.days, 7)
+        XCTAssertNil(normal?.slower)
+        XCTAssertEqual(CronTimingAdvice("0/5 * * * MON", recurring: true)?.slower, "*/15 * * * MON")
+        XCTAssertNil(CronTimingAdvice("*/0 * * * *", recurring: true))
+        XCTAssertNil(CronTimingAdvice("* * * * *", recurring: false))
+        XCTAssertNil(CronTimingAdvice("0 8 * * 1", recurring: true))
+    }
+
+    func testExpiryRoundTripsExactlyAndBlocksOverdueAndBoundaryFires() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let start: UInt64 = 1_700_000_000_000
+        let store = JsonCronStoreClient(fileURL: directory.appendingPathComponent("tasks.json"),
+            now: { start }, makeID: { "expiry" }, calendar: Calendar(identifier: .gregorian))
+        var draft = CronTaskDraft.create()
+        draft.cron = "*/15 * * * *"
+        draft.prompt = "Check"
+        draft.automation.model = "provider/model"
+        let unbounded = try await store.saveConfigured(draft: draft)
+        XCTAssertNil(unbounded.expiresAtMs)
+        draft = .edit(scopeID: globalCronScopeID, task: unbounded)
+        let next = try XCTUnwrap(unbounded.nextFireMs)
+        draft.expiresAtMs = next
+        let cutoff = try await store.saveConfigured(draft: draft)
+        XCTAssertNil(cutoff.nextFireMs)
+        draft.expiresAtMs = next + 123
+        let updated = try await store.saveConfigured(draft: draft)
+        XCTAssertEqual(CronTaskDraft.edit(scopeID: globalCronScopeID, task: updated).expiresAtMs, next + 123)
+        let due = try await store.dueOccurrences(nowMs: next)
+        XCTAssertEqual(due.count, 1)
+        let late = try await store.dueOccurrences(nowMs: next + 123)
+        XCTAssertTrue(late.isEmpty)
+        XCTAssertThrowsError(try draft.validateExpiry(now: next + 123))
+        draft.automation.status = .paused
+        XCTAssertNoThrow(try draft.validateExpiry(now: next + 123))
+        draft.expiresAtMs = nil
+        let cleared = try await store.saveConfigured(draft: draft)
+        XCTAssertNil(cleared.expiresAtMs)
+    }
+
     func testConfiguredTaskPausesPersistsAndResumesInFuture() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -828,19 +1045,19 @@ final class CronRepositoryTests: XCTestCase {
         draft.automation.runMode = .taskSession
         draft.automation.notificationPolicy = .failed
         let created = try await store.saveConfigured(draft: draft)
-        var config = created.configuration
+        var config = created.automation
         config.status = .paused
         _ = try await store.updateAutomation(taskID: created.id, automation: config)
         let reopened = JsonCronStoreClient(fileURL: file, now: { 1_700_100_000_000 }, makeID: { "other" }, calendar: calendar)
         let paused = try await reopened.list()
-        XCTAssertEqual(paused.first?.configuration, config)
+        XCTAssertEqual(paused.first?.automation, config)
         let due = try await reopened.dueOccurrences(nowMs: 1_700_100_000_000)
         XCTAssertTrue(due.isEmpty)
         config.status = .active
         let resumed = try await reopened.updateAutomation(taskID: created.id, automation: config)
         XCTAssertGreaterThan(try XCTUnwrap(resumed.nextFireMs), 1_700_100_000_000)
-        XCTAssertEqual(resumed.configuration.model, "provider/model")
-        XCTAssertEqual(resumed.configuration.reasoning.selection, "high")
+        XCTAssertEqual(resumed.automation.model, "provider/model")
+        XCTAssertEqual(resumed.automation.reasoning.selection, "high")
     }
 
     func testConfiguredOneShotRetainsCompletedRecord() async throws {
@@ -896,7 +1113,8 @@ final class CronRepositoryTests: XCTestCase {
         draft.prompt = "Follow this chat"
         draft.automation.model = "provider/model"
         draft.automation.runMode = .selectedSession
-        draft.automation.targetSessionId = "selected-chat"
+        let selectedID = UUID().uuidString
+        draft.automation.targetSessionId = selectedID.uppercased()
         let task = try await store.saveConfigured(draft: draft)
         let history = CronRunHistoryStore(fileURL: directory.appendingPathComponent("history.json"))
         let queued = try await history.claim(scope: scope, taskID: task.id, prompt: task.prompt, scheduledAtMs: 100)
@@ -904,11 +1122,11 @@ final class CronRepositoryTests: XCTestCase {
         _ = try await history.markRunning(runID: XCTUnwrap(running?.runID), attempt: 1)
         let repository = CronRepository(appSandboxRoot: directory.path, storeProvider: provider, historyStore: history)
         await repository.refresh()
-        try await repository.pauseTasksForArchivedSession(projectID: nil, sessionID: "selected-chat")
+        try await repository.pauseTasksForArchivedSession(projectID: nil, sessionID: selectedID.lowercased())
         let paused = try await store.list()
         let run = try await history.record(runID: XCTUnwrap(queued?.runID))
         XCTAssertEqual(paused.first?.status, .paused)
-        XCTAssertTrue(paused.first?.configuration.statusReason?.contains("archived") == true)
+        XCTAssertTrue(paused.first?.automation.statusReason?.contains("archived") == true)
         XCTAssertEqual(run?.status, .cancelled)
         let ongoing = try await history.record(runID: XCTUnwrap(running?.runID))
         XCTAssertEqual(ongoing?.status, .running)
@@ -947,13 +1165,18 @@ final class CronRepositoryTests: XCTestCase {
         draft.prompt = "Completed before host stopped"
         draft.automation.model = "provider/model"
         let task = try await store.saveConfigured(draft: draft)
-        var configuration = task.configuration
+        var configuration = task.automation
         configuration.status = .completed
         configuration.runs = [CronAutomationRun(id: "native-run", taskId: task.id, scheduledAt: 200,
-            status: .succeeded, model: "provider/model", sessionId: "result-chat", summary: "Done")]
+            status: .succeeded, model: "provider/model", sessionId: "result-chat", summary: "Done"),
+            // A manual entry with or without a valid marker cannot own a scheduled occurrence.
+            CronAutomationRun(id: "\(task.id)-manual-200-old", taskId: task.id, scheduledAt: 200,
+                status: .failed, model: "provider/model", sessionId: "invalid-manual-chat"),
+            CronAutomationRun(id: "\(task.id)-manual-200-new", taskId: task.id, scheduledAt: 200,
+                status: .failed, model: "provider/model", sessionId: "manual-chat", manualOccurrenceAt: 200)]
         _ = try await store.updateAutomation(taskID: task.id, automation: configuration)
         let history = CronRunHistoryStore(fileURL: directory.appendingPathComponent("history.json"))
-        let pending = try await history.claim(scope: scope, taskID: task.id, prompt: task.prompt, scheduledAtMs: 200)
+        let pending = try await history.claim(scope: scope, taskID: task.id, prompt: task.prompt, scheduledAtMs: 200, notificationPolicy: task.automation.notificationPolicy)
         _ = try await history.markRunning(runID: XCTUnwrap(pending?.runID), attempt: 1)
         let notifier = FakeNotifier()
         let repository = CronRepository(appSandboxRoot: directory.path, storeProvider: provider, historyStore: history, notifier: notifier)
@@ -980,11 +1203,26 @@ final class CronRepositoryTests: XCTestCase {
         configuration.sessionMode = .code
         configuration.sessionScopeKey = ConversationScope.scheduled.workspaceKey
         let created = try await handle.createConfigured(cronExpr: "0 9 * * *", prompt: "Native round trip", recurring: true,
-            automationJson: String(decoding: JSONEncoder().encode(configuration), as: UTF8.self))
+            automationJson: String(decoding: JSONEncoder().encode(configuration), as: UTF8.self), expiresAtMs: nil)
         let decoded = try JSONDecoder().decode(CronAutomation.self, from: Data(XCTUnwrap(created.automationJson).utf8))
         XCTAssertEqual(decoded.model, configuration.model)
         XCTAssertEqual(decoded.reasoning, configuration.reasoning)
         XCTAssertEqual(decoded.runMode, .taskSession)
+        XCTAssertNil(created.expiresAtMs)
+        let cutoff = UInt64(Date.now.timeIntervalSince1970 * 1000) + 172_800_123
+        let editor = FfiCronStoreClient(handle: handle)
+        let rows = try await editor.list()
+        var edit = CronTaskDraft.edit(scopeID: globalCronScopeID, task: try XCTUnwrap(rows.first))
+        edit.expiresAtMs = cutoff
+        let scheduled = try await editor.saveConfigured(draft: edit)
+        XCTAssertEqual(scheduled.expiresAtMs, cutoff)
+        let expired = try await editor.dueOccurrences(nowMs: cutoff)
+        XCTAssertTrue(expired.isEmpty)
+        let beforeCutoff = try await editor.dueOccurrences(nowMs: cutoff - 1)
+        XCTAssertEqual(beforeCutoff.count, 1)
+        edit.expiresAtMs = nil
+        let cleared = try await editor.saveConfigured(draft: edit)
+        XCTAssertNil(cleared.expiresAtMs)
         configuration.status = .paused
         _ = try await handle.updateAutomation(id: created.id, automationJson: String(decoding: JSONEncoder().encode(configuration), as: UTF8.self))
         let due = await handle.dueOccurrences(nowMs: UInt64(Date().timeIntervalSince1970 * 1000) + 86_400_000)
@@ -1642,7 +1880,8 @@ final class CronRepositoryTests: XCTestCase {
             defer { try? FileManager.default.removeItem(at: root) }
             let file = root.appendingPathComponent("history.json")
             let beforeRestart = CronRunHistoryStore(fileURL: file, now: { 1_500 }, newID: { "persisted-claim" })
-            _ = try await beforeRestart.claim(scope: scope, taskID: task.id, prompt: task.prompt, scheduledAtMs: 1_000)
+            _ = try await beforeRestart.claim(scope: scope, taskID: task.id, prompt: task.prompt, scheduledAtMs: 1_000,
+                notificationPolicy: task.automation.notificationPolicy)
             let reopened = CronRunHistoryStore(fileURL: file, now: { 2_000 })
             let repository = makeRepository(scopes: [scope], storeProvider: FakeStoreProvider(stores: [scope.scopeID: store]),
                 historyStore: reopened, executor: executor, notifier: notifier, now: { 2_000 })
@@ -1814,14 +2053,14 @@ final class CronRepositoryTests: XCTestCase {
         let scope = CronScope.global(appSandboxRoot: root.path)
         let history = CronRunHistoryStore(fileURL: file)
         let another = CronRunHistoryStore(fileURL: file)
-        func insert(_ index: UInt64, _ policy: CronNotificationPolicy?, _ status: CronRunStatus?) async throws -> String {
+        func insert(_ index: UInt64, _ policy: CronNotificationPolicy, _ status: CronRunStatus?) async throws -> String {
             let row = try await history.claim(scope: scope, taskID: "task-\(index)", prompt: "Run",
                                               scheduledAtMs: index, triggeredAtMs: index, notificationPolicy: policy)
             let id = try XCTUnwrap(row?.runID)
             if let status { _ = try await history.markTerminal(runID: id, status: status) }
             return id
         }
-        _ = try await insert(1, nil, .succeeded)
+        _ = try await insert(1, .none, .succeeded)
         _ = try await insert(2, .failed, .succeeded)
         _ = try await insert(3, .all, nil)
         let older = try await insert(4, .all, .succeeded)
@@ -1919,7 +2158,7 @@ final class CronRepositoryTests: XCTestCase {
             let duplicate = try await reopened.claimTerminalNotification(runID: record.runID)
             XCTAssertNil(duplicate)
         }
-        // Legacy orphan receipts are reclaimed even without a new history write.
+        // Orphan receipts are reclaimed even without a new history write.
         let orphan = markers.appendingPathComponent(String(repeating: "0", count: 64))
         try Data().write(to: orphan)
         _ = try await reopened.claimTerminalNotification(runID: "missing")
@@ -1967,7 +2206,7 @@ final class CronRepositoryTests: XCTestCase {
         draft.prompt = "Manual recovery"
         draft.automation.model = "provider/model"
         let task = try await store.saveConfigured(draft: draft)
-        var config = task.configuration
+        var config = task.automation
         config.runs = [CronAutomationRun(id: "native-manual", taskId: task.id, scheduledAt: 1_010,
             startedAt: 1_011, finishedAt: 1_020, status: .succeeded, model: "provider/model",
             sessionId: "actual-chat", summary: "Actual success", manualOccurrenceAt: 1_000)]
@@ -1989,10 +2228,10 @@ final class CronRepositoryTests: XCTestCase {
             let provider = JsonCronStoreProvider()
             let store = try await provider.store(for: scope, appSandboxRoot: root.path)
             var draft = CronTaskDraft.create()
-            draft.prompt = "Legacy manual recovery"
+            draft.prompt = "Missing manual occurrence"
             draft.automation.model = "provider/model"
             let task = try await store.saveConfigured(draft: draft)
-            var config = task.configuration
+            var config = task.automation
             config.runs = [CronAutomationRun(id: "\(task.id)-manual-1010-0", taskId: task.id,
                 scheduledAt: scheduledAt, startedAt: 1_011, finishedAt: 1_020, status: .succeeded,
                 model: "provider/model", sessionId: "actual-chat", summary: "Actual success")]
@@ -2008,7 +2247,7 @@ final class CronRepositoryTests: XCTestCase {
             let executor = FakeExecutor()
             let repository = CronRepository(appSandboxRoot: root.path, storeProvider: provider,
                 historyStore: history, executor: executor)
-            await repository.reconcile(reason: "upgrade")
+            await repository.reconcile(reason: "restart")
             await repository.reconcile(reason: "again")
             XCTAssertEqual(repository.state.history.first?.status, .interrupted)
             XCTAssertNil(repository.state.history.first?.sessionID)
@@ -2031,7 +2270,8 @@ final class CronRepositoryTests: XCTestCase {
             lastFiredAtMs: 1_000, recurring: false, nextFireMs: nil, human: "Daily", automation: config)
         let historyFile = root.appendingPathComponent("history.json")
         let history = CronRunHistoryStore(fileURL: historyFile, newID: { "same-host-run" })
-        _ = try await history.claim(scope: scope, taskID: task.id, prompt: task.prompt, scheduledAtMs: 1_000)
+        _ = try await history.claim(scope: scope, taskID: task.id, prompt: task.prompt, scheduledAtMs: 1_000,
+            notificationPolicy: task.automation.notificationPolicy)
         _ = try await history.markRunning(runID: "same-host-run", attempt: 1)
         let notifier = FakeNotifier()
         let repository = makeRepository(scopes: [scope], storeProvider: FakeStoreProvider(
@@ -2049,24 +2289,43 @@ final class CronRepositoryTests: XCTestCase {
         XCTAssertEqual(saved?.status, .succeeded)
     }
 
-    func testLegacyPolicyMigrationCapturesUnfinishedOnlyAndNeverOverwritesSnapshot() async throws {
+    func testOnlyConfirmedInterruptionsCanBeNotifiedAfterReopen() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let file = root.appendingPathComponent("history.json")
         let scope = CronScope.global(appSandboxRoot: root.path)
-        let history = CronRunHistoryStore(fileURL: file, newID: { "legacy-pending" })
-        _ = try await history.claim(scope: scope, taskID: "pending", prompt: "Pending", scheduledAtMs: 1_000)
-        try await history.snapshotNotificationPolicy(runID: "legacy-pending", policy: .none)
-        let reopened = CronRunHistoryStore(fileURL: file, newID: { "legacy-terminal" })
-        try await reopened.snapshotNotificationPolicy(runID: "legacy-pending", policy: .all)
-        _ = try await reopened.markTerminal(runID: "legacy-pending", status: .failed)
-        let migrated = try await reopened.record(runID: "legacy-pending")
-        XCTAssertEqual(migrated?.notificationPolicy, CronNotificationPolicy.none)
-        _ = try await reopened.claim(scope: scope, taskID: "terminal", prompt: "Already notified", scheduledAtMs: 1_000)
-        _ = try await reopened.markTerminal(runID: "legacy-terminal", status: .succeeded)
-        try await reopened.snapshotNotificationPolicy(runID: "legacy-terminal", policy: .all)
-        let historical = try await reopened.record(runID: "legacy-terminal")
-        XCTAssertNil(historical?.notificationPolicy)
+        let history = CronRunHistoryStore(fileURL: file)
+        for taskID in ["unconfirmed", "confirmed"] {
+            let run = try await history.claim(scope: scope, taskID: taskID, prompt: "Report",
+                scheduledAtMs: 1_000, notificationPolicy: .failed)
+            let runID = try XCTUnwrap(run?.runID)
+            try await history.markRunning(runID: runID, attempt: 1)
+            if taskID == "confirmed" {
+                try await history.markTerminal(runID: runID, status: .interrupted, errorKind: .system)
+            }
+            try await history.markInterruptedWithoutReceipt(runID: runID)
+        }
+        let reopened = CronRunHistoryStore(fileURL: file)
+        let records = try await reopened.records()
+        XCTAssertEqual(records.map(\.status), [.interrupted, .interrupted])
+        let pending = try await reopened.notificationCandidates()
+        XCTAssertEqual(pending.map(\.taskID), ["confirmed"])
+    }
+
+    func testPolicyIsCapturedAtClaimAndMissingVersionIsRejected() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("history.json")
+        let scope = CronScope.global(appSandboxRoot: root.path)
+        let history = CronRunHistoryStore(fileURL: file, newID: { "pending" })
+        _ = try await history.claim(scope: scope, taskID: "pending", prompt: "Pending", scheduledAtMs: 1_000,
+            notificationPolicy: .none)
+        let reopened = CronRunHistoryStore(fileURL: file)
+        let finished = try await reopened.markTerminal(runID: "pending", status: .failed)
+        XCTAssertEqual(finished?.notificationPolicy, CronNotificationPolicy.none)
+        let candidates = try await reopened.notificationCandidates()
+        XCTAssertTrue(candidates.isEmpty)
+        XCTAssertThrowsError(try JSONDecoder().decode(CronAutomation.self, from: Data(#"{"model":"provider/model"}"#.utf8)))
     }
 
     func testCompletedRunNotificationRecoveryUsesPersistedPolicyWithoutDueOccurrence() async throws {
@@ -2460,6 +2719,16 @@ private actor FakeCronStore: CronStoreClient {
         }
     }
 
+    func saveConfigured(draft: CronTaskDraft) async throws -> CronTaskRecord {
+        throw SimpleError("unexpected task creation or edit")
+    }
+
+    func updateAutomation(taskID: String, automation: CronAutomation) async throws -> CronTaskRecord {
+        guard let index = tasks.firstIndex(where: { $0.id == taskID }) else { throw SimpleError("missing task") }
+        tasks[index].automation = automation
+        return tasks[index]
+    }
+
     func delete(taskID: String) async throws -> Bool {
         let original = tasks.count
         tasks.removeAll { $0.id == taskID }
@@ -2547,7 +2816,7 @@ private actor SequencedExecutor: CronTaskExecuting {
         self.fallback = fallback
     }
 
-    func runTaskNow(scope: CronScope, task: CronTaskRecord) async throws -> CronExecutionOutcome {
+    func runTaskNow(scope: CronScope, task: CronTaskRecord, scheduledAtMs: UInt64) async throws -> CronExecutionOutcome {
         throw SimpleError("manual run not scripted")
     }
 
@@ -2559,6 +2828,33 @@ private actor SequencedExecutor: CronTaskExecuting {
         dueCallCount += 1
         let next = dueResults.isEmpty ? fallback : dueResults.removeFirst()
         return try next.get()
+    }
+}
+
+@MainActor
+private final class ProjectModelAuthorizationExecutor: CronTaskExecuting {
+    var requests: [String?] = []
+    var allow = false
+    var readCount = 0
+    var onRequest: (() -> Void)?
+
+    func requestSharing(model: String?) async throws {
+        requests.append(model)
+        onRequest?()
+        if !allow { throw SimpleError("denied") }
+    }
+
+    func projectModels(scope: CronScope) async throws -> CronProjectCatalog? {
+        readCount += 1
+        return allow ? CronProjectCatalog(models: ["project/model"], current: "project/model", details: [:], eligible: nil) : nil
+    }
+
+    func runTaskNow(scope: CronScope, task: CronTaskRecord, scheduledAtMs: UInt64) async throws -> CronExecutionOutcome {
+        throw SimpleError("unexpected run")
+    }
+
+    func runTaskIfDue(scope: CronScope, task: CronTaskRecord, scheduledAtMs: UInt64) async throws -> CronExecutionOutcome? {
+        throw SimpleError("unexpected run")
     }
 }
 
@@ -2581,14 +2877,10 @@ private actor FakeExecutor: CronTaskExecuting {
         self.dueResult = dueResult
     }
 
-    func runTaskNow(scope: CronScope, task: CronTaskRecord) async throws -> CronExecutionOutcome {
-        manualCalls.append(task.id)
-        return try manualResult.get()
-    }
-
     func runTaskNow(scope: CronScope, task: CronTaskRecord, scheduledAtMs: UInt64) async throws -> CronExecutionOutcome {
+        manualCalls.append(task.id)
         manualTimestamps.append(scheduledAtMs)
-        return try await runTaskNow(scope: scope, task: task)
+        return try manualResult.get()
     }
 
     func runTaskIfDue(scope: CronScope, task: CronTaskRecord, scheduledAtMs: UInt64) async throws -> CronExecutionOutcome? {
@@ -2604,7 +2896,7 @@ private actor GatedCronExecutor: CronTaskExecuting {
     private var releaseWaiters: [CheckedContinuation<Void, Never>] = []
     private(set) var dueCallCount = 0
 
-    func runTaskNow(scope: CronScope, task: CronTaskRecord) async throws -> CronExecutionOutcome {
+    func runTaskNow(scope: CronScope, task: CronTaskRecord, scheduledAtMs: UInt64) async throws -> CronExecutionOutcome {
         CronExecutionOutcome(status: .succeeded, resultText: "ok", errorMessage: nil, errorKind: nil)
     }
 

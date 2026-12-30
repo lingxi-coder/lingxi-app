@@ -7,6 +7,31 @@ struct RemoteBotKey: Hashable {
     let botID: String
 }
 
+enum BotFolderAction {
+    case load
+    case add(String, RemoteBotWorkspaceModeFfi)
+    case change(String, RemoteBotWorkspaceModeFfi)
+    case remove(String)
+    case decide(String, RemoteBotWorkspaceDecisionFfi)
+
+    func valid(for snapshot: RemoteBotWorkspacesFfi?) -> Bool {
+        switch self {
+        case .load: true
+        case .add(let path, _): !path.isEmpty && snapshot?.projects.contains { $0.path == path } == true
+        case .change(let id, let mode): snapshot?.workspaces.contains { $0.workspaceId == id && $0.mode != mode } == true
+        case .remove(let id): snapshot?.workspaces.contains { $0.workspaceId == id } == true
+        case .decide(let id, _): snapshot?.requests.contains { $0.requestId == id } == true
+        }
+    }
+}
+
+struct BotFolderTarget: Identifiable {
+    let id = UUID()
+    let key: RemoteBotKey
+    let uid: String
+    let ticket: UInt64
+}
+
 /// The Bots as the Bots listener reported them last: each computer's list, and each Bot's chats.
 /// They are filed under the computer that reported them, the way the sessions are kept for the
 /// computer being dialled, so that a report from one the app has left cannot land on another's screen.
@@ -60,7 +85,7 @@ struct RemoteBotScreen: Equatable {
         switch bots {
         case .unknown:
             phase = .loading
-        case .unsupported:
+        case .unavailable:
             phase = .gone
         case let .bots(list):
             if let bot = list.first(where: { $0.botId == botID }), !Self.isUnreachable(listing.error) {
@@ -116,7 +141,7 @@ enum RemoteBotCreateFailure: Equatable {
 /// The label over a prompt in the transcript.
 enum RemotePromptOriginLabel {
     /// A prompt that a Bot handed over arrives as `scheduled`, and the Bot's name tells the two apart.
-    /// `botName` is asked only for a scheduled prompt; without a name it reads as scheduled, as before Bots.
+    /// `botName` is asked only for a scheduled prompt; an absent name leaves the scheduled origin unchanged.
     static func text(for origin: RemotePromptOriginFfi, deviceName: String?, botName: () -> String?) -> String {
         switch origin {
         case .desktop:

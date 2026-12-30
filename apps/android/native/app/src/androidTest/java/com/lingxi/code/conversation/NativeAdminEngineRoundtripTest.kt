@@ -63,6 +63,39 @@ class NativeAdminEngineRoundtripTest {
             }
         }
         try {
+            // Exercise the same native exports used by the picker, history and queue
+            // on a real, isolated workspace. No provider, permission or prompt is used.
+            val current = engine.workspaceState()
+            val owner = current.sessionId
+            assertTrue(owner.isNotBlank())
+            assertEquals("null", engine.sessionAccount(owner))
+            assertFalse(engine.withdrawQueuedPrompt(owner, 782uL))
+            assertTrue(engine.turnFileSnapshots(owner).isEmpty())
+            assertEquals("unavailable", engine.applyTurnFileAction(owner, "invalid", true))
+            try {
+                engine.setSessionAccount(owner, """{"action":"set_session_account","selection":null}""")
+                fail("Missing account identity and revision must be rejected")
+            } catch (_: MobileEngineException) {}
+            assertEquals("null", engine.sessionAccount(owner))
+
+            suspend fun rejectMetadataEdit(action: suspend () -> Unit) {
+                try {
+                    action()
+                    fail("Stale transcript or unissued receipt was accepted")
+                } catch (_: ClientException) {}
+            }
+            rejectMetadataEdit { engine.captureWorkspaceMetadata(owner, current.transcriptPath + ".wrong", SessionModeDto.CODE) }
+            rejectMetadataEdit { engine.renameWorkspaceSession("unissued", "Unrelated") }
+            rejectMetadataEdit { engine.touchWorkspaceSession("unissued") }
+            assertEquals(owner, engine.workspaceState().sessionId)
+            assertTrue(engine.scheduledModelCatalog() is ClientEvent.ModelList)
+            response(ClientCommand.RefreshListings(listOf(ListingKindDto.SKILLS))) { it is ClientEvent.Skills }
+            val tasks = response(ClientCommand.TaskList(null, "native-empty")) {
+                it is ClientEvent.TaskListComplete && it.requestId == "native-empty"
+            } as ClientEvent.TaskListComplete
+            assertNull(tasks.error)
+            assertEquals(0uL, tasks.activeCount)
+
             val mcp = response(ClientCommand.McpAdmin(McpAdminCommandDto("get_snapshot", null, null, null, null, null))) {
                 it is ClientEvent.McpConfigurationSnapshot
             } as ClientEvent.McpConfigurationSnapshot

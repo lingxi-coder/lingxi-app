@@ -86,26 +86,32 @@ enum ProviderBulkImport {
         return nil
     }
 
+    private static func validProfileID(_ name: String) -> Bool {
+        name.range(of: #"^[a-z0-9][a-z0-9._-]{0,63}\z"#, options: .regularExpression) != nil &&
+            !forbidden.contains(name) && !["builtin", "claude"].contains(name)
+    }
+
+    private static func validConnectionIDs(_ connections: [[String: Any]]) -> Bool {
+        var seen = Set<String>()
+        for row in connections {
+            guard let raw = row["id"] as? String else { return false }
+            let id = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !id.isEmpty, !id.contains("/"), !id.contains(":"), !id.contains("#"), seen.insert(id).inserted else { return false }
+        }
+        return !connections.isEmpty
+    }
+
     /// A provider reachable several ways is validated CONNECTION BY CONNECTION:
     /// the provider entry itself only supplies defaults, so it need not satisfy
     /// `models` / `baseUrl` on its own, and no endpoint can pass a rule another
     /// one fails.
     private static func validateConnections(_ entry: ProviderImportEntry) -> String? {
         let draft = entry.draft
-        guard let connections = draft["connections"] as? [[String: Any]], !connections.isEmpty else {
+        guard let connections = draft["connections"] as? [[String: Any]], validConnectionIDs(connections) else {
             return localized("settings_parity_provider_validation_invalid")
         }
         if let error = validateCredentialIds(draft["credentialIds"]) { return error }
-        var seen: Set<String> = []
         for connection in connections {
-            guard let rawID = connection["id"] as? String else { return localized("settings_parity_provider_validation_invalid") }
-            let id = rawID.trimmingCharacters(in: .whitespacesAndNewlines)
-            // The id becomes part of a qualified model reference, so a
-            // separator in it would produce a reference that cannot be routed.
-            guard !id.isEmpty, !id.contains("/"), !id.contains(":"), !id.contains("#"), !seen.contains(id) else {
-                return localized("settings_parity_provider_validation_invalid")
-            }
-            seen.insert(id)
             if let error = validateCredentialIds(connection["credentialIds"]) { return error }
             var merged = entry
             merged.draft = mergedConnection(draft, connection)
@@ -126,8 +132,7 @@ enum ProviderBulkImport {
     }
 
     static func validate(_ entry: ProviderImportEntry) -> String? {
-        guard entry.name.range(of: "^[a-z0-9][a-z0-9._-]{0,63}$", options: .regularExpression) != nil,
-              !forbidden.contains(entry.name), !["builtin", "claude"].contains(entry.name) else { return localized("settings_parity_provider_validation_invalid") }
+        guard validProfileID(entry.name) else { return localized("settings_parity_provider_validation_invalid") }
         if let error = entry.errors.first { return error }
         let draft = entry.draft
         if draft["connections"] != nil { return validateConnections(entry) }
@@ -314,8 +319,49 @@ enum ProviderBulkImport {
         }
         return value
     }
+    /// The raw editor writes the original JSON, so validate every nested
+    /// value, including fields the bulk importer would otherwise drop.
+    static func validateStoredProvider(_ provider: [String: Any], name: String) -> String? {
+        guard validProfileID(name) else { return localized("settings_parity_provider_validation_invalid") }
+        return validateStoredFields(provider, connection: false)
+    }
+
+    private static func validateStoredFields(_ provider: [String: Any], connection: Bool) -> String? {
+        for (key, value) in provider {
+            switch key {
+            case "connections" where !connection:
+                guard let rows = value as? [[String: Any]], validConnectionIDs(rows) else {
+                    return localized("settings_parity_provider_validation_invalid")
+                }
+                for row in rows {
+                    if let issue = validateStoredFields(row, connection: true) { return issue }
+                }
+            case "credentialIds":
+                if let issue = validateCredentialIds(value) { return issue }
+            case "apiKeyEnv":
+                if value is NSNull { continue }
+                guard let name = value as? String, name.range(of: "^[A-Za-z_][A-Za-z0-9_]*$", options: .regularExpression) != nil else {
+                    return localized("settings_parity_provider_validation_env")
+                }
+            case "baseUrl":
+                guard let raw = value as? String, let url = URLComponents(string: raw),
+                      ["http", "https"].contains(url.scheme ?? ""), url.host?.isEmpty == false,
+                      url.user == nil, url.password == nil, url.fragment == nil,
+                      !raw.contains("{env:"), !raw.contains("{file:") else {
+                    return localized("settings_parity_provider_validation_url")
+                }
+            default:
+                if unsafeKey(key) { return localized("settings_parity_provider_validation_secret") }
+                var errors = [String]()
+                _ = safe(value, errors: &errors)
+                if let issue = errors.first { return issue }
+            }
+        }
+        return nil
+    }
+
     private static func unsafeKey(_ key: String) -> Bool {
-        forbidden.contains(key) || key.range(of: "(?:api.?key|secret|password|authorization|credential|headers)|^(?:access|refresh|auth|bearer)?[_-]?token$", options: [.regularExpression, .caseInsensitive]) != nil
+        forbidden.contains(key) || key.range(of: "(?:api.?key|secret|password|authorization|credential|headers)|^(?:api|access|refresh|auth|bearer)?[_-]?token$", options: [.regularExpression, .caseInsensitive]) != nil
     }
     private static func localized(_ key: String) -> String { String(localized: String.LocalizationValue(key)) }
     private static func nonempty(_ value: Any?) -> Bool { (value as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false }

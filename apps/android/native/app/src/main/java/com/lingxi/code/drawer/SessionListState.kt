@@ -4,11 +4,53 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import com.lingxi.code.inbox.AssistantCatalogEntry
+import com.lingxi.code.inbox.InboxController
+import com.lingxi.code.inbox.InboxOperation
+import com.lingxi.code.inbox.InboxState
 import com.lingxi.code.model.SessionMode
+import com.lingxi.code.model.canonicalSessionId
+import com.lingxi.code.model.persistenceKey
+
+class SessionReadStatus(val unread: Boolean, val toggle: () -> Unit)
+
+/** Match the local source as well as the UUID. A paired computer may list the same UUID. */
+internal fun sessionReadLookup(
+    entries: List<AssistantCatalogEntry>, state: InboxState,
+    mutate: (com.lingxi.code.inbox.InboxItem) -> Unit,
+): (RecentSession) -> SessionReadStatus? {
+    val byId = entries.associateBy { it.route.sessionId }
+    val rows = state.rows.associateBy { it.key }
+    return lookup@ { session ->
+        val id = canonicalSessionId(session.uuid)
+        val entry = byId[id] ?: return@lookup null
+        val local = entry.route.local ?: return@lookup null
+        if (entry.route.hostId != null || local.sessionId != id || local.sessionMode != session.mode ||
+            local.workspaceKey != session.scope.persistenceKey() || session.transcriptPath.isNullOrBlank() ||
+            local.transcriptPath != session.transcriptPath) return@lookup null
+        val row = rows[entry.item.key] ?: return@lookup null
+        if (row.ref.kind != "assistant" || row.ref.conversationId != id || row.archived || row.remoteHostId != null) return@lookup null
+        SessionReadStatus(row.unread) { mutate(row) }
+    }
+}
+
+@Composable
+internal fun rememberSessionReadLookup(
+    inbox: InboxController?, entries: List<AssistantCatalogEntry>, state: InboxState?,
+): (RecentSession) -> SessionReadStatus? = remember(inbox, entries, state) {
+    if (inbox == null || state == null) return@remember { null }
+    sessionReadLookup(entries, state) { row ->
+        val current = inbox.state.value
+        if (current.uid == state.uid && current.rows.any { it == row }) {
+            inbox.mutate(if (row.unread) InboxOperation.read(row) else InboxOperation.unread(row), row)
+        }
+    }
+}
 
 /** What the Chat and Code lists share: which session is highlighted, and the pins. */
 @Stable
@@ -21,6 +63,8 @@ class SessionListState(
     /** Keyed `<mode>:project.<id>`. */
     var pinnedWorkspaces by mutableStateOf(pinnedWorkspaces)
     var pinnedSessions by mutableStateOf(pinnedSessions)
+    /** Reloaded from the scope store at startup, so large orders need not enter saved-instance state. */
+    var sessionOrders by mutableStateOf(emptyMap<String, List<String>>())
 
     private fun key(mode: SessionMode, workspaceKey: String): String = "${mode.wireValue}:$workspaceKey"
 

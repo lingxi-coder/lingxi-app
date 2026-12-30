@@ -339,6 +339,15 @@ class ScopeStateStore internal constructor(
         mutex.withLock { load().pinnedSessions }
     }
 
+    suspend fun readSessionOrders(): Map<String, List<String>> = withContext(Dispatchers.IO) {
+        mutex.withLock { load().sessionOrders }
+    }
+
+    suspend fun persistSessionOrder(group: String, ids: List<String>) {
+        require(isSessionOrderGroup(group) && ids.none { it.isBlank() } && ids.distinct().size == ids.size)
+        mutate { it.copy(sessionOrders = it.sessionOrders + (group to ids)) }
+    }
+
     /** When the user last opened the scheduled-task page; 0 when they never have. */
     suspend fun readCronResultsSeenAt(): Long = withContext(Dispatchers.IO) {
         mutex.withLock { load().cronResultsSeenAtEpochMillis }
@@ -406,6 +415,7 @@ class ScopeStateStore internal constructor(
         val handoffs: Map<String, ConversationHandoff> = emptyMap(),
         val workspacePresentation: Map<String, WorkspacePresentationState> = emptyMap(),
         val pinnedSessions: Map<String, Long> = emptyMap(),
+        val sessionOrders: Map<String, List<String>> = emptyMap(),
         val cronResultsSeenAtEpochMillis: Long = 0L,
     )
 
@@ -503,6 +513,9 @@ class ScopeStateStore internal constructor(
                 snapshot.pinnedSessions.forEach { (sessionId, at) -> pins.put(sessionId, at) }
             },
         )
+        .put("sessionOrders", JSONObject().also { orders ->
+            snapshot.sessionOrders.forEach { (key, ids) -> orders.put(key, org.json.JSONArray(ids)) }
+        })
         .put("cronResultsSeenAtEpochMillis", snapshot.cronResultsSeenAtEpochMillis)
         .toString(2).escapeSurrogateCodeUnits()
 
@@ -576,6 +589,17 @@ class ScopeStateStore internal constructor(
                 put(sessionId, pinnedSessionsJson.getLong(sessionId).also { require(it > 0L) })
             }
         }
+        // Presentation state is optional and must never invalidate owner or draft records.
+        val sessionOrders = buildMap {
+            json.optJSONObject("sessionOrders")?.let { orders ->
+                orders.keys().forEach { key ->
+                    if (!isSessionOrderGroup(key)) return@forEach
+                    val values = orders.optJSONArray(key) ?: return@forEach
+                    val ids = (0 until values.length()).mapNotNull { values.opt(it) as? String }
+                    if (ids.size == values.length() && ids.none { it.isBlank() }) put(key, ids.distinct())
+                }
+            }
+        }
         return Snapshot(
             activeMode = com.lingxi.code.model.sessionModeFromWireValue(json.getString("activeMode")),
             activeScopes = activeScopes,
@@ -587,6 +611,7 @@ class ScopeStateStore internal constructor(
             handoffs = handoffs,
             workspacePresentation = workspacePresentation,
             pinnedSessions = pinnedSessions,
+            sessionOrders = sessionOrders,
             cronResultsSeenAtEpochMillis = json.getLong("cronResultsSeenAtEpochMillis"),
         )
     }
@@ -597,6 +622,13 @@ class ScopeStateStore internal constructor(
         private val ownerRevision = kotlinx.coroutines.flow.MutableStateFlow(0L)
         // All access is serialized by stateMutex, including across store instances.
         private val observedStateFiles = mutableSetOf<String>()
+        private fun isSessionOrderGroup(key: String): Boolean {
+            val mode = key.substringBefore(':')
+            val scope = key.substringAfter(':', "")
+            return SessionMode.entries.any { it.wireValue == mode } &&
+                (scope == "global" || com.lingxi.code.model.conversationScopeFromKey(scope) is com.lingxi.code.model.ConversationScope.Project)
+        }
+
         private fun conversationDraftKey(scopeKey: String, sessionId: String) = "$scopeKey#session:$sessionId"
     }
 }

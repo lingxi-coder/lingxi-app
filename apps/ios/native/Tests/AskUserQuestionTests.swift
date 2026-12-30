@@ -289,6 +289,30 @@ final class AskUserQuestionSummaryTests: XCTestCase {
 }
 
 final class LocalAppCardParseTests: XCTestCase {
+    func testPublishedSummarySurvivesEncodedResultAndRejectsOtherActions() throws {
+        let result = #"{"action":"publish","id":"a0123456789abcdef0123456789abcdef","revision":2,"name":"Timer","summary":"  Reading garden  "}"#
+        let expected = PublishedLocalApp(id: "a0123456789abcdef0123456789abcdef", name: "Timer", revision: 2, summary: "Reading garden")
+        let encoded = String(decoding: try JSONEncoder().encode(result), as: UTF8.self)
+        for json in [result, encoded] {
+            XCTAssertEqual(PublishedLocalApp.parse(tool: "LocalApp", json: json), expected)
+        }
+        let latest = PublishedLocalApp(id: expected.id, name: expected.name, revision: 3, summary: "Updated")
+        let tools = [
+            ConversationToolTrace(id: "publish", tool: "LocalApp", status: .completed, localApp: expected),
+            ConversationToolTrace(id: "publish-next", tool: "LocalApp", status: .completed, localApp: latest),
+            ConversationToolTrace(id: "failed", tool: "LocalApp", status: .failed, localApp: expected),
+        ]
+        let run = ConversationExecutionRun(id: "apps", sessionId: "session", turnId: nil, status: .restored,
+            tools: tools, activities: tools.map { .tool(id: $0.id) })
+        XCTAssertEqual(PublishedLocalApp.latest(in: [.run(run)]), [latest])
+        for invalid in [result.replacingOccurrences(of: "publish", with: "start"),
+                        result.replacingOccurrences(of: "action", with: "unknown"),
+                        result.replacingOccurrences(of: ":2,", with: ":true,"),
+                        result.replacingOccurrences(of: ":2,", with: ":2.7,")] {
+            XCTAssertNil(PublishedLocalApp.parse(tool: "LocalApp", json: invalid))
+        }
+    }
+
     func testAPublishResultIsTheCard() {
         XCTAssertEqual(
             PublishedLocalApp.parse(tool: "LocalApp", json: #"{"action":"publish","id":"a0123456789abcdef0123456789abcdef","revision":2,"name":"喝水记录","warnings":[]}"#),

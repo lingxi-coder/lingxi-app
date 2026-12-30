@@ -13,6 +13,8 @@ import com.lingxi.code.bindings.client.ErrorKindDto
 import com.lingxi.code.model.CatalogModelDetails
 import com.lingxi.code.model.EngineModelCatalog
 import com.lingxi.code.model.EngineModelState
+import com.lingxi.code.settings.commandForSelection
+import com.lingxi.code.bindings.client.NativeProactivityControlStateDto
 import com.lingxi.code.model.Message
 import com.lingxi.code.model.ModelProviderStatus
 import com.lingxi.code.model.ModelMetadata
@@ -96,6 +98,30 @@ class ModelStateTest {
         assertEquals("claude-haiku-4", next.active)
     }
 
+    // --- reduceModelEvent: ConversationControlsChanged ---------------------
+
+    @Test
+    fun proactivityRequiresOptInAndAConfirmedNonPlanSnapshot() {
+        val initial = EngineModelState(active = "a/opus")
+        val control = NativeProactivityControlStateDto(false, false, false, false, true, "default")
+        val base = controlsChanged("a/opus")
+        fun snapshot(policy: NativeProactivityControlStateDto, plan: Boolean = false) =
+            base.copy(controls = base.controls.copy(proactivity = policy, planActive = plan))
+        assertEquals(null, reduceModelEvent(initial, snapshot(control.copy(optInAvailable = false))).proactivity)
+        val available = reduceModelEvent(initial, snapshot(control))
+        assertEquals(control, available.proactivity)
+        assertEquals(null, control.commandForSelection("proactive"))
+        assertEquals(com.lingxi.code.bindings.client.ClientCommand.InitializeProactivity(true, null),
+            control.commandForSelection("enable"))
+        val on = control.copy(optedIn = true, selectorGate = true)
+        assertEquals(null, on.commandForSelection("default"))
+        assertEquals(null, on.commandForSelection("bypassPermissions"))
+        assertEquals(com.lingxi.code.bindings.client.ClientCommand.SetProactivityLevel("proactive", false),
+            on.commandForSelection("proactive"))
+        assertEquals(null, reduceModelEvent(available, snapshot(on, true)).proactivity)
+        assertEquals(null, reduceModelEvent(available, ClientEvent.SessionEnded).proactivity)
+    }
+
     @Test
     fun retainedSessionsKeepIndependentPermissionSnapshots() {
         val initial = EngineModelState(active = "a/opus")
@@ -108,8 +134,6 @@ class ModelStateTest {
         assertEquals(null, reduceModelEvent(code, ClientEvent.SessionEnded).effectivePermissionMode)
         assertEquals("auto", chat.effectivePermissionMode)
     }
-
-    // --- reduceModelEvent: ConversationControlsChanged ---------------------
 
     @Test
     fun controlsChanged_setsEffortForActiveModel() {
@@ -558,6 +582,13 @@ class ModelStateTest {
         private val switchError: Throwable? = null,
     ) : ConversationSource {
         val setModelCalls = mutableListOf<String>()
+        val fastModeCalls = mutableListOf<Boolean>()
+        override suspend fun submitClientCommand(command: ClientCommand) {
+            if (command is ClientCommand.SetFastMode) {
+                fastModeCalls += command.enabled
+                switchError?.let { throw it }
+            }
+        }
         override fun initialMessages(): List<Message> = emptyList()
         override fun submit(text: String): Flow<ReplyEvent> = emptyFlow()
         override val modelState: StateFlow<EngineModelState> = models.asStateFlow()
@@ -565,6 +596,44 @@ class ModelStateTest {
             setModelCalls += id
             switchError?.let { throw it }
         }
+    }
+
+    @Test
+    fun fastModeUsesConfirmedPreferenceAcrossCatalogRefreshAndRejectsDuplicateChanges() {
+        val active = "provider/model"
+        val initial = reduceModelEvent(EngineModelState(), ClientEvent.FastModeChanged(true))
+        val catalog = reduceModelEvent(initial, ClientEvent.ModelList(listOf(active), active, null, emptyList()))
+        assertEquals(true, catalog.fastMode)
+        val models = MutableStateFlow(catalog)
+        val source = FakeModelSource(models)
+        val vm = ChatViewModel(source)
+        vm.setFastMode(false)
+        assertTrue(source.fastModeCalls.isEmpty())
+        val detail = testDetails(active, "provider", "Model").copy(supportsFastMode = true)
+        models.value = catalog.copy(details = mapOf(active to detail))
+        vm.setFastMode(true)
+        vm.setFastMode(false)
+        vm.setFastMode(false)
+        assertEquals(listOf(false), source.fastModeCalls)
+        assertEquals(true, vm.state.value.fastMode)
+        assertEquals(false, vm.state.value.pendingFastMode)
+        models.value = reduceModelEvent(models.value, ClientEvent.FastModeChanged(false))
+        assertEquals(false, vm.state.value.fastMode)
+        assertEquals(null, vm.state.value.pendingFastMode)
+    }
+
+    @Test
+    fun fastModeRejectionKeepsConfirmedValueAndUnlocksPicker() {
+        val active = "provider/model"
+        val detail = testDetails(active, "provider", "Model").copy(supportsFastMode = true)
+        val models = MutableStateFlow(EngineModelState(
+            available = listOf(active), active = active, details = mapOf(active to detail), fastMode = false,
+        ))
+        val vm = ChatViewModel(FakeModelSource(models, IllegalStateException("speed unavailable")))
+        vm.setFastMode(true)
+        assertEquals("speed unavailable", vm.state.value.error?.message)
+        assertEquals(false, vm.state.value.fastMode)
+        assertEquals(null, vm.state.value.pendingFastMode)
     }
 
     @Test

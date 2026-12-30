@@ -9,6 +9,18 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ChatStateProjectionMergeTest {
+    @Test fun repeatedToolIDsCannotTransferResultsBetweenSnapshotEnvelopes() {
+        fun invocation(uuid: String, status: AgentToolStatus, headline: String? = null) =
+            row(uuid, "").copy(blocks = listOf(MessageContent.Tool(ToolCallUi(
+                "same", "Edit", status = status, display = headline?.let { ToolResultDisplayUi(headline = it) }))))
+        val live = listOf(invocation("one", AgentToolStatus.Failed, "denied"),
+            invocation("two", AgentToolStatus.Completed, "edited"))
+        val disk = listOf("one", "two", "three").map { invocation(it, AgentToolStatus.Running).copy(id = "disk-$it") }
+        val calls = mergeHeadlessSnapshotMessages(disk, live, live).map { (it.blocks.single() as MessageContent.Tool).call }
+        assertEquals(listOf("denied", "edited", null), calls.map { it.display?.headline })
+        assertEquals(listOf(AgentToolStatus.Failed, AgentToolStatus.Completed, AgentToolStatus.Running), calls.map { it.status })
+    }
+
     private fun row(uuid: String, text: String, role: Role = Role.Ai, id: String = uuid) =
         Message(role, text, id = id, transcriptUuid = uuid)
 

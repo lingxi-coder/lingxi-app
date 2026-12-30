@@ -26,6 +26,7 @@ internal interface CronEngineGateway {
         prompt: String,
         recurring: Boolean,
         automation: CronAutomation,
+        expiresAtMs: Long?,
     ): CronTaskDto
     suspend fun update(
         scope: CronScope,
@@ -34,7 +35,9 @@ internal interface CronEngineGateway {
         prompt: String,
         recurring: Boolean,
         automation: CronAutomation,
+        expiresAtMs: Long?,
     ): CronTaskDto
+    suspend fun updateAutomation(scope: CronScope, taskId: String, automation: CronAutomation): CronTaskDto
     suspend fun delete(scope: CronScope, taskId: String): Boolean
     suspend fun runTaskIfDue(
         scope: CronScope,
@@ -74,7 +77,10 @@ internal class MobileCronEngineGateway(context: Context) : CronEngineGateway {
         prompt: String,
         recurring: Boolean,
         automation: CronAutomation,
-    ): CronTaskDto = withStore(scope) { it.createConfigured(cron, prompt, recurring, automation.json) }
+        expiresAtMs: Long?,
+    ): CronTaskDto = withStore(scope) {
+        it.createConfigured(cron, prompt, recurring, automation.json, expiresAtMs?.toULong())
+    }
 
     override suspend fun update(
         scope: CronScope,
@@ -83,9 +89,13 @@ internal class MobileCronEngineGateway(context: Context) : CronEngineGateway {
         prompt: String,
         recurring: Boolean,
         automation: CronAutomation,
+        expiresAtMs: Long?,
     ): CronTaskDto = withStore(scope) {
-        it.updateConfigured(taskId, cron, prompt, recurring, automation.json)
+        it.updateConfigured(taskId, cron, prompt, recurring, automation.json, expiresAtMs?.toULong())
     }
+
+    override suspend fun updateAutomation(scope: CronScope, taskId: String, automation: CronAutomation): CronTaskDto =
+        withStore(scope) { it.updateAutomation(taskId, automation.json) }
 
     override suspend fun delete(scope: CronScope, taskId: String): Boolean =
         withStore(scope) { it.delete(taskId) }

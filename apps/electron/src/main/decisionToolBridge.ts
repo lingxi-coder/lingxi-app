@@ -36,15 +36,13 @@ export class DecisionToolBridge {
   handle(event: Extract<ClientEvent, { type: 'decision_request' | 'decision_cancel' }>): void {
     if (this.closed) return;
     const id = event.request_id;
-    if (!/^[a-f0-9-]{36}$/.test(id)) return;
+    // Cancellation targets an exact, already admitted ID. A later request
+    // may have advanced the sequence while this one is still running.
     if (event.type === 'decision_cancel') {
       this.pending.get(id)?.abort();
       return;
     }
-    const admitted = this.seen.accept(id);
-    if (admitted === 'duplicate') return;
-    // Bound duplicate fencing for the lifetime of this connection. Never replay an old call.
-    if (admitted === 'full') { this.respond(id, { error: 'Decision connection request limit reached' }); return; }
+    if (!this.seen.accept(id)) return;
     if (this.pending.size >= 8) { this.respond(id, { error: 'Decision service is busy' }); return; }
     if (!this.service) { this.respond(id, { error: 'Decision is unavailable on this host' }); return; }
     const service = this.service;
@@ -79,6 +77,5 @@ export class DecisionToolBridge {
     this.unsubscribe?.();
     for (const abort of this.pending.values()) abort.abort();
     this.pending.clear();
-    this.seen.clear();
   }
 }

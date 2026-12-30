@@ -683,6 +683,8 @@
   "bots_login_item_failed": "系统未接受此更改。请检查“系统设置 → 通用 → 登录项”。",
   "bots_remote_title": "在手机和浏览器上使用这个 Bot",
   "bots_remote_hint": "已获你批准的设备可以查看这个 Bot 的对话、开启新的对话、回答它的提问，并停止它正在进行的回复。",
+  "bots_remote_routine_folders": "允许远程更改定时任务的运行目录",
+  "bots_remote_routine_folders_hint": "已批准的设备可以查看此 Bot 可更换目录的任务名称和时间表，并在 Bot 已获授权的目录之间切换。关闭 Bot 远程访问会同时撤销此权限。",
   "bots_remote_computer_off": "这台电脑上的远程控制已关闭。请先在“设置”中开启。",
   "bots_sidebar_new_chat_named": "与 %1$s 开始新对话",
   "bots_sidebar_settings": "Bot 设置",

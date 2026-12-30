@@ -43,7 +43,7 @@ class CronScreenUiTest {
         val name = "Daily brief · UI verification"
         val task = store.createConfigured("0 9 * * *", "Prepare a daily project briefing.", true,
             CronAutomation.defaults("provider/model").change("name", name).change("status", "paused")
-                .change("sessionMode", "code").change("sessionScopeKey", "scheduled").json)
+                .change("sessionMode", "code").change("sessionScopeKey", "scheduled").json, null)
         try {
             AndroidCronRepository.get(context).refresh()
             compose.setContent {

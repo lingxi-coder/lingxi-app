@@ -272,6 +272,7 @@ struct RootView: View {
     private static let maxDeferredAppActions = 8
     @State private var workspacePinnedAt: [String: Date]
     @State private var sessionPinnedAt: [String: Date]
+    @State private var sessionOrders: [String: [String]]
     @State private var cronResultsSeenAt: Date?
     @State private var pendingSessionFork: PendingSessionFork?
     @State private var handoffSubmission: Task<Void, Never>?
@@ -381,11 +382,7 @@ struct RootView: View {
         } else {
             initialProjectMountGrants = []
         }
-        settings.mcpServers = MCPConfigurationRepository.shared.loadServers(
-            projectCwd: activeProject?.workspace.hostURL.path
-        )
         let runtime = TerminalRuntimeDescriptor.make(
-            appSandboxRoot: root,
             project: activeProject,
             linuxRuntime: settings.linuxRuntime
         ).config
@@ -479,7 +476,6 @@ struct RootView: View {
                         projects.projects.first(where: { $0.record.id == id })
                     }
                     return TerminalRuntimeDescriptor.make(
-                        appSandboxRoot: root,
                         project: project,
                         linuxRuntime: settings.linuxRuntime
                     ).config
@@ -488,7 +484,7 @@ struct RootView: View {
                 prepareOwner: { candidate, scope, task in
                     let id = canonicalSessionID(candidate.sessionId)
                     guard UUID(uuidString: id) != nil else { return false }
-                    let config = task.configuration
+                    let config = task.automation
                     if config.runMode == .selectedSession {
                         guard canonicalSessionID(config.targetSessionId ?? "") == id,
                               let key = config.targetSessionScopeKey, let ownerScope = ConversationScope(workspaceKey: key),
@@ -602,7 +598,6 @@ struct RootView: View {
         projects.onWillArchiveSession = { projectID, sessionID in
             try await cron.pauseTasksForArchivedSession(projectID: projectID, sessionID: sessionID)
         }
-        cron.defaultModel = snapshot.defaultModelID
         if preferences.cronResultsSeenAt() == nil {
             preferences.setCronResultsSeenAt(Date())
         }
@@ -800,7 +795,7 @@ struct RootView: View {
                     }
                     let workspace = snapshot.state
                     try await projects.recordStartedSession(projectId: entry.scope.projectID, sessionId: ownerID,
-                        title: first.map { String($0.text.prefix(120)) } ?? String(localized: "chat_new_conversation"),
+                        title: first.map { firstSubmittedSessionTitle($0.text) } ?? String(localized: "chat_new_conversation"),
                         mode: entry.mode, initialMessageCount: first == nil ? 0 : 1,
                         workspaceDirectory: workspace.cwd, transcriptPath: workspace.transcriptPath)
                     guard preferences.claimSessionScope(sessionID: ownerID, scope: entry.scope) else {
@@ -826,6 +821,7 @@ struct RootView: View {
         _activeMode = State(initialValue: initialMode)
         _workspacePinnedAt = State(initialValue: preferences.workspacePinnedAt())
         _sessionPinnedAt = State(initialValue: preferences.sessionPinnedAt())
+        _sessionOrders = State(initialValue: preferences.sessionOrders())
         _cronResultsSeenAt = State(initialValue: preferences.cronResultsSeenAt())
         _pendingSessionFork = State(initialValue: nil)
         _activeSession = State(initialValue: storedSessionID)
@@ -907,6 +903,8 @@ struct RootView: View {
             lastExternalURLAction = nil
             let uid = FirebaseAccount.shared.user?.uid
             switchInboxDraftAccount(uid)
+            await FirebaseAccount.waitForInitialCache()
+            guard !Task.isCancelled, uid == FirebaseAccount.shared.user?.uid else { return }
             await inbox.configure(uid)
             guard !Task.isCancelled, inbox.uid == uid else { return }
             await refreshLocalInbox(rebuild: true)
@@ -1588,6 +1586,8 @@ struct RootView: View {
             // Starting these workspaces can also replay a previous account's queued sends.
             .task(id: SafetyConsent.shared.termsAccepted) {
                 if SafetyConsent.shared.termsAccepted {
+                    await FirebaseAccount.waitForInitialCache()
+                    guard !Task.isCancelled, SafetyConsent.shared.termsAccepted else { return }
                     teamsWorkspace.start()
                     friendsWorkspace.start()
                 } else {
@@ -1675,7 +1675,6 @@ struct RootView: View {
         SettingsHost(
             store: settingsStore,
             convo: source.model,
-            projectCwd: projectStore.activeProject?.workspace.hostURL.path,
             projectStore: projectStore,
             // 设置页里的「切换项目」必须真的把引擎换过去：项目层/本地层写到
             // 哪个目录由引擎进程的 cwd 决定，只更新「当前项目」这个记号是不够
@@ -1701,15 +1700,6 @@ struct RootView: View {
                 navigation.leaveSettings()
             },
             onRefreshMcp: { source.refreshMcpServers() },
-            onRefreshSkills: {
-                #if canImport(harness_runtimeFFI)
-                    Task {
-                        try? await source.submitEngineCommand(
-                            .refreshListings(which: [.slashCommands])
-                        )
-                    }
-                #endif
-            },
             openTerminal: {
                 navigation.leaveSettings()
                 openCurrentWorkspaceTerminal()
@@ -1728,6 +1718,45 @@ struct RootView: View {
         )
     }
 
+    private var sessionMetadata: PrepareSessionMetadata? {
+        #if canImport(harness_runtimeFFI)
+        guard externalEngineReady, source is EngineConversationSource else { return nil }
+        return { row in
+            guard let path = row.transcriptPath, !path.isEmpty else { throw ProjectRepositoryError.missingSessionTranscriptPath }
+            let retained = try sessionHost.entryForClaim(sessionID: row.id, scope: row.scope, mode: row.mode)
+            guard let engine = (retained?.source ?? source) as? EngineConversationSource else {
+                throw SessionHost.OwnershipError.sourceIdentityMismatch
+            }
+            @MainActor func verifySelection() throws {
+                guard !sessionHost.hasPreparingClaim(sessionID: row.id),
+                      try sessionHost.entryForClaim(sessionID: row.id, scope: row.scope, mode: row.mode) === retained,
+                      (retained?.source ?? source) === engine,
+                      try projectStore.transcriptPathForSession(row.id, in: row.scope, mode: row.mode) == path else {
+                    throw SessionHost.OwnershipError.sourceIdentityMismatch
+                }
+            }
+            try verifySelection()
+            let commit = try await engine.prepareSessionMetadata(sessionID: row.id, transcriptPath: path, mode: row.mode)
+            return { title in
+                try verifySelection()
+                try await commit(title)
+                if let title {
+                    let expected = SessionOwnerEvidence(scope: row.scope, mode: row.mode, transcriptPath: path)
+                    do {
+                        try await projectStore.cacheSessionTitle(sessionId: row.id, title: title, expected: expected)
+                    } catch {
+                        projectStore.errorMessage = error.localizedDescription
+                    }
+                }
+                engine.listSessions()
+                if source !== engine { source.listSessions() }
+            }
+        }
+        #else
+        return nil
+        #endif
+    }
+
     /// The list a Chat or Code section starts from.
     private func sessionHome(_ mode: SessionMode) -> some View {
         SessionHomePage(
@@ -1739,12 +1768,24 @@ struct RootView: View {
             source: source,
             engineReady: externalEngineReady,
             sessionPinnedAt: sessionPinnedAt,
+            inbox: inbox,
+            inboxProjection: localInboxProjection,
+            sessionOrders: sessionOrders,
+            onSetOrder: { group, ids in sessionOrders = scopedPreferences.setSessionOrder(ids, group: group) },
+            onMoved: { row in
+                guard let prepare = sessionMetadata, row.transcriptPath?.isEmpty == false else { return }
+                // Reordering also works offline. A stale owner cannot update the timestamp.
+                Task { @MainActor in
+                    if let commit = try? await prepare(row) { try? await commit(nil) }
+                }
+            },
             workspacePinnedAt: workspacePinnedAt,
             statusForSession: { sessionHost.status(sessionID: $0) },
             onNewSession: {
                 scopedPreferences.setLastMode(mode)
                 startNewChat(in: .global, mode: mode)
             },
+            onPrepareRename: sessionMetadata,
             onOpenSession: openRecentSession,
             onOpenProject: { navigation.pushProject($0) },
             onToggleSessionPinned: toggleSessionPinned,
@@ -1754,6 +1795,15 @@ struct RootView: View {
             onOpenApps: { navigation.openApps() },
             onResumeBot: { navigation.openMarketBot($0.listingID, versionID: $0.versionID, intentID: $0.intentID) }
         )
+    }
+
+    private var canReceiveConversationUI: Bool {
+        guard externalEngineReady, app.setupDone, conversationVisible, !projectSwitching,
+              !navigation.drawerOpenOrOpening, navigation.runningAppID == nil,
+              externalImport == nil, externalActionApproval == nil, workspacePickerRequest == nil,
+              filesBrowserRequest == nil, !sessionDetailsSheetOpen, pendingSessionFork == nil,
+              let entry = sessionHost.entry(for: source), entry.id == sessionHost.selectedEntryID else { return false }
+        return entry.scope == activeScope && entry.mode == activeMode
     }
 
     private var detailSurface: some View {
@@ -1803,6 +1853,7 @@ struct RootView: View {
                 workspaceName: currentWorkspaceName,
                 workspaceKey: activeScope.workspaceKey,
                 voiceEventsManagedByHost: true,
+                interactiveSurfaceVisible: canReceiveConversationUI,
                 onDraftMediaChanged: { value in
                     guard ownsDraft(), let owner, owner.source === source else { return }
                     hasUnsavedConversationMedia = value
@@ -2351,7 +2402,6 @@ struct RootView: View {
         case .terminal(let sessionID, let initialCommand, let projectID, let requestedCwd):
             let project = terminalProject(for: projectID)
             let descriptor = TerminalRuntimeDescriptor.make(
-                appSandboxRoot: appSandboxRoot,
                 project: project,
                 linuxRuntime: settingsStore.linuxRuntime,
                 initialCommand: initialCommand,
@@ -2569,11 +2619,6 @@ struct RootView: View {
     #endif
 
     private func configureCronEditor() {
-        cronRepository.modelChoices = source.model.availableModels
-        cronRepository.modelDetails = source.model.availableModelDetails
-        let selected = source.model.activeModelId
-        cronRepository.defaultModel = selected.isEmpty ? ProviderRepository.shared.makeLaunchSnapshot().defaultModelID : selected
-        cronRepository.defaultReasoning = CronReasoning(selection: source.model.reasoningSelection)
         cronRepository.editorMode = activeMode
         let cron = cronRepository
         let projects = projectStore
@@ -3059,7 +3104,6 @@ struct RootView: View {
             throw SessionHost.OwnershipError.sourceIdentityMismatch
         }
         let runtime: TerminalRuntimeConfig? = TerminalRuntimeDescriptor.make(
-            appSandboxRoot: appSandboxRoot,
             project: project,
             linuxRuntime: settingsStore.linuxRuntime
         ).config

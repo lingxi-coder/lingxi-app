@@ -1,6 +1,7 @@
 package com.lingxi.code.conversation
 
 import com.lingxi.code.bindings.client.ClientCommand
+import com.lingxi.code.bindings.client.UiSurfaceDto
 import org.junit.Assert.*
 import org.junit.Test
 import java.util.UUID
@@ -9,13 +10,38 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 
 class AuthoringCommandAdmissionTest {
+    @Test fun mobileSurfaceDetachesAfterPendingAttachAndCannotBypassAuthoring() = runBlocking {
+        val commands = mutableListOf<ClientCommand>()
+        val attaching = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val foreground = async {
+            observeMobileSurface { command ->
+                commands += command
+                if (command is ClientCommand.UiAttach) {
+                    attaching.complete(Unit)
+                    release.await()
+                }
+            }
+        }
+        attaching.await()
+        foreground.cancel()
+        assertEquals(1, commands.size)
+        release.complete(Unit)
+        foreground.join()
+        val attach = commands.first() as ClientCommand.UiAttach
+        assertEquals(UiSurfaceDto.MOBILE, attach.surface)
+        assertFalse(maySubmitWhileAuthoringPending(attach))
+        assertEquals(listOf<ClientCommand>(attach, ClientCommand.UiDetach(attach.clientId)), commands)
+        assertTrue(maySubmitWhileAuthoringPending(commands.last()))
+    }
+
     @Test fun sourcePinsFirstSessionAndNeverLetsAnotherSessionInheritTheGrant() {
         val a = UUID.randomUUID().toString()
         val b = UUID.randomUUID().toString()
         val boundary = AuthoringSessionBoundary(null)
         assertFalse(boundary.permits(a))
         assertTrue(boundary.observe(a))
-        assertTrue(boundary.permits("sess:$a"))
+        assertTrue(boundary.permits(a))
         assertFalse(boundary.observe(b))
         assertFalse(boundary.permits(b))
         assertTrue(boundary.permits(a))

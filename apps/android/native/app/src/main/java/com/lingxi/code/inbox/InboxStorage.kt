@@ -29,17 +29,7 @@ internal class InboxStorage(context: Context) :
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        if (oldVersion < 2) {
-            db.execSQL("DROP TABLE IF EXISTS delivery")
-            createNotificationDelivery(db)
-        }
-        if (oldVersion < 3) {
-            db.execSQL("ALTER TABLE outbox ADD COLUMN preference_base INTEGER")
-            db.execSQL("ALTER TABLE outbox ADD COLUMN preference_parent TEXT")
-        }
-        if (oldVersion < 4) createPageAccounting(db)
-        if (oldVersion < 5 && newVersion >= 5) createOutboxAccounting(db)
-        if (oldVersion < 6 && newVersion >= 6) createDeliveryExpiryIndex(db)
+        throw android.database.sqlite.SQLiteException("Unsupported inbox database schema $oldVersion")
     }
 
     private fun createDeliveryExpiryIndex(db: SQLiteDatabase) {
@@ -51,7 +41,6 @@ internal class InboxStorage(context: Context) :
         db.execSQL("CREATE INDEX inbox_outbox_slot ON outbox(owner, slot, id) WHERE failure IS NULL")
         // A failed row still occupies capacity. The revision tracks changes to the active queue.
         db.execSQL("CREATE TABLE outbox_usage (owner TEXT PRIMARY KEY NOT NULL, entries INTEGER NOT NULL, bytes INTEGER NOT NULL, revision INTEGER NOT NULL)")
-        db.execSQL("INSERT INTO outbox_usage SELECT owner, COUNT(*), SUM(bytes), 0 FROM outbox GROUP BY owner")
         db.execSQL("CREATE TRIGGER outbox_added AFTER INSERT ON outbox BEGIN INSERT OR IGNORE INTO outbox_usage VALUES (NEW.owner, 0, 0, 0); UPDATE outbox_usage SET entries = entries + 1, bytes = bytes + NEW.bytes, revision = revision + (NEW.failure IS NULL) WHERE owner = NEW.owner; END")
         db.execSQL("CREATE TRIGGER outbox_deleted AFTER DELETE ON outbox BEGIN UPDATE outbox_usage SET entries = entries - 1, bytes = bytes - OLD.bytes, revision = revision + (OLD.failure IS NULL) WHERE owner = OLD.owner; END")
         db.execSQL("CREATE TRIGGER outbox_status AFTER UPDATE OF failure ON outbox WHEN (NEW.failure IS NULL) != (OLD.failure IS NULL) BEGIN UPDATE outbox_usage SET revision = revision + 1 WHERE owner = NEW.owner; END")
@@ -60,7 +49,7 @@ internal class InboxStorage(context: Context) :
     private fun createPageAccounting(db: SQLiteDatabase) {
         db.execSQL("CREATE INDEX pages_oldest ON pages(touched)")
         db.execSQL("CREATE TABLE page_usage (bytes INTEGER NOT NULL)")
-        db.execSQL("INSERT INTO page_usage SELECT COALESCE(SUM(bytes), 0) FROM pages")
+        db.execSQL("INSERT INTO page_usage VALUES (0)")
         db.execSQL("CREATE TRIGGER page_added AFTER INSERT ON pages BEGIN UPDATE page_usage SET bytes = bytes + NEW.bytes; END")
         db.execSQL("CREATE TRIGGER page_deleted AFTER DELETE ON pages BEGIN UPDATE page_usage SET bytes = bytes - OLD.bytes; END")
     }

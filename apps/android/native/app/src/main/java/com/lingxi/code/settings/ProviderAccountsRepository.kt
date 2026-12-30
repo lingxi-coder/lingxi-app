@@ -195,11 +195,20 @@ class ProviderAccountsRepository {
                 val response = withTimeout(20_000) { current.source.providerAccountCommand(request.toString(), credential) }
                 check(binding === current) { "engine changed" }
                 val ticket = readTicket.incrementAndGet()
-                // A reorder returns a committed directory. Older hosts may only acknowledge the write.
-                val committed = if (action == "reorder") runCatching { decodeProviderAccounts(response) }.getOrNull()
-                    ?.takeIf { it.storeScope == mutable.value.storeScope && it.configRevision > request.getLong("expectedRevision") &&
-                        it.accounts.isNotEmpty() && it.accounts.none { row -> row.status == "unknown" } } else null
-                val snapshot = committed ?: withTimeout(10_000) { decodeProviderAccounts(current.source.providerAccountsSnapshot()) }
+                val snapshot = if (action == "reorder") {
+                    // Accept only the committed directory for this operation.
+                    // Presence and health are optional host projections.
+                    val committed = decodeProviderAccounts(response)
+                    val provider = request.getString("providerId")
+                    val order = request.getJSONArray("accountIds")
+                    val ids = (0 until order.length()).map { order.getString(it) }
+                    check(committed.storeScope == expected.storeScope &&
+                        committed.configRevision > expected.configRevision &&
+                        ids.isNotEmpty() && committed.accounts.filter { it.providerId == provider }.map { it.accountId } == ids)
+                    committed
+                } else {
+                    withTimeout(10_000) { decodeProviderAccounts(current.source.providerAccountsSnapshot()) }
+                }
                 check(binding === current) { "engine changed" }
                 if (ticket == readTicket.get() && snapshot.configRevision >= mutable.value.configRevision) mutable.value = retainUiState(snapshot)
                 null
@@ -368,6 +377,8 @@ internal fun decodeAccountLimits(json: String, now: Long = System.currentTimeMil
 
 internal fun decodeProviderAccounts(json: String): ProviderAccountsState {
     val root = JSONObject(json)
+    val storeScope = root.opt("storeScope") as? String
+    require(!storeScope.isNullOrBlank()) { "Missing account directory scope" }
     val health = root.optJSONArray("health") ?: JSONArray()
     val byIdentity = (0 until health.length()).associate { index ->
         val item = health.getJSONObject(index)
@@ -377,6 +388,11 @@ internal fun decodeProviderAccounts(json: String): ProviderAccountsState {
     val policies = root.optJSONObject("providerPolicies") ?: JSONObject()
     val identities = (0 until accounts.length()).associate { index ->
         val account = accounts.getJSONObject(index)
+        // Validate the credential owner at the decoding boundary. The opaque
+        // credential slot is never copied into UI or session picker state.
+        require(account.optJSONObject("credentialRef")?.opt("storeScope") == storeScope) {
+            "Invalid account credential scope"
+        }
         account.getString("accountId") to account.getLong("identityGeneration")
     }
     fun stringList(owner: JSONObject, key: String): List<String> {
@@ -411,7 +427,7 @@ internal fun decodeProviderAccounts(json: String): ProviderAccountsState {
                 stringList(row, "eligibleAccountIds"), stringList(row, "confirmedAccountIds"),
                 stringList(row, "unverifiedAccountIds"), stringList(row, "forbiddenAccountIds"))
         },
-        storeScope = root.getString("storeScope"),
+        storeScope = storeScope,
         configRevision = root.getLong("configRevision"),
         providerPolicies = policies.keys().asSequence().associateWith { providerId ->
             ProviderAccountPolicy(policies.getJSONObject(providerId).optBoolean("allowSubscriptionToMetered", false))

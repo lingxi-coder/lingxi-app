@@ -24,12 +24,9 @@ enum AudioAccountIssue: Equatable {
         }
     }
 
-    static func legacy(_ message: String) -> Self? {
-        let lower = message.lowercased()
-        if message.contains(Self.quota.message) || ["quota_exhausted", "insufficient_quota", "quota exceeded", "quota exhausted", "out of quota"].contains(where: lower.contains) { return .quota }
-        if message.contains(Self.rateLimited.message) || lower.contains("429") || lower.contains("rate limit") || lower.contains("rate_limited") { return .rateLimited }
-        if message.contains(Self.authentication.message) || lower.contains("authentication") || lower.contains("401") || lower.contains("needs_auth") { return .authentication }
-        return nil
+    /// Only messages emitted by this app are recognized in UI state.
+    static func displayedIssue(_ message: String) -> Self? {
+        [Self.quota, .rateLimited, .authentication, .unavailable].first { $0.message == message }
     }
 
     static func selectedAccount(in request: String?) -> String? {
@@ -55,7 +52,7 @@ enum AudioAccountIssue: Equatable {
             return first
         }
         if let reason, !reason.isEmpty, error["reasonCode"] != nil { return code(reason) ?? .unavailable }
-        return code(error["kind"] as? String) ?? legacy(error["message"] as? String ?? "")
+        return code(error["kind"] as? String)
     }
 }
 
@@ -66,7 +63,7 @@ enum AudioSetupGuidance: Equatable {
     static func fromError(_ message: String) -> Self? {
         let error = message.lowercased()
         if error.contains("cancelled") || error.contains("canceled") { return nil }
-        switch AudioAccountIssue.legacy(message) {
+        switch AudioAccountIssue.displayedIssue(message) {
         case .quota: return .quota
         case .rateLimited: return .retry
         case .authentication, .unavailable: return .configuration
@@ -100,7 +97,7 @@ enum AudioSetupGuidance: Equatable {
     static func forPhase(_ phase: VoiceInteractionPhase, message: String, realtime: Bool = false) -> Self? {
         switch phase {
         case .configurationRequired:
-            if AudioAccountIssue.legacy(message) != nil { return fromError(message) }
+            if AudioAccountIssue.displayedIssue(message) != nil { return fromError(message) }
             return fromError(message) == .permission ? .permission : (realtime ? .realtime : .configuration)
         case .failed: return fromError(message)
         default: return nil

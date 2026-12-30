@@ -30,6 +30,25 @@ final class ComposerTextInputTests: XCTestCase {
         XCTAssertEqual(view.textView.text, "Draft remains editable")
     }
 
+    func testCommandMenuOwnsArrowTabAndReturnWithoutEditingHistory() throws {
+        let editor = input(text: "/he").textView
+        editor.selectedRange = NSRange(location: 3, length: 0)
+        editor.configureHistory(sessionKey: "a", messages: ["earlier message"])
+        var directions: [Int] = []
+        var completions = 0
+        editor.navigateSlash = { directions.append($0) }
+        editor.completeSlash = { completions += 1 }
+        for key in [UIKeyCommand.inputDownArrow, UIKeyCommand.inputUpArrow, "\t", "\r"] {
+            let command = try XCTUnwrap(editor.keyCommands?.first {
+                $0.input == key && $0.modifierFlags.isEmpty && $0.wantsPriorityOverSystemBehavior
+            })
+            editor.perform(command.action, with: command)
+        }
+        XCTAssertEqual(directions, [1, -1])
+        XCTAssertEqual(completions, 2)
+        XCTAssertEqual(editor.text, "/he")
+    }
+
     func testArgumentGhostUsesEndCaretAndTruncatesWithoutChangingDraft() {
         let draft = "/code-review "
         let hint = "[low|medium|high|xhigh|max|ultra] [--fix] [--comment] [<pr#>|<branch>|<path>]"

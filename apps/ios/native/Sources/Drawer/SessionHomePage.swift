@@ -1,6 +1,17 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
+/// A nil title updates only the modification time after a manual reorder.
+typealias SessionMetadataEdit = @MainActor (String?) async throws -> Void
+typealias PrepareSessionMetadata = @MainActor (RecentSession) async throws -> SessionMetadataEdit
+
+func normalizedSessionTitle(_ input: String) -> String? {
+    let title = input.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard (1...200).contains(title.unicodeScalars.count),
+          !title.unicodeScalars.contains(where: { $0.properties.generalCategory == .control }) else { return nil }
+    return title
+}
+
 /// The root of the Chat and Code sections: one mode's sessions, with what is pinned on top.
 ///
 /// Chat is a list by day; a session that belongs to a project names it and leads there. Code lists the projects, each
@@ -18,10 +29,16 @@ struct SessionHomePage: View {
     /// The engine has started, so it can be asked for its sessions.
     let engineReady: Bool
     let sessionPinnedAt: [String: Date]
+    let inbox: InboxStore
+    let inboxProjection: InboxLocalSession.Projection
+    let sessionOrders: [String: [String]]
+    let onSetOrder: (String, [String]) -> Void
+    let onMoved: (RecentSession) -> Void
     /// Pin time per workspace key (`project.<id>`).
     let workspacePinnedAt: [String: Date]
     let statusForSession: (String) -> RecentStatus
     let onNewSession: () -> Void
+    let onPrepareRename: PrepareSessionMetadata?
     let onOpenSession: (ConversationScope, SessionMode, String, String?) -> Void
     let onOpenProject: (String) -> Void
     let onToggleSessionPinned: (String) -> Void
@@ -34,12 +51,13 @@ struct SessionHomePage: View {
     @ObservedObject private var convo: ConversationModel
     @State private var query = ""
     @State private var expanded: Set<String> = []
+    @State private var showAll: Set<String> = []
+    @State private var orderTarget: SessionOrder?
+    @State private var renameTarget: RecentSession?
+    @State private var archiveTarget: RecentSession?
     @State private var createName = ""
     @State private var showCreateAlert = false
     @State private var showFolderPicker = false
-
-    /// Sessions shown under an expanded project; the rest are on its page.
-    static let expandedRows = 3
 
     init(
         mode: SessionMode,
@@ -50,9 +68,15 @@ struct SessionHomePage: View {
         source: any ConversationSource,
         engineReady: Bool,
         sessionPinnedAt: [String: Date],
+        inbox: InboxStore,
+        inboxProjection: InboxLocalSession.Projection,
+        sessionOrders: [String: [String]],
+        onSetOrder: @escaping (String, [String]) -> Void,
+        onMoved: @escaping (RecentSession) -> Void = { _ in },
         workspacePinnedAt: [String: Date],
         statusForSession: @escaping (String) -> RecentStatus,
         onNewSession: @escaping () -> Void,
+        onPrepareRename: PrepareSessionMetadata? = nil,
         onOpenSession: @escaping (ConversationScope, SessionMode, String, String?) -> Void,
         onOpenProject: @escaping (String) -> Void,
         onToggleSessionPinned: @escaping (String) -> Void,
@@ -70,9 +94,15 @@ struct SessionHomePage: View {
         self.source = source
         self.engineReady = engineReady
         self.sessionPinnedAt = sessionPinnedAt
+        self.inbox = inbox
+        self.inboxProjection = inboxProjection
+        self.sessionOrders = sessionOrders
+        self.onSetOrder = onSetOrder
+        self.onMoved = onMoved
         self.workspacePinnedAt = workspacePinnedAt
         self.statusForSession = statusForSession
         self.onNewSession = onNewSession
+        self.onPrepareRename = onPrepareRename
         self.onOpenSession = onOpenSession
         self.onOpenProject = onOpenProject
         self.onToggleSessionPinned = onToggleSessionPinned
@@ -105,13 +135,16 @@ struct SessionHomePage: View {
         }
         let seeds = [seed(.global, .global, String(localized: "common_global"), projectStore.globalSessions)]
             + projectStore.projects.map { seed(.project($0.id), .project, $0.record.name, $0.sessions) }
-        return RecentSessionsBuilder.groups(seeds: seeds, mode: mode, query: query, pinnedAt: sessionPinnedAt, statusFor: statusForSession)
+        return RecentSessionsBuilder.groups(seeds: seeds, mode: mode, query: "", pinnedAt: sessionPinnedAt, statusFor: statusForSession)
     }
 
     // MARK: Body
 
     var body: some View {
         let groups = groups
+        let selectedProject = mode == .code && needle.isEmpty ? groups.lazy.flatMap(\.sessions).first {
+            $0.id == activeSession && $0.scope == activeScope && $0.pinnedAt == nil
+        }?.scope.projectID : nil
         List {
             if !needle.isEmpty {
                 searchResults(groups)
@@ -132,6 +165,30 @@ struct SessionHomePage: View {
         // This page is on screen before the engine may start. Asking for the sessions then would fail and leave the error
         // in the conversation; the start itself lists them.
         .onAppear { if engineReady { source.listSessions() } }
+        .onChange(of: selectedProject, initial: true) { _, projectID in
+            if let projectID { expanded.insert(projectID) }
+        }
+        .sheet(item: $orderTarget) { order in
+            SessionOrderForm(order: order) { ids, moved in
+                onSetOrder(order.id, ids)
+                moved.forEach(onMoved)
+                if needle.isEmpty, mode == .code, let projectID = order.rows.first?.scope.projectID,
+                   order.rows.count > order.visible.count { showAll.insert(projectID) }
+            }
+        }
+        .sheet(item: $renameTarget) { target in
+            if let onPrepareRename {
+                SessionTitleForm(target: target, prepare: onPrepareRename)
+            }
+        }
+        .alert(archiveTarget?.title ?? "", isPresented: Binding(
+            get: { archiveTarget != nil }, set: { if !$0 { archiveTarget = nil } }
+        ), presenting: archiveTarget) { target in
+            Button("settings_parity_archive") { archive(target) }
+            Button("common_cancel", role: .cancel) {}
+        } message: { _ in
+            Text("home_archive_confirmation")
+        }
         .alert(String(localized: "drawer_new_local_project"), isPresented: $showCreateAlert) {
             TextField("drawer_project_name_placeholder", text: $createName)
             Button("common_create") { createProject() }
@@ -177,9 +234,24 @@ struct SessionHomePage: View {
 
     @ViewBuilder private func chatHome(_ groups: [RecentGroup]) -> some View {
         if groups.isEmpty { emptyRow("drawer_no_sessions") }
-        ForEach(groups) { group in
-            Section(group.bucket.title) {
-                ForEach(group.sessions) { sessionRow($0) }
+        if let pinned = groups.first(where: { $0.bucket == .pinned }) {
+            Section(pinned.bucket.title) {
+                ForEach(pinned.sessions) { sessionRow($0) }
+            }
+        }
+        let dated = groups.filter { $0.bucket != .pinned }
+        let rows = RecentSessionsBuilder.orderedInScopes(dated.flatMap(\.sessions), orders: sessionOrders)
+        let orders = RecentSessionsBuilder.ordersForRows(rows, visible: rows)
+        // Date headings are misleading once a manual order spans days.
+        if rows.contains(where: { sessionOrders[$0.orderKey] != nil }) {
+            Section("home_sessions") {
+                ForEach(rows) { row in sessionRow(row, order: orders[row.orderKey]) }
+            }
+        } else {
+            ForEach(dated) { group in
+                Section(group.bucket.title) {
+                    ForEach(group.sessions) { row in sessionRow(row, order: orders[row.orderKey]) }
+                }
             }
         }
     }
@@ -215,13 +287,14 @@ struct SessionHomePage: View {
         }
         if !home.loose.isEmpty {
             Section("home_no_project") {
-                ForEach(home.loose) { sessionRow($0) }
+                let rows = RecentSessionsBuilder.ordered(home.loose, by: sessionOrders["code:global"])
+                orderedRows(rows: rows, visible: rows)
             }
         }
     }
 
     /// A project and, once expanded, its latest sessions. The name opens the project; the chevron expands it.
-    @ViewBuilder private func projectRows(_ project: ProjectSnapshot, sessions: [RecentSession], pinned: Bool) -> some View {
+    @ViewBuilder private func projectRows(_ project: ProjectSnapshot, sessions incoming: [RecentSession], pinned: Bool) -> some View {
         let open = expanded.contains(project.id)
         HStack(spacing: 12) {
             Button { onOpenProject(project.id) } label: {
@@ -253,7 +326,30 @@ struct SessionHomePage: View {
             Button(pinned ? "drawer_session_unpin" : "drawer_session_pin", systemImage: pinned ? "pin.slash" : "pin") { onToggleProjectPinned(project.id) }
         }
         if open {
-            ForEach(sessions.prefix(Self.expandedRows)) { sessionRow($0, nested: true) }
+            let key = "code:" + ConversationScope.project(project.id).workspaceKey
+            let sessions = RecentSessionsBuilder.ordered(incoming, by: sessionOrders[key])
+            let preview = RecentSessionsBuilder.projectSessionPreview(sessions, activeSession: activeSession) {
+                inboxRow($0)?.isUnread == true
+            }
+            let showingAll = showAll.contains(project.id)
+            orderedRows(rows: sessions, visible: showingAll ? sessions : preview, nested: true)
+            if preview.count < sessions.count {
+                Button {
+                    if showingAll { showAll.remove(project.id) } else { showAll.insert(project.id) }
+                } label: {
+                    Group {
+                        if showingAll { Text("chat_tool_show_less") }
+                        else { Text("mobile_bots_show_more \(sessions.count - preview.count)") }
+                    }
+                    .font(.subheadline).foregroundStyle(t.accent)
+                    .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
+                    .padding(.leading, 36)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .listRowBackground(Color.clear)
+                .accessibilityIdentifier("projects.more.\(project.id)")
+            }
             Button { onOpenProject(project.id) } label: {
                 Text("home_all_sessions").font(.subheadline).foregroundStyle(t.accent)
                     .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
@@ -279,9 +375,12 @@ struct SessionHomePage: View {
 
     @ViewBuilder private func searchResults(_ groups: [RecentGroup]) -> some View {
         let found = mode == .code
-            ? RecentSessionsBuilder.sortedProjects(projects, pinnedAt: [:]).filter { $0.record.name.localizedStandardContains(needle) } : []
-        let sessions = groups.flatMap(\.sessions)
-        if found.isEmpty && sessions.isEmpty { emptyRow("drawer_no_match") }
+            ? RecentSessionsBuilder.sortedProjects(projects, pinnedAt: workspacePinnedAt).filter { $0.record.name.localizedStandardContains(needle) } : []
+        let pins = groups.filter { $0.bucket == .pinned }.flatMap(\.sessions).filter { $0.matchesSearch(needle) }
+        let rows = RecentSessionsBuilder.orderedInScopes(groups.filter { $0.bucket != .pinned }.flatMap(\.sessions),
+                                                         orders: sessionOrders)
+        let sessions = rows.filter { $0.matchesSearch(needle) }
+        if found.isEmpty && sessions.isEmpty && pins.isEmpty { emptyRow("drawer_no_match") }
         if !found.isEmpty {
             Section("drawer_entry_projects") {
                 ForEach(found) { project in
@@ -296,8 +395,11 @@ struct SessionHomePage: View {
                 }
             }
         }
-        if !sessions.isEmpty {
-            Section("home_sessions") { ForEach(sessions) { sessionRow($0) } }
+        if !sessions.isEmpty || !pins.isEmpty {
+            Section("home_sessions") {
+                ForEach(pins) { sessionRow($0) }
+                orderedRows(rows: rows, visible: sessions)
+            }
         }
     }
 
@@ -313,16 +415,32 @@ struct SessionHomePage: View {
         Image(systemName: "pin.fill").font(.caption).foregroundStyle(t.text3).accessibilityLabel(Text("drawer_recents_pinned"))
     }
 
-    private func sessionRow(_ row: RecentSession, nested: Bool = false) -> some View {
+    private func orderedRows(rows: [RecentSession], visible: [RecentSession], nested: Bool = false) -> some View {
+        let orders = RecentSessionsBuilder.ordersForRows(rows, visible: visible)
+        return ForEach(visible) { row in sessionRow(row, nested: nested, order: orders[row.orderKey]) }
+    }
+
+    private func sessionRow(_ row: RecentSession, nested: Bool = false, order: SessionOrder? = nil) -> some View {
+        func move(_ from: Int, _ to: Int) {
+            guard let order, let ids = RecentSessionsBuilder.reorderedSessionIDs(order.rows, visible: order.visible,
+                                                                                from: from, to: to) else { return }
+            onSetOrder(order.id, ids)
+            onMoved(row)
+            if nested, let id = row.scope.projectID, order.rows.count > order.visible.count { showAll.insert(id) }
+        }
         let active = row.scope == activeScope && row.id == activeSession
+        let read = inboxRow(row)
         let other: SessionMode = row.mode == .chat ? .code : .chat
         let projectID = nested ? nil : row.scope.projectID
         return VStack(alignment: .leading, spacing: 0) {
             Button { onOpenSession(row.scope, row.mode, row.id, row.transcriptPath) } label: {
                 HStack(spacing: 8) {
+                    if read?.isUnread == true {
+                        Circle().fill(t.accent).frame(width: 7, height: 7).accessibilityHidden(true)
+                    }
                     Text(row.title)
                         .font(.system(size: nested ? max(12, bodySize - 2) : bodySize,
-                                      weight: active ? .medium : .regular))
+                                      weight: read?.isUnread == true ? .semibold : (active ? .medium : .regular)))
                         .foregroundStyle(t.text).lineLimit(1)
                     if row.pinnedAt != nil { pinMark }
                     Spacer(minLength: 4)
@@ -332,6 +450,7 @@ struct SessionHomePage: View {
                 .contentShape(Rectangle())
             }
             .accessibilityAddTraits(active ? .isSelected : [])
+            .accessibilityValue(Text("inbox_unread"), isEnabled: read?.isUnread == true)
             .accessibilityIdentifier("home.session.\(row.id)")
             if let projectID {
                 Button { onOpenProject(projectID) } label: {
@@ -349,8 +468,51 @@ struct SessionHomePage: View {
             Button(row.pinnedAt == nil ? "drawer_session_pin" : "drawer_session_unpin", systemImage: row.pinnedAt == nil ? "pin" : "pin.slash") {
                 onToggleSessionPinned(row.id)
             }
+            if let read {
+                Button(read.isUnread ? "inbox_mark_read" : "inbox_mark_unread",
+                       systemImage: read.isUnread ? "envelope.open" : "envelope.badge") {
+                    guard inboxRow(row) == read else { return }
+                    if read.isUnread { inbox.markRead([read]) } else { inbox.markUnread([read]) }
+                }
+            }
+            if let order, order.visible.count > 1, let index = order.visible.firstIndex(of: row) {
+                Button("home_session_reorder", systemImage: "line.3.horizontal") { orderTarget = order }
+                if index > 0 { Button("home_session_move_up", systemImage: "arrow.up") { move(index, index - 1) } }
+                if index + 1 < order.visible.count {
+                    Button("home_session_move_down", systemImage: "arrow.down") { move(index, index + 1) }
+                }
+            }
             Button(other == .chat ? "drawer_session_continue_chat" : "drawer_session_continue_code", systemImage: "arrow.triangle.branch") {
                 onContinueInMode(row.scope, row.id, row.mode, other, row.transcriptPath)
+            }
+            if row.transcriptPath?.isEmpty == false {
+                if onPrepareRename != nil {
+                    Button("home_session_rename", systemImage: "pencil") { renameTarget = row }
+                        .accessibilityIdentifier("home.rename.\(row.id)")
+                }
+                Button("settings_parity_archive", systemImage: "archivebox") { archiveTarget = row }
+                    .accessibilityIdentifier("home.archive.\(row.id)")
+            }
+        }
+    }
+
+    private func inboxRow(_ session: RecentSession) -> InboxRow? {
+        guard inboxProjection.account == inbox.uid, let source = inboxProjection.sourceID else { return nil }
+        let ref = InboxRef(kind: .assistant, sourceId: source, conversationId: canonicalSessionID(session.id), generation: 1)
+        guard let entry = inboxProjection.sessions[ref.key], let row = inbox.row(inbox.localAssistantRef(ref)),
+              session.matchesInboxEntry(entry, row: row) else { return nil }
+        return row
+    }
+
+    private func archive(_ session: RecentSession) {
+        guard let path = session.transcriptPath, !path.isEmpty else { return }
+        let expected = SessionOwnerEvidence(scope: session.scope, mode: session.mode, transcriptPath: path)
+        Task { @MainActor in
+            do {
+                try await projectStore.setSessionArchived(projectId: session.scope.projectID, sessionId: session.id,
+                                                          archived: true, expected: expected)
+            } catch {
+                projectStore.errorMessage = error.localizedDescription
             }
         }
     }
@@ -383,6 +545,117 @@ struct SessionHomePage: View {
             }
         case let .failure(error):
             projectStore.errorMessage = error.localizedDescription
+        }
+    }
+}
+
+private struct SessionTitleForm: View {
+    @Environment(\.dismiss) private var dismiss
+    let target: RecentSession
+    let prepare: PrepareSessionMetadata
+    @State private var draft: String
+    @State private var edit: SessionMetadataEdit?
+    @State private var saving = false
+    @State private var failed = false
+
+    init(target: RecentSession, prepare: @escaping PrepareSessionMetadata) {
+        self.target = target
+        self.prepare = prepare
+        _draft = State(initialValue: target.title)
+    }
+
+    var body: some View {
+        let title = normalizedSessionTitle(draft)
+        NavigationStack {
+            Form {
+                TextField("home_session_rename", text: $draft)
+                    .disabled(saving)
+                    .accessibilityIdentifier("home.rename.input")
+                if failed {
+                    Text("home_session_rename_failed").foregroundStyle(.red)
+                } else if title == nil {
+                    Text("home_session_title_invalid").foregroundStyle(.red)
+                }
+            }
+            .navigationTitle("home_session_rename")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("common_cancel") { dismiss() }.disabled(saving)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("common_save") {
+                        guard !saving, let edit, let title else { return }
+                        saving = true
+                        Task { @MainActor in
+                            defer { saving = false }
+                            do {
+                                try await edit(title)
+                                dismiss()
+                            } catch {
+                                failed = true
+                            }
+                        }
+                    }
+                    .disabled(saving || edit == nil || title == nil || title == target.title)
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+        .interactiveDismissDisabled(saving)
+        .task {
+            do { edit = try await prepare(target) }
+            catch { if !Task.isCancelled { failed = true } }
+        }
+    }
+}
+
+private struct SessionOrderForm: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var rows: [RecentSession]
+    @State private var moved: [RecentSession] = []
+    let order: SessionOrder
+    let save: ([String], [RecentSession]) -> Void
+
+    init(order: SessionOrder, save: @escaping ([String], [RecentSession]) -> Void) {
+        self.order = order
+        self.save = save
+        _rows = State(initialValue: order.visible)
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                ForEach(rows) { row in
+                    Text(row.title).lineLimit(1)
+                        .accessibilityIdentifier("home.order.\(row.id)")
+                }
+                .onMove { offsets, destination in
+                    guard offsets.count == 1, let index = offsets.first, rows.indices.contains(index),
+                          (0...rows.count).contains(destination) else { return }
+                    let to = destination > index ? destination - 1 : destination
+                    guard to != index else { return }
+                    let row = rows.remove(at: index)
+                    rows.insert(row, at: to)
+                    moved.removeAll { $0.id == row.id }
+                    moved.append(row)
+                }
+            }
+            .environment(\.editMode, .constant(.active))
+            .navigationTitle("home_session_reorder")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("common_cancel") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("common_save") {
+                        guard let ids = order.reorderedIDs(rows) else { return }
+                        save(ids, moved)
+                        dismiss()
+                    }.disabled(rows == order.visible)
+                }
+            }
         }
     }
 }

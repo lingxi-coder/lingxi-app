@@ -112,11 +112,11 @@ export class PeerHost {
    * the window cannot be created. The connection's link is available from
    * {@link link} as soon as this is called, and is released when it rejects.
    */
-  answer(connId: string, offerSdp: string, iceUrls: readonly (string | RtcIceServer)[]): Promise<string> {
-    return this.negotiate(connId, {t:'answer',conn:connId,sdp:offerSdp,ice:[...iceUrls]});
+  answer(connId: string, offerSdp: string, ice: readonly RtcIceServer[]): Promise<string> {
+    return this.negotiate(connId, {t:'answer',conn:connId,sdp:offerSdp,ice:[...ice]});
   }
 
-  offer(conn: string, ice: readonly (string | RtcIceServer)[]) {
+  offer(conn: string, ice: readonly RtcIceServer[]) {
     return this.negotiate(conn, {t:'offer',conn,ice:[...ice]});
   }
 

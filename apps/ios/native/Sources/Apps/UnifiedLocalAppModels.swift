@@ -43,10 +43,15 @@ enum LocalAppToolFailurePresentation {
     static func requiresCode(tool: String, failed: Bool, headline: String?, body: String?) -> Bool {
         func hasCode(_ text: String?) -> Bool {
             guard var text = text?.trimmingCharacters(in: .whitespacesAndNewlines) else { return false }
-            if text.hasPrefix("Error: ") { text.removeFirst("Error: ".count) }
-            return text.hasPrefix(requiresCodeKey + ":")
+            if text.hasPrefix("Error:") {
+                text.removeFirst("Error:".count)
+                text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            guard text.hasPrefix(requiresCodeKey) else { return false }
+            guard let boundary = text.dropFirst(requiresCodeKey.count).first else { return true }
+            return boundary == ":" || boundary.isWhitespace
         }
-        return failed && tool.caseInsensitiveCompare("LocalApp") == .orderedSame
+        return failed && ["localapp", "local_app"].contains(tool.lowercased())
             && (hasCode(headline) || hasCode(body))
     }
 

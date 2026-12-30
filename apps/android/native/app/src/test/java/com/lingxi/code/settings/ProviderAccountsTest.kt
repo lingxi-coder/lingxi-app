@@ -40,6 +40,45 @@ class ProviderAccountsTest {
         assertEquals(listOf("B", "A"), repository.state.value.accounts.map { it.accountId })
     }
 
+    @Test fun reorderedDirectoryDoesNotRequireOptionalHealthProjection() = runTest {
+        val source = Source()
+        val repository = ProviderAccountsRepository().apply { bindSource(source); refresh() }
+        val committed = JSONObject(snapshot()).put("configRevision", 10).apply { remove("health") }
+        committed.getJSONArray("accounts").getJSONObject(0).put("userPriority", 0)
+        source.reorderResponse = committed.toString()
+        val fields = JSONObject().put("providerId", "openai").put("accountIds", org.json.JSONArray(listOf("B", "A")))
+        assertNull(repository.command("reorder", fields))
+        assertEquals(1, source.readCount)
+        assertEquals(listOf("B", "A"), repository.state.value.accounts.map { it.accountId })
+    }
+
+    @Test fun reorderRejectsAcknowledgementsWrongOwnersAndUncommittedOrders() = runTest {
+        for (response in listOf("{}", snapshot(), JSONObject(snapshot()).put("configRevision", 10).toString(),
+            JSONObject(snapshot("other")).put("configRevision", 10).apply {
+                getJSONArray("accounts").getJSONObject(0).put("userPriority", 0)
+            }.toString())) {
+            val source = Source().apply { reorderResponse = response }
+            val repository = ProviderAccountsRepository().apply { bindSource(source); refresh() }
+            val fields = JSONObject().put("providerId", "openai").put("accountIds", org.json.JSONArray(listOf("B", "A")))
+            assertNotNull(repository.command("reorder", fields))
+            assertEquals(listOf("A", "B"), repository.state.value.accounts.map { it.accountId })
+            assertEquals(1, source.requests.size)
+        }
+    }
+
+    @Test fun credentialScopeMustBeExplicitAndMatchTheDirectory() {
+        for (ref in listOf(null, JSONObject.NULL, JSONObject(), JSONObject().put("storeScope", JSONObject.NULL),
+            JSONObject().put("storeScope", 1), JSONObject().put("storeScope", "other"))) {
+            val directory = JSONObject(snapshot())
+            val account = directory.getJSONArray("accounts").getJSONObject(0)
+            if (ref == null) account.remove("credentialRef") else account.put("credentialRef", ref)
+            assertThrows(IllegalArgumentException::class.java) { decodeProviderAccounts(directory.toString()) }
+        }
+        val valid = decodeProviderAccounts(snapshot())
+        assertEquals(2, valid.accounts.size)
+        assertFalse(valid.toString().contains("acct.B"))
+    }
+
     @Test fun staleDragCannotWriteToAReplacementHostOrNewRevision() = runTest {
         val repository = ProviderAccountsRepository()
         repository.bindSource(Source())
@@ -414,8 +453,8 @@ class ProviderAccountsTest {
             "storeScope":"$scope","configRevision":9,
             "providerPolicies":{"openai":{"allowSubscriptionToMetered":$allowMetered}},
             "accounts":[
-              {"accountId":"B","providerId":"openai","displayName":"Second","authKind":"api_key","executionBindingId":"openai","enabled":true,"userPriority":2,"identityGeneration":2},
-              {"accountId":"A","providerId":"openai","displayName":"First","authKind":"oauth","executionBindingId":"openai-chatgpt","enabled":true,"userPriority":1,"identityGeneration":1}
+              {"accountId":"B","providerId":"openai","displayName":"Second","authKind":"api_key","credentialRef":{"storeScope":"$scope","secretRef":"acct.B"},"executionBindingId":"openai","enabled":true,"userPriority":2,"identityGeneration":2},
+              {"accountId":"A","providerId":"openai","displayName":"First","authKind":"oauth","credentialRef":{"storeScope":"$scope","secretRef":"acct.A"},"executionBindingId":"openai-chatgpt","enabled":true,"userPriority":1,"identityGeneration":1}
             ],
             "health":[{"accountId":"A","identityGeneration":1,"status":"cooling_down","cooldownUntilMs":1234},
                       {"accountId":"B","identityGeneration":1,"status":"needs_auth"}]

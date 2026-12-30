@@ -113,6 +113,104 @@ import XCTest
             XCTAssertEqual(SlashCommandMatcher.argumentHint(for: "/help ", catalog: catalog), "[topic]")
         }
 
+        func testMenuRankingBoundsAndMultilineCompletion() {
+            func row(_ name: String, source: String = "builtin", description: String = "") -> ConversationSlashCommand {
+                ConversationSlashCommand(name: name, description: description, aliases: [], argumentHint: nil,
+                                         menuDescription: nil, source: source, hidden: false)
+            }
+            let candidates = [
+                row("apricot"), row("ape"), row("APE"), row("find", description: "ap"),
+                row("do", source: "ap"), row("trap")
+            ]
+            XCTAssertEqual(SlashCommandMatcher.suggestions(for: "/AP", catalog: candidates).map(\.command.name),
+                           ["ape", "apricot", "trap", "find", "do"])
+            XCTAssertTrue(SlashCommandMatcher.suggestions(for: "/ap/dir", catalog: candidates).isEmpty)
+            XCTAssertNil(SlashCommandMatcher.suggestionQuery(in: "/" + String(repeating: "x", count: 129)))
+            XCTAssertEqual(SlashCommandMatcher.suggestions(for: "/", catalog: (0...104).map { row("x\($0)") }).count, 100)
+            XCTAssertEqual(SlashCommandMatcher.completedInput(for: candidates[1], in: "Keep this\n  /ap"), "Keep this\n  /ape ")
+        }
+
+        func testUtilitiesUseNativeSettingsAndOnlyCopyTheLatestNonemptyAssistantText() {
+            let catalog = ["copy", "help", "config", "theme", "plugin", "private"].map { name in
+                ConversationSlashCommand(name: name, description: "",
+                    aliases: name == "config" ? ["settings"] : (name == "plugin" ? ["plugins", "marketplace"] : []),
+                    argumentHint: nil, menuDescription: nil, source: "builtin", hidden: name == "private")
+            }
+            var timer = Message(role: .ai, text: "timer")
+            timer.loopWakeupStreak = 1
+            let messages = [Message(role: .ai, text: "older"), Message(role: .ai, text: "  reply\n"),
+                            Message(role: .ai, text: " "), timer, Message(role: .user, text: "newer")]
+            var copied: [String] = []
+            var routes: [SettingsPage] = []
+            var themes: [String] = []
+            var results: [ConversationCommandOutput] = []
+            func run(_ raw: String, empty: Bool = false, fail: Bool = false) -> Bool {
+                guard let command = SlashCommandMatcher.controlCommand(for: raw, catalog: catalog) else { return false }
+                return SlashCommandMatcher.runUtility(command, raw: raw, messages: empty ? [] : messages, catalog: catalog,
+                    copy: { text in
+                        if fail { throw CocoaError(.fileWriteNoPermission) }
+                        copied.append(text)
+                    },
+                    openSettings: { routes.append($0) }, setTheme: { themes.append($0) },
+                    showResult: { results.append($0) })
+            }
+            XCTAssertTrue(run("/copy"))
+            XCTAssertEqual(results.last?.isError, false)
+            XCTAssertTrue(run("/copy", empty: true))
+            XCTAssertEqual(results.last?.isError, true)
+            XCTAssertTrue(run("/copy", fail: true))
+            XCTAssertEqual(results.last?.isError, true)
+            XCTAssertFalse(run("/copy 2"))
+            XCTAssertEqual(results.last?.isError, true)
+            XCTAssertEqual(copied, ["  reply\n"])
+            for raw in ["/config", "/settings", "/theme", "/marketplace"] { XCTAssertTrue(run(raw)) }
+            let unregisteredAlias = ConversationSlashCommand(name: "settings", description: "", aliases: [],
+                argumentHint: nil, menuDescription: nil, source: "builtin", hidden: false)
+            XCTAssertNil(SlashCommandMatcher.controlCommand(for: "/settings", catalog: [unregisteredAlias]))
+            XCTAssertNil(SlashCommandMatcher.controlCommand(for: "/settings key=value", catalog: [unregisteredAlias]))
+            XCTAssertEqual(routes, [.main, .main, .appearance, .plugins])
+            for mode in ["light", "dark", "system"] { XCTAssertTrue(run("/theme \(mode)")) }
+            for raw in ["/theme invalid", "/theme dark\n/hel", "/copy\n  kept 🚀", "/settings\nkey=value",
+                        "/help\nmore", "/plugins\ninstall example"] {
+                let count = results.count
+                XCTAssertFalse(run(raw), raw)
+                XCTAssertEqual(results.count, count + 1)
+                XCTAssertEqual(results.last?.isError, true)
+                XCTAssertEqual(results.last?.command, raw.split(whereSeparator: \.isWhitespace).first.map(String.init))
+            }
+            XCTAssertEqual(copied, ["  reply\n"])
+            XCTAssertEqual(routes.count, 4)
+            XCTAssertEqual(themes, ["light", "dark", "system"])
+            XCTAssertEqual(results.last?.isError, true)
+            XCTAssertTrue(run("/help"))
+            XCTAssertTrue(results.last?.text.contains("/copy") == true)
+            XCTAssertFalse(results.last?.text.contains("/private") == true)
+            XCTAssertNil(SlashCommandMatcher.controlCommand(for: "/theme (MCP) light", catalog: catalog))
+            let shadow = ConversationSlashCommand(name: "settings", description: "", aliases: [],
+                                                  argumentHint: nil, menuDescription: nil, source: "project", hidden: false)
+            XCTAssertNil(SlashCommandMatcher.controlCommand(for: "/settings", catalog: catalog + [shadow]))
+        }
+
+        func testNativeControlDispatchHonorsCatalogAndExtensions() {
+            let controls = ["model", "permissions", "effort", "fast"].map { name in
+                ConversationSlashCommand(name: name, description: "", aliases: name == "permissions" ? ["allowed-tools"] : [],
+                                         argumentHint: nil, menuDescription: nil, source: "builtin", hidden: false)
+            }
+            XCTAssertEqual(SlashCommandMatcher.controlCommand(for: "/model ", catalog: controls), .model)
+            XCTAssertEqual(SlashCommandMatcher.controlCommand(for: "/effort", catalog: controls), .effort)
+            XCTAssertEqual(SlashCommandMatcher.controlCommand(for: " /allowed-tools", catalog: controls), .permissions)
+            XCTAssertEqual(SlashCommandMatcher.controlCommand(for: "/fast", catalog: controls), .fast(nil))
+            XCTAssertEqual(SlashCommandMatcher.controlCommand(for: "/fast on", catalog: controls), .fast(true))
+            XCTAssertEqual(SlashCommandMatcher.controlCommand(for: "/fast off", catalog: controls), .fast(false))
+            for raw in ["/model vendor/name", "/permissions auto", "/model (MCP)", "/fast nope", "/effort high"] {
+                XCTAssertNil(SlashCommandMatcher.controlCommand(for: raw, catalog: controls), raw)
+            }
+            let shadow = ConversationSlashCommand(name: "shadow", description: "", aliases: ["model"],
+                                                  argumentHint: nil, menuDescription: nil, source: "project", hidden: false)
+            XCTAssertNil(SlashCommandMatcher.controlCommand(for: "/model", catalog: controls + [shadow]))
+            XCTAssertNil(SlashCommandMatcher.controlCommand(for: "/model", catalog: []))
+        }
+
         func testArgumentHintMatchesNativeSlashAndCursorGatesWithoutTrimming() {
             let rawHint = " [low|medium|high|xhigh|max|ultra] [--fix]  "
             let catalog = [ConversationSlashCommand(
@@ -241,7 +339,31 @@ import XCTest
             )
         }
 
-        func testCatalogReducerUpdatesSlashCommandsAndSkills() {
+        func testLocalControlsConsumeSuggestionOnceWithoutRecordingEngineCommands() async {
+            let source = makeSource()
+            source.model.activeSessionId = "session-a"
+            source.applyForTesting(.slashCommandCatalog(commands: [command(name: "model", description: "Pick a model")]))
+            source.model.promptSuggestion = "Continue"
+            source.model.promptSuggestionUuid = "preview"
+            var recorded: [String] = []
+            source.setCommandSubmitterForTesting { command in
+                if case let .recordPromptSuggestionSubmission(text) = command { recorded.append(text) }
+            }
+            source.recordLocalCommandSubmission("/model vendor/name")
+            source.recordLocalCommandSubmission("/inspect")
+            XCTAssertEqual(source.model.promptSuggestionUuid, "preview")
+            source.recordLocalCommandSubmission(" /model ")
+            await flushTasks()
+            XCTAssertEqual(recorded, ["/model"])
+            XCTAssertNil(source.model.promptSuggestion)
+            XCTAssertNil(source.model.promptSuggestionUuid)
+            source.recordLocalCommandSubmission("/model")
+            source.model.activeSessionId = "session-b"
+            await flushTasks()
+            XCTAssertEqual(recorded, ["/model"])
+        }
+
+        func testCatalogReducerReplacesSlashCommandsAndAliases() {
             let source = makeSource()
 
             source.applyForTesting(.slashCommandCatalog(commands: [
@@ -261,7 +383,7 @@ import XCTest
             XCTAssertEqual(source.model.slashCommands.first?.aliases, ["h"])
             XCTAssertEqual(source.model.slashCommands.first?.argumentHint, "[topic]")
             XCTAssertEqual(source.model.slashCommands.first?.argumentNames, ["topic"])
-            XCTAssertEqual(source.model.skills.first?.triggers, ["/help", "/h"])
+            XCTAssertEqual(SlashCommandMatcher.exactCommand(in: "/h", catalog: source.model.slashCommands)?.name, "help")
 
             source.applyForTesting(.commandsChanged(commands: [
                 command(
@@ -275,7 +397,8 @@ import XCTest
             ]))
 
             XCTAssertEqual(source.model.slashCommands.map(\.name), ["review", "side"])
-            XCTAssertEqual(source.model.skills.map(\.name), ["review"])
+            XCTAssertNil(SlashCommandMatcher.exactCommand(in: "/h", catalog: source.model.slashCommands))
+            XCTAssertEqual(SlashCommandMatcher.exactCommand(in: "/rv", catalog: source.model.slashCommands)?.name, "review")
         }
 
         func testSendRoutesExactSlashToRunSlashAndUnknownSlashToPrompt() async throws {
@@ -438,6 +561,7 @@ import XCTest
                 $0.sourceNameCodeUnits == [0xd800]
             })
             XCTAssertNotEqual(first.id, selected.id)
+            XCTAssertEqual(SlashCommandMatcher.suggestions(for: "/�", catalog: source.model.slashCommands).count, 2)
             var submitted: [ClientCommand] = []
             source.setCommandSubmitterForTesting { submitted.append($0) }
 
@@ -744,3 +868,90 @@ import XCTest
     }
 
 #endif
+
+final class ComposerMentionTests: XCTestCase {
+    func testTriggerRespectsUtf16CaretQuotedPathsAndWordBoundaries() {
+        XCTAssertNil(ActiveComposerMention.find(in: "me@example", caret: 10))
+        XCTAssertNil(ActiveComposerMention.find(in: "@a@b", caret: 4))
+        XCTAssertNil(ActiveComposerMention.find(in: "@\"file name\"", caret: 12))
+        XCTAssertNil(ActiveComposerMention.find(in: "@item", caret: 6))
+        XCTAssertEqual(ActiveComposerMention.find(in: "👋 (@src/file)", caret: 8),
+                       ActiveComposerMention(start: 4, end: 13, query: "src"))
+        XCTAssertEqual(ActiveComposerMention.find(in: "@\"a \\\"b.txt\" end", caret: 7),
+                       ActiveComposerMention(start: 0, end: 12, query: "a \"b"))
+        XCTAssertEqual(ActiveComposerMention.find(in: "x\u{200b}@query", caret: 8)?.query, "query")
+    }
+
+    func testWireFormatAndUntouchedSourceCodeUnits() throws {
+        let text = "👋 @ask tail"
+        let item = ComposerMention(kind: .skill, name: "A[文]", target: "/a b/SKILL.md")
+        let mention = try XCTUnwrap(ActiveComposerMention.find(in: text, caret: 5))
+        let edited = mention.insert(item, in: Array(text.utf16))
+        XCTAssertEqual(String(decoding: edited.units, as: UTF16.self),
+                       "👋 [@A\\[文\\]](lingxi-mention://skill?name=A%5B%E6%96%87%5D&target=%2Fa+b%2FSKILL.md \"/a b/SKILL.md\") tail")
+        XCTAssertEqual(edited.caret, edited.units.count - 5)
+        let plugin = ComposerMention(kind: .plugin, name: "P", target: "p@acme")
+        XCTAssertEqual(plugin.markdown, "[@P](lingxi-mention://plugin?name=P&target=p%40acme \"p@acme\")")
+        var original = Array(text.utf16)
+        original[0] = 0xD800
+        original[1] = 0x0020
+        XCTAssertEqual(mention.insert(plugin, in: original).units.first, 0xD800)
+    }
+
+    func testFilesAreQuotedDeduplicatedAndKeptInSelectionOrder() throws {
+        let file = ComposerMention(kind: .file, name: "a b", target: "dir/a b")
+        let folder = ComposerMention(kind: .file, name: "src", target: "src/")
+        func add(_ text: String, _ row: ComposerMention) throws -> String {
+            let trigger = try XCTUnwrap(ActiveComposerMention.find(in: text, caret: text.utf16.count))
+            return String(decoding: trigger.insert(row, in: Array(text.utf16)).units, as: UTF16.self)
+        }
+        let first = try add("Read @a", file)
+        XCTAssertEqual(first, "@\"dir/a b\"\n\nRead ")
+        let again = try add(first + "@a", file)
+        XCTAssertEqual(first, again)
+        XCTAssertEqual(try add(again + "@src", folder), "@\"dir/a b\" @src/\n\nRead ")
+        XCTAssertEqual(try add("@src", folder), "@src/\n\n")
+    }
+
+    func testDiscoveryAndEffectiveFlagsAreAuthoritative() {
+        let plugins = #"{"installed":[{"id":"a","name":"A"},{"id":"b","name":"B","default_enabled":false}],"enabled_json":"{\"a\":false,\"b\":true}","available":[{"id":"extra","name":"Other"}]}"#
+        let metadata = #"{"entries":[{"id":"/native/testing","name":"test","source":"user","writable":true,"directory":"/native/testing","modelDirectory":"/testing","description":"About"},{"id":"/native/project","name":"test","source":"project","writable":true,"directory":"/inactive","description":"Private host path"}],"trash":[]}"#
+        let catalog = ComposerMention.catalog(plugins: plugins, skills: [
+            ("test", "/testing"), ("duplicate", "/testing"), ("bad\n", "/x")
+        ], metadata: metadata)
+        XCTAssertEqual(catalog.map(\.target), ["b", "/testing/SKILL.md"])
+        XCTAssertEqual(catalog.last?.detail, "About")
+        let entries = SkillAdminCatalog.parse(metadata)
+        XCTAssertEqual(entries?.matching(link: "test", scope: nil).count, 2)
+        XCTAssertEqual(entries?.matching(link: "test", scope: "project").first?.identity.displayValue, "/native/project")
+        XCTAssertTrue(entries?.matching(link: "/native/project", scope: "user").isEmpty == true)
+        XCTAssertTrue(entries?.matching(link: entries?.entries.first?.id ?? "", scope: nil).isEmpty == true)
+        let nativeOnly = ComposerMention.catalog(plugins: nil, skills: [("test", "/inactive")], metadata: metadata)
+        XCTAssertEqual(nativeOnly.first?.detail, "/inactive")
+        XCTAssertTrue(ComposerMention.catalog(plugins: "malformed", skills: [], metadata: metadata).isEmpty)
+    }
+
+    func testFileSearchStaysInsideCwdAndSkipsHiddenEntriesAndSymlinks() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let cwd = root.appendingPathComponent("work")
+        try FileManager.default.createDirectory(at: cwd.appendingPathComponent("src"), withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try Data().write(to: cwd.appendingPathComponent("src/Hello.txt"))
+        try Data().write(to: cwd.appendingPathComponent(".hidden"))
+        let other = root.appendingPathComponent("other.txt")
+        try Data().write(to: other)
+        try FileManager.default.createSymbolicLink(at: cwd.appendingPathComponent("link"), withDestinationURL: other)
+        let paths = WorkspaceDirectoryPaths(home: root, guestHome: "/home/test", workspace: "/home/test/work",
+            chatWorkspace: "/home/test/chat", codeWorkspace: "/home/test/work", projects: "/home/test/projects",
+            scheduled: "/home/test/scheduled", settings: ".settings")
+        let repo = WorkspaceDirectoryRepository(paths: paths)
+        let all = try await repo.mentionFiles(cwd: paths.workspace, query: "")
+        let filtered = try await repo.mentionFiles(cwd: paths.workspace, query: "HELLO")
+        XCTAssertEqual(all.map(\.target), ["src/", "src/Hello.txt"])
+        XCTAssertEqual(filtered.map(\.target), ["src/Hello.txt"])
+        do {
+            _ = try await repo.mentionFiles(cwd: "/home/test/../", query: "")
+            XCTFail("Traversal outside the workspace must be rejected")
+        } catch {}
+    }
+}

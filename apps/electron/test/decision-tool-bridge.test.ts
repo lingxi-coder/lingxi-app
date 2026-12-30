@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import { toolRequestId } from './support/tool-request-id.js';
 import { setImmediate } from 'node:timers/promises';
 import { DecisionToolBridge, type DesktopDecisionService } from '../src/main/decisionToolBridge.js';
 import type { ClientCommand } from '@lingxi/bridge-client';
@@ -10,6 +10,7 @@ const result: DecisionResult = { state_revision: 0, answers: { ok: { type: 'bina
 const input = { state: 'evidence', questions: { ok: { type: 'binary', instructions: 'Is it valid?' } } };
 function fixture() {
   let configured = false;
+  let sequence = 0;
   const listeners = new Set<() => void>();
   const calls: AbortSignal[] = [];
   const releases: Array<(value: DecisionResult) => void> = [];
@@ -22,7 +23,7 @@ function fixture() {
   const bridge = new DecisionToolBridge(service, command => commands.push(command));
   return { bridge, calls, releases, commands,
     changed(value = configured) { configured = value; for (const listener of listeners) listener(); },
-    request(id = randomUUID()) { bridge.handle({ type: 'decision_request', request_id: id, input_json: JSON.stringify(input), timeout_ms: 30_000 }); return id; },
+    request(id = toolRequestId(++sequence)) { bridge.handle({ type: 'decision_request', request_id: id, input_json: JSON.stringify(input), timeout_ms: 30_000 }); return id; },
   };
 }
 
@@ -56,8 +57,8 @@ test('targeted cancel and connection teardown abort work and discard late result
 
 test('rejects endpoint overrides and invalid budgets without invoking the service', async () => {
   const f = fixture();
-  f.bridge.handle({ type: 'decision_request', request_id: randomUUID(), input_json: JSON.stringify({ ...input, endpoint: 'https://other.invalid' }), timeout_ms: 30_000 });
-  f.bridge.handle({ type: 'decision_request', request_id: randomUUID(), input_json: JSON.stringify(input), timeout_ms: 60_000 });
+  f.bridge.handle({ type: 'decision_request', request_id: toolRequestId(1), input_json: JSON.stringify({ ...input, endpoint: 'https://other.invalid' }), timeout_ms: 30_000 });
+  f.bridge.handle({ type: 'decision_request', request_id: toolRequestId(2), input_json: JSON.stringify(input), timeout_ms: 60_000 });
   await setImmediate(); assert.equal(f.calls.length, 0); assert.equal(f.commands.length, 2);
   f.bridge.dispose();
 });
@@ -68,7 +69,7 @@ test('a late rejected decision never responds to a cancelled ordered ID', async 
     isConfigured: async () => true, onConfigurationChanged: () => () => {},
     evaluateTool: async (_input, signal) => new Promise((_, reject) => signal.addEventListener('abort', () => reject(Error('cancelled')))),
   }, command => responses.push(command));
-  const request_id = '00000000-0001-8000-8000-000000000001';
+  const request_id = toolRequestId(1);
   const request = { type: 'decision_request' as const, request_id, timeout_ms: 1000, input_json: JSON.stringify(input) };
   bridge.handle(request);
   bridge.handle({ type: 'decision_cancel', request_id });

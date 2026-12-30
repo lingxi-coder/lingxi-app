@@ -47,7 +47,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.lingxi.code.account.AccountViewModel
-import com.lingxi.code.cron.CronAlarmScheduler
+import com.lingxi.code.cron.CronCoordinator
 import com.lingxi.code.onboarding.SetupWizardOverlay
 import com.lingxi.code.settings.SettingsRoutes
 import com.lingxi.code.settings.SettingsStore
@@ -108,7 +108,7 @@ class MainActivity : ComponentActivity() {
         bindRouteOwner()
         if (intent.action == NotificationLaunch.action) {
             if (!restoringActivity) {
-                pendingInboxLaunch.value = NotificationLaunch.request(applicationContext, intent)
+                pendingInboxLaunch.value = NotificationLaunch.request(intent)
             }
             return
         }
@@ -246,12 +246,9 @@ class MainActivity : ComponentActivity() {
         // download started in the setup wizard survives leaving that step.
         com.lingxi.code.voice.offline.VoiceModelDownloader.attach(applicationContext)
 
-        // Cron: re-arm the next scheduled-task alarm on every launch. Exact alarms
-        // do not survive process death / app updates, so arming here self-heals the
-        // schedule and picks up jobs created via chat. Off the main thread (it
-        // builds a transient engine to query the next fire) and best-effort.
+        // Reconcile alarms and queued occurrences across all scheduler scopes on launch.
         lifecycleScope.launch(kotlinx.coroutines.Dispatchers.Default) {
-            runCatching { CronAlarmScheduler.armNext(applicationContext) }
+            runCatching { CronCoordinator(applicationContext).reconcile("launch") }
         }
 
         enableEdgeToEdge()
@@ -528,7 +525,7 @@ class MainActivity : ComponentActivity() {
                             when (parts[1]) {
                                 "plugin" -> SettingsRoutes.pluginDetail(id)
                                 "mcp" -> SettingsRoutes.mcpEdit(android.net.Uri.encode(id), link.params["scope"])
-                                else -> SettingsRoutes.skillDetail(android.net.Uri.encode(id))
+                                else -> SettingsRoutes.skillDetail(id, link.params["scope"])
                             },
                         )
                         else -> handled = false

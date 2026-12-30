@@ -28,24 +28,7 @@ struct LinuxRuntimeMountRow: Identifiable, Equatable {
     var readOnly: Bool
 }
 
-struct LinuxTerminalLine: Identifiable, Equatable {
-    let id: UUID = UUID()
-    var streamID: String
-    var source: String
-    var text: String
-    var isError: Bool
-}
-
 struct LinuxTerminalState: Equatable {
-    /// Empty by default. This is the VALUE of 初始命令, not its placeholder,
-    /// and `TerminalRuntimeDescriptor.make` auto-runs any non-empty draft in
-    /// every shell it opens — a sample default meant every cold-launch
-    /// terminal executed "python3 --version" unasked and seeded it into the
-    /// command history. The sample lives in the field's placeholder
-    /// (`settings_linux_command_placeholder`), where samples belong.
+    /// Imported commands stay editable until the user submits them.
     var draftCommand: String = ""
-    var activeSessionID: String? = nil
-    var lines: [LinuxTerminalLine] = []
-    var lastExitCode: Int32? = nil
-    var lastError: String? = nil
 }

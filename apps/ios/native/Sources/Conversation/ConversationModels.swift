@@ -62,6 +62,18 @@ struct ConversationPermissionOption: Identifiable, Equatable {
     let disabledReason: String?
 }
 
+struct ConversationProactivity: Equatable {
+    let optedIn: Bool
+    let selectorGate: Bool
+    let optInAvailable: Bool
+    let level: String
+
+    enum Action: Equatable {
+        case enable(Bool)
+        case select(String)
+    }
+}
+
 struct ConversationControlsState: Equatable {
     let qualifiedModel: String
     let requestedPermission: String
@@ -176,6 +188,33 @@ struct ConversationTurnSpeechUpdate: Equatable, Sendable {
     let delta: String
 }
 
+/// Match a short diagnostic only after the runtime identifies a terminal API failure.
+func isCreditExhaustion(status: UInt16?, diagnostic: String) -> Bool {
+    if status == 402 { return true }
+    let text = String(decoding: diagnostic.trimmingCharacters(in: .whitespacesAndNewlines).utf16.prefix(2048), as: UTF16.self)
+    return text.range(
+        of: #"^(?:\d{3} )?(?:You have no credits remaining\b|Credit balance is too low\b|You exceeded your current quota\b)|\b(?:insufficient_quota|quota_exhausted|insufficient_balance|billing_hard_limit_reached)\b|余额不足|可用额度不足|额度已(?:用尽|耗尽|用完)"#,
+        options: [.regularExpression, .caseInsensitive]
+    ) != nil
+}
+
+/// A provider diagnostic arrives as one text delta followed by a failure marker.
+/// Chat can display the delta immediately. Flow confirms it with the next delta
+/// or a successful completion before passing any of it to speech.
+struct ProviderSpeechBuffer {
+    private var pending: String?
+
+    mutating func append(_ delta: String) -> String? {
+        defer { pending = delta }
+        return pending
+    }
+
+    mutating func finish(success: Bool) -> String? {
+        defer { pending = nil }
+        return success ? pending : nil
+    }
+}
+
 #if canImport(harness_runtimeFFI)
 /// One engine-parked permission request the UI must answer (SHIP-BLOCKER #3).
 ///
@@ -281,16 +320,15 @@ struct ConversationAgentSummary: Identifiable, Equatable, Sendable {
 /// together avoids rebuilding structured tool details every time the user
 /// switches the selector.
 struct ConversationAgentTranscript: Equatable {
+    #if canImport(harness_runtimeFFI)
+    // A single wire row can yield several messages or modify a tool in a
+    // different row. Keep the host UUID independent of the inner message ID.
+    var rows: [UInt64: SessionAgentMessageRowDto] = [:]
+    var tombstones: Set<String> = []
+    #endif
     var messages: [Message] = []
     var items: [ConversationRenderItem] = []
     var details: [UUID: ConversationMessageDetail] = [:]
-    /// One canonical wire signature per inbound MessageDto. This lets a live
-    /// tail event merge with a full transcript reply occurrence-by-occurrence,
-    /// including repeated messages with identical text.
-    var wireSignatures: [String] = []
-    /// Stable visible-message indices supplied by the agent transcript stream.
-    /// Legacy snapshots/events leave entries nil and use occurrence signatures.
-    var wireIndices: [UInt64?] = []
     /// Exclusive watermark of the full transcript snapshot.  A live message
     /// whose index is at or above this value belongs to the pending tail.
     var nextMessageIndex: UInt64 = 0
@@ -305,36 +343,35 @@ struct ConversationAgentTranscript: Equatable {
 struct ConversationAgentTranscriptIndex {
     var messageIDs = Set<UUID>()
     var itemIDs = Set<String>()
-    var firstRunByTool: [String: Int] = [:]
-    var wireIndices = Set<UInt64>()
-    var occurrences: [String: Int] = [:]
+    // Provider IDs can be reused. Only an unanswered invocation is a
+    // candidate for a result arriving in a later agent transcript row.
+    var pendingRunByTool: [String: Int] = [:]
+    var rowIDs = Set<String>()
 
     init(_ transcript: ConversationAgentTranscript = .init()) {
+        #if canImport(harness_runtimeFFI)
+        rowIDs = Set(transcript.rows.values.map(\.messageUuid))
+        #endif
         messageIDs = Set(transcript.messages.map(\.id))
         for (offset, item) in transcript.items.enumerated() {
             itemIDs.insert(item.id)
-            if case let .run(run) = item { indexTools(run.tools, at: offset) }
+            indexItem(item, at: offset)
         }
-        wireIndices = Set(transcript.wireIndices.compactMap { $0 })
-        for signature in transcript.wireSignatures { occurrences[signature, default: 0] += 1 }
     }
 
-    mutating func indexTools(_ tools: [ConversationToolTrace], at position: Int) {
-        for tool in tools {
-            firstRunByTool[tool.id] = min(position, firstRunByTool[tool.id] ?? position)
+    mutating func indexItem(_ item: ConversationRenderItem, at position: Int) {
+        switch item {
+        case let .message(message) where (message.role == .user && message.skillName == nil) || message.loopWakeupStreak != nil:
+            pendingRunByTool.removeAll(keepingCapacity: true)
+        case let .run(run):
+            for tool in run.tools {
+                pendingRunByTool[tool.id] = tool.status == .running || tool.status == .unknown ? position : nil
+            }
+        default:
+            break
         }
     }
 }
-
-#if canImport(harness_runtimeFFI)
-/// A live tail received while a full transcript request is in flight.
-/// The request reply is a snapshot, so these entries must be replayed after
-/// the snapshot rather than merged by text/signature alone.
-struct ConversationPendingAgentMessage: Equatable {
-    let index: UInt64?
-    let message: MessageDto
-}
-#endif
 
 @MainActor
 final class ConversationModel: ObservableObject {
@@ -354,8 +391,7 @@ final class ConversationModel: ObservableObject {
         }
     }
     /// The chat surface's ordered render list: plain messages plus per-turn
-    /// execution traces / shell cards. `messages` remains the compatibility
-    /// transcript used by voice/setup surfaces.
+    /// execution traces / shell cards. Voice and setup consume the plain messages.
     @Published var items: [ConversationRenderItem] {
         didSet {
             timelineGroupsCache = nil
@@ -367,9 +403,23 @@ final class ConversationModel: ObservableObject {
     }
 
     /// Session-scoped agent roster.  The first row is always the root agent;
-    /// child rows arrive from `SessionAgentList`/`SessionAgentUpdated` or the
-    /// coordinator worker fallback on older engines.
+    /// session agents and active coordinator workers publish independent updates.
     @Published private(set) var agentSummaries: [ConversationAgentSummary]
+    private var coordinatorWorkers: [String: ConversationCoordinatorWorker] = [:]
+    @Published private(set) var workspaceAttachments: [String] = []
+
+    func addWorkspaceAttachment(_ path: String) {
+        guard !path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !workspaceAttachments.contains(path) else { return }
+        workspaceAttachments.append(path)
+    }
+
+    func updateCoordinatorWorker(_ worker: ConversationCoordinatorWorker) {
+        guard worker.id != Self.mainAgentID, !worker.id.isEmpty else { return }
+        coordinatorWorkers[worker.id] = worker
+        upsertAgentSummary(ConversationAgentSummary(id: worker.id, name: worker.name,
+            agentType: worker.agentType, status: worker.status))
+    }
     /// Stable transcript placement keyed by child agent id. Empty anchors mean
     /// the agent belongs at the top; other values are tool/item ids.
     @Published private(set) var transcriptAgentAnchors: [String: String] = [:]
@@ -383,8 +433,7 @@ final class ConversationModel: ObservableObject {
     @Published var selectedAgentID: String {
         didSet { timelineGroupsCache = nil }
     }
-    /// Child-agent transcript cache keyed by stable agent id.  Main-agent data
-    /// intentionally remains in `messages/items` for backwards compatibility.
+    /// Child transcripts are keyed by agent ID. The root owns the composer and live messages.
     // Publish explicitly before mutation. @Published's get/set writeback
     // would retain the old dictionary and copy every array on each append.
     private(set) var agentTranscripts: [String: ConversationAgentTranscript]
@@ -395,10 +444,6 @@ final class ConversationModel: ObservableObject {
     /// state. A late task from a previous agent or session is ignored.
     private var agentTranscriptRequestKey: String?
     private var agentTranscriptGeneration: UInt64 = 0
-    #if canImport(harness_runtimeFFI)
-        private var pendingAgentMessages: [String: [ConversationPendingAgentMessage]] = [:]
-    #endif
-
     /// The list renderer consumes these projections so it does not need to
     /// know whether the selected row is the root or a child agent.
     var selectedAgentMessages: [Message] {
@@ -549,6 +594,8 @@ final class ConversationModel: ObservableObject {
     /// Process-local, owner-scoped items that require an explicit restore if
     /// the original composer has changed since submission.
     @Published var unsentPrompts: [ConversationUnsentPrompt] = []
+    @Published var editableQueuedPrompts: [ConversationUnsentPrompt] = []
+    @Published var withdrawingQueuedPrompt: UInt64?
     #endif
     /// Lossless token-scoped assistant-delta stream. A subject is used instead
     /// of an `@Published` latest-value slot because SwiftUI may coalesce several
@@ -556,16 +603,7 @@ final class ConversationModel: ObservableObject {
     let turnSpeechUpdates = PassthroughSubject<ConversationTurnSpeechUpdate, Never>()
     /// True when the session is brand-new and empty (drives the empty state).
     @Published var isNew: Bool = false
-    /// The currently selected model chip.
-    @Published var model: ModelOption
-    // ── Out-of-band model state (SHIP-BLOCKER #2) ──────────────────────────────
-    // `ListModels` / `ModelChanged` are NOT part of a text turn, so they ride a
-    // SEPARATE model-state path here (the @Published analog of Android's model
-    // StateFlow) updated by the listener — never the per-turn delta flow. The
-    // picker is driven by `availableModels` (real engine ids); `activeModelId` is
-    // whatever the engine reports. Empty until the first `ModelList` lands, in
-    // which case the UI falls back to the mock catalog (engine unavailable).
-    /// The real model ids the engine accepts (`ModelList.models`). Empty ⇒ mock.
+    /// The catalog stays empty until the engine publishes ModelList.
     @Published var availableModels: [String] = []
     /// Rich per-route facts paired with `availableModels` by the exact qualified reference.
     @Published var availableModelDetails: [String: ModelRuntimeDetails] = [:]
@@ -585,6 +623,7 @@ final class ConversationModel: ObservableObject {
     @Published var effectivePermissionMode: String = "auto"
     @Published var controls: ConversationControlsState?
     @Published var planActive = false
+    @Published var proactivity: ConversationProactivity?
     @Published var planModePending = false
     /// Engine-authoritative conversation controls. These remain provider
     /// neutral so the composer never guesses which effort values are valid.
@@ -602,6 +641,14 @@ final class ConversationModel: ObservableObject {
     /// Confirmed engine speed preference; command delivery does not imply a change.
     @Published var fastMode: Bool = false
     @Published var fastModePending: Bool = false
+    struct PluginStatus: Equatable, Identifiable {
+        let id: String
+        let text: String
+    }
+    @Published var pluginStatuses: [PluginStatus] = []
+    @Published var pluginToast: String?
+    @Published var storagePaused = false
+    @Published var creditsExhausted = false
     @Published var fastModeError: String?
     @Published var bypassPermissionsWarningSuppressed: Bool = false
     // ── Out-of-band session state (real history) ───────────────────────────────
@@ -645,7 +692,8 @@ final class ConversationModel: ObservableObject {
             if oldValue != activeSessionId {
                 accountUsage = []
                 contextUsage = nil
-                if !agentTranscripts.isEmpty { clearAgentState() }
+                workspaceAttachments = []
+                if !agentTranscripts.isEmpty || !coordinatorWorkers.isEmpty { clearAgentState() }
             }
             restoreTranscriptDisclosures()
             visualizationChip = nil
@@ -668,13 +716,7 @@ final class ConversationModel: ObservableObject {
     /// empty listing from the initial not-yet-loaded state.
     @Published var mcpServers: [MCPServer] = []
     @Published var mcpServersLoaded = false
-    /// Real skills/slash commands from the engine registry. The settings page
-    /// never invents rows when this catalog is empty.
-    @Published var skills: [Skill] = []
-    @Published var skillsLoaded = false
-    /// Full command-palette projection from the live engine registry. This is
-    /// separate from `skills` because input matching also needs aliases,
-    /// argument hints, menu descriptions, and hidden state.
+    /// Command palette and argument hints from the live engine registry.
     @Published var slashCommands: [ConversationSlashCommand] = []
     @Published var slashCommandsLoaded = false
     /// A `RunSlashCommand` has been submitted but has not yet resolved into a
@@ -728,13 +770,11 @@ final class ConversationModel: ObservableObject {
     #endif
 
     init(messages: [Message] = [],
-         model: ModelOption = MockData.models[0],
          disclosureDefaults: UserDefaults = .standard,
          persistDisclosures: Bool = true) {
         self.disclosureStore = persistDisclosures ? ConversationDisclosureStore(defaults: disclosureDefaults) : nil
         self.messages = messages
         self.items = messages.map(ConversationRenderItem.message)
-        self.model = model
         self.agentSummaries = [.main]
         self.selectedAgentID = Self.mainAgentID
         self.agentTranscripts = [:]
@@ -801,10 +841,19 @@ final class ConversationModel: ObservableObject {
         let currentMain = agentSummaries.first(where: { $0.id == Self.mainAgentID }) ?? .main
         var merged: [ConversationAgentSummary] = [currentMain]
         merged.append(contentsOf: agentFirstSeenOrder.compactMap { id in
-            guard let incomingSummary = incomingByID[id] else { return nil }
-            return currentByID[id].map {
+            let worker = coordinatorWorkers[id]
+            let previous = currentByID[id]
+            if incomingByID[id] == nil {
+                guard let worker, !["completed", "failed", "killed", "cancelled"].contains(worker.status) else { return nil }
+            }
+            guard let incomingSummary = incomingByID[id] ?? previous else { return nil }
+            let summary = previous.map {
                 Self.mergeAgentSummary(current: $0, incoming: incomingSummary)
             } ?? incomingSummary
+            guard let worker else { return summary }
+            return ConversationAgentSummary(id: id, name: worker.name, agentType: worker.agentType,
+                model: summary.model, modelProfile: summary.modelProfile, status: worker.status,
+                latestActivity: summary.latestActivity, updatedAtMs: summary.updatedAtMs, reportDelivery: summary.reportDelivery)
         })
         if let incomingMain = incomingByID[Self.mainAgentID] {
             merged[0] = Self.mergeAgentSummary(current: currentMain, incoming: incomingMain)
@@ -914,6 +963,8 @@ final class ConversationModel: ObservableObject {
 
     func clearAgentState() {
         agentSummaries = [.main]
+        coordinatorWorkers = [:]
+        workspaceAttachments = []
         agentFirstSeenOrder = []
         transcriptAgentAnchors = [:]
         transcriptAgentAnchorPositions = [:]
@@ -923,9 +974,6 @@ final class ConversationModel: ObservableObject {
         isAgentTranscriptLoading = false
         agentTranscriptError = nil
         agentTranscriptRequestKey = nil
-        #if canImport(harness_runtimeFFI)
-            pendingAgentMessages = [:]
-        #endif
     }
 
     private func refreshTranscriptAgentAnchors() {
@@ -941,8 +989,7 @@ final class ConversationModel: ObservableObject {
         transcriptAgentAnchorPositions = transcriptAgentAnchorPositions.filter { childIDSet.contains($0.key) }
 
         // Use the same durable-to-display projection as the timeline. This
-        // gives standalone tool calls the same concrete trace id as run tools
-        // and excludes terminal reasoning rows hidden by the display policy.
+        // excludes terminal reasoning rows hidden by the display policy.
         let visibleGroups = ConversationDesktopTimeline.groups(
             ConversationRenderLayout.timelineGroups(items)
         )
@@ -1008,17 +1055,10 @@ final class ConversationModel: ObservableObject {
     }
 
     private static func spawnTraces(in item: ConversationRenderItem) -> [(agentID: String, traceID: String)] {
-        switch item {
-        case let .run(run):
-            return run.tools.compactMap { trace in
-                guard let agentID = trace.spawnedAgentID else { return nil }
-                return (agentID: agentID, traceID: trace.id)
-            }
-        case let .toolCall(trace):
-            guard let agentID = trace.spawnedAgentID else { return [] }
-            return [(agentID: agentID, traceID: trace.id)]
-        default:
-            return []
+        guard case let .run(run) = item else { return [] }
+        return run.tools.compactMap { trace in
+            guard let agentID = trace.spawnedAgentID else { return nil }
+            return (agentID: agentID, traceID: trace.id)
         }
     }
 
@@ -1071,14 +1111,6 @@ final class ConversationModel: ObservableObject {
         let alreadyLoaded = agentTranscripts[id]?.loaded ?? false
         isAgentTranscriptLoading = !alreadyLoaded
         agentTranscriptError = nil
-        #if canImport(harness_runtimeFFI)
-            if !alreadyLoaded {
-                let baseKey = agentRequestKey(sessionID: sessionID, agentID: id)
-                if pendingAgentMessages[baseKey] == nil {
-                    pendingAgentMessages[baseKey] = []
-                }
-            }
-        #endif
         return requestKey
     }
 
@@ -1098,6 +1130,14 @@ final class ConversationModel: ObservableObject {
     }
 
     #if canImport(harness_runtimeFFI)
+        /// Unlike a partial roster update, a retraction may explicitly clear
+        /// the last activity. Do not fall back to text from the deleted row.
+        func refreshRetractedAgentActivity(_ agentID: String) {
+            guard let slot = agentSummaries.firstIndex(where: { $0.id == agentID }) else { return }
+            let text = agentTranscripts[agentID]?.messages.last?.text ?? ""
+            agentSummaries[slot].latestActivity = text.split(whereSeparator: \.isNewline).first.map(String.init)
+        }
+
         func updateAgentTranscript(
             _ id: String,
             _ update: (inout ConversationAgentTranscript, inout ConversationAgentTranscriptIndex) -> Void
@@ -1107,38 +1147,6 @@ final class ConversationModel: ObservableObject {
             update(&agentTranscripts[id, default: .init()], &agentTranscriptIndexes[id, default: .init()])
         }
 
-        func shouldAcceptAgentMessage(
-            agentID: String,
-            sessionID: String,
-            index: UInt64?
-        ) -> Bool {
-            guard sessionID == activeSessionId else { return false }
-            guard let index else { return true }
-            if let transcript = agentTranscripts[agentID], transcript.loaded, index < transcript.nextMessageIndex {
-                return false
-            }
-            // Pending messages are projected into this same live index
-            // synchronously, even before the first snapshot has loaded.
-            return agentTranscriptIndexes[agentID]?.wireIndices.contains(index) != true
-        }
-
-        func enqueuePendingAgentMessage(
-            _ message: MessageDto,
-            index: UInt64?,
-            agentID: String,
-            sessionID: String
-        ) -> Bool {
-            guard sessionID == activeSessionId,
-                  !(agentTranscripts[agentID]?.loaded ?? false)
-            else { return false }
-            pendingAgentMessages[agentRequestKey(sessionID: sessionID, agentID: agentID), default: []]
-                .append(ConversationPendingAgentMessage(index: index, message: message))
-            return true
-        }
-
-        func takePendingAgentMessages(agentID: String, sessionID: String) -> [ConversationPendingAgentMessage] {
-            pendingAgentMessages.removeValue(forKey: agentRequestKey(sessionID: sessionID, agentID: agentID)) ?? []
-        }
     #endif
 
     /// Whether user-started work still needs iOS's finite background assertion.

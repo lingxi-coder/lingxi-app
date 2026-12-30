@@ -270,6 +270,7 @@ class CronDispatchWorker(
                     prompt = occurrence.task.prompt,
                     scheduledAtMs = occurrence.scheduledAtMs,
                     triggeredAtMs = now,
+                    notificationPolicy = CronAutomation.from(occurrence.task).notificationPolicy,
                 )
             }
             val incomplete = CronCoordinator(applicationContext, repository).reconcile(
@@ -351,16 +352,23 @@ class CronExecutionWorker internal constructor(
             return Result.success()
         }
         val scope = repository.scope(existing.scopeId)
-            ?: return terminalFailure(
+        if (scope == null) {
+            if (existing.status == CronRunStatus.Running) {
+                history.markInterruptedWithoutReceipt(id)
+                repository.refresh()
+                return Result.success()
+            }
+            return terminalFailure(
                 existing,
                 com.lingxi.code.theme.LocaleWrapper.getString(applicationContext, R.string.cron_workspace_unavailable),
             )
+        }
         try {
             val task = gateway.list(scope).firstOrNull { it.id == existing.taskId }
             if (task != null && repository.recoverNativeTerminal(existing, task)) return Result.success()
             if (existing.status == CronRunStatus.Running) {
-                history.markTerminal(id, CronRunStatus.Interrupted, errorMessage = "Execution was interrupted; it will not be replayed")
-                postTerminal(history.record(id))
+                history.markInterruptedWithoutReceipt(id)
+                repository.refresh()
                 return Result.success()
             }
             if (task == null || !task.isActive()) {
@@ -368,7 +376,7 @@ class CronExecutionWorker internal constructor(
                 return Result.success()
             }
             val automation = CronAutomation.from(task)
-            history.attachExecution(id, model = automation.model, notificationPolicy = automation.notificationPolicy)
+            history.attachExecution(id, model = automation.model)
             if (history.markRunning(id, maxOf(existing.attempt, runAttemptCount) + 1)?.status != CronRunStatus.Running)
                 return Result.success()
         } catch (cancel: CancellationException) {
@@ -420,12 +428,8 @@ class CronExecutionWorker internal constructor(
                 status = CronRunStatus.TimedOut,
             )
         } catch (cancel: CancellationException) {
-            // A busy handoff has no started model turn. Its independent wake
-            // survives this worker stopping, so keep that occurrence queued.
-            val parked = history.record(id)?.let {
-                it.status == CronRunStatus.Queued && it.errorMessage?.startsWith("busy:") == true
-            } == true
-            if (!parked) history.markTerminal(id, CronRunStatus.Interrupted, errorMessage = "Execution was interrupted; it will not be replayed")
+            // The history transaction leaves any independently parked retry intact.
+            history.markInterruptedWithoutReceipt(id)
             repository.refresh()
             throw cancel
         } catch (error: Throwable) {

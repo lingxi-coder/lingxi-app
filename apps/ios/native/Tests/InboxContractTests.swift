@@ -100,21 +100,19 @@ final class InboxContractTests: XCTestCase {
         XCTAssertFalse(InboxFilter.attention.accepts(row, archivedOnly: true))
     }
 
-    func testJournalMigratesAndOnlyTouchesAdmittedOrConfirmedRows() throws {
+    func testJournalOnlyTouchesAdmittedOrConfirmedRows() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
-        let legacy = directory.appendingPathComponent("state.json")
-        var old = InboxAccountState()
-        old.assistantSync = true
+        let journal = InboxOperationJournal(directory: directory)
+        let initial = try journal.load()
+        var saved = initial
+        saved.assistantSync = true
         let wire = InboxOperation(friendRow().frozenRead(through: 12))
-        try old.enqueue([wire])
-        try JSONEncoder().encode(old).write(to: legacy)
-        let journal = InboxOperationJournal(legacyURL: legacy)
-        var saved = try journal.load()
-        XCTAssertEqual(saved, old)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: legacy.path))
-        let other = InboxOperationJournal(legacyURL: legacy)
+        try saved.enqueue([wire])
+        try journal.save(saved, replacing: initial)
+        saved = try journal.load()
+        let other = InboxOperationJournal(directory: directory)
         let stale = try other.load()
         var next = saved
         try next.enqueue([InboxOperation(friendRow().frozenRead(through: 14))], inFlight: wire.id)
@@ -129,23 +127,9 @@ final class InboxContractTests: XCTestCase {
         next.queue.acknowledgeFirst()
         XCTAssertEqual(next.queue.changed, [0])
         try journal.save(next, replacing: saved)
-        let restored = try InboxOperationJournal(legacyURL: legacy).load()
+        let restored = try InboxOperationJournal(directory: directory).load()
         XCTAssertEqual(restored.queue.map(\.through), [16])
         XCTAssertTrue(restored.assistantSync)
-    }
-
-    func testJournalDoesNotRemoveAFileRestoredAfterMigration() throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let legacy = directory.appendingPathComponent("state.json")
-        _ = try InboxOperationJournal(legacyURL: legacy).load()
-        var alternate = InboxAccountState()
-        alternate.assistantSync = true
-        let restored = try JSONEncoder().encode(alternate)
-        try restored.write(to: legacy, options: .atomic)
-        let current = try InboxOperationJournal(legacyURL: legacy).load()
-        XCTAssertNotEqual(current, alternate)
-        XCTAssertEqual(try Data(contentsOf: legacy), restored)
     }
 
     func testQueueByteBudgetAndMergeIndexSurvivePageBoundaries() throws {
@@ -491,6 +475,22 @@ final class InboxContractTests: XCTestCase {
         XCTAssertFalse(denied.revokes(other, rejected: row.ref))
     }
 
+    func testPrivateChatSearchCombinesArchiveAndUnread() {
+        let prefix = InboxTitleSearch.prefix("  ＦＲ ")
+        var match = friendRow()
+        match.archived = true
+        var read = match
+        read.unreadCount = 0
+        read.manualUnread = false
+        let request = InboxListRequest(filter: .unread, category: nil, archived: true, searchPrefix: prefix, after: nil)
+        XCTAssertTrue(InboxFilter.unread.accepts(match, archivedOnly: true))
+        XCTAssertFalse(InboxFilter.unread.accepts(read, archivedOnly: true))
+        XCTAssertFalse(InboxFilter.unread.accepts(friendRow(), archivedOnly: true))
+        XCTAssertEqual(request.requestValues["filter"] as? String, "unread")
+        XCTAssertEqual(request.requestValues["archived"] as? Bool, true)
+        XCTAssertEqual(request.requestValues["searchPrefix"] as? String, "fr")
+    }
+
     func testIndexedTitleSearchUsesGlobalQueryAndReplaysServerCursor() throws {
         let prefix = InboxTitleSearch.prefix("  ＦＩｌｅ  ")
         XCTAssertEqual(prefix, "file")
@@ -696,8 +696,8 @@ extension InboxContractTests {
         XCTAssertTrue(predicate())
     }
 
-    private func fixtureNotificationCache(_ root: URL, account: String = "fixture") -> URL {
-        root.appending(path: "v2").appending(path: InboxFiles.accountKey("account:" + account)).appending(path: "rows.json")
+    private func fixtureNotificationDisk(_ root: URL) -> NotificationDisk {
+        NotificationDisk(root: root, accountKey: InboxFiles.accountKey("account:fixture"), io: .main)
     }
 
     @MainActor
@@ -1076,7 +1076,7 @@ extension InboxContractTests {
         let local = NotificationRow(id: String(repeating: "f", count: 64), key: "assistant:host:chat", generation: 1,
                                     through: 1, kind: "completion", title: "Local result", sourceLabel: "", lastActivityAt: InboxPush.now)
         let cache = NotificationCache(local: [local], count: 8, countAt: InboxPush.now - 299_000)
-        try InboxFiles.write(JSONEncoder().encode(cache), to: fixtureNotificationCache(root))
+        try fixtureNotificationDisk(root).save(cache, previous: nil)
         let center = NotificationInboxStore(storageRoot: root, syncEnabled: false, setAppBadge: { _ in })
         await center.configure("fixture")
         XCTAssertEqual(center.count, 9)
@@ -1093,7 +1093,7 @@ extension InboxContractTests {
         let row = fixtureNotice(0), untouched = fixtureNotice(1)
         let rows = [row.id: row, untouched.id: untouched]
         let cached = NotificationCache(rows: rows, verified: [row.id: now, untouched.id: now], count: 9, countAt: now)
-        try InboxFiles.write(JSONEncoder().encode(cached), to: fixtureNotificationCache(root))
+        try fixtureNotificationDisk(root).save(cached, previous: nil)
         let disk = DispatchQueue(label: "notification-cold-open-test")
         let release = DispatchSemaphore(value: 0)
         disk.async { release.wait() }
@@ -1172,30 +1172,6 @@ extension InboxContractTests {
         center.listenerUnavailable()
         XCTAssertEqual(center.items, Array(api.rows[50..<100]))
         await center.configure(nil)
-    }
-
-    @MainActor
-    func testObsoleteNotificationPartitionsAreDeletedWithoutReadingThem() async throws {
-        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let accounts = ["account:one", "account:two", "guest"].map {
-            root.appending(path: InboxFiles.accountKey($0))
-        }
-        for partition in accounts {
-            try InboxFiles.write(Data("old history".utf8), to: partition.appending(path: "state.json"))
-            try InboxFiles.write(Data("old queue".utf8), to: partition.appending(path: "operations/1.json"))
-        }
-        let fresh = fixtureNotificationCache(root)
-        try InboxFiles.write(JSONEncoder().encode(NotificationCache()), to: fresh)
-        let unrelated = root.appending(path: "unrelated/state.json")
-        try InboxFiles.write(Data("preserved".utf8), to: unrelated)
-        let center = NotificationInboxStore(storageRoot: root, syncEnabled: false, setAppBadge: { _ in })
-        await center.configure("fixture")
-        XCTAssertEqual(center.count, 0)
-        XCTAssertTrue(center.items.isEmpty)
-        try await awaitNotification { accounts.allSatisfy { !FileManager.default.fileExists(atPath: $0.path) } }
-        XCTAssertTrue(FileManager.default.fileExists(atPath: fresh.path))
-        XCTAssertTrue(FileManager.default.fileExists(atPath: unrelated.path))
     }
 
     @MainActor

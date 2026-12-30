@@ -176,6 +176,25 @@ struct StreamUnreadDivider: View {
 
 // MARK: - Message
 
+/// Both standalone and embedded runs use the same permissions and maintainer-only approval card.
+struct TeamConversationTaskCard: View {
+    let task: TeamTask
+    let context: TeamConversationContext
+    var onReply: (() -> Void)? = nil
+
+    var body: some View {
+        let bot = context.card(forKey: task.sharedBotId)
+        if task.state == "awaiting_approval", let held = context.held, let row = held.list.row(task.taskId) {
+            TeamHeldCard(row: row, now: held.list.now, botName: bot?.name ?? context.strings.bot, keeper: held)
+        } else {
+            TeamTaskCard(task: task, botName: bot?.name ?? context.strings.bot, viewer: context.viewer, maintainer: bot?.maintainer,
+                         cards: context.bots, tasks: context.model.tasks,
+                         recipientName: task.wait.map { context.userName($0.recipient.uid) } ?? "",
+                         onReply: onReply, reason: context.model.triageReasons[task.taskId])
+        }
+    }
+}
+
 /// One message of the stream: the avatar and name on the first message of a run, the time, the reply quote,
 /// the text (or the recall notice), the edit mark, and the Bot cards that belong to it. Long-press opens the
 /// message actions (reply, edit and recall for the viewer's own text, copy); nothing on a recalled message.
@@ -191,7 +210,7 @@ struct TeamMessageCell: View {
     let grouped: Bool
     let context: TeamConversationContext
     let quote: TeamMessageQuote?
-    /// The triggers whose run card sits under this message (the newest message of each trigger).
+    let taskIDs: [String]
     let onReply: ((TeamMessage) -> Void)?
     let onEdit: ((TeamMessage) -> Void)?
     let onRecall: ((TeamMessage) -> Void)?
@@ -446,22 +465,12 @@ struct TeamMessageCell: View {
                              conversationId: context.conversation.id, channelGeneration: context.channelAdmission)
                 .padding(.top, 4)
         }
-        let ids = message.taskId.map { [$0] } ?? message.taskIds ?? []
-        ForEach(ids, id: \.self) { taskId in
+        ForEach(taskIDs, id: \.self) { taskId in
             if let task = context.model.taskIndex().tasksByID[taskId] {
-                let bot = context.card(forKey: task.sharedBotId)
-                // The reply of a Bot the viewer maintains waits for them, who read it: it is theirs to decide. Everyone else sees the card that says it awaits approval.
-                if task.state == "awaiting_approval", let held = context.held, let row = held.list.row(taskId) {
-                    TeamHeldCard(row: row, now: held.list.now, botName: bot?.name ?? context.strings.bot, keeper: held)
-                        .padding(.top, 4)
-                } else {
-                    TeamTaskCard(task: task, botName: bot?.name ?? context.strings.bot, viewer: context.viewer, maintainer: bot?.maintainer,
-                                 cards: context.bots, tasks: context.model.tasks,
-                                 recipientName: task.wait.map { context.userName($0.recipient.uid) } ?? "",
-                                 onReply: context.answerableWait(of: message) == nil ? nil : onReply.map { reply in { reply(message) } },
-                                 reason: context.model.triageReasons[taskId])
-                        .padding(.top, 4)
-                }
+                let answerable = message.taskId == taskId && context.answerableWait(of: message) != nil
+                TeamConversationTaskCard(task: task, context: context,
+                                         onReply: answerable ? onReply.map { reply in { reply(message) } } : nil)
+                    .padding(.top, 4)
             } else {
                 Button {
                     Task { try? await context.model.refreshTask(taskId) }
@@ -470,7 +479,7 @@ struct TeamMessageCell: View {
                 }
             }
         }
-        if let artifactId = message.artifactId, !ids.contains(where: { context.model.taskIndex().tasksByID[$0]?.artifactId == artifactId }) {
+        if let artifactId = message.artifactId, !taskIDs.contains(where: { context.model.taskIndex().tasksByID[$0]?.artifactId == artifactId }) {
             Button {
                 Task { try? await context.model.openArtifact(artifactId) }
             } label: {

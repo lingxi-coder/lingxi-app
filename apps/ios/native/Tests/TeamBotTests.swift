@@ -3,6 +3,91 @@ import XCTest
 @testable import LingxiCode
 
 final class TeamBotTests: XCTestCase {
+    func testTaskReportUsesOnlyCurrentMembershipAndCompletePricedCosts() throws {
+        let me = TeamMemberRef(uid: "private-user", generation: 3)
+        func run(_ id: String, _ status: String, generation: Int = 3) -> TeamTask {
+            var task = TeamTask(taskId: id, conversationId: "private-chat", sharedBotId: "private-bot",
+                                requester: .init(uid: me.uid, generation: generation), state: "completed", createdAt: 50,
+                                deadline: 60, replyId: "private-reply", artifactId: "private-artifact")
+            task.activeSpentMs = 17
+            task.usage = .init(status: status, inputTokens: 1, outputTokens: 2, costMicros: 11, currency: "USD")
+            return task
+        }
+        var report = TeamTaskReport(viewer: me, generatedAt: 123)
+        let task = run("=cmd", "complete")
+        try report.add([task, run("private-other", "complete", generation: 4)], next: "next")
+        try report.add([task, run("partial", "partial"), run("missing", "missing")], next: nil)
+        let data = try report.bytes(csv: false)
+        XCTAssertFalse(String(decoding: data, as: UTF8.self).contains("private-"))
+        let result = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let tasks = try XCTUnwrap(result["tasks"] as? [[String: Any]])
+        XCTAssertEqual(tasks.count, 3)
+        XCTAssertEqual(tasks.first?["activeSpentMs"] as? Int, 17)
+        let totals = try XCTUnwrap(result["totals"] as? [String: Any])
+        XCTAssertEqual(totals["unpricedUsage"] as? Int, 1)
+        XCTAssertEqual(totals["partialUsage"] as? Int, 1)
+        XCTAssertEqual(totals["completeCostMicrosByCurrency"] as? [String: Int], ["USD": 11])
+        let csv = String(decoding: try report.bytes(csv: true), as: UTF8.self)
+        XCTAssertTrue(csv.contains("\"'=cmd\""))
+        XCTAssertFalse(csv.contains("private-"))
+        XCTAssertThrowsError(try report.add([], next: "next")) { error in
+            XCTAssertEqual((error as? TeamMessageFailure)?.code, "TASK_REPORT_CURSOR_LOOP")
+        }
+    }
+
+    func testTeamNoticesRequireTheExactRequestersReplyOrQuestion() {
+        let viewer = TeamMemberRef(uid: "member", generation: 3)
+        let rejoined = TeamMemberRef(uid: "member", generation: 4)
+        func run(_ state: String, _ kind: String = "human_input", recipient: TeamMemberRef? = nil) -> TeamTask {
+            var task = TeamTask(taskId: "task", conversationId: "chat", sharedBotId: "bot", requester: viewer,
+                                state: state, createdAt: 1, deadline: 2, replyId: "reply", artifactId: nil)
+            task.wait = TeamTaskWait(waitId: "wait", kind: kind, recipient: recipient ?? viewer, expiresAt: 100, messageId: "question")
+            return task
+        }
+        XCTAssertEqual(run("completed").noticeMessageID(viewer: viewer), "reply")
+        XCTAssertNil(run("completed").noticeMessageID(viewer: rejoined))
+        XCTAssertEqual(run("waiting").noticeMessageID(viewer: viewer), "question")
+        XCTAssertNil(run("waiting", recipient: rejoined).noticeMessageID(viewer: viewer))
+        XCTAssertNil(run("waiting", "delegation").noticeMessageID(viewer: viewer))
+        let reply = TeamMessage(id: "reply", seq: 2, author: .init(kind: "shared_bot", sharedBotId: "bot"), kind: "text", text: "hi",
+                                replyTo: nil, createdAt: nil, editedAt: nil, recalled: false, changeSeq: 2, changeId: "change", taskId: "task")
+        XCTAssertNil(reply.notificationObservationID(viewer: viewer.uid, teamTaskNotices: []))
+        XCTAssertEqual(reply.notificationObservationID(viewer: viewer.uid, teamTaskNotices: ["reply"]), "reply")
+        XCTAssertEqual(reply.notificationObservationID(viewer: viewer.uid), "reply") // Hosted service.
+    }
+
+    func testTaskPlacementKeepsUnansweredRunsReachableAndLinksEachReplyOnce() {
+        func message(_ id: String, _ seconds: Int?) -> TeamMessage {
+            TeamMessage(id: id, seq: 1, author: .init(kind: "user", uid: "u"), kind: "text", text: "text", replyTo: nil,
+                        createdAt: seconds.map { "1970-01-01T00:00:0\($0)Z" }, editedAt: nil, recalled: false, changeSeq: 1, changeId: id)
+        }
+        func run(_ id: String, _ created: Double, _ state: String = "expired", _ reply: String? = nil, chat: String = "chat") -> TeamTask {
+            TeamTask(taskId: id, conversationId: chat, sharedBotId: "bot", requester: .init(uid: "u", generation: 1),
+                     state: state, createdAt: created, deadline: 10_000, replyId: reply, artifactId: nil)
+        }
+        var request = message("request", 2)
+        request.taskIds = ["done", "unknown", "unknown"]
+        let visible = [message("hidden", 0), request, message("unstamped", nil), message("reply", 4), message("skewed", 3)]
+        let tasks = [
+            run("done", 2_000, "completed", "reply"), run("later", 4_000), run("earlier", 2_000),
+            run("later", 4_000), run("old", 100), run("running", 101, "running"),
+            run("held", 102, "awaiting_approval"), run("auth", 103, "authorization_required"),
+            run("elsewhere", 2_000, chat: "other"), run("hiddenReply", 2_000, "completed", "hidden"),
+        ]
+        func place(_ older: Bool, _ standalone: Bool = true) -> TeamTaskPlacement {
+            TeamTaskPlacement(conversationID: "chat", visible: visible[1...], tasks: tasks, olderHidden: older, includeStandalone: standalone)
+        }
+        let window = place(true)
+        XCTAssertEqual(window.inlineIDs, ["request": ["unknown"], "reply": ["done"]])
+        XCTAssertEqual(window.after.mapValues { $0.map(\.taskId) }, ["request": ["earlier"], "skewed": ["later"]])
+        XCTAssertTrue(window.head.isEmpty)
+        XCTAssertEqual(window.tail.map(\.taskId), ["running", "held", "auth"])
+        XCTAssertEqual(place(false).head.map(\.taskId), ["old", "running", "held", "auth"])
+        let post = place(true, false)
+        XCTAssertTrue(post.head.isEmpty && post.tail.isEmpty && post.after.isEmpty)
+        XCTAssertEqual(window.inlineIDs, post.inlineIDs)
+    }
+
     private let sharedBotId = "sharedbot_01"
     private func command(_ action: String = "submit") -> [String: Any] {
         ["schemaVersion": 1, "commandId": "command_0001", "teamId": "team_0001", "generation": 7, "action": action,

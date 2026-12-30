@@ -3,16 +3,16 @@ import XCTest
 @testable import LingxiCode
 
 final class PushBindingTests: XCTestCase {
-    func testLegacyInstallationAndLogoutTombstone() throws {
-        var identity = try JSONDecoder().decode(PushInstallationIdentity.self,
-            from: Data(#"{"id":"fixture","secret":"fixture","revision":1,"mayBeBound":true}"#.utf8))
-        XCTAssertTrue(identity.canBindDirectly)
+    func testInstallationRequiresExplicitInitializationAndPreservesLogoutTombstone() throws {
+        XCTAssertThrowsError(try JSONDecoder().decode(PushInstallationIdentity.self,
+            from: Data(#"{"id":"fixture","secret":"fixture","revision":1,"mayBeBound":true}"#.utf8)))
+        var identity = PushInstallationIdentity.create()
+        XCTAssertFalse(identity.initialized)
         identity.initialized = true
         identity.mayBeBound = false
         let saved = try JSONDecoder().decode(PushInstallationIdentity.self, from: JSONEncoder().encode(identity))
-        XCTAssertTrue(saved.canBindDirectly)
+        XCTAssertTrue(saved.initialized)
         XCTAssertFalse(saved.mayBeBound)
-        XCTAssertFalse(PushInstallationIdentity.create().canBindDirectly)
     }
 
     @MainActor

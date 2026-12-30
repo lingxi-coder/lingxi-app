@@ -439,7 +439,7 @@ class BotsSnapshotStoreTest {
         try {
             f.recorder.onBots("u1", "h1", liveBots("a"))
             eventually("snapshot") { f.stores.snapshots.load("u1", "h1") != null }
-            f.recorder.onBots("u1", "h1", RemoteBotsStateFfi.Unsupported)
+            f.recorder.onBots("u1", "h1", RemoteBotsStateFfi.Unavailable)
             f.recorder.onBots("u1", "h1", RemoteBotsStateFfi.Unknown)
             f.recorder.onConnected("u1", "marker")
             eventually("marker") { f.stores.prefs.lastHostId("u1") == "marker" }

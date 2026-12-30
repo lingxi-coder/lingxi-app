@@ -61,6 +61,7 @@ export interface BotDraft {
   acceptFrom: string[];
   /** Whether the owner's approved phones and browsers can reach this Bot. A new Bot is made with this off. */
   remote: boolean;
+  remoteRoutineFolders: boolean;
   /** Whether the Bot's shell commands run in the sandbox, and which hosts they may reach in it. A new Bot is made with the sandbox on and no host. */
   sandbox: BotSandboxUi;
   /** The Local Apps and datasets of the owner's that the Bot may be given, at the most. A new Bot is made with none. */
@@ -135,7 +136,7 @@ export function permissionModeNeedsConfirmation(mode: PermissionModeId | ''): bo
 
 export function emptyBotDraft(): BotDraft {
   return {
-    name: '', description: '', persona: '', model: '', permissionMode: 'default', workspaces: [], acceptFrom: [], remote: false,
+    name: '', description: '', persona: '', model: '', permissionMode: 'default', workspaces: [], acceptFrom: [], remote: false, remoteRoutineFolders: false,
     sandbox: { enabled: true, allowedDomains: [] }, scope: { localApps: [], datasets: [] }, autoReply: emptyReplyDraft(), voice: { ...defaultBotVoice },
   };
 }
@@ -150,6 +151,7 @@ export function draftFromBot(bot: BotUi, persona: string): BotDraft {
     workspaces: bot.workspaces.map(folderInput),
     acceptFrom: [...(bot.acceptFrom ?? [])],
     remote: bot.remote === true,
+    remoteRoutineFolders: bot.remote === true && bot.remoteRoutineFolders === true,
     sandbox: { enabled: bot.sandbox.enabled, allowedDomains: [...bot.sandbox.allowedDomains] },
     scope: scopeInput(bot.scope),
     ...(bot.skillProfile ? { skillProfile: structuredClone(bot.skillProfile) } : {}),
@@ -376,6 +378,9 @@ export function botChanges(bot: BotUi, persona: string, draft: BotDraft, peers?:
   if (draft.permissionMode !== (bot.permissionMode ?? '')) patch.permissionMode = draft.permissionMode || null;
   if (!sameFolders(draft.workspaces, bot.workspaces)) patch.workspaces = draft.workspaces.map(folderInput);
   if (draft.remote !== (bot.remote === true)) patch.remote = draft.remote;
+  if (draft.remote && draft.remoteRoutineFolders !== (bot.remoteRoutineFolders === true)) {
+    patch.remoteRoutineFolders = draft.remoteRoutineFolders;
+  }
   if (!sameSandbox(draft.sandbox, bot.sandbox)) patch.sandbox = sandboxInput(draft.sandbox);
   if (!sameScope(draft.scope, bot.scope)) patch.scope = scopeInput(draft.scope);
   if (draft.skillProfile && ((draft.skillProfile.mode === 'custom' && draft.pendingSkills?.length)

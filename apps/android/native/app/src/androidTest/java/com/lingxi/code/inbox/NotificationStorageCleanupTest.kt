@@ -1,6 +1,5 @@
 package com.lingxi.code.inbox
 
-import android.content.Context
 import android.content.ContextWrapper
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
@@ -69,34 +68,7 @@ class NotificationStorageCleanupTest {
         }
     }
 
-    @Test fun v1UpgradeKeepsUnstampedObservationsAndExplicitOpens() {
-        val app = InstrumentationRegistry.getInstrumentation().targetContext
-        val directory = app.cacheDir.resolve("notification-upgrade-${UUID.randomUUID()}").apply { mkdirs() }
-        val context = object : ContextWrapper(app) { override fun getNoBackupFilesDir(): File = directory }
-        val team = InboxRef("team", "one", "general", 1)
-        val exact = NotificationRead(null, "a".repeat(64))
-        try {
-            NotificationDisk(context).use { disk ->
-                val db = disk.writableDatabase
-                db.execSQL("DROP TABLE seen")
-                db.execSQL("DROP TABLE pending")
-                db.execSQL("CREATE TABLE pending(seq INTEGER PRIMARY KEY, owner TEXT NOT NULL, source TEXT NOT NULL, generation INTEGER NOT NULL, id TEXT NOT NULL, UNIQUE(owner,source,generation,id))")
-                db.execSQL("CREATE INDEX pending_owner ON pending(owner, seq)")
-                db.execSQL("INSERT INTO pending(owner,source,generation,id) VALUES('alice','',0,?),('alice',?,1,'m')",
-                    arrayOf(exact.id, team.key))
-                db.version = 1
-            }
-            NotificationDisk(context).use { disk ->
-                val now = System.currentTimeMillis()
-                assertEquals(listOf(exact, NotificationRead(team, "m")), disk.load("alice", now).reads)
-                disk.acknowledge("alice", emptyList(), mapOf(exact.id to now + 1000), now, null)
-                assertEquals(mapOf(exact.id to now + 1000), disk.load("alice", now).seen)
-                assertEquals(listOf(exact), disk.load("alice", now + 2 * NOTIFICATION_HISTORY_MS).reads)
-            }
-        } finally { directory.deleteRecursively() }
-    }
-
-    @Test fun v2UpgradeIndexesExpiryAndBulkPruningPreservesOtherOwnersAndExactReads() {
+    @Test fun expiryIndexAndBulkPruningPreserveOtherOwnersAndExactReads() {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
         val directory = app.cacheDir.resolve("notification-bulk-${UUID.randomUUID()}").apply { mkdirs() }
         val context = object : ContextWrapper(app) { override fun getNoBackupFilesDir(): File = directory }
@@ -109,9 +81,6 @@ class NotificationStorageCleanupTest {
                 disk.admit("alice", listOf(exact), now)
                 disk.admit("bob", listOf(preserved, exact), now)
                 disk.acknowledge("alice", emptyList(), mapOf(exact.id to now + 1000), now, null)
-                disk.writableDatabase.execSQL("DROP INDEX seen_expiry")
-                disk.writableDatabase.execSQL("DROP INDEX pending_owner_expiry")
-                disk.writableDatabase.version = 2
             }
             NotificationDisk(context).use { disk ->
                 val rows = (0 until NOTIFICATION_OBSERVATION_LIMIT + 1500).map { NotificationRead(team, "m$it") }
@@ -126,7 +95,7 @@ class NotificationStorageCleanupTest {
         } finally { directory.deleteRecursively() }
     }
 
-    @Test fun v3UpgradeIndexesDrainExpiryWithoutChangingExplicitReadsOrOtherOwners() {
+    @Test fun drainExpiryIndexPreservesExplicitReadsAndOtherOwners() {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
         val directory = app.cacheDir.resolve("notification-expiry-${UUID.randomUUID()}").apply { mkdirs() }
         val context = object : ContextWrapper(app) { override fun getNoBackupFilesDir(): File = directory }
@@ -140,8 +109,6 @@ class NotificationStorageCleanupTest {
                     disk.admit(owner, listOf(expired, exact), 1000)
                     disk.admit(owner, listOf(fresh), 1001)
                 }
-                disk.writableDatabase.execSQL("DROP INDEX pending_owner_expiry")
-                disk.writableDatabase.version = 3
             }
             NotificationDisk(context).use { disk ->
                 val now = NOTIFICATION_HISTORY_MS + 1000
@@ -171,44 +138,6 @@ class NotificationStorageCleanupTest {
             }
         } finally {
             directory.deleteRecursively()
-        }
-    }
-
-    @Test fun oldNotificationPreferencesAreDeletedWithoutImportingTheirContents() {
-        val app = InstrumentationRegistry.getInstrumentation().targetContext
-        val prefix = "notification-cleanup-${UUID.randomUUID()}-"
-        val old = "notification_center"
-        val oldSettings = "notification_settings"
-        val current = NotificationLaunch.preferencesName
-        val settings = "notification_center_settings"
-        val context = object : ContextWrapper(app) {
-            override fun getSharedPreferences(name: String, mode: Int) =
-                baseContext.getSharedPreferences(prefix + name, mode)
-            override fun deleteSharedPreferences(name: String) =
-                baseContext.deleteSharedPreferences(prefix + name)
-        }
-        fun prefs(name: String) = context.getSharedPreferences(name, Context.MODE_PRIVATE)
-        fun exists(name: String) = app.dataDir.resolve("shared_prefs/$prefix$name.xml").isFile
-
-        try {
-            assertTrue(prefs(old).edit().putBoolean("legacyRemoved", true)
-                .putString("account:someone/cache", "old row")
-                .putString("device:guest/queue", "old receipt")
-                .putString("account:someone/local", "old local notice").commit())
-            assertTrue(prefs(oldSettings).edit().putBoolean("enabled", true).commit())
-            assertTrue(prefs(current).edit().putLong("startedAt", 123).commit())
-            assertTrue(prefs(settings).edit().putBoolean("enabled", true).commit())
-            assertTrue(exists(old))
-            assertTrue(exists(oldSettings))
-
-            NotificationLaunch.cleanLegacyData(context)
-            assertFalse(exists(old))
-            assertFalse(exists(oldSettings))
-            assertEquals(123L, prefs(current).getLong("startedAt", -1))
-            assertFalse(prefs(current).contains("account:someone/cache"))
-            assertTrue(prefs(settings).getBoolean("enabled", false))
-        } finally {
-            for (name in listOf(old, oldSettings, current, settings)) context.deleteSharedPreferences(name)
         }
     }
 }

@@ -84,7 +84,7 @@ class ProjectRepositoryInstrumentedTest {
         val second = repository.createInternal("二", com.lingxi.code.model.SessionMode.Code)
         val firstRows = listOf(session("session-a"), session("session-b"))
         val secondRows = listOf(session("session-c"))
-        val globalRows = listOf(session("legacy-global"))
+        val globalRows = listOf(session("global"))
 
         repository.updateSessions(first.record.id, firstRows)
         repository.updateSessions(second.record.id, secondRows)
@@ -101,7 +101,7 @@ class ProjectRepositoryInstrumentedTest {
             restored.projects.first { it.record.id == second.record.id }
                 .sessions.map { it.sessionId },
         )
-        assertEquals(listOf("legacy-global"), restored.globalSessions.map { it.sessionId })
+        assertEquals(listOf("global"), restored.globalSessions.map { it.sessionId })
         assertNotEquals(first.workspace.hostPath, second.workspace.hostPath)
     }
 
@@ -130,7 +130,7 @@ class ProjectRepositoryInstrumentedTest {
 
         val state = repository.recordStartedSession(
             projectId = null,
-            sessionId = "sess:$uuid",
+            sessionId = uuid,
             title = "新对话",
             mode = com.lingxi.code.model.SessionMode.Code,
         )
@@ -157,24 +157,6 @@ class ProjectRepositoryInstrumentedTest {
         assertEquals(listOf(second, first), restored.sessions.map { it.sessionId })
         assertEquals(listOf(0, 0), restored.sessions.map { it.messageCount })
         assertEquals(second, restored.record.lastActiveSessionId)
-    }
-
-    @Test
-    fun legacyPrefixedSessionIndexLoadsAsBareUuid() {
-        val repository = repository()
-        val project = repository.createInternal("旧版索引", com.lingxi.code.model.SessionMode.Code)
-        val uuid = "19587a33-0725-48db-abca-8a2aed345f6b"
-
-        repository.recordStartedSession(
-            projectId = project.record.id,
-            sessionId = "sess:$uuid",
-            title = "旧版会话",
-            mode = com.lingxi.code.model.SessionMode.Code,
-        )
-
-        val restored = repository().load().projects.single()
-        assertEquals(uuid, restored.sessions.single().sessionId)
-        assertEquals(uuid, restored.record.lastActiveSessionId)
     }
 
     @Test

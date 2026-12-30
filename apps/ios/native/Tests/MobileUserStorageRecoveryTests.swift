@@ -23,7 +23,7 @@ final class MobileUserStorageRecoveryTests: XCTestCase {
         XCTAssertThrowsError(try MobileUserStorage.scheduledWorkspace(sessionID: id, managedRoot: root.path))
         XCTAssertThrowsError(try MobileUserStorage.scheduledGuestWorkspace(sessionID: id, managedRoot: root.path))
         try write(relative)
-        XCTAssertEqual(try MobileUserStorage.scheduledWorkspace(sessionID: "sess:" + id, managedRoot: root.path), workspace.resolvingSymlinksInPath().path)
+        XCTAssertEqual(try MobileUserStorage.scheduledWorkspace(sessionID: id, managedRoot: root.path), workspace.resolvingSymlinksInPath().path)
         XCTAssertEqual(try MobileUserStorage.scheduledGuestWorkspace(sessionID: id, managedRoot: root.path), paths.guestHome + "/" + paths.configDirName + "-workspaces/" + relative)
         XCTAssertThrowsError(try MobileUserStorage.scheduledGuestWorkspace(sessionID: UUID().uuidString.lowercased(), managedRoot: root.path))
         let realManifests = manifests.deletingLastPathComponent().appendingPathComponent("sessions-real")

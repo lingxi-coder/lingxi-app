@@ -25,15 +25,21 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Computer
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -63,7 +69,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -81,11 +89,17 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import com.lingxi.code.R
 import com.lingxi.code.bindings.android.RemoteBotStatusFfi
+import com.lingxi.code.bindings.android.RemoteBotWorkspaceDecisionFfi
+import com.lingxi.code.bindings.android.RemoteBotWorkspaceModeFfi
+import com.lingxi.code.bindings.android.RemoteBotWorkspacesFfi
+import com.lingxi.code.bindings.android.RemoteBotRoutineFfi
 import com.lingxi.code.bindings.android.RemoteConnectionPhaseFfi
 import com.lingxi.code.bindings.android.RemoteHostFfi
 import com.lingxi.code.bindings.android.RemotePendingActionFfi
 import com.lingxi.code.bindings.android.RemoteSessionStatusFfi
 import com.lingxi.code.connectivity.rememberOnlineState
+import com.lingxi.code.remote.BotFolderAction
+import com.lingxi.code.remote.BotFolderTarget
 import com.lingxi.code.remote.RemoteConnectionUi
 import com.lingxi.code.remote.RemoteControl
 import com.lingxi.code.remote.RemoteControlManager
@@ -98,6 +112,7 @@ import com.lingxi.code.remote.botCreateErrorText
 import com.lingxi.code.remote.botStatusText
 import com.lingxi.code.remote.formatPairingCode
 import com.lingxi.code.remote.nameOf
+import com.lingxi.code.remote.listFor
 import com.lingxi.code.remote.pendingActionText
 import com.lingxi.code.remote.platformLabel
 import com.lingxi.code.remote.rememberCountdown
@@ -116,6 +131,7 @@ import com.lingxi.code.teams.disclosure
 import com.lingxi.code.teams.listTimeText
 import com.lingxi.code.teams.rememberNowMs
 import com.lingxi.code.theme.BotAvatar
+import com.lingxi.code.theme.LXRadius
 import com.lingxi.code.theme.LocalPalette
 import com.lingxi.code.theme.rememberReduceMotion
 import java.time.Instant
@@ -163,6 +179,8 @@ internal class BotsActions(
     val onToggleBot: (row: TreeRow.Bot) -> Unit = {},
     val onOpenChat: (row: TreeRow.Chat) -> Unit = {},
     val onNewChat: (row: TreeRow.NewChat) -> Unit = {},
+    val onFolders: (row: TreeRow.NewChat) -> Unit = {},
+    val folderRequests: (row: TreeRow.NewChat) -> UInt? = { null },
     val onShowMore: (hostId: String, botId: String) -> Unit = { _, _ -> },
     val onShowLess: (hostId: String, botId: String) -> Unit = { _, _ -> },
     val onConnect: (hostId: String) -> Unit = {},
@@ -210,7 +228,8 @@ fun BotsTab(request: BotsRequest?, onRequestHandled: (Long) -> Unit, modifier: M
 
     // The pages pushed above the tree, newest last; saved as text so the stack survives leaving the tab and process death.
     var stack by rememberSaveable(uid, stateSaver = RemoteRoute.ownedStackSaver(uid)) { mutableStateOf(emptyList<RemoteRoute>()) }
-    val showAll = remember { mutableStateOf(emptySet<String>()) }
+    var search by remember(uid) { mutableStateOf("") }
+    val showAll = remember(uid) { mutableStateOf(emptySet<String>()) }
     val creating = remember { mutableStateListOf<String>() }
     val errors = remember { mutableStateMapOf<String, Int>() }
     val listState = rememberLazyListState()
@@ -274,9 +293,15 @@ fun BotsTab(request: BotsRequest?, onRequestHandled: (Long) -> Unit, modifier: M
 
     val rootState = BotsLogic.rootState(signedIn = uid != null, hosts = hostsState)
     val loadedPrefs = prefs
-    val rows = remember(rootState, hostsState.hosts, connection, botsState, botChats, snapshots, loadedPrefs, showAll.value) {
-        if (rootState != RootState.Tree || loadedPrefs == null) emptyList()
-        else buildTree(TreeInput(hostsState.hosts, connection, botsState, botChats, snapshots, loadedPrefs.collapsedHosts, loadedPrefs.expandedBots, showAll.value))
+    val tree = remember(rootState, hostsState.hosts, connection, botsState, botChats, snapshots, loadedPrefs, showAll.value, uid) {
+        if (rootState != RootState.Tree || loadedPrefs == null) null
+        else TreeInput(hostsState.hosts, connection, botsState, botChats, snapshots.filterValues { it.uid == uid },
+            loadedPrefs.collapsedHosts, loadedPrefs.expandedBots, showAll.value)
+    }
+    val rows = remember(tree) { tree?.let { buildTree(it) }.orEmpty() }
+    val untitled = stringResource(R.string.remote_untitled)
+    val shownRows = remember(tree, search, untitled) {
+        if (tree == null || search.isBlank()) rows else buildTree(tree, search, untitled)
     }
     val connectedId = BotsLogic.connectedHostId(connection)
 
@@ -290,7 +315,30 @@ fun BotsTab(request: BotsRequest?, onRequestHandled: (Long) -> Unit, modifier: M
     fun connect(hostId: String) { scope.launch { runCatching { manager.connect(hostId) } } }
     fun openSession(hostId: String, sessionId: String) = push(RemoteRoute.Session(hostId, sessionId))
 
+    var folders by remember(uid, connection?.hostId, connection?.phase, connection?.attempt, stack) {
+        mutableStateOf<BotFolderTarget?>(null)
+    }
+    folders?.let { target ->
+        val botName = botsState.nameOf(target.hostId, target.botId)
+        if (botName != null) key(target) {
+            BotFoldersDialog(manager, target, botName,
+                onDismiss = { folders = null },
+                onOpen = { session ->
+                    if (folders == target && manager.uid.value == target.uid) {
+                        folders = null
+                        openSession(target.hostId, session)
+                    }
+                })
+        } else LaunchedEffect(target) { folders = null }
+    }
+
     val actions = BotsActions(
+        folderRequests = { row ->
+            botsState.listFor(row.facts.hostId).firstOrNull { it.botId == row.botId }?.pendingWorkspaceRequests
+        },
+        onFolders = { row ->
+            uid?.let { owner -> folders = manager.botFolderTarget(owner, row.facts.hostId, row.botId) }
+        },
         onSignIn = { host.openSettings(SettingsRoutes.ACCOUNT, origin = AppTab.Bots) },
         onRetryHosts = { scope.launch { runCatching { manager.watchHosts() } } },
         onToggleHost = { hostId, collapsed -> uid?.let { scope.launch { stores.prefs.setCollapsed(it, hostId, collapsed) } } },
@@ -364,7 +412,10 @@ fun BotsTab(request: BotsRequest?, onRequestHandled: (Long) -> Unit, modifier: M
                 }
                 is RemoteRoute.Session -> key(top.hostId, top.sessionId) {
                     // A Bot's chat is among its Bot's chats, not the sessions'; the connection knows which Bot once that list was shown.
-                    val botId = remember(top, botChats) { manager.botOfThread(top.hostId, top.sessionId) ?: savedBotOf(snapshots[top.hostId], top.sessionId) }
+                    val snapshot = snapshots[top.hostId]?.takeIf { it.uid == uid }
+                    val botId = remember(top, botChats, snapshot, uid) {
+                        manager.botOfThread(top.hostId, top.sessionId) ?: savedBotOf(snapshot, top.sessionId)
+                    }
                     val untitled = stringResource(R.string.remote_untitled)
                     RemoteSessionScreen(
                         manager = manager,
@@ -373,9 +424,9 @@ fun BotsTab(request: BotsRequest?, onRequestHandled: (Long) -> Unit, modifier: M
                         sessionId = top.sessionId,
                         title = sessions.sessions?.firstOrNull { it.sessionId == top.sessionId }?.title
                             ?: botChats.summaryOf(top.hostId, top.sessionId)?.title?.ifBlank { null }
-                            ?: savedChatTitle(snapshots[top.hostId], top.sessionId)
+                            ?: savedChatTitle(snapshot, top.sessionId)
                             ?: botId?.let { untitled },
-                        botName = botId?.let { botsState.nameOf(top.hostId, it) ?: snapshots[top.hostId]?.bots?.firstOrNull { bot -> bot.botId == it }?.name },
+                        botName = botId?.let { botsState.nameOf(top.hostId, it) ?: snapshot?.bots?.firstOrNull { bot -> bot.botId == it }?.name },
                         isDark = LocalPalette.current.isDark,
                         onBack = { stack = RemoteRoute.afterBack(stack) },
                     )
@@ -391,7 +442,9 @@ fun BotsTab(request: BotsRequest?, onRequestHandled: (Long) -> Unit, modifier: M
             state = rootState,
             loading = rootState == RootState.Tree && loadedPrefs == null,
             hostsError = hostsState.error != null && rootState == RootState.Tree,
-            rows = rows,
+            rows = shownRows,
+            search = search,
+            onSearch = { search = it; scope.launch { listState.scrollToItem(0) } },
             creating = creating,
             errors = errors,
             actions = actions,
@@ -449,6 +502,8 @@ internal fun BotsRootContent(
     actions: BotsActions,
     listState: LazyListState,
     modifier: Modifier = Modifier,
+    search: String = "",
+    onSearch: (String) -> Unit = {},
 ) {
     Column(modifier) {
         MainDrawerTitle(stringResource(AppTab.Bots.titleRes), Modifier.padding(horizontal = 16.dp).heightIn(min = 48.dp))
@@ -472,7 +527,40 @@ internal fun BotsRootContent(
                 modifier = Modifier.testTag(BotsTags.NO_COMPUTERS),
                 icon = Icons.Outlined.Computer,
             )
-            else -> BotsTree(rows, hostsError, creating, errors, actions, listState, Modifier.fillMaxSize())
+            else -> {
+                BotSearch(search, onSearch)
+                BotsTree(rows, hostsError, creating, errors, actions, listState, Modifier.fillMaxSize())
+            }
+        }
+    }
+}
+
+@Composable
+private fun BotSearch(query: String, onSearch: (String) -> Unit) {
+    val palette = LocalPalette.current
+    val prompt = stringResource(R.string.mobile_bots_search)
+    var focused by remember { mutableStateOf(false) }
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 8.dp)
+            .clip(LXRadius.field).background(if (focused) palette.selection else if (palette.isDark) palette.surfaceHover else palette.surfaceActive)
+            .heightIn(min = 48.dp).padding(start = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(Icons.Outlined.Search, null, Modifier.size(18.dp), tint = palette.text4)
+        BasicTextField(
+            value = query, onValueChange = onSearch, singleLine = true,
+            textStyle = MaterialTheme.typography.bodyMedium.copy(color = palette.text), cursorBrush = SolidColor(palette.accent),
+            modifier = Modifier.weight(1f).heightIn(min = 48.dp).onFocusChanged { focused = it.isFocused }
+                .semantics { contentDescription = prompt }.testTag("bots.search"),
+            decorationBox = { field ->
+                Box(contentAlignment = Alignment.CenterStart) {
+                    if (query.isEmpty()) Text(prompt, color = palette.text4, style = MaterialTheme.typography.bodyMedium, maxLines = 1)
+                    field()
+                }
+            },
+        )
+        if (query.isNotEmpty()) IconButton(onClick = { onSearch("") }) {
+            Icon(Icons.Outlined.Close, stringResource(R.string.drawer_clear_search_a11y), tint = palette.text4)
         }
     }
 }
@@ -652,7 +740,8 @@ private fun HostStateRow(row: TreeRow.State, actions: BotsActions) {
     var connect = false
     when (row.kind) {
         BodyKind.Loading -> title = stringResource(R.string.remote_loading)
-        BodyKind.Unsupported -> title = stringResource(R.string.mobile_bots_unsupported)
+        BodyKind.Unavailable -> title = stringResource(R.string.mobile_bots_unavailable)
+        BodyKind.NoMatches -> title = stringResource(R.string.mobile_bots_no_matches)
         // U9: what is empty, how a Bot gets here, and a way to look again (dialling the connected computer only nudges it to re-read).
         BodyKind.NoBots -> {
             TeamsMessageState(
@@ -769,6 +858,17 @@ private fun NewChatRow(row: TreeRow.NewChat, creating: Boolean, error: Int?, act
             else Icon(Icons.Outlined.Add, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
             Text(stringResource(R.string.remote_bot_new_chat), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Medium)
         }
+        val requests = actions.folderRequests(row)
+        if (row.facts.connected && row.enabled && requests != null) {
+            TextButton(
+                onClick = { actions.onFolders(row) },
+                enabled = !creating,
+                modifier = Modifier.padding(start = ChatIndent - 12.dp).testTag("bots.folders.$hostId.${row.botId}"),
+            ) {
+                Text(stringResource(R.string.remote_bot_folders))
+                if (requests > 0u) Text(" · " + stringResource(R.string.remote_bot_folder_requests) + " ($requests)")
+            }
+        }
         error?.let {
             Text(
                 stringResource(it), Modifier.padding(start = ChatIndent, end = 16.dp, bottom = 6.dp).testTag(BotsTags.chatError(hostId, row.botId)),
@@ -839,4 +939,177 @@ private fun TextRow(text: String, tag: String, onClick: () -> Unit) {
         Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(role = Role.Button, onClick = onClick).padding(start = ChatIndent, end = 16.dp, top = 8.dp, bottom = 8.dp).testTag(tag),
         contentAlignment = Alignment.CenterStart,
     ) { Text(text, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary) }
+}
+
+
+/** Host paths are private to this dialog. Never persist them in the offline Bot tree. */
+@Composable
+private fun BotFoldersDialog(
+    manager: RemoteControlManager,
+    target: BotFolderTarget,
+    botName: String,
+    onDismiss: () -> Unit,
+    onOpen: (String) -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    var snapshot by remember { mutableStateOf<RemoteBotWorkspacesFfi?>(null) }
+    var routines by remember { mutableStateOf<List<RemoteBotRoutineFfi>?>(null) }
+    var routineError by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+    var failed by remember { mutableStateOf(false) }
+    var removing by remember { mutableStateOf<String?>(null) }
+    var adding by remember { mutableStateOf<String?>(null) }
+    var mode by remember { mutableStateOf(RemoteBotWorkspaceModeFfi.READ) }
+    fun runRequest(operation: suspend () -> Unit) {
+        if (busy) return
+        busy = true
+        failed = false
+        scope.launch {
+            try { operation() }
+            catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { failed = true }
+            finally { busy = false }
+        }
+    }
+    fun submit(action: BotFolderAction) = runRequest {
+        routines = null
+        routineError = false
+        snapshot = manager.botWorkspaces(target, snapshot, action)
+        removing = null
+        adding = null
+        mode = RemoteBotWorkspaceModeFfi.READ
+    }
+    // Routine access is independent of the Bot’s other folder grants.
+    fun requestRoutines(operation: suspend () -> List<RemoteBotRoutineFfi>) = runRequest {
+        routineError = false
+        try { routines = operation() }
+        catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) { routines = null; routineError = true }
+    }
+    LaunchedEffect(target) { submit(BotFolderAction.Load) }
+    val held = snapshot
+    val enabled = !busy && !failed
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(botName + " · " + stringResource(R.string.remote_bot_folders)) },
+        confirmButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_done)) } },
+        dismissButton = {
+            TextButton(enabled = !busy, onClick = { submit(BotFolderAction.Load) }) {
+                Text(stringResource(R.string.settings_linux_refresh_button))
+            }
+        },
+        text = {
+            Column {
+                if (busy) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                if (failed) Text(stringResource(R.string.remote_bot_folder_error), color = MaterialTheme.colorScheme.error)
+                if (held != null) LazyColumn(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (held.requests.isNotEmpty()) item { Text(stringResource(R.string.remote_bot_folder_requests), fontWeight = FontWeight.SemiBold) }
+                    items(held.requests) { request ->
+                        Text(request.path)
+                        Text(stringResource(if (request.mode == RemoteBotWorkspaceModeFfi.READ) R.string.settings_linux_read_only else R.string.settings_linux_read_write))
+                        if (request.reason.isNotBlank()) Text(request.reason)
+                        Row {
+                            TextButton(enabled = enabled, onClick = { submit(BotFolderAction.Decide(request.requestId, RemoteBotWorkspaceDecisionFfi.APPROVE)) }) {
+                                Text(stringResource(R.string.permission_allow))
+                            }
+                            TextButton(enabled = enabled, onClick = { submit(BotFolderAction.Decide(request.requestId, RemoteBotWorkspaceDecisionFfi.DENY)) }) {
+                                Text(stringResource(R.string.permission_deny))
+                            }
+                        }
+                    }
+                    if (held.workspaces.isEmpty()) item { Text(stringResource(R.string.remote_bot_folder_empty)) }
+                    items(held.workspaces) { folder ->
+                        HorizontalDivider()
+                        Text(folder.label, fontWeight = FontWeight.SemiBold)
+                        Text(folder.path, style = MaterialTheme.typography.bodySmall)
+                        FolderModes(folder.mode, enabled) { submit(BotFolderAction.Change(folder.workspaceId, it)) }
+                        Row {
+                            TextButton(enabled = enabled, onClick = { runRequest {
+                                onOpen(manager.createBotThreadInFolder(target, held, folder.workspaceId))
+                            } }) { Text(stringResource(R.string.remote_bot_new_chat)) }
+                            TextButton(enabled = enabled, onClick = { removing = folder.workspaceId }) {
+                                Text(stringResource(R.string.settings_parity_remove), color = MaterialTheme.colorScheme.error)
+                            }
+                        }
+                    }
+                    item {
+                        HorizontalDivider()
+                        TextButton(enabled = enabled, onClick = { requestRoutines { manager.botRoutines(target) } }) {
+                            Text(stringResource(R.string.bot_routine_folders))
+                        }
+                        if (routineError) Text(stringResource(R.string.bot_routine_unavailable), color = MaterialTheme.colorScheme.error)
+                        if (routines?.isEmpty() == true) Text(stringResource(R.string.bot_routine_none))
+                    }
+                    items(routines.orEmpty()) { task ->
+                        BotRoutineFolder(task, held, enabled) { id ->
+                            requestRoutines { manager.setBotRoutineWorkspace(target, held, task, id) }
+                        }
+                    }
+                    if (held.projects.isNotEmpty()) item { Text(stringResource(R.string.remote_bot_folder_add), fontWeight = FontWeight.SemiBold) }
+                    items(held.projects) { project ->
+                        TextButton(enabled = enabled, onClick = {
+                            adding = project.path.takeUnless { adding == it }
+                            mode = RemoteBotWorkspaceModeFfi.READ
+                        }) { Text(project.label) }
+                        Text(project.path, style = MaterialTheme.typography.bodySmall)
+                        if (adding == project.path) {
+                            FolderModes(mode, enabled) { mode = it }
+                            Button(enabled = enabled, onClick = { submit(BotFolderAction.Add(project.path, mode)) }) {
+                                Text(stringResource(R.string.workspace_confirm_add))
+                            }
+                        }
+                    }
+                }
+            }
+        },
+    )
+    held?.workspaces?.firstOrNull { it.workspaceId == removing }?.let { folder ->
+        AlertDialog(onDismissRequest = { removing = null },
+            title = { Text(folder.label) },
+            text = { Text(folder.path + "\n" + stringResource(R.string.remote_bot_folder_remove_note)) },
+            confirmButton = { TextButton(enabled = enabled, onClick = {
+                removing = null
+                submit(BotFolderAction.Remove(folder.workspaceId))
+            }) { Text(stringResource(R.string.settings_parity_remove), color = MaterialTheme.colorScheme.error) } },
+            dismissButton = { TextButton(onClick = { removing = null }) { Text(stringResource(R.string.common_cancel)) } })
+    }
+}
+
+@Composable
+private fun BotRoutineFolder(
+    task: RemoteBotRoutineFfi,
+    snapshot: RemoteBotWorkspacesFfi,
+    enabled: Boolean,
+    onSelect: (String?) -> Unit,
+) {
+    var expanded by remember(task.routineId) { mutableStateOf(false) }
+    val own = stringResource(R.string.bot_routine_default_folder)
+    val label = if (task.workspaceId == null) own
+        else snapshot.workspaces.firstOrNull { it.workspaceId == task.workspaceId }?.label
+            ?: stringResource(R.string.bot_routine_removed_folder)
+    Text(task.name.ifBlank { task.routineId } + " · " + task.cron, fontWeight = FontWeight.SemiBold)
+    Box {
+        TextButton(enabled = enabled, onClick = { expanded = true }) { Text(label) }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            DropdownMenuItem(text = { Text(own) }, enabled = enabled && task.workspaceId != null,
+                onClick = { expanded = false; onSelect(null) })
+            snapshot.workspaces.forEach { folder ->
+                DropdownMenuItem(text = { Column { Text(folder.label); Text(folder.path, style = MaterialTheme.typography.bodySmall) } },
+                    enabled = enabled && folder.workspaceId != task.workspaceId,
+                    onClick = { expanded = false; onSelect(folder.workspaceId) })
+            }
+        }
+    }
+}
+
+@Composable
+private fun FolderModes(mode: RemoteBotWorkspaceModeFfi, enabled: Boolean, onChange: (RemoteBotWorkspaceModeFfi) -> Unit) {
+    Row {
+        RemoteBotWorkspaceModeFfi.entries.forEach { choice ->
+            TextButton(enabled = enabled && mode != choice, onClick = { onChange(choice) }) {
+                Text(stringResource(if (choice == RemoteBotWorkspaceModeFfi.READ) R.string.settings_linux_read_only else R.string.settings_linux_read_write),
+                    fontWeight = if (choice == mode) FontWeight.Bold else FontWeight.Normal)
+            }
+        }
+    }
 }

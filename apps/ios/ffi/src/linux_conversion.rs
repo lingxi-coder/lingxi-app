@@ -43,38 +43,44 @@ pub(super) fn rootfs_state_to_ffi(
 }
 
 #[cfg(feature = "uniffi")]
+pub(super) fn require_mobile_linux(
+    mode: mobile_linux_api::MobileLinuxRuntimeMode,
+) -> Result<MobileLinuxRuntimeModeFfi, MobileLinuxOperationFfiError> {
+    match mode {
+        mobile_linux_api::MobileLinuxRuntimeMode::MobileLinux => {
+            Ok(MobileLinuxRuntimeModeFfi::MobileLinux)
+        }
+        mobile_linux_api::MobileLinuxRuntimeMode::Legacy => {
+            Err(MobileLinuxOperationFfiError::Unsupported)
+        }
+    }
+}
+
+#[cfg(feature = "uniffi")]
 pub(super) fn capability_to_ffi(
     capability: mobile_linux_api::MobileLinuxCapability,
-) -> MobileLinuxCapabilityFfi {
-    MobileLinuxCapabilityFfi {
+) -> Result<MobileLinuxCapabilityFfi, MobileLinuxOperationFfiError> {
+    Ok(MobileLinuxCapabilityFfi {
         available: capability.available,
         backend: mobile_linux_backend_name(capability.backend),
-        mode: match capability.mode {
-            mobile_linux_api::MobileLinuxRuntimeMode::Legacy => MobileLinuxRuntimeModeFfi::Legacy,
-            mobile_linux_api::MobileLinuxRuntimeMode::MobileLinux => {
-                MobileLinuxRuntimeModeFfi::MobileLinux
-            }
-        },
+        mode: require_mobile_linux(capability.mode)?,
         reason: capability.reason,
         streaming_output: capability.streaming_output,
         background_processes: capability.background_processes,
         pty: capability.pty,
         bind_mounts: capability.bind_mounts,
         rootfs_integrity: capability.rootfs_integrity,
-    }
+    })
 }
 
 #[cfg(feature = "uniffi")]
-pub(super) fn status_to_ffi(status: mobile_linux_api::RootfsStatus) -> MobileLinuxStatusFfi {
-    MobileLinuxStatusFfi {
+pub(super) fn status_to_ffi(
+    status: mobile_linux_api::RootfsStatus,
+) -> Result<MobileLinuxStatusFfi, MobileLinuxOperationFfiError> {
+    Ok(MobileLinuxStatusFfi {
         state: rootfs_state_to_ffi(status.state),
         backend: mobile_linux_backend_name(status.backend),
-        mode: match status.mode {
-            mobile_linux_api::MobileLinuxRuntimeMode::Legacy => MobileLinuxRuntimeModeFfi::Legacy,
-            mobile_linux_api::MobileLinuxRuntimeMode::MobileLinux => {
-                MobileLinuxRuntimeModeFfi::MobileLinux
-            }
-        },
+        mode: require_mobile_linux(status.mode)?,
         platform: status.platform,
         abi: status.abi,
         version: status.version,
@@ -87,7 +93,7 @@ pub(super) fn status_to_ffi(status: mobile_linux_api::RootfsStatus) -> MobileLin
         installed_size_bytes: status.installed_size_bytes,
         writable_guest_paths: status.writable_guest_paths,
         last_error: status.last_error,
-    }
+    })
 }
 
 #[cfg(feature = "uniffi")]

@@ -24,6 +24,17 @@ final class TeamDiscussionCache {
             let start: Int
             let rows: [StreamRow]
             fileprivate let inputs: (String?, Int, String, TimeZone, Int)
+            private var placement: (conversation: String, tasks: [TeamTask], older: Bool, standalone: Bool, value: TeamTaskPlacement)?
+
+            func taskPlacement(conversation: String, messages: [TeamMessage], tasks: [TeamTask],
+                               older: Bool, standalone: Bool) -> TeamTaskPlacement {
+                if let placement, placement.conversation == conversation, placement.tasks == tasks,
+                   placement.older == older, placement.standalone == standalone { return placement.value }
+                let value = TeamTaskPlacement(conversationID: conversation, visible: messages[start...], tasks: tasks,
+                                              olderHidden: start > 0 || older, includeStandalone: standalone)
+                placement = (conversation, tasks, older, standalone, value)
+                return value
+            }
 
             fileprivate init(_ messages: [StreamMessage], startId: String?, windowed: Bool, anchor: Int,
                              uid: String, nowMs: Int64, zone: TimeZone, day: Int) {
@@ -685,8 +696,15 @@ struct TeamConversationView: View {
         let earlierPosts = discussion.earlierPosts
         // A reply nobody asked for has no task in the Chat: it is a row of its own at the end, as the stream is.
         let heldList = held.list
-        let heldRows = TeamHeldRules.place(heldList.rows, listed: Set(context.model.tasks.map(\.taskId))).orphans
-        let showPlaceholder = messages.isEmpty && outbox.isEmpty && windowFirst == nil
+        let heldRows = openPostID == nil ? TeamHeldRules.place(heldList.rows, listed: Set(context.model.tasks.map(\.taskId))).orphans : []
+        let taskNotices = Set(context.model.tasks.compactMap { task in
+            task.conversationId == conversation.id ? task.noticeMessageID(viewer: context.viewer) : nil
+        })
+        let placement = window.taskPlacement(conversation: conversation.id, messages: messages, tasks: context.model.tasks,
+                                             older: context.model.hasOlderMessages,
+                                             standalone: openPostID == nil && windowFirst == nil && !context.model.hasLaterMessages)
+        let showPlaceholder = messages.isEmpty && outbox.isEmpty && windowFirst == nil &&
+            heldRows.isEmpty && placement.head.isEmpty && placement.tail.isEmpty
         return ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
                 if notificationFailed {
@@ -742,6 +760,7 @@ struct TeamConversationView: View {
                             .frame(maxWidth: .infinity).padding(.vertical, 24)
                     }
                 }
+                taskRows(placement.head, context: context)
                 ForEach(rows, id: \.key) { row in
                     switch row {
                     case let .date(_, atMs, kind):
@@ -752,9 +771,11 @@ struct TeamConversationView: View {
                         if let message = byID[item.id] {
                             let exposed = visibleMessageIDs.contains(row.key)
                             let reading = exposed ? readRef : nil
-                            let observing = exposed ? observationRef : nil
+                            let noticeID = message.notificationObservationID(viewer: context.uid, teamTaskNotices: taskNotices)
+                            let observing = exposed && noticeID != nil ? observationRef : nil
                             TeamMessageCell(
                                 message: message, grouped: grouped, context: context, quote: quote(of: message, byID: byID, context: context),
+                                taskIDs: placement.inlineIDs[message.id] ?? [],
                                 onReply: locked || !canReply(to: message, context: context) ? nil : { startReply($0, context: context) },
                                 onEdit: context.isMine(message) && context.participant && message.decision == nil && message.kind != "visualization" && !(message.waitId != nil && message.artifactId != nil) ? { beginEdit($0) } : nil,
                                 onRecall: context.isMine(message) && context.participant && message.decision == nil ? { recalling = $0 } : nil,
@@ -773,7 +794,7 @@ struct TeamConversationView: View {
                                 observeVisible([message.seq], context: context)
                             }
                             .task(id: observing) {
-                                guard let observing, let messageID = message.notificationObservationID(viewer: context.uid),
+                                guard let observing, let messageID = noticeID,
                                       !viewedNotificationMessages.contains(messageID) else { return }
                                 do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
                                 guard !Task.isCancelled, observing == activeInboxRef, visibleMessageIDs.contains(row.key),
@@ -793,9 +814,11 @@ struct TeamConversationView: View {
                                 .buttonStyle(.borderless)
                                 .padding(.horizontal, 16)
                             }
+                            taskRows(placement.after[message.id] ?? [], context: context)
                         }
                     }
                 }
+                taskRows(placement.tail, context: context)
                 if windowFirst == nil, openPostID == nil, context.model.hasLaterMessages {
                     HStack {
                         Button("teams_live_load_more") {
@@ -946,6 +969,14 @@ struct TeamConversationView: View {
         let anchored: Bool
         let loaded: Bool
         let target: Int?
+    }
+
+    private func taskRows(_ tasks: [TeamTask], context: TeamConversationContext) -> some View {
+        ForEach(tasks) { task in
+            TeamConversationTaskCard(task: task, context: context)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 4)
+        }
     }
 
     /// Shows the 100 messages before the oldest one on screen, and keeps the reader where they were.

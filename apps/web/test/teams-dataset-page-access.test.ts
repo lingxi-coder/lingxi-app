@@ -7,9 +7,8 @@ import { hostNode, reactTestRenderer, scenario, withDom } from './support/worksp
 const { DatasetPageCard } = loadTeamsModule<typeof import('../../../packages/teams/DatasetPage')>('DatasetPage');
 const { create, act } = reactTestRenderer();
 
-for (const legacy of [false, true]) scenario(legacy
-  ? 'a legacy dataset renderer still obtains its title and checks access using describe'
-  : 'a dataset page mounts in one request, verifies while visible and closes on revocation', async context => {
+for (const failure of ['revoked', 'invalid-verification', 'missing-title']) scenario(
+  `dataset page uses mount and verify only and closes on ${failure}`, async context => {
   withDom(context);
   const tab = new EventTarget(), calls: string[] = [];
   let tick: (() => void) | undefined, revoked = false;
@@ -23,14 +22,15 @@ for (const legacy of [false, true]) scenario(legacy
       const { action, session } = input.request as { action: string; session?: string };
       calls.push(action);
       if (action === 'mount') {
-        return { session: 'session', png: 'abc', accessibility: [], approvals: [], ...(!legacy && { title: 'Orders' }) } as T;
+        return { session: 'session', png: 'abc', accessibility: [], approvals: [], ...(failure !== 'missing-title' && { title: 'Orders' }) } as T;
       }
       if (action === 'close') {
         assert.equal(session, 'session');
         return { closed: true } as T;
       }
-      if (revoked) throw new Error('DATA_ACCESS_REQUIRED');
-      return (legacy ? { title: 'Orders' } : { verified: true }) as T;
+      assert.equal(action, 'verify');
+      if (revoked && failure === 'revoked') throw new Error('DATA_ACCESS_REQUIRED');
+      return (revoked ? {} : { verified: true }) as T;
     },
   };
   let tree: ReturnType<typeof create>;
@@ -40,7 +40,14 @@ for (const legacy of [false, true]) scenario(legacy
   });
   context.after(async () => { await act(async () => tree.unmount()); });
   await act(async () => tree.root.findAllByType('button')[0].props.onClick());
-  const opening = legacy ? ['mount', 'describe'] : ['mount'];
+  if (failure === 'missing-title') {
+    assert.deepEqual(calls, ['mount', 'close']);
+    assert.equal(tree.root.findAllByType('img').length, 0);
+    assert.equal(tree.root.findAllByProps({ role: 'alert' }).length, 1);
+    assert.equal(tick, undefined);
+    return;
+  }
+  const opening = ['mount'];
   assert.deepEqual(calls, opening);
   assert.equal(tree.root.findByType('img').props.alt, 'Orders');
   assert.ok(tick);
@@ -48,10 +55,10 @@ for (const legacy of [false, true]) scenario(legacy
   assert.deepEqual(calls, opening);
   await act(async () => { Object.assign(document, { hidden: false }); tab.dispatchEvent(new Event('visibilitychange')); });
   for (let i = 0; i < 3; i++) await act(async () => tick!());
-  assert.deepEqual(calls, [...opening, ...Array(4).fill(legacy ? 'describe' : 'verify')]);
+  assert.deepEqual(calls, [...opening, ...Array(4).fill('verify')]);
   revoked = true;
   await act(async () => tick!());
-  assert.equal(calls.at(-1), 'close');
+  assert.deepEqual(calls, [...opening, ...Array(5).fill('verify'), 'close']);
   assert.equal(tree.root.findAllByType('img').length, 0);
   assert.equal(tick, undefined);
 });

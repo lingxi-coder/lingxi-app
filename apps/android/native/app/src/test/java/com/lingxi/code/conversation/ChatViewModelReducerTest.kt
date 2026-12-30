@@ -66,6 +66,152 @@ import org.junit.Test
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class ChatViewModelReducerTest {
+    @Test fun onlyMatchingCompleteSnapshotsRetireStaleTasksAndKeepRacingMutations() = runTest(dispatcher) {
+        val source = RecordingSource()
+        val vm = ChatViewModel(source = source)
+        vm.applyActivatedSession(ActivatedSession("session-a", emptyList(), SessionActivationKind.Started,
+            com.lingxi.code.model.SessionMode.Code))
+        fun refresh(): String {
+            vm.refreshExecutionStatus()
+            return checkNotNull(source.commands.filterIsInstance<ClientCommand.TaskList>().last().requestId)
+        }
+        vm.reduceClientEvent(ClientEvent.TaskRow(
+            TaskRowDto("old", "shell", TaskStatusDto.RUNNING, "test".toClientTextDto(), null, null)))
+        val failed = refresh()
+        vm.reduceClientEvent(ClientEvent.TaskListComplete("stale", 0uL, null))
+        vm.reduceClientEvent(ClientEvent.TaskListComplete(failed, 0uL, "unavailable"))
+        assertTrue("old" in vm.state.value.activeBackgroundTaskIds)
+        vm.reduceClientEvent(ClientEvent.TaskListComplete(refresh(), 1uL, null))
+        assertTrue("old" in vm.state.value.activeBackgroundTaskIds)
+        val current = refresh()
+        vm.reduceClientEvent(ClientEvent.TaskLifecycle("""{"type":"system","subtype":"task_started","task_id":"new","task_type":"local_agent","description":"check"}"""))
+        vm.reduceClientEvent(ClientEvent.TaskListComplete(current, 0uL, null))
+        assertEquals(setOf("new"), vm.state.value.activeBackgroundTaskIds)
+        assertEquals(setOf("new"), vm.state.value.backgroundTasks.keys)
+        vm.reduceClientEvent(ClientEvent.TaskLifecycle("""{"type":"system","subtype":"task_updated","task_id":"new","patch":{"status":"completed"}}"""))
+        vm.reduceClientEvent(ClientEvent.TaskLifecycle("invalid"))
+        assertTrue(vm.state.value.activeBackgroundTaskIds.isEmpty())
+        assertEquals("check", vm.state.value.backgroundTasks["new"]?.description)
+    }
+
+    @Test fun taskMessagesUseTheHumanRouteOnlyForLocalAgentsAndPreserveInput() = runTest(dispatcher) {
+        val source = RecordingSource()
+        val vm = ChatViewModel(source = source)
+        vm.applyActivatedSession(ActivatedSession("session-a", emptyList(), SessionActivationKind.Started,
+            com.lingxi.code.model.SessionMode.Code))
+        vm.reduceClientEvent(ClientEvent.TaskRow(
+            TaskRowDto("a", "local_agent", TaskStatusDto.RUNNING, "test".toClientTextDto(), null, null)))
+        vm.reduceClientEvent(ClientEvent.TaskRow(
+            TaskRowDto("b", "local_bash", TaskStatusDto.RUNNING, "shell".toClientTextDto(), null, null)))
+        val text = "  continue\nnext line"
+        assertFalse(vm.sendTaskMessage("a", " \n"))
+        assertFalse(vm.sendTaskMessage("b", text))
+        assertFalse(vm.sendTaskMessage("unknown", text))
+        assertTrue(vm.sendTaskMessage("a", text))
+        val command = ClientCommand.TaskMessage("a", text)
+        assertTrue(requiresAiSharing(command))
+        assertEquals(listOf(command), source.commands.filterIsInstance<ClientCommand.TaskMessage>())
+        assertTrue(source.submitted.isEmpty())
+    }
+
+    @Test fun outputPollsReReadTheUnterminatedLineAndRecoverGaps() {
+        fun chunk(text: String, lines: Int) = ClientEvent.TaskOutputChunk("a", text, lines.toULong(), false)
+        val start = mergeTaskOutput(null, chunk("one\ntw", 2))
+        assertEquals(1uL, start.nextOffset)
+        val next = mergeTaskOutput(start, chunk("two\nthree", 3))
+        assertEquals("one\ntwo\nthree", next.content)
+        assertEquals(next, mergeTaskOutput(next, chunk("three", 3)))
+        val gap = mergeTaskOutput(next, chunk("unknown", 9))
+        assertTrue(gap.truncated)
+        assertEquals(0uL, gap.nextOffset)
+        assertEquals("unknown", gap.content)
+        val tail = mergeTaskOutput(null, chunk("🙂" + "a".repeat(256 * 1024 - 1), 1))
+        assertTrue(tail.truncated)
+        assertEquals(256 * 1024 - 1, tail.content.length)
+        assertTrue(tail.content.all { it == 'a' })
+    }
+
+    @Test fun reopeningInspectorDrainsPreviousReadBeforeFetchingAnotherOffset() = runTest(dispatcher) {
+        val source = RecordingSource()
+        val vm = ChatViewModel(source = source)
+        vm.applyActivatedSession(ActivatedSession("session-a", emptyList(), SessionActivationKind.Started,
+            com.lingxi.code.model.SessionMode.Code))
+        runCurrent()
+        vm.reduceClientEvent(ClientEvent.TaskRow(
+            TaskRowDto("a", "shell", TaskStatusDto.RUNNING, "test".toClientTextDto(), null, null)))
+        val abandoned = async { vm.readTaskOutput("a", 3uL) }
+        runCurrent()
+        abandoned.cancel()
+        val reopened = async { vm.readTaskOutput("a", 0uL) }
+        runCurrent()
+        assertEquals(1, source.commands.filterIsInstance<ClientCommand.TaskOutput>().size)
+        vm.reduceClientEvent(ClientEvent.TaskOutputChunk("a", "stale", 4uL, false))
+        runCurrent()
+        assertFalse(reopened.isCompleted)
+        assertEquals(2, source.commands.filterIsInstance<ClientCommand.TaskOutput>().size)
+        vm.reduceClientEvent(ClientEvent.TaskOutputChunk("a", "fresh", 1uL, false))
+        assertEquals("fresh", reopened.await()?.content)
+    }
+
+    @Test fun taskInspectorMatchesRepliesAndOnlyStopsLiveTasks() = runTest(dispatcher) {
+        val source = RecordingSource()
+        val vm = ChatViewModel(source = source)
+        vm.applyActivatedSession(ActivatedSession("session-a", emptyList(), SessionActivationKind.Started,
+            com.lingxi.code.model.SessionMode.Code))
+        runCurrent()
+        vm.reduceClientEvent(ClientEvent.TaskRow(
+            TaskRowDto("a", "shell", TaskStatusDto.RUNNING, "test".toClientTextDto(), null, null)))
+        val page = async { vm.readTaskOutput("a", 3uL) }
+        runCurrent()
+        assertTrue(source.commands.contains(ClientCommand.TaskOutput("a", 3uL)))
+        vm.reduceClientEvent(ClientEvent.TaskOutputChunk("b", "unrelated", 4uL, false))
+        runCurrent()
+        assertFalse(page.isCompleted)
+        vm.reduceClientEvent(ClientEvent.TaskOutputChunk("a", "valid", 4uL, false))
+        assertEquals("valid", page.await()?.content)
+        vm.stopBackgroundTask("a")
+        runCurrent()
+        vm.reduceClientEvent(ClientEvent.TaskStatusChanged("a", TaskStatusDto.COMPLETED, null, null))
+        vm.stopBackgroundTask("a")
+        vm.stopBackgroundTask("unknown")
+        runCurrent()
+        assertEquals(listOf(ClientCommand.TaskStop("a")), source.commands.filterIsInstance<ClientCommand.TaskStop>())
+        assertNull(vm.readTaskOutput("unknown", 0uL))
+    }
+
+    @Test fun continuationReplacesOnlyTheLastAliasAndConsumesPrefixOnce() {
+        val vm = newVm()
+        vm.reduce(ReplyEvent.Delta("obsolete"))
+        vm.reduceClientEvent(ClientEvent.AssistantBlockIdentity(1uL, "a"))
+        vm.reduceClientEvent(ClientEvent.AssistantBlockIdentity(2uL, "b"))
+        vm.reduce(ReplyEvent.Tombstone("a"))
+        assertEquals("b", vm.state.value.streamingMessage?.transcriptUuid)
+        vm.reduce(ReplyEvent.Continuation(listOf("b"), "part "))
+        assertNull(vm.state.value.streamingMessage)
+        vm.reduce(ReplyEvent.AssistantBlockStart)
+        vm.reduce(ReplyEvent.Delta("two"))
+        vm.reduce(ReplyEvent.AssistantBlockStart)
+        assertEquals("part two", vm.state.value.streamingMessage?.text)
+    }
+
+    @Test fun pluginStatusesAndTransientNoticesAreIndependentAndSessionScoped() = runTest(dispatcher) {
+        val vm = newVm()
+        vm.reduceClientEvent(ClientEvent.UiStatus("a", "old".toClientTextDto()))
+        vm.reduceClientEvent(ClientEvent.UiStatus("b", "other".toClientTextDto()))
+        vm.reduceClientEvent(ClientEvent.UiStatus("a", "new".toClientTextDto()))
+        vm.reduceClientEvent(ClientEvent.UiStatus("b", null))
+        assertEquals(mapOf("a" to "new"), vm.state.value.pluginStatuses)
+        vm.reduceClientEvent(ClientEvent.UiToast("a", "first".toClientTextDto(), 50uL))
+        runCurrent()
+        vm.reduceClientEvent(ClientEvent.UiNotify("b", "second".toClientTextDto()))
+        testScheduler.advanceTimeBy(100)
+        assertEquals("second", vm.state.value.pluginToast)
+        testScheduler.advanceTimeBy(4000)
+        assertNull(vm.state.value.pluginToast)
+        vm.reduceClientEvent(ClientEvent.SessionEnded)
+        assertTrue(vm.state.value.pluginStatuses.isEmpty())
+    }
+
     @Test fun splitUtf16ReplyUsesOneLiveRowAndResetsAfterTurnEnd() {
         val vm = newVm()
         fun delta(vararg units: Int) = clientEventToReply(ClientEvent.TextDelta(
@@ -390,6 +536,16 @@ class ChatViewModelReducerTest {
      * the overlapping-submit guard and the cancel reset be asserted.
      */
     private class RecordingSource : ConversationSource, SlashCommandConversationSource {
+        override suspend fun refreshExecutionStatus(requestId: String) {
+            submitClientCommand(ClientCommand.TaskList(null, requestId))
+        }
+        override val canWithdrawQueuedPrompt = true
+        val withdrawals = mutableListOf<Long>()
+        var withdrawalReceipt = true
+        override suspend fun withdrawQueuedPrompt(expectedSessionId: String, turnId: Long): Boolean {
+            withdrawals += turnId
+            return withdrawalReceipt
+        }
         val submitted = mutableListOf<String>()
         val pending = mutableListOf<List<UShort>>()
         val commands = mutableListOf<ClientCommand>()
@@ -412,7 +568,11 @@ class ChatViewModelReducerTest {
             commands += command
             if (command is ClientCommand.SendPrompt) pending += command.text.codeUnits.toList()
         }
-        override fun submitSlashCommand(raw: ClientTextDto, images: List<ImageRefDto>, turnId: Long): Flow<ReplyEvent> {
+        override fun submitSlashCommand(
+            raw: ClientTextDto, images: List<ImageRefDto>, turnId: Long,
+            onNotAdmitted: () -> Unit, tryBeginNative: () -> Boolean,
+        ): Flow<ReplyEvent> {
+            if (!tryBeginNative()) throw kotlinx.coroutines.CancellationException("Turn cancelled before submission")
             slashRequests += raw.codeUnits.toList() to turnId
             slashImageRequests += images
             return never.asSharedFlow()
@@ -658,6 +818,52 @@ class ChatViewModelReducerTest {
     }
 
     @Test
+    fun withdrawingQueuedInputRestoresOnlyThatDraftAndNeverCancelsTheOwner() = runTest(dispatcher) {
+        val source = RecordingSource()
+        val vm = ChatViewModel(source = source)
+        vm.send("same text")
+        runCurrent()
+        var revision = 1
+        var preserved = 0
+        var restored = 0
+        val gate = ComposerRestoreGate({ revision }, { preserved++ }) { restored++ }
+        vm.send("same text", onNotAdmitted = gate::rejected)
+        gate.cleared()
+        runCurrent()
+        val queued = vm.state.value.editableQueuedPrompts.keys.single()
+        revision++
+        vm.withdrawQueuedPrompt(queued)
+        vm.withdrawQueuedPrompt(queued)
+        runCurrent()
+        assertEquals(listOf(queued), source.withdrawals)
+        assertEquals(1, preserved)
+        assertEquals(0, restored)
+        assertTrue(vm.state.value.editableQueuedPrompts.isEmpty())
+        assertEquals("same text", vm.state.value.messages.single().text)
+        assertTrue(vm.state.value.streaming)
+        assertEquals(0, source.cancelCount)
+    }
+
+    @Test
+    fun claimedQueuedInputsCannotBeWithdrawnOrRestored() = runTest(dispatcher) {
+        val source = RecordingSource().apply { withdrawalReceipt = false }
+        val vm = ChatViewModel(source = source)
+        vm.send("active")
+        runCurrent()
+        var restored = false
+        vm.send("late", onNotAdmitted = { restored = true })
+        runCurrent()
+        val late = vm.state.value.editableQueuedPrompts.keys.single()
+        vm.withdrawQueuedPrompt(late)
+        runCurrent()
+        assertFalse(restored)
+        assertTrue(vm.state.value.editableQueuedPrompts.isEmpty())
+        assertEquals(2, vm.state.value.messages.size)
+        assertTrue(vm.state.value.streaming)
+        assertEquals(0, source.cancelCount)
+    }
+
+    @Test
     fun userTranscriptIdentityUsesExactSubmittedTurnAndNeverTextMatching() = runTest(dispatcher) {
         val source = RecordingSource()
         val vm = ChatViewModel(source = source)
@@ -777,6 +983,37 @@ class ChatViewModelReducerTest {
     private fun newVm() = ChatViewModel(StubSource())
 
     @Test
+    fun storagePauseFollowsEngineConfirmationAndSessionEnd() {
+        val vm = newVm()
+        vm.reduceClientEvent(ClientEvent.SessionStorageState(true))
+        vm.reduce(ReplyEvent.End)
+        assertTrue(vm.state.value.storagePaused)
+        vm.reduceClientEvent(ClientEvent.SessionStorageState(false))
+        assertFalse(vm.state.value.storagePaused)
+        vm.reduceClientEvent(ClientEvent.SessionStorageState(true))
+        vm.reduceClientEvent(ClientEvent.SessionEnded)
+        assertFalse(vm.state.value.storagePaused)
+    }
+
+    @Test
+    fun fallbackModelIsAnAnswerReceiptAndNeverChangesThePicker() {
+        val vm = newVm()
+        val picked = vm.state.value.model
+        vm.reduce(ReplyEvent.Thinking)
+        vm.reduce(checkNotNull(clientEventToReply(ClientEvent.QueryModelChange("served-model"))))
+        vm.reduce(ReplyEvent.Delta("a"))
+        vm.reduce(ReplyEvent.Delta("b"))
+        assertEquals("served-model", vm.state.value.streamingMessage?.servedModel)
+        vm.reduce(ReplyEvent.MessageComplete(Message(role = Role.Ai, text = "ab")))
+        vm.reduce(ReplyEvent.End)
+        assertEquals("served-model", vm.state.value.messages.last().servedModel)
+        assertEquals(picked, vm.state.value.model)
+        vm.reduce(ReplyEvent.Thinking)
+        vm.reduce(ReplyEvent.Delta("next"))
+        assertNull(vm.state.value.streamingMessage?.servedModel)
+    }
+
+    @Test
     fun promptSuggestionPreservesWireUtf16ForEditableDraft() {
         val vm = newVm()
         val suggestion = "继续检查 \uD83D\uDD0Dx\uD800".toClientTextDto()
@@ -818,6 +1055,7 @@ class ChatViewModelReducerTest {
         runCurrent()
 
         assertEquals(1, source.commands.count { it is ClientCommand.ForceCompact })
+        assertEquals(listOf("/compact"), source.commands.filterIsInstance<ClientCommand.RecordPromptSuggestionSubmission>().map { it.text })
         assertEquals("/compact", vm.state.value.messages.single().text)
         assertEquals(CompactionProgressStatus.Running, vm.state.value.compaction?.status)
         assertNull(vm.state.value.compaction?.startedAtMillis)
@@ -895,6 +1133,7 @@ class ChatViewModelReducerTest {
         val slashTurnId = source.slashRequests.single().second
         assertTrue(source.submitted.isEmpty())
         assertTrue(source.commands.none { it is ClientCommand.SendPrompt })
+        assertTrue(source.commands.none { it is ClientCommand.RecordPromptSuggestionSubmission })
         vm.reduce(ReplyEvent.CommandOutput("Available commands", isError = false, turnId = slashTurnId.toULong()))
 
         assertTrue(vm.state.value.messages.isEmpty())
@@ -1553,7 +1792,7 @@ class ChatViewModelReducerTest {
         val settled = vm.state.value
 
         // The delayed native notification uses the SDK's alternate UUID spelling.
-        assertFalse(source.publish(ClientEvent.TurnRecoveryState(paused.copy(sessionId = "sess:${session.uppercase()}"))))
+        assertFalse(source.publish(ClientEvent.TurnRecoveryState(paused.copy(sessionId = session.uppercase()))))
         runCurrent()
         assertEquals(settled, vm.state.value)
 
@@ -2215,6 +2454,46 @@ class ChatViewModelReducerTest {
         assertEquals(prompt.map { it.code.toUShort() }, source.pending.single())
         assertEquals(row, vm.state.value.streamingMessage!!.id)
         assertEquals("😀", vm.state.value.streamingMessage!!.text)
+    }
+
+    @Test
+    fun liveCoordinatorWorkersOverrideStaleRostersWithoutLosingReportMetadata() {
+        val vm = newVm()
+        val session = vm.state.value.session.id
+        val summary = SessionAgentSummaryDto(reportDelivery = "flagged", agentId = "agent:worker",
+            name = "snapshot".toClientTextDto(), agentType = "worker", model = "model", modelProfile = null,
+            status = "completed", latestActivity = "report".toClientTextDto(), updatedAtMs = 10uL)
+        fun worker(status: String) = vm.reduceClientEvent(ClientEvent.CoordinatorWorker(
+            com.lingxi.code.bindings.client.CoordinatorWorkerDto(summary.agentId, "live", "executor", status)))
+        worker("working")
+        vm.reduceClientEvent(ClientEvent.SessionAgentList(session, listOf(summary)))
+        vm.reduceClientEvent(ClientEvent.SessionAgentUpdated(session, summary))
+        vm.reduceClientEvent(ClientEvent.SessionAgentList(session, emptyList()))
+        val live = vm.state.value.sessionAgents.single()
+        assertEquals("running", live.status)
+        assertEquals("live", live.name)
+        assertEquals("model", live.model)
+        assertEquals("flagged", live.reportDelivery)
+        worker("failed")
+        vm.reduceClientEvent(ClientEvent.SessionAgentList(session, listOf(summary)))
+        assertEquals("failed", vm.state.value.sessionAgents.single().status)
+        vm.reduceClientEvent(ClientEvent.SessionAgentList(session, emptyList()))
+        assertTrue(vm.state.value.sessionAgents.isEmpty())
+    }
+
+    @Test
+    fun workspaceAttachmentsAreDeduplicatedDisplayPathsAndResetOnSessionSwitch() {
+        val vm = newVm()
+        fun attach(path: String) = vm.reduceClientEvent(ClientEvent.Attachment(
+            com.lingxi.code.bindings.client.AttachmentDto.NestedMemory(path)))
+        attach("sub/LINGXI.md")
+        attach("sub/LINGXI.md")
+        attach("   ")
+        attach("other/LINGXI.md")
+        assertEquals(listOf("sub/LINGXI.md", "other/LINGXI.md"), vm.state.value.workspaceAttachments.toList())
+        vm.applyActivatedSession(ActivatedSession("other", emptyList(), SessionActivationKind.Resumed,
+            com.lingxi.code.model.SessionMode.Code))
+        assertTrue(vm.state.value.workspaceAttachments.isEmpty())
     }
 
     @Test
@@ -3127,6 +3406,86 @@ class ChatViewModelReducerTest {
     }
 
     @Test
+    fun childTranscriptRejectsRowsWithoutHostIdentityAndStaleSnapshots() {
+        val empty = SessionAgentTranscriptState()
+        val row = com.lingxi.code.bindings.client.SessionAgentMessageRowDto(0uL, "host-id",
+            MessageDto(transcriptUuid = null, role = "assistant", blocks = emptyList()), null)
+        fun snapshot(vararg rows: com.lingxi.code.bindings.client.SessionAgentMessageRowDto) =
+            ClientEvent.SessionAgentTranscript("session", "child", rows.toList(), 1uL, 1uL)
+        assertSame(empty, empty.append(row.copy(messageUuid = "")))
+        assertTrue(empty.snapshot(snapshot(row, row)).failed)
+        assertTrue(empty.snapshot(snapshot(row.copy(messageIndex = 1uL))).failed)
+        val loaded = empty.snapshot(snapshot(row))
+        assertSame(loaded, loaded.append(row.copy(messageIndex = 2uL)))
+        val live = loaded.append(row.copy(messageIndex = 2uL, messageUuid = "tail"))
+        assertSame(live, live.snapshot(snapshot(row)))
+        assertEquals(setOf(0uL, 2uL), live.rows.keys)
+    }
+
+    @Test
+    fun childAgentTranscriptKeepsLiveTailAndFencesTombstonesBySessionAndAgent() {
+        val vm = newVm()
+        val session = vm.state.value.session.id
+        fun row(index: ULong, id: String) = com.lingxi.code.bindings.client.SessionAgentMessageRowDto(
+            index, id, MessageDto(transcriptUuid = "inner-$id", role = "assistant",
+                blocks = listOf(MessageBlockDto.Text(id.toClientTextDto()))), null)
+        fun push(id: String, index: ULong, agent: String = "child") =
+            vm.reduceClientEvent(ClientEvent.SessionAgentMessage(session, agent, row(index, id)))
+        fun snapshot(revision: ULong) = vm.reduceClientEvent(ClientEvent.SessionAgentTranscript(
+            session, "child", listOf(row(0uL, "first"), row(2uL, "removed")), 3uL, revision))
+        push("tail", 4uL)
+        push("removed", 2uL)
+        push("removed", 2uL, agent = "sibling")
+        vm.reduceClientEvent(ClientEvent.SessionAgentTombstone(session, "child", "removed", true))
+        snapshot(3uL)
+        vm.reduceClientEvent(ClientEvent.SessionAgentTombstone("other-session", "child", "first", false))
+        push("removed", 3uL)
+        snapshot(1uL)
+        val child = vm.state.value.agentTranscripts.getValue("child")
+        assertEquals(3uL, child.revision)
+        assertEquals(setOf(0uL, 4uL), child.rows.keys)
+        assertEquals("removed", vm.state.value.agentTranscripts.getValue("sibling").rows.values.single().messageUuid)
+        assertTrue(vm.state.value.messages.isEmpty())
+    }
+
+    @Test
+    fun heartbeatsOnlyAdvanceExistingRunningToolsWithoutOverwritingLaterActivity() {
+        val vm = newVm()
+        fun beat(id: String, elapsed: Long) = vm.reduce(ReplyEvent.ToolActivity(
+            "Running", id, "Read", AgentToolStatus.Running, elapsedMs = elapsed))
+        val initial = vm.state.value
+        beat("missing", 1_200)
+        assertSame(initial, vm.state.value)
+        vm.reduce(ReplyEvent.ToolActivity("Started", "r", "Read", AgentToolStatus.Running))
+        vm.reduce(ReplyEvent.ReasoningDelta("Planning"))
+        beat("r", 1_200)
+        val running = vm.state.value
+        assertTrue(running.agentRun!!.reasoningActive)
+        assertEquals(1_200L, running.agentRun!!.tools.single().elapsedMs)
+        beat("r", 1_700)
+        beat("r", 900)
+        assertSame(running, vm.state.value)
+        vm.reduce(ReplyEvent.ToolActivity("Completed", "r", "Read", AgentToolStatus.Completed))
+        val completed = vm.state.value
+        beat("r", 4_000)
+        assertSame(completed, vm.state.value)
+    }
+
+    @Test
+    fun recoveredShellResultWithoutStartRetainsOutputAndCannotRecreateTheCommand() {
+        val vm = newVm()
+        vm.reduce(ReplyEvent.Thinking)
+        vm.reduce(ReplyEvent.ShellTool(ShellToolUpdate.Finished(
+            "orphan", "result", "", 0, 90L, ShellToolStatus.Completed, false)))
+        val settled = vm.state.value
+        assertEquals("result", settled.shellTools.single().stdout)
+        assertEquals("", settled.shellTools.single().command)
+        assertEquals(AgentToolStatus.Completed, settled.agentRun!!.tools.single().status)
+        vm.reduce(ReplyEvent.ShellTool(ShellToolUpdate.Heartbeat("orphan", 5_000)))
+        assertSame(settled, vm.state.value)
+    }
+
+    @Test
     fun toolHeartbeat_withoutHeader_doesNotEraseTheOneTheCallDelivered() {
         val vm = newVm()
         vm.reduce(
@@ -3328,11 +3687,57 @@ class ChatViewModelReducerTest {
     }
 
     @Test
-    fun completedMessageWithNoBlocks_isLeftExactlyAsItArrived() {
+    fun completedMessageWithoutTime_onlyGetsItsLiveReceiptTime() {
         val vm = newVm()
         val message = Message(role = Role.Ai, text = "plain")
         vm.reduce(ReplyEvent.Completed(message))
+        val settled = vm.state.value.messages.single()
+        assertTrue((settled.sentAtMs ?: 0L) > 0L)
+        assertEquals(message.copy(sentAtMs = settled.sentAtMs), settled)
+    }
+
+    @Test
+    fun completedMessageWithNoBlocks_isLeftExactlyAsItArrived() {
+        val vm = newVm()
+        val message = Message(role = Role.Ai, text = "plain", sentAtMs = 1234L)
+        vm.reduce(ReplyEvent.Completed(message))
         assertSame(message, vm.state.value.messages.single())
+    }
+
+    @Test fun providerDiagnosticWaitsForTurnEndAndNeverBecomesFlowSpeech() = runTest(dispatcher) {
+        val vm = newVm()
+        vm.send("question", origin = ConversationTurnOrigin.Flow)
+        val result = async(start = CoroutineStart.UNDISPATCHED) { vm.turnCompletions.first() }
+        vm.reduce(ReplyEvent.Thinking)
+        val detail = "500 You have no credits remaining. Contact the provider."
+        vm.reduce(ReplyEvent.Delta(detail))
+        assertFalse(vm.state.value.creditsExhausted)
+        assertEquals("", vm.state.value.confirmedSpeechPrefix)
+        val marker = checkNotNull(clientEventToReply(ClientEvent.TerminalApiError(500u, "provider", "stop_sequence")))
+        assertEquals(marker, retainedTurnEventToReply("""{"type":"terminal_api_error","api_error_status":500}"""))
+        vm.reduce(marker)
+        assertTrue(vm.state.value.creditsExhausted)
+        assertTrue(vm.state.value.streaming)
+        assertFalse(result.isCompleted)
+        vm.reduce(ReplyEvent.End)
+        assertEquals(ConversationTurnOutcome.Failed, result.await().outcome)
+        assertEquals("", result.await().finalAssistantText)
+        assertEquals(detail, vm.state.value.messages.last().text)
+        assertEquals(AgentRunOutcome.Failed, vm.state.value.agentRun?.outcome)
+        vm.reduceClientEvent(ClientEvent.ModelChanged("next", null))
+        assertFalse(vm.state.value.creditsExhausted)
+    }
+
+    @Test fun creditDiagnosticsAreBoundedAndOrdinaryErrorsDoNotImplyQuota() {
+        assertTrue(isCreditExhaustion(402, ""))
+        assertTrue(isCreditExhaustion(null, "余额不足"))
+        assertTrue(isCreditExhaustion(500, "error: insufficient_quota"))
+        assertFalse(isCreditExhaustion(429, "too many requests"))
+        assertFalse(isCreditExhaustion(500, "x".repeat(2048) + " quota_exhausted"))
+        val vm = newVm()
+        vm.reduce(ReplyEvent.Delta("normal answer!"))
+        vm.reduce(ReplyEvent.Delta(" next"))
+        assertEquals("normal answer!", vm.state.value.confirmedSpeechPrefix)
     }
 
     @Test

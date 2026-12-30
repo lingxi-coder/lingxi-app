@@ -79,7 +79,8 @@ class SettingsGroupsTest {
         // Scheduling is a section of its own, so no settings route names it.
         val routes = all.map { it.route } + desktopSettingsEntries.map { it.route }
         assertFalse(routes.any { it.startsWith("settings/cron") })
-        assertFalse(SettingsRoutes.SKILLS in routes)
+        assertEquals(SettingsRoutes.ENGINE_SKILLS, SettingsRoutes.fromDeepLink("skills"))
+        assertTrue(SettingsRoutes.ENGINE_SKILLS in routes)
         assertFalse(SettingsRoutes.FUSION in routes)
         assertFalse(SettingsRoutes.DREAM in routes)
     }

@@ -16,20 +16,17 @@ internal data class TeamLastMessage(val id: String, val seq: Long, val atMs: Lon
 
 /** Recipient state for a directory row outside the current Inbox page. The signal revision identifies the batch's observation. */
 internal data class TeamDirectoryRead(
-    val shard: String, val signalRevision: Long, val lastReadSeq: Long, val unreadCount: Int?, val manualUnread: Boolean,
+    val shard: String, val signalRevision: Long, val lastReadSeq: Long, val unreadCount: Int, val manualUnread: Boolean,
     val manualRevision: Long, val pendingRevision: Long?, val failureRevision: Long?,
     val sourceRevision: Long?, val stateRevision: Long?, val personalMissing: Boolean, val sourceCursor: Long? = null,
 ) {
-    fun supersedes(row: com.lingxi.code.inbox.InboxItem?): Boolean = row == null || personalMissing ||
-        ((sourceRevision ?: -1) >= row.sourceRevision && (stateRevision ?: -1) >= row.stateRevision &&
+    fun supersedes(row: com.lingxi.code.inbox.InboxItem?): Boolean = row == null ||
+        (!personalMissing && (sourceRevision ?: -1) >= row.sourceRevision && (stateRevision ?: -1) >= row.stateRevision &&
             manualRevision >= row.manualUnreadRevision && lastReadSeq >= row.readThrough &&
             (sourceRevision != row.sourceRevision || stateRevision != row.stateRevision || manualRevision > row.manualUnreadRevision ||
                 lastReadSeq > row.readThrough))
 
-    fun badge(lastSeq: Long): com.lingxi.code.inbox.ConversationUnread {
-        val messages = unreadCount ?: (lastSeq - lastReadSeq).coerceIn(0, 100).toInt()
-        return com.lingxi.code.inbox.ConversationUnread(messages, manualUnread)
-    }
+    fun badge() = com.lingxi.code.inbox.ConversationUnread(unreadCount, manualUnread)
 
     companion object {
         /** A changed shard may still carry a newer versioned observation. Its request revision leaves it eligible for another refresh. */
@@ -43,6 +40,11 @@ internal data class TeamDirectoryRead(
                     continue
                 }
                 val stable = observed[next.shard] == current[next.shard]
+                // Absence is not a read receipt. Only an omitted conversation revokes access.
+                if (next.personalMissing && old != null && !old.personalMissing) {
+                    if (stable) put(id, old.copy(signalRevision = next.signalRevision))
+                    continue
+                }
                 val accept = if (next.sourceRevision == null || next.stateRevision == null) stable
                     else next.sourceRevision >= (old?.sourceRevision ?: -1L) && next.stateRevision >= (old?.stateRevision ?: -1L) &&
                         next.manualRevision >= (old?.manualRevision ?: 0L) && next.lastReadSeq >= (old?.lastReadSeq ?: 0L)
@@ -54,7 +56,7 @@ internal data class TeamDirectoryRead(
             val shard = row.getString("shard")
             fun revision(key: String) = (row.opt(key) as? Number)?.toLong()
             return TeamDirectoryRead(shard, signals[shard] ?: 0, row.getLong("lastReadSeq"),
-                revision("unreadCount")?.coerceIn(0, 100)?.toInt(), row.optBoolean("manualUnread"),
+                row.getLong("unreadCount").coerceIn(0, 100).toInt(), row.optBoolean("manualUnread"),
                 row.optLong("manualUnreadRevision"), revision("pendingActionRevision"), revision("failureRevision"),
                 revision("unreadSourceRevision"), revision("unreadStateRevision"), row.optBoolean("personalMissing"), revision("unreadSourceCursor"))
         }
@@ -96,13 +98,11 @@ internal data class TeamMessageConversation(val id: String, val kind: String, va
     }
     fun badge(row: com.lingxi.code.inbox.InboxItem?, directory: TeamDirectoryRead?): com.lingxi.code.inbox.ConversationUnread {
         val compact = directory?.takeIf { it.supersedes(row) }
-        val value = compact?.badge(lastSeq) ?: row?.unreadBadge ?: return com.lingxi.code.inbox.ConversationUnread(0)
-        val upper = if (compact == null) row?.sourceCursor ?: lastSeq else compact.sourceCursor ?:
-            if ((compact.sourceRevision ?: 0) <= lastChangeSeq) lastSeq else Long.MAX_VALUE
+        val value = compact?.badge() ?: row?.unreadBadge ?: return com.lingxi.code.inbox.ConversationUnread(0)
+        val upper = (if (compact != null) compact.sourceCursor else row?.sourceCursor) ?: return value
         return value.copy(count = com.lingxi.code.inbox.InboxReadPolicy.count(kind, value.count, confirmedReadSeq, upper))
     }
 
-    val unread get() = (lastSeq - lastReadSeq).coerceAtLeast(0)
     /** The raw SharedBot ID carried by the Chat's explicit `shared_bot:` participant. */
     val sharedBotId: String? get() = sharedBotIds.firstOrNull()
     companion object {
@@ -164,6 +164,7 @@ internal data class TeamListApproval(val title: String, val changes: List<TeamLi
     }
 }
 internal data class TeamReplyVoice(val state: String, val expiresAt: Long, val retryUntil: Long)
+private val teamNoticeKinds = setOf("text", "status", "question", "task_ref", "app_ref", "visualization")
 
 internal data class TeamMessage(val id: String, val seq: Long, val authorUid: String, val authorKind: String, val text: String,
     val changeSeq: Long, val changeId: String, val recalled: Boolean, val replyTo: String?, val editedAt: String?, val kind: String = "text",
@@ -183,13 +184,21 @@ internal data class TeamMessage(val id: String, val seq: Long, val authorUid: St
     val formats: List<TeamMessageFormat> = emptyList(),
     val visualization: TeamVisualizationReference? = null,
     val channelPost: Boolean = false, val postId: String? = null, val postReplyCount: Int? = null, val chatScheduleId: String? = null,
-    val voiceReply: TeamReplyVoice? = null) {
+    val voiceReply: TeamReplyVoice? = null,
+    /** Scheduled sender identity, independent of any Bot run referenced by this message. */
+    val authorTaskId: String? = null) {
     /** The files to show: none on a recalled message. */
     val files: List<TeamMessageAttachment> get() = if (recalled) emptyList() else attachments
     /** The request to show under this message, if it is one a Bot made. */
     val approvalRequest: TeamListApproval? get() = approval.takeIf { authorKind != "user" && !recalled && waitId != null }
-    fun notificationObservationId(viewerUid: String): String? = id.takeIf {
-        !recalled && (authorKind == "user" && authorUid != viewerUid || authorKind == "shared_bot" && taskId != null)
+    /** A hosted service has no Team task list. In a Team only a matching run can own a Bot notice. */
+    fun notificationObservationId(viewerUid: String, teamTaskNotices: Set<String>? = null): String? {
+        if (recalled) return null
+        return when (authorKind) {
+            "user" -> id.takeIf { authorUid != viewerUid && (teamTaskNotices == null || kind in teamNoticeKinds) }
+            "shared_bot" -> id.takeIf { teamTaskNotices?.contains(id) ?: (taskId != null) }
+            else -> null
+        }
     }
     val createdAtMs: Long? = TeamsStreamLogic.parseInstantMs(createdAt)
     companion object { fun parse(v: JSONObject): TeamMessage {
@@ -215,7 +224,8 @@ internal data class TeamMessage(val id: String, val seq: Long, val authorUid: St
                 Regex("^[A-Za-z0-9_-]{8,64}$").matches(it) },
             v.optJSONObject("voiceReply")?.takeIf { authorKind == "shared_bot" && !v.optBoolean("recalled") &&
                 !v.optBoolean("restrictedReply") && !v.stringOrNull("taskId").isNullOrBlank() }
-                ?.let { TeamReplyVoice(it.optString("state"), it.optLong("expiresAt"), it.optLong("retryUntil")) })
+                ?.let { TeamReplyVoice(it.optString("state"), it.optLong("expiresAt"), it.optLong("retryUntil")) },
+            authorTaskId = if (authorKind == "task") author.getString("taskId") else null)
     } }
 }
 internal fun mergeTeamHistory(first: List<TeamMessage>, second: List<TeamMessage>): List<TeamMessage> =

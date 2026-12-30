@@ -2,6 +2,24 @@ import XCTest
 @testable import LingxiCode
 
 final class ProjectScopedPreferencesTests: XCTestCase {
+    func testManualOrdersPersistBySectionAndPreservePins() {
+        let suite = "ProjectScopedPreferencesTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let preferences = ProjectScopedPreferences(defaults: defaults)
+        XCTAssertEqual(preferences.sessionOrders(), [:])
+        let pins = preferences.setSessionPinned(true, sessionID: "s1", now: Date(timeIntervalSince1970: 5))
+        _ = preferences.setSessionOrder(["s2", "s1"], group: "code:project.a")
+        _ = preferences.setSessionOrder(["s5", "s3"], group: "chat:project.a")
+        _ = preferences.setSessionOrder(["a", "b"], group: "chat:global")
+        _ = preferences.setSessionOrder(["c", "d"], group: "code:global")
+        _ = preferences.setSessionOrder(["s1", "s1"], group: "code:project.a")
+        let restored = ProjectScopedPreferences(defaults: defaults)
+        XCTAssertEqual(restored.sessionOrders(), ["code:project.a": ["s2", "s1"], "chat:project.a": ["s5", "s3"],
+                                                  "chat:global": ["a", "b"], "code:global": ["c", "d"]])
+        XCTAssertEqual(restored.sessionPinnedAt(), pins)
+    }
+
     func testUnindexedHandoffRestoresBlankDraftBeforeOwnerRegistration() {
         let suite = "ProjectScopedPreferencesTests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
@@ -65,7 +83,7 @@ final class ProjectScopedPreferencesTests: XCTestCase {
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
         let preferences = ProjectScopedPreferences(defaults: defaults)
-        XCTAssertTrue(preferences.claimSessionScope(sessionID: "sess:abc", scope: .global))
+        XCTAssertTrue(preferences.claimSessionScope(sessionID: "abc", scope: .global))
         XCTAssertFalse(preferences.claimSessionScope(sessionID: "abc", scope: .project("p")))
         XCTAssertEqual(preferences.sessionScope(sessionID: "abc"), .global)
     }
@@ -127,24 +145,24 @@ final class ProjectScopedPreferencesTests: XCTestCase {
             environment: [:], appDefaults: appDefaults, uiTestSuiteName: testSuite
         )
         normal.setActiveSessionID("real-session", scope: .global, mode: .code)
-        normal.setDraft("real draft", scope: .global, mode: .code)
+        normal.setDraft("real draft", scope: .global, mode: .code, ownerSessionID: "")
 
         let uiTest = ProjectScopedPreferences.forRuntime(
             environment: ["LINGXI_UI_TESTING": "1"], appDefaults: appDefaults, uiTestSuiteName: testSuite
         )
         uiTest.setActiveSessionID("ui-files-session", scope: .global, mode: .code)
-        uiTest.setDraft("test draft", scope: .global, mode: .code)
+        uiTest.setDraft("test draft", scope: .global, mode: .code, ownerSessionID: "")
 
         let reopened = ProjectScopedPreferences.forRuntime(
             environment: [:], appDefaults: appDefaults, uiTestSuiteName: testSuite
         )
         XCTAssertEqual(reopened.activeSessionID(scope: .global, mode: .code), "real-session")
-        XCTAssertEqual(reopened.draft(scope: .global, mode: .code), "real draft")
+        XCTAssertEqual(reopened.draft(scope: .global, mode: .code, ownerSessionID: ""), "real draft")
         let reopenedUITest = ProjectScopedPreferences.forRuntime(
             environment: ["LINGXI_UI_TESTING": "1"], appDefaults: appDefaults, uiTestSuiteName: testSuite
         )
         XCTAssertEqual(reopenedUITest.activeSessionID(scope: .global, mode: .code), "ui-files-session")
-        XCTAssertEqual(reopenedUITest.draft(scope: .global, mode: .code), "test draft")
+        XCTAssertEqual(reopenedUITest.draft(scope: .global, mode: .code, ownerSessionID: ""), "test draft")
     }
     #endif
 
@@ -191,15 +209,15 @@ final class ProjectScopedPreferencesTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suite) }
         let preferences = ProjectScopedPreferences(defaults: defaults)
 
-        preferences.setDraft("global", scope: .global, mode: .code)
-        preferences.setDraft("alpha", scope: .project("A"), mode: .code)
-        preferences.setDraft("beta", scope: .project("B"), mode: .code)
+        preferences.setDraft("global", scope: .global, mode: .code, ownerSessionID: "")
+        preferences.setDraft("alpha", scope: .project("A"), mode: .code, ownerSessionID: "")
+        preferences.setDraft("beta", scope: .project("B"), mode: .code, ownerSessionID: "")
         preferences.setActiveSessionID("session-a", scope: .project("A"), mode: .code)
         preferences.setActiveSessionID("session-b", scope: .project("B"), mode: .code)
 
-        XCTAssertEqual(preferences.draft(scope: .global, mode: .code), "global")
-        XCTAssertEqual(preferences.draft(scope: .project("A"), mode: .code), "alpha")
-        XCTAssertEqual(preferences.draft(scope: .project("B"), mode: .code), "beta")
+        XCTAssertEqual(preferences.draft(scope: .global, mode: .code, ownerSessionID: ""), "global")
+        XCTAssertEqual(preferences.draft(scope: .project("A"), mode: .code, ownerSessionID: ""), "alpha")
+        XCTAssertEqual(preferences.draft(scope: .project("B"), mode: .code, ownerSessionID: ""), "beta")
         XCTAssertEqual(preferences.activeSessionID(scope: .project("A"), mode: .code), "session-a")
         XCTAssertEqual(preferences.activeSessionID(scope: .project("B"), mode: .code), "session-b")
     }
@@ -217,28 +235,22 @@ final class ProjectScopedPreferencesTests: XCTestCase {
         XCTAssertEqual(preferences.storedActiveSessionID(scope: .project("p"), mode: .code), "")
     }
 
-    func testOldScopeKeysAreNotReadAndCurrentSpacesStayIsolated() {
+    func testScheduledGlobalAndProjectSpacesStayIsolated() {
         let suite = "ProjectScopedPreferencesTests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
         let preferences = ProjectScopedPreferences(defaults: defaults)
 
-        defaults.set("legacy-draft", forKey: "conversation.proj-a.draft")
-        defaults.set("legacy-session", forKey: "conversation.proj-a.active-session")
-        defaults.set("legacy-code-draft", forKey: "conversation.proj-a.code.draft")
-        defaults.set("legacy-code-session", forKey: "conversation.proj-a.code.active-session")
-        defaults.set(["same-session": "legacy-session-draft"], forKey: "conversation.proj-a.session-drafts")
-        XCTAssertEqual(preferences.draft(scope: .project("Proj-A"), mode: .code), "")
+        XCTAssertEqual(preferences.draft(scope: .project("Proj-A"), mode: .code, ownerSessionID: ""), "")
         XCTAssertNil(preferences.storedActiveSessionID(scope: .project("proj-a"), mode: .code))
         XCTAssertEqual(preferences.draft(scope: .project("proj-a"), mode: .code, ownerSessionID: "same-session"), "")
 
-        preferences.setDraft("current", scope: .project("Proj-A"), mode: .code)
-        preferences.setDraft("global", scope: .global, mode: .code)
-        preferences.setDraft("scheduled", scope: .scheduled, mode: .code)
-        XCTAssertEqual(preferences.draft(scope: .project("proj-a"), mode: .code), "current")
-        XCTAssertEqual(preferences.draft(scope: .global, mode: .code), "global")
-        XCTAssertEqual(preferences.draft(scope: .scheduled, mode: .code), "scheduled")
-        XCTAssertEqual(defaults.string(forKey: "conversation.proj-a.draft"), "legacy-draft")
+        preferences.setDraft("current", scope: .project("Proj-A"), mode: .code, ownerSessionID: "")
+        preferences.setDraft("global", scope: .global, mode: .code, ownerSessionID: "")
+        preferences.setDraft("scheduled", scope: .scheduled, mode: .code, ownerSessionID: "")
+        XCTAssertEqual(preferences.draft(scope: .project("proj-a"), mode: .code, ownerSessionID: ""), "current")
+        XCTAssertEqual(preferences.draft(scope: .global, mode: .code, ownerSessionID: ""), "global")
+        XCTAssertEqual(preferences.draft(scope: .scheduled, mode: .code, ownerSessionID: ""), "scheduled")
     }
 
     func testSessionDraftUsesCanonicalOwnerIdentity() {
@@ -247,7 +259,7 @@ final class ProjectScopedPreferencesTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suite) }
         let preferences = ProjectScopedPreferences(defaults: defaults)
         let id = UUID().uuidString
-        preferences.setDraft("owned", scope: .global, mode: .code, ownerSessionID: "sess:\(id)")
+        preferences.setDraft("owned", scope: .global, mode: .code, ownerSessionID: id)
         XCTAssertEqual(preferences.draft(scope: .global, mode: .code, ownerSessionID: id.lowercased()), "owned")
     }
 
@@ -257,13 +269,13 @@ final class ProjectScopedPreferencesTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suite) }
         let preferences = ProjectScopedPreferences(defaults: defaults)
 
-        preferences.setDraft("chat-draft", scope: .project("proj-a"), mode: .chat)
-        preferences.setDraft("code-draft", scope: .project("proj-a"), mode: .code)
+        preferences.setDraft("chat-draft", scope: .project("proj-a"), mode: .chat, ownerSessionID: "")
+        preferences.setDraft("code-draft", scope: .project("proj-a"), mode: .code, ownerSessionID: "")
         preferences.setActiveSessionID("chat-session", scope: .project("proj-a"), mode: .chat)
         preferences.setActiveSessionID("code-session", scope: .project("proj-a"), mode: .code)
 
-        XCTAssertEqual(preferences.draft(scope: .project("proj-a"), mode: .chat), "chat-draft")
-        XCTAssertEqual(preferences.draft(scope: .project("proj-a"), mode: .code), "code-draft")
+        XCTAssertEqual(preferences.draft(scope: .project("proj-a"), mode: .chat, ownerSessionID: ""), "chat-draft")
+        XCTAssertEqual(preferences.draft(scope: .project("proj-a"), mode: .code, ownerSessionID: ""), "code-draft")
         XCTAssertEqual(preferences.activeSessionID(scope: .project("proj-a"), mode: .chat), "chat-session")
         XCTAssertEqual(preferences.activeSessionID(scope: .project("proj-a"), mode: .code), "code-session")
         XCTAssertEqual(defaults.string(forKey: "conversation.spaces.project.proj-a.chat.draft"), "chat-draft")
@@ -306,19 +318,17 @@ final class ProjectScopedPreferencesTests: XCTestCase {
 }
 
 extension ProjectScopedPreferencesTests {
-    func testLegacyDraftMigrationDoesNotRestoreAnExplicitClearOrTouchOtherOwners() throws {
-        let suite = "DraftMigration." + UUID().uuidString
+    func testDraftClearDoesNotTouchOtherOwners() throws {
+        let suite = "DraftClear." + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        let textKey = "conversation.spaces.global.session-drafts"
-        let unitsKey = "conversation.spaces.global.code.draft-source-units"
         let units: [UInt16] = [0x61, 0xd800, 0x62]
         let text = String(decoding: units, as: UTF16.self)
-        let legacy = ["one": text, "two": "untouched"]
-        defaults.set(legacy, forKey: textKey)
-        defaults.set(["one": try JSONEncoder().encode(units)], forKey: unitsKey)
         let prefs = ProjectScopedPreferences(defaults: defaults)
-        XCTAssertEqual(prefs.draft(scope: .global, mode: .chat, ownerSessionID: "sess:one"), text)
+        prefs.setDraft(text, scope: .global, mode: .code, ownerSessionID: "one")
+        prefs.setDraft("untouched", scope: .global, mode: .code, ownerSessionID: "two")
+        prefs.setDraftSourceCodeUnits(units, scope: .global, mode: .code, ownerSessionID: "one")
+        XCTAssertEqual(prefs.draft(scope: .global, mode: .chat, ownerSessionID: "one"), text)
         XCTAssertEqual(prefs.draftSourceCodeUnits(scope: .global, mode: .code, ownerSessionID: "one"), units)
         prefs.setDraftSourceCodeUnits(nil, scope: .global, mode: .code, ownerSessionID: "one")
         XCTAssertNil(prefs.draftSourceCodeUnits(scope: .global, mode: .code, ownerSessionID: "one"))
@@ -328,7 +338,6 @@ extension ProjectScopedPreferencesTests {
         XCTAssertFalse(reopened.hasDraft(scope: .global, mode: .chat, ownerSessionID: "absent"))
         XCTAssertEqual(reopened.draft(scope: .global, mode: .code, ownerSessionID: "one"), "")
         XCTAssertEqual(reopened.draft(scope: .global, mode: .code, ownerSessionID: "two"), "untouched")
-        XCTAssertEqual(defaults.dictionary(forKey: textKey) as? [String: String], legacy)
         reopened.setDraftAccountUID("other")
         XCTAssertFalse(reopened.hasDraft(scope: .global, mode: .code, ownerSessionID: "one"))
         reopened.setDraft("private", scope: .global, mode: .code, ownerSessionID: "one")

@@ -8,6 +8,8 @@ struct ConversationControlsSheet: View {
     let permissionMode: String
     let effectivePermissionMode: String
     let permissionOptions: [ConversationPermissionOption]
+    var proactivity: ConversationProactivity? = nil
+    var onChangeProactivity: (ConversationProactivity.Action) -> Void = { _ in }
     let planMode: Binding<Bool>?
     let planModeDisabled: Bool
     let controlsPending: Bool
@@ -36,6 +38,28 @@ struct ConversationControlsSheet: View {
                         .disabled(controlsPending || planModeDisabled)
                         .accessibilityIdentifier("composer.plan-mode")
                     }
+                }
+                if let policy = proactivity {
+                    Section {
+                        Toggle("chat_proactivity", isOn: Binding(
+                            get: { policy.optedIn },
+                            set: { onChangeProactivity(.enable($0)) }
+                        )).accessibilityIdentifier("chat.proactivity")
+                        if policy.optedIn && policy.selectorGate {
+                            Picker("chat_proactivity", selection: Binding(
+                                get: { policy.level },
+                                set: { onChangeProactivity(.select($0)) }
+                            )) {
+                                Text("chat_permission_ask_short").tag("ask")
+                                Text("settings_badge_default").tag("default")
+                                Text("chat_proactive").tag("proactive")
+                            }
+                            .pickerStyle(.segmented)
+                        } else if policy.optedIn {
+                            Text("chat_proactivity_unavailable").font(.footnote).foregroundStyle(.secondary)
+                        }
+                    }
+                    .disabled(controlsPending || planModeDisabled)
                 }
                 Section(String(localized: "settings_parity_permissions")) {
                     ForEach(permissionOptions) { option in

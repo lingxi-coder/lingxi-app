@@ -4,7 +4,7 @@ import com.lingxi.code.R
 import com.lingxi.code.tabs.AppTab
 import com.lingxi.code.tabs.SettingsJumpState
 
-/** Stable routes retain old deep links while new entries mirror desktop settings. */
+/** Native settings destinations and their public deep-link names. */
 object SettingsRoutes {
     const val PROVIDER_ACCOUNTS = "settings/provider-accounts"
     const val GENERAL = "settings/general"
@@ -36,11 +36,9 @@ object SettingsRoutes {
     const val PROVIDER_EDIT = "settings/providers/{kind}/edit/{id}"
     const val VOICE = "settings/voice"
 
-    // Mobile capabilities and legacy routes
-    const val SKILLS = "settings/skills"
+    // Mobile capabilities
     const val SKILL_DIRECTORY = "settings/skill-directory"
-    const val SKILL_DETAIL = "settings/skills/{id}"
-    const val MCP_LIST = "settings/mcp"
+    const val SKILL_DETAIL = "$ENGINE_SKILLS/{id}?scope={scope}"
     const val MCP_EDIT = "settings/mcp/{id}/{scope}"
     const val LINUX_RUNTIME = "settings/linux-runtime"
     const val TYPESCRIPT_LSP = "settings/typescript-lsp"
@@ -94,7 +92,8 @@ object SettingsRoutes {
     fun providerList(kind: String) = "settings/providers/$kind"
     fun providerPicker(kind: String) = "settings/providers/$kind/add"
     fun providerEdit(kind: String, id: String) = "settings/providers/$kind/edit/$id"
-    fun skillDetail(id: String) = "settings/skills/$id"
+    fun skillDetail(id: String, scope: String?) = "$ENGINE_SKILLS/" + android.net.Uri.encode(id) +
+        scope?.let { "?scope=" + android.net.Uri.encode(it) }.orEmpty()
     fun mcpEdit(id: String, scope: String? = null) = "settings/mcp/$id/${android.net.Uri.encode(scope ?: "_")}"
     fun pluginDetail(id: String) = "settings/plugin/${android.net.Uri.encode(id)}"
     fun group(key: String): String = "settings/group/$key"

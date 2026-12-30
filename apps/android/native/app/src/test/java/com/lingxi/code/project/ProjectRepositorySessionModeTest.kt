@@ -1,5 +1,6 @@
 package com.lingxi.code.project
 
+import com.lingxi.code.drawer.normalizedSessionTitle
 import com.lingxi.code.model.SessionMode
 import com.lingxi.code.conversation.completeSessionListCommand
 import org.junit.Assert.assertFalse
@@ -26,6 +27,44 @@ class ProjectRepositorySessionModeTest {
         userHomeGuestPath = guestHome,
         now = { 1000L },
     )
+
+    @Test fun renameValidatesUnicodeAndUpdatesOnlyTheSelectedCatalogTitle() {
+        val normalize = ::normalizedSessionTitle
+        assertEquals("🌏".repeat(200), normalize("  " + "🌏".repeat(200) + " "))
+        listOf("  ", "🌏".repeat(201), "a\nb", "a\u0000b").forEach { assertEquals(null, normalize(it)) }
+        val repo = repository()
+        val path = "/guest/stable.jsonl"
+        repo.recordStartedSession(null, "s", "Session", SessionMode.Code, transcriptPath = path)
+        val original = repo.load().globalSessions.single()
+        assertTrue(runCatching { repo.cacheSessionTitle(null, "s", "Wrong mode", SessionMode.Chat, path) }.isFailure)
+        assertTrue(runCatching { repo.cacheSessionTitle(null, "s", "Stale", SessionMode.Code, "/guest/stale.jsonl") }.isFailure)
+        assertEquals(original, repository().load().globalSessions.single())
+        repo.cacheSessionTitle(null, "s", "New title", SessionMode.Code, path)
+        assertEquals(original.copy(title = "New title"), repository().load().globalSessions.single())
+    }
+
+    @Test fun archiveRechecksTheDisplayedModeAndTranscriptAtCommit() {
+        val repo = repository()
+        val path = "/guest/stable.jsonl"
+        repo.recordStartedSession(null, "s", "Session", SessionMode.Code, transcriptPath = path)
+        assertTrue(runCatching { repo.setSessionArchived(null, "s", true, SessionMode.Chat, path) }.isFailure)
+        assertTrue(runCatching { repo.setSessionArchived(null, "s", true, SessionMode.Code, "/guest/stale.jsonl") }.isFailure)
+        assertFalse(repository().load().globalSessions.single().isArchived)
+        val result = repo.setSessionArchived(null, "s", true, SessionMode.Code, path)
+        assertTrue(result.globalSessions.single().isArchived)
+        assertEquals(path, repo.setSessionArchived(null, "s", false).globalSessions.single().transcriptPath)
+    }
+
+    @Test fun firstPromptTitleNormalizesBeforeTruncationAndDoesNotReplaceCatalogNames() {
+        assertEquals("Hello 世界", firstSubmittedSessionTitle("  \tHello" + "\n".repeat(150) + " 世界  "))
+        assertEquals("a".repeat(119), firstSubmittedSessionTitle("a".repeat(119) + "😀"))
+        assertEquals("😀".repeat(60), firstSubmittedSessionTitle("😀".repeat(65)))
+        val repo = repository()
+        val row = ProjectSessionSummary("s", "Custom name", 2, "Earlier", 700L, SessionMode.Chat)
+        repo.updateSessions(null, listOf(row))
+        val state = repo.recordStartedSession(null, "s", "Provisional", SessionMode.Chat, initialMessageCount = 1)
+        assertEquals(row, state.globalSessions.single())
+    }
 
     @Test
     fun `an observed global session index deleted during staging stays missing`() {
@@ -339,7 +378,7 @@ class ProjectRepositorySessionModeTest {
     fun `pending session survives stale catalogs and acknowledges without duplication`() {
         val repository = repository()
         val project = repository.createInternal("Project", com.lingxi.code.model.SessionMode.Code)
-        repository.recordStartedSession(project.record.id, "sess:20000000-0000-4000-8000-0000000000AA", "First prompt", SessionMode.Chat)
+        repository.recordStartedSession(project.record.id, "20000000-0000-4000-8000-0000000000AA", "First prompt", SessionMode.Chat)
         repository.updateSessions(project.record.id, emptyList())
         val reloaded = repository().project(project.record.id)
         assertEquals("20000000-0000-4000-8000-0000000000aa", reloaded.sessions.single().sessionId)

@@ -11,6 +11,7 @@ struct RemoteControlView: View {
     @State private var path: [RemoteRoute] = []
     @State private var wideRoute: RemoteRoute?
     @State private var configuredUID: String?
+    @State private var botSearch = ""
     @SceneStorage("bots.navigation") private var savedNavigation = ""
 
     var body: some View {
@@ -32,7 +33,7 @@ struct RemoteControlView: View {
         }
         .task(id: FirebaseAccount.shared.user?.uid) {
             let uid = FirebaseAccount.shared.user?.uid
-            if configuredUID != uid { path = []; wideRoute = nil; configuredUID = nil }
+            if configuredUID != uid { path = []; wideRoute = nil; configuredUID = nil; botSearch = "" }
             await manager.configure(uid: uid)
             guard !Task.isCancelled, uid == FirebaseAccount.shared.user?.uid else { return }
             if configuredUID != uid, let uid {
@@ -81,13 +82,14 @@ struct RemoteControlView: View {
                             Button("common_retry") { Task { await manager.retryHosts() } }
                         }
                         ForEach(sortedHosts, id: \.hostId) { host in
-                            BotsHostSection(manager: manager, host: host,
+                            BotsHostSection(manager: manager, host: host, query: botSearch.trimmingCharacters(in: .whitespacesAndNewlines),
                                 openComputer: { open(.host(host.hostId)) },
                                 openChat: { session, title in open(.session(host: host.hostId, session: session, title: title)) },
                                 canNavigate: { tabs.selected == .bots && configuredUID == manager.uid })
                         }
                     }
                     .accessibilityIdentifier("bots.tree")
+                    .searchable(text: $botSearch, prompt: Text("mobile_bots_search"))
                 }
             }
             .navigationTitle(AppTab.bots.title)
@@ -98,7 +100,7 @@ struct RemoteControlView: View {
 
     private var sortedHosts: [RemoteHostFfi] {
         let byID = Dictionary(manager.hosts.map { ($0.hostId, $0) }, uniquingKeysWith: { _, b in b })
-        return BotsLogic.sortHosts(manager.hosts.map(BotsLogic.Host.init), connectedHostID: manager.connectedHostID).compactMap { byID[$0.id] }
+        return BotsLogic.sortHosts(byID.values.map(BotsLogic.Host.init), connectedHostID: manager.connectedHostID).compactMap { byID[$0.id] }
     }
     @ViewBuilder private func destination(_ route: RemoteRoute) -> some View {
         switch route {

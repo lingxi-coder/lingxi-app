@@ -19,7 +19,6 @@ export interface DesktopInboxSession {
   ref: SessionRef;
   state?: 'idle' | 'running' | 'waiting_for_input' | 'waiting_for_approval';
   remoteHostId?: string;
-  archived?: boolean;
   cloudTitle?: string;
   sourceLabel?: string;
 }
@@ -162,7 +161,7 @@ export function localEntry(input: DesktopInboxSession) {
     sourceLabel: label(input.sourceLabel, 80),
     remoteHostId: /^[A-Za-z0-9_-]{22}$/u.test(input.remoteHostId ?? '') ? input.remoteHostId : undefined,
   };
-  return { item, summary, ref: input.ref, legacyArchived: input.archived };
+  return { item, summary, ref: input.ref };
 }
 export type LocalEntry = NonNullable<ReturnType<typeof localEntry>>;
 
@@ -261,8 +260,6 @@ export class LocalInboxStore {
       CREATE TABLE IF NOT EXISTS personal (uid TEXT,key TEXT,state TEXT,PRIMARY KEY(uid,key));
       CREATE INDEX IF NOT EXISTS personal_assistant_session
         ON personal(uid, substr(key, 11 + instr(substr(key, 11), ':'))) WHERE key GLOB 'assistant:*';
-      CREATE TABLE IF NOT EXISTS archive_request (uid TEXT,key TEXT,expected INTEGER,PRIMARY KEY(uid,key));
-      CREATE TABLE IF NOT EXISTS legacy_archive (uid TEXT,key TEXT,value INTEGER,pending INTEGER,PRIMARY KEY(uid,key));
       CREATE TABLE IF NOT EXISTS manual (uid TEXT,key TEXT,id TEXT,time INTEGER,PRIMARY KEY(uid,key,id))`);
   }
   deviceId() {
@@ -303,55 +300,6 @@ export class LocalInboxStore {
   }
   bind(uid: string, source: string, generation: number, enabled: boolean) {
     this.db.prepare('INSERT OR REPLACE INTO binding VALUES(?,?,?,?)').run(uid, source, generation, Number(enabled));
-  }
-  observeArchives(uid: string, entries: Iterable<LocalEntry>) {
-    const seen = new Map(
-      this.db
-        .prepare('SELECT key,value FROM legacy_archive WHERE uid=?')
-        .all(uid)
-        .map((r) => [String(r.key), Boolean(r.value)]),
-    );
-    const write = this.db.prepare('INSERT OR REPLACE INTO legacy_archive VALUES(?,?,?,1)');
-    this.db.exec('BEGIN');
-    try {
-      for (const entry of entries) {
-        const value = entry.legacyArchived;
-        if (typeof value !== 'boolean' || value === (seen.get(entry.item.key) ?? false)) continue;
-        write.run(uid, entry.item.key, Number(value));
-        const row = this.row(uid, entry),
-          expected = row.preferencesRevision ?? 0;
-        this.db.prepare('INSERT OR REPLACE INTO archive_request VALUES(?,?,?)').run(uid, entry.item.key, expected);
-        if (row.archived !== value)
-          this.remember(uid, {
-            ...row,
-            archived: value,
-            stateRevision: row.stateRevision + 1,
-            preferencesRevision: expected + 1,
-          }, this.personal(uid, entry.item.key)?.mirrorGeneration);
-      }
-      this.db.exec('COMMIT');
-    } catch (error) {
-      this.db.exec('ROLLBACK');
-      throw error;
-    }
-  }
-  archiveExpected(uid: string, key: string) {
-    return Number(
-      this.db.prepare('SELECT expected FROM archive_request WHERE uid=? AND key=?').get(uid, key)?.expected ?? 0,
-    );
-  }
-  pendingArchives(uid: string) {
-    return new Map(
-      this.db
-        .prepare('SELECT key,value FROM legacy_archive WHERE uid=? AND pending=1')
-        .all(uid)
-        .map((row) => [String(row.key), Boolean(row.value)]),
-    );
-  }
-  archiveSynced(uid: string, key: string, value: boolean) {
-    this.db
-      .prepare('UPDATE legacy_archive SET pending=0 WHERE uid=? AND key=? AND value=?')
-      .run(uid, key, Number(value));
   }
   personalRows(uid: string) {
     return new Map(
@@ -706,8 +654,6 @@ export class LocalInboxStore {
         if (cmd.patch.notificationMode === 'none' && row.notificationMode !== 'none')
           row.notificationModeBeforeMute = row.notificationMode;
         Object.assign(row, cmd.patch);
-        if (cmd.patch.archived !== undefined)
-          this.db.prepare('UPDATE legacy_archive SET pending=0 WHERE uid=? AND key=?').run(uid, row.key);
       }
       if (cmd.action === 'markUnread') {
         const now = Date.now();

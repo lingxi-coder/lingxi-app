@@ -49,14 +49,7 @@ internal class NotificationDisk(context: Context) :
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        if (oldVersion < 2) {
-            db.execSQL("ALTER TABLE pending ADD COLUMN queuedAt INTEGER NOT NULL DEFAULT 0")
-            db.execSQL("UPDATE pending SET queuedAt = ? WHERE source != ''", arrayOf<Any>(System.currentTimeMillis()))
-            createObservationExpiryIndex(db)
-            createSeen(db)
-        }
-        if (oldVersion < 3) createSeenExpiryIndex(db)
-        if (oldVersion < 4) createOwnerExpiryIndex(db)
+        throw android.database.sqlite.SQLiteException("Unsupported inbox database schema $oldVersion")
     }
 
     private fun createOwnerExpiryIndex(db: SQLiteDatabase) =

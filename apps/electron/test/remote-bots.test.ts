@@ -78,7 +78,7 @@ function row(uuid: string, modified: string, extra: Partial<ProjectSessionCatalo
 function world(t: { after(fn: () => void): void }, options: { ordinary?: boolean; liveVoice?: NonNullable<Parameters<typeof gatewayFixture>[0]>['liveVoice'] } = {}) {
   const f = botFixture(t);
   const flags = { computer: true, veto: false, failNew: undefined as Error | undefined };
-  const hooks: { list?: () => void } = {};
+  const hooks: { list?: () => void; routines?: () => void | Promise<void> } = {};
   const rows = new Map<string, ProjectSessionCatalogRow[]>();
   const controllers = new Set<string>();
   const created: string[] = [];
@@ -88,6 +88,7 @@ function world(t: { after(fn: () => void): void }, options: { ordinary?: boolean
   /** What the desktop keeps that a phone chooses folders from, and what the Bots asked for. */
   const desktop = {
     projects: [] as string[],
+    routines: new Map<string, import('@lingxi/bridge-client').CronJobDto[]>(),
     requests: [] as Array<{ id: string; botId: string; path: string; mode: 'read' | 'write'; reason: string; createdAt: number }>,
     decided: [] as Array<[string, string, string]>,
   };
@@ -96,6 +97,10 @@ function world(t: { after(fn: () => void): void }, options: { ordinary?: boolean
     bots: () => service,
     botFolders: () => ({
       projects: () => desktop.projects,
+      routines: async (workspace) => {
+        await hooks.routines?.();
+        return desktop.routines.get(workspace) ?? [];
+      },
       requests: (botId) => desktop.requests.filter((request) => request.botId === botId),
       // As the app answers one: approving gives the Bot the folder, and either way the request is gone and the viewers hear of it.
       decide: async (botId, requestId, decision) => {
@@ -387,6 +392,8 @@ test('to a viewer that is not Bot-aware the Bot methods are unknown methods, and
     ['bot.threads.list', { bot_id: bot }],
     ['bot.thread.create', { bot_id: bot, client_request_id: 'r1' }],
     ['bot.workspaces.list', { bot_id: bot }],
+    ['bot.routines.list', { bot_id: bot }],
+    ['bot.routine.set_workspace', { bot_id: bot }],
     ['bot.workspace.add', { bot_id: bot, path: w.folder('notes'), mode: 'read' }],
     ['bot.workspace.set_mode', { bot_id: bot, workspace_id: 'wX', mode: 'write' }],
     ['bot.workspace.remove', { bot_id: bot, workspace_id: 'wX' }],
@@ -568,6 +575,98 @@ test('bot.workspaces.list gives the Bot\'s folders, the desktop\'s projects it d
   // The requests of another Bot are not this one's.
   const other = w.bot('Other', { remote: true });
   assert.deepEqual((await w.call('bot.workspaces.list', { bot_id: other })).requests, []);
+});
+
+test('Bot chat access alone never lists or changes task folders, even after re-enabling the Bot', async (t) => {
+  const w = world(t);
+  const bot = w.bot('Scribe', { remote: true });
+  let reads = 0;
+  w.hooks.routines = () => { reads++; };
+  const input = { bot_id: bot, routine_id: 't1', workspace_id: null, expected_workspace_id: 'old' };
+  for (const method of ['bot.routines.list', 'bot.routine.set_workspace']) {
+    assert.equal(await rpcCode(w.call(method, input)), 'not_remote_enabled');
+    assert.equal(await rpcCode(w.call(method, { ...input, remoteRoutineFolders: true })), 'not_remote_enabled');
+  }
+  assert.equal(reads, 0);
+  assert.ok(await w.call('bot.workspaces.list', { bot_id: bot }));
+  await w.patch(bot, { remoteRoutineFolders: true });
+  assert.deepEqual(await w.call('bot.routines.list', { bot_id: bot }), []);
+  assert.equal(reads, 1);
+  const summary = (await w.call('bots.list', {})).bots[0];
+  assert.ok(!('routineAccessRevision' in summary) && !('remoteRoutineFolders' in summary));
+  await w.patch(bot, { remote: false });
+  await w.patch(bot, { remote: true });
+  assert.equal(await rpcCode(w.call('bot.routines.list', { bot_id: bot })), 'not_remote_enabled');
+  assert.equal(reads, 1);
+});
+
+test('in-flight routine requests are fenced by grant revision, computer policy and live connection', async (t) => {
+  const w = world(t);
+  const bot = w.bot('Scribe', { remote: true });
+  await w.patch(bot, { remoteRoutineFolders: true });
+  const input = { bot_id: bot, routine_id: 'd12345678', workspace_id: null, expected_workspace_id: 'old' };
+  w.store.setRoutineFolder(bot, 'd12345678', 'old');
+  w.desktop.routines.set(w.workspace(bot), [{
+    id: 'd12345678', cron: '0 9 * * *', prompt: 'secret prompt', recurring: true, durable: true, permanent: false,
+    created_at: 10, automation: { version: 2, name: 'secret name', status: 'active', model: 'provider/model',
+      runMode: 'new_session', reasoning: { type: 'automatic' }, notificationPolicy: 'all' },
+  }]);
+  w.hooks.routines = async () => {
+    await w.patch(bot, { remoteRoutineFolders: false });
+    await w.patch(bot, { remoteRoutineFolders: true });
+  };
+  for (const method of ['bot.routines.list', 'bot.routine.set_workspace']) {
+    const error = await rpcError(w.call(method, input));
+    assert.equal(error.code, 'not_remote_enabled');
+    assert.doesNotMatch(error.message, /secret|d12345678/);
+  }
+  w.hooks.routines = () => { w.flags.computer = false; };
+  assert.equal(await rpcCode(w.call('bot.routine.set_workspace', input)), 'not_remote_enabled');
+  w.flags.computer = true;
+  w.hooks.routines = () => { w.flags.veto = true; w.fx.policy.recheck(); };
+  assert.equal(await rpcCode(w.call('bot.routine.set_workspace', input)), 'not_remote_enabled');
+  w.flags.veto = false;
+  w.fx.policy.recheck();
+  w.hooks.routines = () => { w.fx.gateway.viewerClosed(w.aware.viewer); };
+  assert.equal(await rpcCode(w.call('bot.routine.set_workspace', input)), 'not_remote_enabled');
+  assert.equal(w.store.routineFolders(bot)['d12345678'], 'old');
+});
+
+test('Bot routines bind only to live grants, keep chat-owned folders fixed and reject stale writes', async (t) => {
+  const w = world(t);
+  const bot = w.bot('Scribe', { remote: true });
+  const other = w.bot('Private', { remote: true });
+  await w.patch(bot, { remoteRoutineFolders: true });
+  await w.patch(other, { remoteRoutineFolders: true });
+  const folder = w.folder('notes');
+  await w.service.addWorkspace(bot, { path: folder, mode: 'read' });
+  const grant = w.service.get(bot).workspaces[0]!.id;
+  const job = {
+    id: 'd12345678', cron: '0 9 * * *', prompt: 'private prompt', recurring: true, durable: true,
+    permanent: false, created_at: 10, automation: { version: 2, name: 'Report', status: 'active', model: 'provider/model',
+      runMode: 'new_session', reasoning: { type: 'automatic' }, notificationPolicy: 'all' },
+  } as const;
+  w.desktop.routines.set(w.workspace(bot), [job,
+    { ...job, id: 't1', automation: { ...job.automation, runMode: 'selected_session', targetSessionId: SESSION_A } },
+    { ...job, id: 't2', automation: { ...job.automation, runMode: 'task_session', ownedSessionId: SESSION_B } },
+  ]);
+  const row = { routine_id: job.id, name: 'Report', cron: job.cron, workspace_id: null };
+  assert.deepEqual(await w.call('bot.routines.list', { bot_id: bot }), [row]);
+  assert.deepEqual(await w.call('bot.routines.list', { bot_id: other }), []);
+  const assign = { bot_id: bot, routine_id: job.id, expected_workspace_id: null, workspace_id: grant };
+  const method = 'bot.routine.set_workspace';
+  for (const extra of [{ bot_id: other }, { routine_id: 't1' }, { routine_id: 't2' }, { workspace_id: folder }, { workspace_id: '' }]) {
+    assert.equal(await rpcCode(w.call(method, { ...assign, ...extra })), 'invalid_params');
+  }
+  assert.deepEqual(await w.call(method, assign), [{ ...row, workspace_id: grant }]);
+  assert.equal(w.store.routineFolders(bot)[job.id], grant);
+  assert.equal(await rpcCode(w.call(method, assign)), 'invalid_params');
+  assert.deepEqual(await w.call(method, { ...assign, expected_workspace_id: grant, workspace_id: null }), [row]);
+  await w.service.removeWorkspace(bot, grant);
+  assert.equal(await rpcCode(w.call(method, assign)), 'invalid_params');
+  await w.service.update(bot, w.service.get(bot).revision, { remote: false });
+  assert.equal(await rpcCode(w.call('bot.routines.list', { bot_id: bot })), 'not_remote_enabled');
+  assert.equal(await rpcCode(w.call(method, assign)), 'not_remote_enabled');
 });
 
 test('the folder methods refuse a Bot that is unknown or switched off, and parameters that are not right', async (t) => {

@@ -23,26 +23,12 @@ import com.lingxi.code.components.LXIcon
 import com.lingxi.code.components.LXIconName
 import com.lingxi.code.theme.LingXiTheme
 import com.lingxi.code.R
-import org.json.JSONObject
 
-internal fun parseSkillBody(tool: String, json: String): String? =
-    if (!tool.equals("Skill", ignoreCase = true)) null else runCatching {
-        JSONObject(json).optString("body").takeIf { it.isNotBlank() }
-    }.getOrNull()
-
-private val skillDirectoryPreamble = Regex("^Base directory for this skill: [^\\n]*\\n(?:Resolve relative references and assets from this directory; use their exact paths instead of searching the application home directory\\. Use read-only file tools for skill assets; keep project writes in the project directory\\.\\n)?\\n")
+private val skillDirectoryPreamble = Regex("^Base directory for this skill: [^\\n]*\\nResolve relative references and assets from this directory; use their exact paths instead of searching the application home directory\\. Use read-only file tools for skill assets; keep project writes in the project directory\\.\\n\\n")
 private fun normalizeSkillNewlines(text: String) = text.replace("\r\n", "\n").replace('\r', '\n')
 
 internal fun skillInstructionText(text: String): String =
     normalizeSkillNewlines(text).replace(skillDirectoryPreamble, "").trim()
-
-internal fun matchesSkillInstructions(call: ToolCallUi, text: String): Boolean {
-    if (call.status != AgentToolStatus.Completed || !call.tool.equals("Skill", ignoreCase = true)) return false
-    val body = call.skillBody?.let(::normalizeSkillNewlines)?.trim().orEmpty()
-    val prompt = skillInstructionText(text)
-    return (body.isNotEmpty() && (prompt == body || prompt.startsWith("$body\n"))) ||
-        (call.header?.primary == "local-app" && (prompt.startsWith("# Desktop Local Apps\n") || prompt.startsWith("# Local apps\n")))
-}
 
 @Composable
 internal fun SkillInstructionsView(name: String, text: String, expanded: Boolean, onToggle: () -> Unit, onOpenLink: (String) -> Unit) {

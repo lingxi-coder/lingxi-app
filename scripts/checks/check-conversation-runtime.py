@@ -30,8 +30,15 @@ def stage(workspace, runtime):
     inventory = json.loads((APP / "scripts/lib/harness-runtime-packages.json").read_text())
     # Resolve the entire locked set, including vendored platform-specific libraries.
     source = "git+" + inventory["repository"] + "?"
-    locked = tomllib.loads((APP / "Cargo.lock").read_text())["package"]
-    owned = {item["name"] for item in locked if item.get("source", "").startswith(source)}
+    locked = tomllib.loads((workspace / "Cargo.lock").read_text())["package"]
+    # Path dependencies in an active development workspace have no source
+    # field. Only remap packages owned by the Harness inventory.
+    declared = set(inventory["packages"] + inventory["vendored_packages"])
+    owned = {
+        item["name"] for item in locked
+        if item.get("source", "").startswith(source)
+        or ("source" not in item and item["name"] in declared)
+    }
     root = tomllib.loads((runtime / "Cargo.toml").read_text())["workspace"]
     mapping = {}
     for folder in root["members"] + root["exclude"] + ["packages/webrtc/core", "packages/webrtc/media"]:
@@ -40,8 +47,8 @@ def stage(workspace, runtime):
             name = tomllib.loads(manifest.read_text())["package"]["name"]
             if name in owned:
                 mapping[name] = manifest.parent
-    if owned != set(mapping):
-        raise ValueError(f"Missing Harness packages: {sorted(owned - set(mapping))}")
+    if owned != set(mapping) or "harness-runtime" not in mapping:
+        raise ValueError(f"Missing Harness packages: {sorted((owned | {'harness-runtime'}) - set(mapping))}")
     config = [f'[patch."{inventory["repository"]}"]']
     for name, path in sorted(mapping.items()):
         config.append(f'{name} = {{ path = {json.dumps(str(path), ensure_ascii=False)} }}')
@@ -54,13 +61,71 @@ def stage(workspace, runtime):
         raise ValueError("Both Git and local Harness sources are present")
 
 
+def stage_mobile(workspace, runtime):
+    """Keep the local patch visible to cargo, Gradle and JNI provenance alike."""
+    workspace = workspace.resolve()
+    if workspace.is_relative_to(APP) or workspace.is_relative_to(runtime):
+        raise ValueError("Use a new directory outside both source trees")
+    workspace.mkdir(mode=0o700)
+    stage(workspace, runtime)
+    # These helpers derive the workspace from their real path. A symlink to
+    # scripts/lib would validate the release pin even though Cargo used a patch.
+    # Cargo reads member manifests again when Gradle resolves test fixtures
+    # and when JNI records its provenance. Keep them with the staged lock.
+    members = tomllib.loads((workspace / "Cargo.toml").read_text())["workspace"]["members"]
+    directories = {Path(p) for p in ("scripts", "apps/android/native/app")}
+    directories.update(Path(p) for p in members)
+    for directory in list(directories):
+        if directory.is_absolute() or ".." in directory.parts:
+            raise ValueError(f"Unexpected workspace member: {directory}")
+        directories.update(parent for parent in directory.parents if parent.parts)
+    for relative in sorted(directories, key=lambda path: (len(path.parts), path)):
+        directory = workspace / relative
+        if not directory.is_symlink() or directory.resolve() != APP / relative:
+            raise ValueError(f"Unexpected mobile staging path: {directory}")
+        directory.unlink()
+        directory.mkdir()
+        for path in (APP / relative).iterdir():
+            if path.name in {".gradle", ".idea", ".kotlin", ".signing", "build"}:
+                continue
+            if path.name == "Cargo.toml":
+                shutil.copyfile(path, directory / path.name)
+            elif path.relative_to(APP).as_posix() in {"scripts/lib", "apps/android/native/scripts"}:
+                shutil.copytree(path, directory / path.name, ignore=shutil.ignore_patterns("__pycache__"))
+            else:
+                (directory / path.name).symlink_to(path, target_is_directory=path.is_dir())
+    # Reuse verified SDK inputs, with independent Gradle, APK and JNI outputs.
+    for relative in ("build/mobileLinuxSdk", "app/build/mobileLinuxNative", "app/build/mobileLinuxRootfs"):
+        path = Path("apps/android/native") / relative
+        source = APP / path
+        if source.is_dir():
+            (workspace / path).parent.mkdir(exist_ok=True, parents=True)
+            (workspace / path).symlink_to(source, target_is_directory=True)
+    # Direct Debug must be signed with the installed QA identity. Never
+    # expose the release signing directory or duplicate the debug key.
+    debug_key = Path("apps/android/native/.signing/lingxi-5e4b2-debug.keystore")
+    if (APP / debug_key).is_file():
+        (workspace / debug_key.parent).mkdir(mode=0o700)
+        (workspace / debug_key).symlink_to(APP / debug_key)
+    resolved = resolve_runtime(workspace)
+    if not resolved["development"] or Path(resolved["root"]) != runtime:
+        raise ValueError("Mobile workspace did not resolve the requested Runtime")
+    print(f"Staged local Runtime at {workspace}. Native bindings are generated in the App source tree.")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--local-runtime", type=Path, help="Use the specified local Harness checkout for development only")
+    parser.add_argument("--mobile-workspace", type=Path, help="Prepare a new local mobile build directory and exit")
     parser.add_argument("--data", type=Path, default=APP.parent / "lingxi-data")
     parser.add_argument("--compile", action="store_true", help="Also run cargo check on the desktop and both mobile hosts")
     args = parser.parse_args()
     os.environ["CARGO_NET_OFFLINE"] = "true"
+    if args.mobile_workspace:
+        if not args.local_runtime or args.compile:
+            parser.error("--mobile-workspace requires --local-runtime and cannot be combined with --compile")
+        stage_mobile(args.mobile_workspace, args.local_runtime.resolve())
+        return
     with tempfile.TemporaryDirectory(prefix="lingxi-data-check-") as directory:
         workspace = APP
         if args.local_runtime:

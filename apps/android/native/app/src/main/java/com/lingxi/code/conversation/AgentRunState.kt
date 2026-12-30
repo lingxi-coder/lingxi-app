@@ -56,7 +56,6 @@ data class AgentToolRunState(
     val planMarkdown: String? = null,
     val questionAnswers: List<AnsweredQuestion>? = null,
     val localApp: PublishedLocalApp? = null,
-    val skillBody: String? = null,
     val spawnedAgentId: String? = null,
     val images: List<ToolImage> = emptyList(),
 ) {
@@ -72,7 +71,6 @@ data class AgentToolRunState(
         questionAnswers = questionAnswers,
         localApp = localApp,
         images = images,
-        skillBody = skillBody,
         spawnedAgentId = spawnedAgentId,
     )
 }
@@ -159,6 +157,17 @@ internal fun AgentRunState.markGenerating(): AgentRunState =
         )
     }
 
+/** A heartbeat can advance an existing clock only. Keep the first exact
+ * duration per second without reopening a result or interrupting reasoning. */
+internal fun AgentRunState.advanceToolClock(id: String, elapsedMs: Long): AgentRunState {
+    val indexed = IndexedToolRows.from(tools)
+    val index = indexed.indexOfId(id)
+    val tool = indexed.getOrNull(index) ?: return this
+    if (tool.status != AgentToolStatus.Running || elapsedMs < 0 ||
+        tool.elapsedMs?.let { it / 1000 >= elapsedMs / 1000 } == true) return this
+    return copy(tools = indexed.put(index, tool.copy(elapsedMs = elapsedMs)))
+}
+
 internal fun AgentRunState.reduceTool(event: ReplyEvent.ToolActivity): AgentRunState {
     val id = event.id
     val tool = event.tool
@@ -177,7 +186,6 @@ internal fun AgentRunState.reduceTool(event: ReplyEvent.ToolActivity): AgentRunS
         questionAnswers = event.questionAnswers ?: existing?.questionAnswers,
         localApp = event.localApp ?: existing?.localApp,
         images = if (event.status == AgentToolStatus.Completed) event.images else emptyList(),
-        skillBody = event.skillBody ?: existing?.skillBody,
         spawnedAgentId = event.spawnedAgentId ?: existing?.spawnedAgentId,
         status = status,
         elapsedMs = event.elapsedMs ?: existing?.elapsedMs,

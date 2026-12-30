@@ -69,7 +69,13 @@ class SlashCommandCatalogTest {
             ),
             model.state.value.slashCommands,
         )
-        model.reduceClientEvent(ClientEvent.SlashCommandCatalog(emptyList()))
+        model.reduceClientEvent(ClientEvent.CommandsChanged(listOf(catalogCommand().copy(
+            name = clientText("review"), description = clientText("Inspect the diff"), menuDescription = "Review",
+        ))))
+        assertEquals("review", model.state.value.slashCommands.single().name)
+        assertEquals("Review", model.state.value.slashCommands.single().menuDescription)
+        assertEquals("review", slashCommandSuggestions("/inspect", model.state.value.slashCommands).single().name)
+        model.reduceClientEvent(ClientEvent.CommandsChanged(emptyList()))
         assertTrue(model.state.value.slashCommands.isEmpty())
     }
 
@@ -91,5 +97,38 @@ class SlashCommandCatalogTest {
         assertEquals(listOf("ship"), displayed.aliases)
         assertEquals("[target] [version]", displayed.argumentHint)
         assertEquals(listOf("t\uFFFD"), displayed.argumentNames)
+    }
+
+    @Test fun sideChatCatalogExcludesNestedAndUnavailableCommands() {
+        val commands = listOf("help", "side", "model", "compact", "permissions").map {
+            catalogCommand().copy(name = clientText(it), source = "builtin")
+        } + catalogCommand()
+        assertEquals(listOf("help", "model", "compact", "deploy"),
+            slashCatalog(commands, sideChat = true).map { it.name })
+        assertEquals(listOf("side"), slashCatalog(emptyList(), sideDescription = "Start a side chat").map { it.name })
+        assertEquals(1, slashCatalog(commands, sideDescription = "Start a side chat").count { it.name == "side" })
+    }
+
+    @Test fun onlyLocalControlsRecordSuggestionSubmissionAndClearThePreview() = runTest(dispatcher) {
+        val recorded = mutableListOf<String>()
+        val source = object : ConversationSource {
+            override suspend fun submitClientCommand(command: ClientCommand) {
+                if (command is ClientCommand.RecordPromptSuggestionSubmission) recorded += command.text
+            }
+        }
+        val model = ChatViewModel(source)
+        val builtin = catalogCommand().copy(name = clientText("model"), source = "builtin")
+        model.reduceClientEvent(ClientEvent.SlashCommandCatalog(listOf(builtin)))
+        model.reduceClientEvent(ClientEvent.PromptSuggestion(clientText("Continue"), "preview", "new"))
+        model.recordLocalCommandSubmission("/model vendor/name")
+        model.recordLocalCommandSubmission("/inspect")
+        assertEquals("preview", model.state.value.promptSuggestionUuid)
+        model.recordLocalCommandSubmission("  /model ")
+        assertEquals(listOf("/model"), recorded)
+        assertEquals(null, model.state.value.promptSuggestion)
+        assertEquals(null, model.state.value.promptSuggestionUuid)
+        model.reduceClientEvent(ClientEvent.CommandsChanged(listOf(builtin.copy(source = "plugin"))))
+        model.recordLocalCommandSubmission("/model")
+        assertEquals(listOf("/model"), recorded)
     }
 }

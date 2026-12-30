@@ -512,7 +512,7 @@ final class ProjectRepositoryTests: XCTestCase {
         let global = try Data(contentsOf: globalURL)
         let projectIndex = try Data(contentsOf: projectURL)
         var alias = row
-        alias.sessionId = "sess:" + id.uppercased()
+        alias.sessionId = id.uppercased()
         XCTAssertThrowsError(try repository.updateSessions(projectId: project.id, sessions: [alias]))
         XCTAssertThrowsError(try repository.recordStartedSession(projectId: project.id, sessionId: alias.sessionId, title: "wrong", authoritativeTranscriptPath: "/catalog/wrong.jsonl"))
         XCTAssertEqual(try Data(contentsOf: globalURL), global)
@@ -640,7 +640,7 @@ final class ProjectRepositoryTests: XCTestCase {
             session("session-c", at: now)
         ])
         _ = try repository.updateSessions(projectId: nil, sessions: [
-            session("legacy-global", at: now)
+            session("global", at: now)
         ])
 
         let restored = repository.load()
@@ -652,7 +652,7 @@ final class ProjectRepositoryTests: XCTestCase {
             ["session-c"],
             restored.projects.first(where: { $0.record.id == second.record.id })?.sessions.map(\.sessionId)
         )
-        XCTAssertEqual(["legacy-global"], restored.globalSessions.map(\.sessionId))
+        XCTAssertEqual(["global"], restored.globalSessions.map(\.sessionId))
         XCTAssertNotEqual(first.workspace.hostURL, second.workspace.hostURL)
     }
 
@@ -695,7 +695,7 @@ final class ProjectRepositoryTests: XCTestCase {
     func testPendingSessionSurvivesStaleCatalogUntilAcknowledged() throws {
         let repository = ProjectRepository(projectsRoot: root)
         let project = try repository.createInternal(name: "Project")
-        _ = try repository.recordStartedSession(projectId: project.record.id, sessionId: "sess:20000000-0000-4000-8000-0000000000AA", title: "First prompt", mode: .chat, authoritativeTranscriptPath: "/catalog/first.jsonl")
+        _ = try repository.recordStartedSession(projectId: project.record.id, sessionId: "20000000-0000-4000-8000-0000000000AA", title: "First prompt", mode: .chat, authoritativeTranscriptPath: "/catalog/first.jsonl")
         _ = try repository.updateSessions(projectId: project.record.id, sessions: [])
         let restored = try ProjectRepository(projectsRoot: root).project(projectId: project.record.id)
         XCTAssertEqual(restored.sessions.map(\.sessionId), ["20000000-0000-4000-8000-0000000000aa"])
@@ -706,6 +706,66 @@ final class ProjectRepositoryTests: XCTestCase {
         XCTAssertFalse(try repository.project(projectId: project.record.id).sessions[0].pendingCatalogConfirmation)
         _ = try repository.updateSessions(projectId: project.record.id, sessions: [])
         XCTAssertEqual(try repository.project(projectId: project.record.id).sessions.first?.transcriptPath, "/catalog/first.jsonl")
+    }
+
+    func testFirstPromptTitleNormalizesBeforeTruncationAndPreservesConfirmedNames() throws {
+        XCTAssertEqual(firstSubmittedSessionTitle("  \tHello" + String(repeating: "\n", count: 150) + " 世界  "), "Hello 世界")
+        let prefix = String(repeating: "a", count: 119)
+        XCTAssertEqual(firstSubmittedSessionTitle(prefix + "😀"), prefix)
+        XCTAssertEqual(firstSubmittedSessionTitle(String(repeating: "😀", count: 65)), String(repeating: "😀", count: 60))
+        let repo = ProjectRepository(projectsRoot: root)
+        let row = ProjectSessionSummary(sessionId: "s", title: "Custom name", messageCount: 2, relativeTime: "Earlier",
+                                        updatedAt: Date(timeIntervalSince1970: 700), mode: .chat, transcriptPath: "/catalog/s.jsonl")
+        _ = try repo.updateSessions(projectId: nil, sessions: [row])
+        let result = try repo.recordStartedSession(projectId: nil, sessionId: "s", title: "Provisional", mode: .chat,
+                                                  initialMessageCount: 1, authoritativeTranscriptPath: "/catalog/s.jsonl")
+        XCTAssertEqual(result.globalSessions.first, row)
+    }
+
+    func testRenameValidatesUnicodeAndUpdatesOnlyTheSelectedCatalogTitle() throws {
+        let limit = String(repeating: "🌏", count: 200)
+        XCTAssertEqual(normalizedSessionTitle(" \(limit) "), limit)
+        for invalid in ["  ", limit + "x", "a\nb", "a\u{0}b"] {
+            XCTAssertNil(normalizedSessionTitle(invalid))
+        }
+        let repo = ProjectRepository(projectsRoot: root)
+        let path = "/catalog/stable.jsonl"
+        _ = try repo.recordStartedSession(projectId: nil, sessionId: "s", title: "Session", mode: .code,
+                                           authoritativeTranscriptPath: path)
+        var row = try XCTUnwrap(repo.load().globalSessions.first)
+        for stale in [
+            SessionOwnerEvidence(scope: .global, mode: .chat, transcriptPath: path),
+            SessionOwnerEvidence(scope: .project("other"), mode: .code, transcriptPath: path),
+            SessionOwnerEvidence(scope: .global, mode: .code, transcriptPath: "/catalog/stale.jsonl"),
+        ] {
+            XCTAssertThrowsError(try repo.cacheSessionTitle(projectId: nil, sessionId: "s", title: "Wrong", expected: stale))
+        }
+        XCTAssertEqual(repo.load().globalSessions.first, row)
+        let owner = SessionOwnerEvidence(scope: .global, mode: .code, transcriptPath: path)
+        _ = try repo.cacheSessionTitle(projectId: nil, sessionId: "s", title: "New title", expected: owner)
+        row.title = "New title"
+        XCTAssertEqual(ProjectRepository(projectsRoot: root).load().globalSessions.first, row)
+    }
+
+    func testArchiveRechecksDisplayedOwnerAndPathAtCommit() throws {
+        let repository = ProjectRepository(projectsRoot: root)
+        let path = "/catalog/stable.jsonl"
+        _ = try repository.recordStartedSession(projectId: nil, sessionId: "s", title: "Session", mode: .code,
+                                                authoritativeTranscriptPath: path)
+        for stale in [
+            SessionOwnerEvidence(scope: .global, mode: .chat, transcriptPath: path),
+            SessionOwnerEvidence(scope: .project("other"), mode: .code, transcriptPath: path),
+            SessionOwnerEvidence(scope: .global, mode: .code, transcriptPath: "/catalog/stale.jsonl"),
+        ] {
+            XCTAssertThrowsError(try repository.setSessionArchived(projectId: nil, sessionId: "s", archived: true,
+                                                                  expected: stale))
+        }
+        XCTAssertFalse(repository.load().globalSessions[0].isArchived)
+        let owner = SessionOwnerEvidence(scope: .global, mode: .code, transcriptPath: path)
+        let archived = try repository.setSessionArchived(projectId: nil, sessionId: "s", archived: true, expected: owner)
+        XCTAssertTrue(archived.globalSessions[0].isArchived)
+        let restored = try repository.setSessionArchived(projectId: nil, sessionId: "s", archived: false)
+        XCTAssertEqual(restored.globalSessions[0].transcriptPath, path)
     }
 
     func testArchiveSurvivesCatalogAndReloadAndRestoresData() throws {

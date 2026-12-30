@@ -683,6 +683,8 @@
   "bots_login_item_failed": "The system did not accept the change. Check System Settings → General → Login Items.",
   "bots_remote_title": "Reach this Bot from your phone and browser",
   "bots_remote_hint": "Your approved devices can see this Bot's chats, start new ones, answer its questions and stop its turns.",
+  "bots_remote_routine_folders": "Allow remote changes to scheduled task folders",
+  "bots_remote_routine_folders_hint": "Approved devices can see task names and schedules for tasks with a configurable folder and switch between folders this Bot can access. Turning off remote access for the Bot also revokes this permission.",
   "bots_remote_computer_off": "Remote control is off on this computer. Turn it on in Settings first.",
   "bots_sidebar_new_chat_named": "New chat with %1$s",
   "bots_sidebar_settings": "Bot settings",

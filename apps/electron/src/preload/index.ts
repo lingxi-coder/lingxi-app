@@ -767,8 +767,7 @@ const api: LingxiApi = {
       create: (botId, skill) => ipcRenderer.invoke(CH_BOTS_SKILL_CREATE, botId, skill),
       delete: (botId, name) => ipcRenderer.invoke(CH_BOTS_SKILL_DELETE, botId, name),
       importFromUser: (botId, name) => ipcRenderer.invoke(CH_BOTS_SKILL_IMPORT, botId, name),
-      listImportable: () => ipcRenderer.invoke(CH_BOTS_SKILLS_IMPORTABLE),
-      inventory: () => ipcRenderer.invoke(CH_BOTS_SKILLS_IMPORTABLE, true),
+      inventory: () => ipcRenderer.invoke(CH_BOTS_SKILLS_IMPORTABLE),
     },
     tasks: {
       list: botId => ipcRenderer.invoke(CH_BOTS_TASKS_LIST, botId),

@@ -52,8 +52,6 @@ function entries(json: string, live: boolean, labels: Map<string, string>) {
       id: row.id, name: row.name, source: row.source, chat: row.chat, code: row.code,
       ...(row.shadowsProject ? { shadowsProject: true } : {}),
       ...(row.conditional ? { conditional: true } : {}),
-      ...(typeof row.previousId === 'string' ? { previousId: row.previousId } : {}),
-      ...(typeof row.legacyPathId === 'string' ? { previousIds: [row.legacyPathId] } : {}),
       ...(row.commandOnly === true ? { commandOnly: true } : {}),
       ...(row.manualOnly === true ? { manualOnly: true } : {}),
       ...(typeof workspace === 'string' && workspace ? { workspace } : {}),
@@ -87,20 +85,13 @@ export async function collectBotSkills(preview: Reader, live: Reader[], workspac
     managedOnly ||= result.value.managedOnly;
     for (const entry of result.value.rows) {
       const known = skills.get(entry.id);
-      // A file may still have a short name in one session while another
-      // has discovered a sibling. Prefer a qualified name and retain every
-      // migration key regardless of response order.
-      const aliases = new Set([...(known?.previousIds ?? []), ...(entry.previousIds ?? []), known?.previousId, entry.previousId]
-        .filter((id): id is string => !!id));
+      // Session discovery may qualify the same file's display name differently.
+      // Its ID is the only identity shared by those registries.
       const display = known && known.name !== entry.name &&
         (known.name.length > entry.name.length ||
          (known.name.length === entry.name.length && known.name < entry.name)) ? known : entry;
       const definition = definitions.get(entry.id) ?? (known && rank(known) <= rank(entry) ? known : entry);
-      const chosen = { ...definition, name: display.name };
-      const previous = [...aliases].sort();
-      skills.set(entry.id, { ...chosen,
-        ...(previous.length ? { previousId: previous[0] } : {}),
-        ...(previous.length > 1 ? { previousIds: previous } : {}),
+      skills.set(entry.id, { ...definition, name: display.name,
         loaded: (known?.loaded ?? 0) + entry.loaded,
         ...(known?.listingUnknown || entry.listingUnknown ? { listingUnknown: true } : {}),
         ...(known?.shadowsProject || entry.shadowsProject ? { shadowsProject: true } : {}),

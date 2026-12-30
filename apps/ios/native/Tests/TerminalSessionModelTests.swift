@@ -33,12 +33,25 @@ final class TerminalSessionModelTests: XCTestCase {
         XCTAssertNil(model.activeSessionID)
     }
 
+    func testOnlyReadyRootfsMayOpenAPtyEvenWithAnAvailableCapability() async {
+        let unavailable: [TerminalRootfsState] = [.missing, .installing, .repairing, .resetting, .blockedByLicense, .unsupported, .corrupt]
+        for state in unavailable {
+            let client = Self.readyClient(rootfs: state)
+            let model = TerminalSessionModel(descriptor: Self.workspaceDescriptor(), client: client)
+            await model.startIfNeeded()
+            let attempts = await client.recordedOpenRequestCount()
+            XCTAssertEqual(attempts, 0)
+            XCTAssertNil(model.activeSessionID)
+            let recovery = TerminalRecovery.forState(model.availability)
+            XCTAssertEqual(recovery, state == .corrupt ? .repairRuntime : .runtimeUnavailable)
+        }
+    }
+
     func testStartIfNeededRejectsWrongWorkspaceInsteadOfFallingBack() async {
         let client = FakeTerminalRuntimeClient(
             capability: TerminalCapabilitySnapshot(
                 available: true,
                 backend: "ios-ish",
-                mode: .mobileLinux,
                 reason: nil,
                 streamingOutput: true,
                 backgroundProcesses: true,
@@ -49,7 +62,6 @@ final class TerminalSessionModelTests: XCTestCase {
             status: TerminalStatusSnapshot(
                 state: .ready,
                 backend: "ios-ish",
-                mode: .mobileLinux,
                 platform: "ios",
                 abi: "arm64",
                 version: "1.0.0",
@@ -83,7 +95,6 @@ final class TerminalSessionModelTests: XCTestCase {
             capability: TerminalCapabilitySnapshot(
                 available: true,
                 backend: "ios-ish",
-                mode: .mobileLinux,
                 reason: nil,
                 streamingOutput: true,
                 backgroundProcesses: true,
@@ -94,7 +105,6 @@ final class TerminalSessionModelTests: XCTestCase {
             status: TerminalStatusSnapshot(
                 state: .ready,
                 backend: "ios-ish",
-                mode: .mobileLinux,
                 platform: "ios",
                 abi: "arm64",
                 version: "1.0.0",
@@ -190,7 +200,6 @@ final class TerminalSessionModelTests: XCTestCase {
             capability: TerminalCapabilitySnapshot(
                 available: true,
                 backend: "ios-ish",
-                mode: .mobileLinux,
                 reason: nil,
                 streamingOutput: true,
                 backgroundProcesses: true,
@@ -201,7 +210,6 @@ final class TerminalSessionModelTests: XCTestCase {
             status: TerminalStatusSnapshot(
                 state: .ready,
                 backend: "ios-ish",
-                mode: .mobileLinux,
                 platform: "ios",
                 abi: "arm64",
                 version: "1.0.0",
@@ -283,7 +291,6 @@ final class TerminalSessionModelTests: XCTestCase {
             capability: TerminalCapabilitySnapshot(
                 available: true,
                 backend: "ios-ish",
-                mode: .mobileLinux,
                 reason: nil,
                 streamingOutput: true,
                 backgroundProcesses: true,
@@ -294,7 +301,6 @@ final class TerminalSessionModelTests: XCTestCase {
             status: TerminalStatusSnapshot(
                 state: .ready,
                 backend: "ios-ish",
-                mode: .mobileLinux,
                 platform: "ios",
                 abi: "arm64",
                 version: "1.0.0",
@@ -341,7 +347,6 @@ final class TerminalSessionModelTests: XCTestCase {
             capability: TerminalCapabilitySnapshot(
                 available: true,
                 backend: "ios-ish",
-                mode: .mobileLinux,
                 reason: nil,
                 streamingOutput: true,
                 backgroundProcesses: true,
@@ -352,7 +357,6 @@ final class TerminalSessionModelTests: XCTestCase {
             status: TerminalStatusSnapshot(
                 state: .ready,
                 backend: "ios-ish",
-                mode: .mobileLinux,
                 platform: "ios",
                 abi: "arm64",
                 version: "1.0.0",
@@ -416,7 +420,6 @@ final class TerminalSessionModelTests: XCTestCase {
     /// terminal must still start, in the runtime's persistent projects mount.
     func testTerminalOpensWithoutAProject() {
         let descriptor = TerminalRuntimeDescriptor.make(
-            appSandboxRoot: NSTemporaryDirectory(),
             project: nil,
             linuxRuntime: LinuxRuntimeState()
         )
@@ -434,10 +437,10 @@ final class TerminalSessionModelTests: XCTestCase {
     /// mint a throwaway workspace every time the terminal opened.
     func testProjectlessWorkspaceIsStableAcrossCalls() {
         let a = TerminalRuntimeDescriptor.make(
-            appSandboxRoot: NSTemporaryDirectory(), project: nil, linuxRuntime: LinuxRuntimeState()
+            project: nil, linuxRuntime: LinuxRuntimeState()
         )
         let b = TerminalRuntimeDescriptor.make(
-            appSandboxRoot: NSTemporaryDirectory(), project: nil, linuxRuntime: LinuxRuntimeState()
+            project: nil, linuxRuntime: LinuxRuntimeState()
         )
         XCTAssertEqual(a.workspace.guestPath, b.workspace.guestPath)
         XCTAssertFalse(LXISHDefaultWorkspace.stableID().isEmpty)
@@ -785,12 +788,8 @@ final class TerminalSessionModelTests: XCTestCase {
         return condition()
     }
 
-    /// The terminal and the Linux runtime page must install into, and boot,
-    /// the same directory. The old fallback hung off `appSandboxRoot`, which
-    /// carries a `LingxiCode` component the Settings path does not.
-    func testManagedRootFallbackMatchesTheRuntimePageInstallPath() throws {
+    func testManagedRootMatchesTheRuntimePageInstallPath() throws {
         let descriptor = TerminalRuntimeDescriptor.make(
-            appSandboxRoot: "/some/sandbox/LingxiCode",
             project: nil,
             linuxRuntime: LinuxRuntimeState()
         )
@@ -802,7 +801,6 @@ final class TerminalSessionModelTests: XCTestCase {
         let managedRoot = LXISHDefaultWorkspace.managedRootPath()
         XCTAssertTrue(managedRoot.hasPrefix("/"), "must be absolute, got \(managedRoot)")
         XCTAssertTrue(managedRoot.hasSuffix("mobile-linux/ios-ish"), "got \(managedRoot)")
-        XCTAssertFalse(managedRoot.contains("/some/sandbox"), "must not hang off appSandboxRoot")
         if let config = descriptor.config { XCTAssertEqual(config.managedRoot, managedRoot) }
     }
 
@@ -822,7 +820,6 @@ final class TerminalSessionModelTests: XCTestCase {
         ]
 
         let descriptor = TerminalRuntimeDescriptor.make(
-            appSandboxRoot: "/some/sandbox",
             project: nil,
             linuxRuntime: runtime
         )
@@ -848,13 +845,13 @@ final class TerminalSessionModelTests: XCTestCase {
 
     private static func readyClient(
         eventBatches: [[TerminalStreamEvent]] = [],
-        closePtyDelay: Duration = .zero
+        closePtyDelay: Duration = .zero,
+        rootfs: TerminalRootfsState = .ready
     ) -> FakeTerminalRuntimeClient {
         FakeTerminalRuntimeClient(
             capability: TerminalCapabilitySnapshot(
                 available: true,
                 backend: "ios-ish",
-                mode: .mobileLinux,
                 reason: nil,
                 streamingOutput: true,
                 backgroundProcesses: true,
@@ -863,9 +860,8 @@ final class TerminalSessionModelTests: XCTestCase {
                 rootfsIntegrity: true
             ),
             status: TerminalStatusSnapshot(
-                state: .ready,
+                state: rootfs,
                 backend: "ios-ish",
-                mode: .mobileLinux,
                 platform: "ios",
                 abi: "arm64",
                 version: "1.0.0",

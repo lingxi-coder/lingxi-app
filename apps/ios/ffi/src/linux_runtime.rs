@@ -6,8 +6,8 @@ use super::configuration::{
 #[cfg(feature = "uniffi")]
 use super::linux_conversion::{
     capability_to_ffi, command_request_from_ffi, command_result_to_ffi, event_to_ffi,
-    mobile_linux_error_to_ffi, mount_spec_from_ffi, pty_request_from_ffi, status_to_ffi,
-    task_snapshot_to_ffi,
+    mobile_linux_error_to_ffi, mount_spec_from_ffi, pty_request_from_ffi, require_mobile_linux,
+    status_to_ffi, task_snapshot_to_ffi,
 };
 #[cfg(feature = "uniffi")]
 use super::linux_types::MobileLinuxOperationFfiError;
@@ -15,28 +15,15 @@ use super::linux_types::MobileLinuxOperationFfiError;
 use super::linux_types::{
     IosMobileLinuxEventSink, MobileLinuxCapabilityFfi, MobileLinuxCommandRequestFfi,
     MobileLinuxCommandResultFfi, MobileLinuxMountSpecFfi, MobileLinuxPtyOpenRequestFfi,
-    MobileLinuxPtySessionFfi, MobileLinuxRootfsStateFfi, MobileLinuxRuntimeModeFfi,
-    MobileLinuxStatusFfi, MobileLinuxStreamEventFfi, MobileLinuxStreamEventKindFfi,
-    MobileLinuxStreamSourceFfi, MobileLinuxTaskFfi, MobileLinuxTaskStateFfi,
+    MobileLinuxPtySessionFfi, MobileLinuxStatusFfi, MobileLinuxStreamEventFfi,
+    MobileLinuxStreamEventKindFfi, MobileLinuxStreamSourceFfi, MobileLinuxTaskFfi,
+    MobileLinuxTaskStateFfi,
 };
 #[cfg(feature = "uniffi")]
 use super::mobile_linux_sdk;
 #[cfg(feature = "uniffi")]
 use mobile_linux_api::MAX_MOBILE_LINUX_EVENT_BATCH;
 use std::sync::Arc;
-
-#[cfg(feature = "uniffi")]
-fn writable_guest_paths_for_config(config: &IosMobileLinuxConfigFfi) -> Vec<String> {
-    let profile = mobile_linux_api::BrandRuntimeProfile::new(
-        config.brand_id.clone(),
-        config.linux_user.clone(),
-        config.config_dir_name.clone(),
-    );
-    if profile.validate().is_err() {
-        return Vec::new();
-    }
-    mobile_linux_api::guest_paths::writable_roots_for_profile(&profile)
-}
 
 /// Preserve the raw journal watermark when lifecycle events have no stream
 /// representation. The payload-free reserved `runtime` event only advances a
@@ -85,141 +72,13 @@ where
 }
 
 #[cfg(feature = "uniffi")]
-pub(super) fn ios_mobile_linux_status_from_config(
-    config: Option<&IosMobileLinuxConfigFfi>,
-) -> MobileLinuxStatusFfi {
-    match config {
-        None => MobileLinuxStatusFfi {
-            state: MobileLinuxRootfsStateFfi::Unsupported,
-            backend: "ios-posix".to_string(),
-            mode: MobileLinuxRuntimeModeFfi::Legacy,
-            platform: "ios".to_string(),
-            abi: "unknown".to_string(),
-            version: None,
-            managed_root: None,
-            active_root: None,
-            staged_root: None,
-            archive_sha256: None,
-            installed_size_bytes: None,
-            writable_guest_paths: vec![],
-            last_error: Some("legacy unavailable backend selected".to_string()),
-        },
-        Some(cfg) if matches!(cfg.mode, MobileLinuxRuntimeModeFfi::Legacy) => {
-            MobileLinuxStatusFfi {
-                state: MobileLinuxRootfsStateFfi::Unsupported,
-                backend: "ios-posix".to_string(),
-                mode: MobileLinuxRuntimeModeFfi::Legacy,
-                platform: "ios".to_string(),
-                abi: cfg.abi.clone(),
-                version: Some(cfg.rootfs_version.clone()),
-                managed_root: Some(cfg.managed_root.clone()),
-                active_root: None,
-                staged_root: None,
-                archive_sha256: cfg.archive_sha256.clone(),
-                installed_size_bytes: None,
-                writable_guest_paths: writable_guest_paths_for_config(cfg),
-                last_error: Some("legacy unavailable backend selected".to_string()),
-            }
-        }
-        Some(cfg) => match ios_mobile_linux_runtime(Some(cfg)) {
-            Some(runtime) => {
-                let probe_rt = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                    .expect("ios mobile-linux status runtime");
-                match probe_rt.block_on(runtime.rootfs_status()) {
-                    Ok(status) => status_to_ffi(status),
-                    Err(error) => fallback_ios_mobile_linux_status(cfg, Some(error.to_string())),
-                }
-            }
-            None => fallback_ios_mobile_linux_status(cfg, None),
-        },
-    }
-}
-
-#[cfg(feature = "uniffi")]
-pub(super) fn fallback_ios_mobile_linux_status(
-    cfg: &IosMobileLinuxConfigFfi,
-    override_error: Option<String>,
-) -> MobileLinuxStatusFfi {
-    let auth_present = mobile_linux_authorization_verified(cfg.authorization_file.as_ref());
-    let (state, message) = if auth_present {
-        (
-            MobileLinuxRootfsStateFfi::Unsupported,
-            "authorization present, but iSH runtime is not linked in this build",
-        )
-    } else {
-        (
-            MobileLinuxRootfsStateFfi::BlockedByLicense,
-            "missing additional written authorization for PRoot/iSH redistribution",
-        )
-    };
-    MobileLinuxStatusFfi {
-        state,
-        backend: "ios-ish".to_string(),
-        mode: MobileLinuxRuntimeModeFfi::MobileLinux,
-        platform: "ios".to_string(),
-        abi: cfg.abi.clone(),
-        version: Some(cfg.rootfs_version.clone()),
-        managed_root: Some(cfg.managed_root.clone()),
-        active_root: None,
-        staged_root: None,
-        archive_sha256: cfg.archive_sha256.clone(),
-        installed_size_bytes: None,
-        writable_guest_paths: writable_guest_paths_for_config(cfg),
-        last_error: Some(override_error.unwrap_or_else(|| message.to_string())),
-    }
-}
-
-#[cfg(feature = "uniffi")]
 pub(super) fn ios_mobile_linux_runtime(
-    config: Option<&IosMobileLinuxConfigFfi>,
-) -> Option<Arc<dyn mobile_linux_api::MobileLinuxRuntime>> {
-    ios_mobile_linux_runtime_with_project_mounts(config, Vec::new())
-}
-
-#[cfg(feature = "uniffi")]
-pub(super) fn ios_mobile_linux_runtime_with_project_mounts(
-    config: Option<&IosMobileLinuxConfigFfi>,
-    project_mount_grants: Vec<mobile_linux_api::MountSpec>,
-) -> Option<Arc<dyn mobile_linux_api::MobileLinuxRuntime>> {
-    let cfg = config?;
-    if matches!(cfg.mode, MobileLinuxRuntimeModeFfi::Legacy) {
-        return None;
-    }
-    if let Some(runtime) = linked_ios_mobile_linux_runtime(cfg, project_mount_grants) {
-        return Some(runtime);
-    }
-    let auth_present = mobile_linux_authorization_verified(cfg.authorization_file.as_ref());
-    let runtime = if auth_present {
-        mobile_linux_api::UnavailableMobileLinuxRuntime::unavailable(
-            mobile_linux_api::SandboxBackend::IosIsh,
-            mobile_linux_api::MobileLinuxRuntimeMode::MobileLinux,
-            "ios",
-            cfg.abi.clone(),
-            "authorization present, but iSH runtime is not linked in this build",
-        )
-    } else {
-        mobile_linux_api::UnavailableMobileLinuxRuntime::blocked(
-            mobile_linux_api::SandboxBackend::IosIsh,
-            mobile_linux_api::MobileLinuxRuntimeMode::MobileLinux,
-            "ios",
-            cfg.abi.clone(),
-            "missing additional written authorization for PRoot/iSH redistribution",
-        )
-    };
-    Some(Arc::new(runtime) as Arc<dyn mobile_linux_api::MobileLinuxRuntime>)
-}
-
-#[cfg(feature = "uniffi")]
-pub(super) fn linked_ios_mobile_linux_runtime(
     cfg: &IosMobileLinuxConfigFfi,
     project_mount_grants: Vec<mobile_linux_api::MountSpec>,
-) -> Option<Arc<dyn mobile_linux_api::MobileLinuxRuntime>> {
-    let app_sandbox_root = resolve_mobile_linux_app_sandbox_root(cfg).ok()?;
+) -> Result<Arc<dyn mobile_linux_api::MobileLinuxRuntime>, MobileLinuxOperationFfiError> {
+    let app_sandbox_root = resolve_mobile_linux_app_sandbox_root(cfg)?;
     let (workspace_host_path, stable_workspace_id) =
-        validate_mobile_linux_workspace_config(app_sandbox_root.to_string_lossy().as_ref(), cfg)
-            .ok()?;
+        validate_mobile_linux_workspace_config(app_sandbox_root.to_string_lossy().as_ref(), cfg)?;
     let runtime = mobile_linux_sdk::linked_runtime(mobile_linux_sdk::IosIshRuntimeConfig {
         managed_root: std::path::PathBuf::from(&cfg.managed_root),
         brand_id: cfg.brand_id.clone(),
@@ -234,20 +93,35 @@ pub(super) fn linked_ios_mobile_linux_runtime(
         archive_sha256: cfg.archive_sha256.clone(),
         authorization_file: cfg.authorization_file.clone(),
     });
-    Some(
+    // A missing device bridge still supports status diagnostics. Never
+    // supply a different shell or accept an unsupported SDK mode.
+    let runtime = runtime.unwrap_or_else(|error| {
+        let backend = mobile_linux_api::SandboxBackend::IosIsh;
+        let mode = mobile_linux_api::MobileLinuxRuntimeMode::MobileLinux;
+        let unavailable = if mobile_linux_authorization_verified(cfg.authorization_file.as_ref()) {
+            mobile_linux_api::UnavailableMobileLinuxRuntime::unavailable(
+                backend,
+                mode,
+                "ios",
+                cfg.abi.clone(),
+                error.to_string(),
+            )
+        } else {
+            mobile_linux_api::UnavailableMobileLinuxRuntime::blocked(
+                backend,
+                mode,
+                "ios",
+                cfg.abi.clone(),
+                "missing additional written authorization for iSH redistribution",
+            )
+        };
+        Arc::new(unavailable)
+    });
+    require_mobile_linux(runtime.mode())?;
+    Ok(
         harness_runtime::mobile::linux_maintenance::coordinate_runtime(
             std::path::Path::new(&cfg.managed_root),
-            runtime.unwrap_or_else(|error| {
-                Arc::new(
-                    mobile_linux_api::UnavailableMobileLinuxRuntime::unavailable(
-                        mobile_linux_api::SandboxBackend::IosIsh,
-                        mobile_linux_api::MobileLinuxRuntimeMode::MobileLinux,
-                        "ios",
-                        cfg.abi.clone(),
-                        error.to_string(),
-                    ),
-                )
-            }),
+            runtime,
         ),
     )
 }
@@ -276,67 +150,6 @@ pub(super) async fn unavailable_runtime_error(
         },
         Err(error) => mobile_linux_error_to_ffi(error),
     }
-}
-
-#[cfg(feature = "uniffi")]
-pub(super) fn probe_runtime(
-    config: Option<&IosMobileLinuxConfigFfi>,
-) -> Option<Arc<dyn mobile_linux_api::MobileLinuxRuntime>> {
-    ios_mobile_linux_runtime(config)
-}
-
-/// Probe the iOS mobile-linux bridge without constructing the full engine.
-#[cfg(feature = "uniffi")]
-#[cfg_attr(feature = "uniffi", uniffi::export)]
-pub fn probe_ios_mobile_linux(config: Option<IosMobileLinuxConfigFfi>) -> MobileLinuxCapabilityFfi {
-    match ios_mobile_linux_runtime(config.as_ref()) {
-        Some(runtime) => {
-            let probe_rt = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .expect("ios mobile-linux probe runtime");
-            capability_to_ffi(probe_rt.block_on(runtime.probe_capability()))
-        }
-        None => capability_to_ffi(mobile_linux_api::MobileLinuxCapability {
-            available: false,
-            backend: mobile_linux_api::SandboxBackend::IosIsh,
-            mode: mobile_linux_api::MobileLinuxRuntimeMode::Legacy,
-            reason: Some("legacy unavailable backend selected".to_string()),
-            streaming_output: false,
-            background_processes: false,
-            pty: false,
-            bind_mounts: false,
-            rootfs_integrity: false,
-        }),
-    }
-}
-
-/// Inspect the iOS mobile-linux rootfs state without constructing the full engine.
-#[cfg(feature = "uniffi")]
-#[cfg_attr(feature = "uniffi", uniffi::export)]
-pub fn ios_mobile_linux_status(config: Option<IosMobileLinuxConfigFfi>) -> MobileLinuxStatusFfi {
-    ios_mobile_linux_status_from_config(config.as_ref())
-}
-
-/// Phase-1 verify action: returns the current computed iOS mobile-linux status.
-#[cfg(feature = "uniffi")]
-#[cfg_attr(feature = "uniffi", uniffi::export)]
-pub fn verify_ios_mobile_linux(config: Option<IosMobileLinuxConfigFfi>) -> MobileLinuxStatusFfi {
-    ios_mobile_linux_status_from_config(config.as_ref())
-}
-
-/// Phase-1 repair action: returns the current computed iOS mobile-linux status.
-#[cfg(feature = "uniffi")]
-#[cfg_attr(feature = "uniffi", uniffi::export)]
-pub fn repair_ios_mobile_linux(config: Option<IosMobileLinuxConfigFfi>) -> MobileLinuxStatusFfi {
-    ios_mobile_linux_status_from_config(config.as_ref())
-}
-
-/// Phase-1 reset action: returns the current computed iOS mobile-linux status.
-#[cfg(feature = "uniffi")]
-#[cfg_attr(feature = "uniffi", uniffi::export)]
-pub fn reset_ios_mobile_linux(config: Option<IosMobileLinuxConfigFfi>) -> MobileLinuxStatusFfi {
-    ios_mobile_linux_status_from_config(config.as_ref())
 }
 
 #[cfg(feature = "uniffi")]
@@ -404,26 +217,15 @@ impl IosMobileLinuxRuntimeHandle {
 pub fn create_ios_mobile_linux_runtime(
     config: IosMobileLinuxConfigFfi,
 ) -> Result<Arc<IosMobileLinuxRuntimeHandle>, MobileLinuxOperationFfiError> {
-    if matches!(config.mode, MobileLinuxRuntimeModeFfi::Legacy) {
-        return Err(MobileLinuxOperationFfiError::Unavailable {
-            message: "legacy unavailable backend selected".to_string(),
-        });
-    }
-    let app_sandbox_root = resolve_mobile_linux_app_sandbox_root(&config)?;
-    let _ = validate_mobile_linux_workspace_config(
-        app_sandbox_root.to_string_lossy().as_ref(),
-        &config,
-    )?;
-    let runtime =
-        probe_runtime(Some(&config)).ok_or_else(|| MobileLinuxOperationFfiError::Unavailable {
-            message: "legacy unavailable backend selected".to_string(),
-        })?;
+    let runtime = ios_mobile_linux_runtime(&config, Vec::new())?;
     Ok(Arc::new(IosMobileLinuxRuntimeHandle::new(runtime)))
 }
 
 #[cfg_attr(feature = "uniffi", uniffi::export(async_runtime = "tokio"))]
 impl IosMobileLinuxRuntimeHandle {
-    pub async fn capability(&self) -> MobileLinuxCapabilityFfi {
+    pub async fn capability(
+        &self,
+    ) -> Result<MobileLinuxCapabilityFfi, MobileLinuxOperationFfiError> {
         capability_to_ffi(self.runtime.probe_capability().await)
     }
 
@@ -431,8 +233,8 @@ impl IosMobileLinuxRuntimeHandle {
         self.runtime
             .rootfs_status()
             .await
-            .map(status_to_ffi)
             .map_err(mobile_linux_error_to_ffi)
+            .and_then(status_to_ffi)
     }
 
     pub async fn verify_rootfs(
@@ -441,8 +243,8 @@ impl IosMobileLinuxRuntimeHandle {
         self.runtime
             .verify_rootfs()
             .await
-            .map(status_to_ffi)
             .map_err(mobile_linux_error_to_ffi)
+            .and_then(status_to_ffi)
     }
 
     pub async fn repair_rootfs(
@@ -451,24 +253,24 @@ impl IosMobileLinuxRuntimeHandle {
         self.runtime
             .repair_rootfs()
             .await
-            .map(status_to_ffi)
             .map_err(mobile_linux_error_to_ffi)
+            .and_then(status_to_ffi)
     }
 
     pub async fn reset_rootfs(&self) -> Result<MobileLinuxStatusFfi, MobileLinuxOperationFfiError> {
         self.runtime
             .reset_rootfs()
             .await
-            .map(status_to_ffi)
             .map_err(mobile_linux_error_to_ffi)
+            .and_then(status_to_ffi)
     }
 
     pub async fn boot(&self) -> Result<MobileLinuxStatusFfi, MobileLinuxOperationFfiError> {
         self.runtime
             .boot()
             .await
-            .map(status_to_ffi)
             .map_err(mobile_linux_error_to_ffi)
+            .and_then(status_to_ffi)
     }
 
     pub async fn shutdown(&self) -> Result<MobileLinuxStatusFfi, MobileLinuxOperationFfiError> {
@@ -479,8 +281,8 @@ impl IosMobileLinuxRuntimeHandle {
         self.runtime
             .rootfs_status()
             .await
-            .map(status_to_ffi)
             .map_err(mobile_linux_error_to_ffi)
+            .and_then(status_to_ffi)
     }
 
     pub async fn run_command(
@@ -557,7 +359,7 @@ impl IosMobileLinuxRuntimeHandle {
     pub async fn list_tasks(
         &self,
     ) -> Result<Vec<MobileLinuxTaskFfi>, MobileLinuxOperationFfiError> {
-        let capability = self.runtime.probe_capability().await;
+        let capability = self.capability().await?;
         if !capability.available {
             return Err(self.availability_error().await);
         }
@@ -572,7 +374,7 @@ impl IosMobileLinuxRuntimeHandle {
         &self,
         task_id: String,
     ) -> Result<Option<MobileLinuxTaskFfi>, MobileLinuxOperationFfiError> {
-        let capability = self.runtime.probe_capability().await;
+        let capability = self.capability().await?;
         if !capability.available {
             return Err(self.availability_error().await);
         }
@@ -588,7 +390,7 @@ impl IosMobileLinuxRuntimeHandle {
         after_sequence: Option<u64>,
         limit: Option<u32>,
     ) -> Result<Vec<MobileLinuxStreamEventFfi>, MobileLinuxOperationFfiError> {
-        let capability = self.runtime.probe_capability().await;
+        let capability = self.capability().await?;
         if !capability.available {
             return Err(self.availability_error().await);
         }
@@ -679,8 +481,8 @@ impl IosMobileLinuxRuntimeHandle {
         self.runtime
             .rootfs_status()
             .await
-            .map(status_to_ffi)
             .map_err(mobile_linux_error_to_ffi)
+            .and_then(status_to_ffi)
     }
 }
 

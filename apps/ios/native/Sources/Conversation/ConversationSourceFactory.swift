@@ -105,7 +105,7 @@ enum ConversationSourceFactory {
                     let managedRoot = root.appendingPathComponent("runtime", isDirectory: true).path
                     let paths = MobileUserStorage.directories(managedRoot: managedRoot)
                     let runtime = TerminalRuntimeConfig(
-                        mode: .mobileLinux, managedRoot: managedRoot, workspaceHostPath: paths.projects,
+                        managedRoot: managedRoot, workspaceHostPath: paths.projects,
                         stableWorkspaceId: "projects", abi: "arm64", rootfsVersion: "ui-test",
                         archiveSha256: nil, authorizationFile: nil)
                     let source = EngineConversationSource(config: EngineConfig(

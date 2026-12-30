@@ -70,11 +70,13 @@ test('large responses request a safe read fallback and revocation aborts the pee
 });
 
 test('ICE config accepts authenticated TURN and preserves strict URL bounds', () => {
-  assert.deepEqual(parseRtcIceServers(['stun:host.example:3478']), [{ urls: ['stun:host.example:3478'] }]);
+  assert.equal(parseRtcIceServers(['stun:host.example:3478']), undefined);
+  assert.equal(parseRtcIceServers([{ urls: 'stun:host.example:3478' }]), undefined);
+  assert.deepEqual(parseRtcIceServers([{ urls: ['stun:host.example:3478'] }]), [{ urls: ['stun:host.example:3478'] }]);
   assert.ok(parseRtcIceServers([{ urls: ['turns:host.example:5349?transport=tcp'], username: 'u', credential: 'p' }]));
   assert.equal(parseRtcIceServers([{ urls: ['turn:host.example'], username: 'u' }]), undefined);
   assert.equal(parseRtcIceServers([{ urls: ['turns:host.example?transport=udp'], username: 'u', credential: 'p' }]), undefined);
-  assert.equal(parseRtcIceServers(['stun:user@host.example']), undefined);
+  assert.equal(parseRtcIceServers([{ urls: ['stun:user@host.example'] }]), undefined);
 });
 
 test('browser leaves writes on HTTPS even after RTC connects', async () => {

@@ -19,6 +19,8 @@ import com.lingxi.code.bindings.android.AndroidNativeMediaHost
 import com.lingxi.code.bindings.android.RemoteMediaConfigRequestFfi
 import com.lingxi.code.bindings.android.RemoteMediaConfigFfi
 import com.lingxi.code.bindings.android.RemoteBotThreadsStateFfi
+import com.lingxi.code.bindings.android.RemoteBotWorkspacesFfi
+import com.lingxi.code.bindings.android.RemoteBotRoutineFfi
 import com.lingxi.code.bindings.android.RemoteBotsStateFfi
 import com.lingxi.code.bindings.android.AndroidRemoteTokenProvider
 import com.lingxi.code.bindings.android.RemoteConnectionPhaseFfi
@@ -157,6 +159,10 @@ interface RemoteClientPort {
     suspend fun activateBotThreads(botId: String)
     fun deactivateBotThreads(botId: String)
     suspend fun createBotThread(botId: String): String
+    suspend fun createBotThreadInFolder(botId: String, workspaceId: String): String
+    suspend fun botRoutines(botId: String): List<RemoteBotRoutineFfi>
+    suspend fun setBotRoutineWorkspace(botId: String, routine: RemoteBotRoutineFfi, workspaceId: String?): List<RemoteBotRoutineFfi>
+    suspend fun botWorkspaces(botId: String, action: BotFolderAction): RemoteBotWorkspacesFfi
     fun botOfThread(sessionId: String): String?
     fun promptOriginBotName(sessionId: String, turnId: ULong): String?
     suspend fun close()
@@ -697,6 +703,44 @@ class RemoteControlManager(
         return sessionId
     }
 
+    internal fun botFolderTarget(uid: String, hostId: String, botId: String) =
+        BotFolderTarget(uid, hostId, botId, connectionEpoch.get())
+
+    private suspend fun <T> folderRequest(target: BotFolderTarget, action: suspend (RemoteClientPort) -> T): T {
+        currentCoroutineContext().ensureActive()
+        val result = sessionOperation(target.uid, target.hostId) { client ->
+            check(connectionEpoch.get() == target.epoch && client.connectionState()?.phase == RemoteConnectionPhaseFfi.READY)
+            action(client)
+        }
+        currentCoroutineContext().ensureActive()
+        check(account.uid.value == target.uid && connectionEpoch.get() == target.epoch)
+        return result
+    }
+
+    internal suspend fun botWorkspaces(target: BotFolderTarget, current: RemoteBotWorkspacesFfi?, action: BotFolderAction): RemoteBotWorkspacesFfi {
+        require(action.validFor(current))
+        return folderRequest(target) { it.botWorkspaces(target.botId, action) }
+    }
+
+    internal suspend fun botRoutines(target: BotFolderTarget): List<RemoteBotRoutineFfi> =
+        folderRequest(target) { it.botRoutines(target.botId) }
+
+    internal suspend fun setBotRoutineWorkspace(
+        target: BotFolderTarget,
+        current: RemoteBotWorkspacesFfi,
+        routine: RemoteBotRoutineFfi,
+        workspaceId: String?,
+    ): List<RemoteBotRoutineFfi> {
+        require(workspaceId != routine.workspaceId && routine.routineId.isNotBlank())
+        require(workspaceId == null || (workspaceId.isNotBlank() && current.workspaces.any { it.workspaceId == workspaceId }))
+        return folderRequest(target) { it.setBotRoutineWorkspace(target.botId, routine, workspaceId) }
+    }
+
+    internal suspend fun createBotThreadInFolder(target: BotFolderTarget, current: RemoteBotWorkspacesFfi, workspaceId: String): String {
+        require(workspaceId.isNotBlank() && current.workspaces.any { it.workspaceId == workspaceId })
+        return folderRequest(target) { it.createBotThreadInFolder(target.botId, workspaceId) }
+    }
+
     /** The Bot the chat [sessionId] of [hostId] belongs to, if the connection has been told which. */
     fun botOfThread(hostId: String, sessionId: String): String? =
         connectedClient(account.uid.value, hostId)?.botOfThread(sessionId)
@@ -1121,6 +1165,19 @@ internal class FfiRemoteClientPort(private val client: AndroidRemoteControlClien
     override suspend fun activateBotThreads(botId: String) = client.activateBotThreads(botId)
     override fun deactivateBotThreads(botId: String) = client.deactivateBotThreads(botId)
     override suspend fun createBotThread(botId: String) = client.createBotThread(botId)
+    override suspend fun createBotThreadInFolder(botId: String, workspaceId: String) =
+        client.createBotThreadInFolder(botId, workspaceId)
+    override suspend fun botRoutines(botId: String) = client.botRoutines(botId)
+    override suspend fun setBotRoutineWorkspace(botId: String, routine: RemoteBotRoutineFfi, workspaceId: String?) =
+        client.setBotRoutineWorkspace(botId, routine.routineId, routine.workspaceId, workspaceId)
+
+    override suspend fun botWorkspaces(botId: String, action: BotFolderAction): RemoteBotWorkspacesFfi = when (action) {
+        BotFolderAction.Load -> client.botWorkspaces(botId)
+        is BotFolderAction.Add -> client.addBotWorkspace(botId, action.path, action.mode)
+        is BotFolderAction.Change -> client.setBotWorkspaceMode(botId, action.id, action.mode)
+        is BotFolderAction.Remove -> client.removeBotWorkspace(botId, action.id)
+        is BotFolderAction.Decide -> client.decideBotWorkspaceRequest(botId, action.id, action.decision)
+    }
     override fun botOfThread(sessionId: String) = client.botOfThread(sessionId)
     override fun promptOriginBotName(sessionId: String, turnId: ULong) = client.promptOriginBotName(sessionId, turnId)
     override suspend fun close() {

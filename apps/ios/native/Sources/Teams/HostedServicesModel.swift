@@ -29,7 +29,6 @@ final class HostedServicesModel {
     private(set) var busy = false
 
     @ObservationIgnored private var log = HostedServiceLog()
-    @ObservationIgnored private var legacyPolling = false
     @ObservationIgnored private var poll: Task<Void, Never>?
     @ObservationIgnored private var lifecycle = 0
     @ObservationIgnored private var authListener: NSObjectProtocol?
@@ -117,7 +116,6 @@ final class HostedServicesModel {
         authListener = nil
     }
     private func reset(uid: String) {
-        legacyPolling = false
         pause(); lifecycle += 1; self.uid = uid
         entered = []; listed = false; candidate = nil; closeService(); error = ""; busy = false
     }
@@ -328,34 +326,20 @@ final class HostedServicesModel {
                 if !next.initialized {
                     try await next.seed(history(serviceID: open.serviceId, generation: generation, session: session),
                                         uid: uid, bot: open.sharedBotId)
-                } else {
-                    if !legacyPolling {
-                        do {
-                            let payload = try HostedServiceCommands.sync(serviceId: open.serviceId, generation: generation,
-                                                                         sessionId: session, after: next.after, combined: true)
-                            update = try await call("/v1/teams/messages", payload)
-                        } catch let failure as TeamMessageFailure where HostedSessionUpdate.unsupported(failure) {
-                            legacyPolling = true
-                        }
-                    }
-                    let page: HostedServiceSync
-                    if let update {
-                        guard case let .service(view) = update.service, view.serviceId == open.serviceId,
-                              view.sharedBotId == open.sharedBotId else { throw TeamMessageFailure(code: "INVALID_DATA") }
-                        page = update.sync
-                    } else {
-                        page = try await call("/v1/teams/messages", try HostedServiceCommands.sync(serviceId: open.serviceId,
-                            generation: generation, sessionId: session, after: next.after))
-                    }
-                    _ = try next.apply(page, uid: uid, sharedBotId: open.sharedBotId)
                 }
-                let listed: HostedServiceTasks
-                if let update {
-                    listed = HostedServiceTasks(tasks: update.tasks)
-                } else {
-                    listed = try await call("/v1/teams/messages", try HostedServiceCommands.task(serviceId: open.serviceId,
-                        generation: generation, action: "listTasks", payload: ["conversationId": session]))
+                let payload = try HostedServiceCommands.sync(serviceId: open.serviceId, generation: generation,
+                                                              sessionId: session, after: next.after)
+                let page: HostedSessionUpdate = try await call("/v1/teams/messages", payload)
+                guard case let .service(view) = page.service, view.serviceId == open.serviceId,
+                      view.sharedBotId == open.sharedBotId, view.entered,
+                      view.generation == nil || view.generation == generation else {
+                    throw TeamMessageFailure(code: "INVALID_DATA")
                 }
+                guard page.tasks.allSatisfy({ $0.conversationId == session }) else {
+                    throw TeamMessageFailure(code: "INVALID_DATA")
+                }
+                _ = try next.apply(page.sync, uid: uid, sharedBotId: open.sharedBotId)
+                update = page
                 guard self.open?.serviceId == open.serviceId, self.open?.generation == generation,
                       self.session == session, !Task.isCancelled, !loadingOlder,
                       (log.initialized, log.after, log.next) == startingCursor else { return }
@@ -365,7 +349,7 @@ final class HostedServicesModel {
                     messages = next.messages
                     hasOlder = next.next != nil
                 }
-                tasks = listed.tasks.sorted { $0.createdAt < $1.createdAt }
+                tasks = page.tasks.sorted { $0.createdAt < $1.createdAt }
                 if let artifact, !canOpenArtifact(artifact.artifactId) { self.artifact = nil }
             }
             let lookup: HostedServiceLookup

@@ -56,10 +56,10 @@ internal fun RemoteBotSummaryFfi.toItem() = BotItem(
 
 internal fun RemoteSessionSummaryFfi.toItem() = ChatItem(sessionId, title, status, pendingAction)
 
-/** What the connected computer has said of its Bots: nothing yet, "too old to know Bots", or the list. */
+/** What the connected computer has said of its Bots: loading, unavailable, or the live list. */
 internal sealed interface LiveBots {
     data object Unknown : LiveBots
-    data object Unsupported : LiveBots
+    data object Unavailable : LiveBots
     data class Count(val n: Int) : LiveBots
 }
 
@@ -68,7 +68,7 @@ internal fun RemoteBotsState.liveFor(hostId: String): LiveBots =
     if (this.hostId != hostId) LiveBots.Unknown
     else when (val held = bots) {
         RemoteBotsStateFfi.Unknown -> LiveBots.Unknown
-        RemoteBotsStateFfi.Unsupported -> LiveBots.Unsupported
+        RemoteBotsStateFfi.Unavailable -> LiveBots.Unavailable
         is RemoteBotsStateFfi.Bots -> LiveBots.Count(held.bots.size)
     }
 
@@ -162,7 +162,7 @@ internal object BotsLogic {
         if (connected) {
             val kind = when (live) {
                 LiveBots.Unknown -> BodyKind.Loading
-                LiveBots.Unsupported -> BodyKind.Unsupported
+                LiveBots.Unavailable -> BodyKind.Unavailable
                 is LiveBots.Count -> if (live.n == 0) BodyKind.NoBots else BodyKind.Bots
             }
             return HostBody(kind, BodySource.Live, dimmed = false, actionable = true, notes = emptyList())
@@ -225,9 +225,9 @@ internal object BotsLogic {
      * chats and a new one has none. The save time is [nowMs].
      */
     fun applyBots(prior: BotsSnapshot?, uid: String, hostId: String, live: List<BotItem>, nowMs: Long): BotsSnapshot {
-        val kept = prior?.bots.orEmpty().associateBy { it.botId }
+        val kept = prior?.takeIf { it.uid == uid && it.hostId == hostId }?.bots.orEmpty().associateBy { it.botId }
         return BotsSnapshot(
-            uid = prior?.uid ?: uid,
+            uid = uid,
             hostId = hostId,
             savedAtMs = nowMs,
             bots = live.take(MAX_BOTS).map { it.copy(chats = kept[it.botId]?.chats) },
@@ -248,7 +248,7 @@ internal object BotsLogic {
 
     /** The [MAX_HOSTS] computers saved last, newest first. */
     fun evictHosts(snapshots: List<BotsSnapshot>): List<BotsSnapshot> =
-        snapshots.sortedByDescending { it.savedAtMs }.take(MAX_HOSTS)
+        snapshots.sortedWith(compareByDescending<BotsSnapshot> { it.savedAtMs }.thenBy { it.hostId }).take(MAX_HOSTS)
 
     // the tab's states ----------------------------------------------------------------------------------------------
 
@@ -298,8 +298,9 @@ internal object BotsLogic {
 
 internal enum class BodyKind(val key: String) {
     Loading("loading"),
-    Unsupported("unsupported"),
+    Unavailable("unavailable"),
     NoBots("noBots"),
+    NoMatches("noMatches"),
     Bots("bots"),
     ConnectToLoad("connectToLoad"),
     OfflineNoSnapshot("offlineNoSnapshot"),
@@ -364,7 +365,7 @@ internal sealed interface TreeRow {
         override val key get() = "hn/$hostId/${note.key}"
     }
 
-    /** A section with no Bots to list: loading, unsupported, none, connect to load, offline, not paired. */
+    /** A section with no Bots to list: loading, unavailable, none, connect to load, offline, not paired. */
     data class State(val hostId: String, val kind: BodyKind, val facts: HostFacts) : TreeRow {
         override val key get() = "hs/$hostId"
     }
@@ -400,7 +401,8 @@ internal sealed interface TreeRow {
 }
 
 /** The rows of the tree, top to bottom (section 4.1): every computer, then what is under it unless it is collapsed. */
-internal fun buildTree(input: TreeInput): List<TreeRow> {
+internal fun buildTree(input: TreeInput, query: String = "", untitled: String = ""): List<TreeRow> {
+    val search = query.trim()
     val connectedId = BotsLogic.connectedHostId(input.connection)
     val expandedBots = input.expandedBots ?: BotsLogic.defaultExpanded(connectedId, input.bots)
     return buildList {
@@ -421,16 +423,21 @@ internal fun buildTree(input: TreeInput): List<TreeRow> {
                 continue
             }
             val bots = if (body.source == BodySource.Live) input.bots.itemsFor(host.hostId) else snapshot?.bots.orEmpty()
+            val beforeBots = size
             for (bot in BotsLogic.sortBots(bots.distinctBy { it.botId })) {
                 val expanded = BotsLogic.botKey(host.hostId, bot.botId) in expandedBots
-                add(TreeRow.Bot(facts, bot, expanded, dimmed = body.dimmed))
-                if (expanded) addBotBody(facts, bot, body, input)
+                val matchesName = search.isEmpty() || bot.name.contains(search, ignoreCase = true)
+                if (expanded) addExpandedBot(facts, bot, body, input, search, matchesName, untitled)
+                else if (matchesName) add(TreeRow.Bot(facts, bot, expanded = false, dimmed = body.dimmed))
             }
+            if (search.isNotEmpty() && size == beforeBots) add(TreeRow.State(host.hostId, BodyKind.NoMatches, facts))
         }
     }
 }
 
-private fun MutableList<TreeRow>.addBotBody(facts: HostFacts, bot: BotItem, body: HostBody, input: TreeInput) {
+private fun MutableList<TreeRow>.addExpandedBot(
+    facts: HostFacts, bot: BotItem, body: HostBody, input: TreeInput, search: String, matchesName: Boolean, untitled: String,
+) {
     val hostId = facts.hostId
     val showAll = BotsLogic.botKey(hostId, bot.botId) in input.showAll
     val cached = input.snapshots[hostId]?.bots?.firstOrNull { it.botId == bot.botId }?.chats
@@ -460,14 +467,19 @@ private fun MutableList<TreeRow>.addBotBody(facts: HostFacts, bot: BotItem, body
         chats = cached.orEmpty()
         if (cached == null) { if (facts.online) state = BotBodyState.ChatsLoading } else if (cached.isEmpty()) state = BotBodyState.NoChats
     }
+    val listed = chats.distinctBy { it.sessionId }.let { all ->
+        if (matchesName) all else all.filter { it.title.trim().ifEmpty { untitled }.contains(search, ignoreCase = true) }
+    }
+    if (!matchesName && listed.isEmpty()) return
+    add(TreeRow.Bot(facts, bot, expanded = true, dimmed = body.dimmed))
     if (newChat) {
         val plan = BotsLogic.newChatPlan(facts)
         val ready = !facts.connected || input.connection?.phase == RemoteConnectionPhaseFfi.READY
         add(TreeRow.NewChat(facts, bot.botId, enabled = plan != NewChatPlan.Disabled && ready))
     }
     state?.let { add(TreeRow.BotState(hostId, bot.botId, it)) }
-    val listed = chats.distinctBy { it.sessionId }
-    val window = BotsLogic.chatWindow(listed.size, showAll)
+    // Search the entire loaded list without changing the user's normal expansion preference.
+    val window = BotsLogic.chatWindow(listed.size, showAll, first = if (search.isEmpty()) BotsLogic.FIRST_CHATS else listed.size)
     listed.take(window.shown).forEach { add(TreeRow.Chat(facts, bot.botId, it, dimmed)) }
     if (window.showMore) add(TreeRow.ShowMore(hostId, bot.botId, window.hidden))
     if (window.showLess) add(TreeRow.ShowLess(hostId, bot.botId))

@@ -31,13 +31,14 @@ final class HostedServiceTests: XCTestCase {
         for state in ["queued", "running", "waiting", "completed"] { XCTAssertNil(HostedService.endedKey(state)) }
         keys += codes.map(HostedService.errorKey) + ended.compactMap(HostedService.endedKey)
         keys += ["services_task_queued", "services_task_running", "services_task_approval", "services_task_question"] + HostedService.reportReasons.map { "services_report_\($0)" }
-        var path = URL(fileURLWithPath: #filePath)
-        while !FileManager.default.fileExists(atPath: path.appendingPathComponent("Resources/Localizable.xcstrings").path), path.path != "/" { path.deleteLastPathComponent() }
-        let catalogue = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(contentsOf: path.appendingPathComponent("Resources/Localizable.xcstrings"))) as? [String: Any])
-        let strings = try XCTUnwrap(catalogue["strings"] as? [String: Any])
-        for key in keys {
-            let entry = try XCTUnwrap(strings[key] as? [String: Any], key)
-            XCTAssertEqual(Set(try XCTUnwrap(entry["localizations"] as? [String: Any], key).keys), ["en", "ja", "ko", "zh-Hans", "zh-Hant"], key)
+        for language in ["en", "ja", "ko", "zh-Hans", "zh-Hant"] {
+            let directory = try XCTUnwrap(Bundle.main.url(forResource: language, withExtension: "lproj"), language)
+            let table = try Data(contentsOf: directory.appendingPathComponent("Localizable.strings"))
+            let strings = try PropertyListDecoder().decode([String: String].self, from: table)
+            for key in keys {
+                let value = try XCTUnwrap(strings[key], "\(language).\(key)")
+                XCTAssertFalse(value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, "\(language).\(key)")
+            }
         }
         XCTAssertTrue(["NOT_FOUND", "SERVICE_ENTRY_REQUIRED", "SERVICE_ACCESS_REQUIRED", "STALE_MEMBERSHIP", "SERVICE_WITHDRAWN"].allSatisfy(HostedService.isAccessLoss))
         XCTAssertFalse(["SERVICE_DISABLED", "SERVICE_BUSY", "SERVICE_USER_BUSY", "REQUEST_QUOTA_EXCEEDED", "HOST_UNAVAILABLE", "SERVICE_UNAVAILABLE"].contains(where: HostedService.isAccessLoss))
@@ -178,14 +179,6 @@ final class HostedServiceTests: XCTestCase {
     }
 
     func testCommandsNameTheServiceNeverATeamAndAreCheckedLikeTheirTeamCounterparts() throws {
-        var legacy = try HostedServiceCommands.sync(serviceId: serviceId, generation: 2, sessionId: "chat_0001", after: 42)
-        XCTAssertEqual(legacy["action"] as? String, "sync")
-        legacy["action"] = "syncServiceSession"
-        let combined = try HostedServiceCommands.sync(serviceId: serviceId, generation: 2, sessionId: "chat_0001", after: 42, combined: true)
-        XCTAssertEqual(combined as NSDictionary, legacy as NSDictionary)
-        XCTAssertTrue(HostedSessionUpdate.unsupported(.init(code: "INVALID_INPUT", statusCode: 400)))
-        XCTAssertTrue(HostedSessionUpdate.unsupported(.init(code: "SERVICE_SCOPE_UNSUPPORTED", statusCode: 403)))
-        XCTAssertFalse(HostedSessionUpdate.unsupported(.init(code: "SERVICE_FORBIDDEN", statusCode: 403)))
         let sent = try send("Where to?", tasks: [])
         XCTAssertEqual(Set(sent.keys), ["schemaVersion", "commandId", "serviceId", "generation", "action", "payload"])
         XCTAssertEqual(sent["serviceId"] as? String, serviceId); XCTAssertEqual(sent["action"] as? String, "submit"); XCTAssertEqual(sent["generation"] as? Int, 2)
@@ -215,7 +208,7 @@ final class HostedServiceTests: XCTestCase {
         XCTAssertThrowsError(try HostedServiceCommands.task(serviceId: serviceId, generation: 0, action: "cancelTask", payload: ["taskId": "task_0001"]))
         XCTAssertThrowsError(try send("", tasks: []))
         XCTAssertEqual(try HostedServiceCommands.sync(serviceId: serviceId, generation: 2, sessionId: "chat_0001", after: 4) as NSDictionary,
-                       ["action": "sync", "serviceId": serviceId, "generation": 2, "conversationId": "chat_0001", "after": 4, "limit": 50])
+                       ["action": "syncServiceSession", "serviceId": serviceId, "generation": 2, "conversationId": "chat_0001", "after": 4, "limit": 50])
         XCTAssertEqual(try HostedServiceCommands.sessions(serviceId: serviceId, generation: 2) as NSDictionary, ["action": "list", "serviceId": serviceId, "generation": 2])
         XCTAssertThrowsError(try HostedServiceCommands.sessions(serviceId: "team_0001", generation: 2))
     }

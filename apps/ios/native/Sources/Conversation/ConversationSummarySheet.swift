@@ -1,6 +1,87 @@
 import SwiftUI
 import UIKit
 
+/// Confirmed edits only. Group by first appearance within a turn while
+/// retaining every patch in dispatch order, including repeated file edits.
+struct ConversationTurnFileChange: Identifiable {
+    let path: String
+    var diffs: [ConversationStructuredDiff]
+    var id: String { path }
+    var additions: UInt64 { diffs.reduce(0) { $0 + UInt64($1.additions) } }
+    var removals: UInt64 { diffs.reduce(0) { $0 + UInt64($1.removals) } }
+
+    static func collect(_ traces: [ConversationToolTrace]) -> [Self] {
+        var result: [Self] = []
+        var positions: [String: Int] = [:]
+        for trace in traces {
+            guard trace.status == .completed, let diff = trace.display?.diff,
+                  let path = diff.filePath?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !path.isEmpty, diff.additions > 0 || diff.removals > 0 else { continue }
+            if let index = positions[path] {
+                result[index].diffs.append(diff)
+            } else {
+                positions[path] = result.count
+                result.append(Self(path: path, diffs: [diff]))
+            }
+        }
+        return result
+    }
+
+    static func turns(in items: [ConversationRenderItem]) -> [[Self]] {
+        var result: [[Self]] = []
+        var tools: [ConversationToolTrace] = []
+        func flush() {
+            let files = collect(tools)
+            if !files.isEmpty { result.append(files) }
+            tools.removeAll(keepingCapacity: true)
+        }
+        for item in items {
+            switch item {
+            case let .message(message) where message.startsFileChangeTurn:
+                flush()
+            case let .run(run):
+                tools.append(contentsOf: run.tools)
+            default:
+                break
+            }
+        }
+        flush()
+        return result
+    }
+}
+
+extension Message {
+    var startsFileChangeTurn: Bool {
+        loopWakeupStreak != nil || (role == .user && (skillName == nil || !images.isEmpty))
+    }
+}
+
+struct ConversationFileChangeReview: View {
+    @Environment(\.theme) private var t
+    let change: ConversationTurnFileChange
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 7) {
+                FileTypeIcon(path: change.path)
+                Text(change.path)
+                    .font(.callout.monospaced().weight(.medium))
+                    .foregroundStyle(t.text)
+                    .lineLimit(2)
+                Spacer(minLength: 0)
+                Text("+\(change.additions)  −\(change.removals)")
+                    .font(.footnote.monospaced())
+                    .foregroundStyle(t.text3)
+            }
+            ForEach(change.diffs.indices, id: \.self) { index in
+                DiffView(diff: change.diffs[index])
+            }
+        }
+        .padding(12)
+        .background(t.surface, in: .rect(cornerRadius: 12))
+    }
+}
+
 /// The native iOS counterpart to Desktop's Runtime Center. Each case is a
 /// real projection of data already published by ConversationModel; ChatView
 /// exposes these categories in its menu.
@@ -15,11 +96,11 @@ enum ConversationSummaryCategory: String, Identifiable {
 
     var title: String {
         switch self {
-        case .tools: return "Tools"
-        case .changes: return "Changes"
-        case .agents: return "Agents & background tasks"
-        case .resources: return "Resources"
-        case .plan: return "Plan"
+        case .tools: return String(localized: "chat_summary_tools")
+        case .changes: return String(localized: "chat_summary_changes")
+        case .agents: return String(localized: "chat_summary_agents")
+        case .resources: return String(localized: "chat_summary_resources")
+        case .plan: return String(localized: "chat_summary_plan")
         }
     }
 
@@ -34,13 +115,123 @@ enum ConversationSummaryCategory: String, Identifiable {
     }
 }
 
+/// The visible files come from the journal. The confirmation returns only
+/// the token and explicit action, never a renderer-supplied filesystem path.
+struct ConversationTurnRecovery: Identifiable {
+    let id: String
+    let files: [String]
+    let action: String
+    let session: String
+    let epoch: UInt64
+
+    func direction(session: String, epoch: UInt64) -> Bool? {
+        guard !id.isEmpty, !files.isEmpty, self.session == session, self.epoch == epoch else { return nil }
+        switch action {
+        case "undo": return true
+        case "redo": return false
+        default: return nil
+        }
+    }
+
+    var label: String {
+        action == "undo" ? String(localized: "chat_turn_files_undo") : String(localized: "chat_turn_files_redo")
+    }
+}
+
+#if canImport(harness_runtimeFFI)
+private struct ConversationTurnRecoveryList: View {
+    @Environment(\.theme) private var theme
+    let engine: EngineConversationSource
+    let session: String
+    let hasDiffs: Bool
+    @State private var entries: [ConversationTurnRecovery] = []
+    @State private var selected: ConversationTurnRecovery?
+    @State private var busy = true
+    @State private var failure: String?
+    @State private var refresh = 0
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if !entries.isEmpty || failure != nil {
+                Text("chat_turn_files_title").font(.headline)
+            }
+            if let failure {
+                Text(failure).font(.footnote).foregroundStyle(theme.danger)
+                Button("common_retry") { self.failure = nil; refresh += 1 }.disabled(busy)
+            }
+            ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
+                HStack {
+                    Text("#\(entries.count - index)  " + entry.files.joined(separator: ", "))
+                        .font(.subheadline).lineLimit(3)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    if entry.direction(session: session, epoch: entry.epoch) != nil {
+                        Button(entry.label) { selected = entry }
+                            .disabled(busy)
+                            .frame(minHeight: 44)
+                            .accessibilityIdentifier("conversation.turn-files." + entry.action)
+                    } else {
+                        Text("chat_turn_files_partial").font(.footnote).foregroundStyle(theme.danger)
+                    }
+                }
+            }
+            if busy { ProgressView() }
+            if !hasDiffs && entries.isEmpty && !busy && failure == nil {
+                Label("chat_summary_changes_empty", systemImage: "doc.text.magnifyingglass")
+                    .foregroundStyle(theme.text4)
+            }
+        }
+        .task(id: refresh) {
+            busy = true
+            let snapshot = await engine.turnFileSnapshots(sessionID: session)
+            guard !Task.isCancelled else { return }
+            entries = snapshot
+            busy = false
+        }
+        .sheet(item: $selected) { entry in
+            NavigationStack {
+                List(entry.files.indices, id: \.self) { index in
+                    Text(verbatim: entry.files[index])
+                }
+                .navigationTitle(entry.label)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("common_cancel") { selected = nil }
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button(entry.label) {
+                            guard !busy else { return }
+                            busy = true
+                            selected = nil
+                            Task { @MainActor in
+                                switch await engine.applyTurnFileAction(entry) {
+                                case "undo", "redo": failure = nil
+                                case "conflict": failure = String(localized: "chat_turn_files_conflict")
+                                case "partial": failure = String(localized: "chat_turn_files_partial")
+                                default: failure = String(localized: "chat_turn_files_unavailable")
+                                }
+                                refresh += 1
+                            }
+                        }
+                        .disabled(busy)
+                    }
+                }
+            }
+        }
+    }
+}
+#endif
+
 /// A medium/large bottom sheet with one detail route per Runtime Center
 /// category. Agent selection dismisses this overview before the parent
 /// presents the child transcript sheet.
 struct ConversationSummarySheet: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.openLocalApp) private var openLocalApp
     @Environment(\.theme) private var t
     @State private var selectedResource: Resource?
+    @State private var expandedTask: String?
+    private let source: any ConversationSource
 
     let category: ConversationSummaryCategory
     let session: SessionRef
@@ -59,6 +250,7 @@ struct ConversationSummarySheet: View {
         self.session = session
         self.selectedAgentID = selectedAgentID
         self.onSelectAgent = onSelectAgent
+        self.source = source
         self.convo = source.model
     }
 
@@ -76,6 +268,12 @@ struct ConversationSummarySheet: View {
             .scrollIndicators(.hidden)
             .background(t.windowBg.ignoresSafeArea())
             .navigationTitle(category.title)
+            .environment(\.openLocalApp, openLocalApp.map { open in
+                { id in
+                    dismiss()
+                    open(id)
+                }
+            })
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -137,54 +335,45 @@ struct ConversationSummarySheet: View {
     }
 
     private var toolsContent: some View {
-        let groups = ConversationRenderLayout.timelineGroups(convo.items).filter(\.isToolGroup)
-        let hasLiveOwner = convo.streaming || convo.hasUnresolvedTurnRecovery
-        let liveToolIDs = Set(convo.items.flatMap { item -> [String] in
-            guard case let .run(run) = item,
-                  (run.status == .running && hasLiveOwner) || run.activeWorkers > 0 else { return [] }
-            return run.tools.filter { $0.status == .running }.map(\.id)
-        })
+        let groups = convo.visibleTimelineGroups.filter(\.isToolGroup)
         return VStack(alignment: .leading, spacing: 12) {
             if groups.isEmpty {
-                emptyRow("No tool calls in this session.", systemImage: "wrench.and.screwdriver")
+                emptyRow(String(localized: "chat_summary_tools_empty"), systemImage: "wrench.and.screwdriver")
             } else {
                 ConversationTimelineView(
                     groups: groups,
-                    liveToolIDs: liveToolIDs,
-                    hasLiveOwner: hasLiveOwner,
+                    liveToolIDs: convo.liveTranscriptToolIDs,
+                    hasLiveOwner: convo.hasLiveTranscriptOwner,
                     messageDetails: [:],
                     expandedToolCalls: convo.expandedToolCalls,
                     onToggleToolCall: { convo.toggleTranscriptDisclosure($0) },
-                    showThinking: false
+                    showThinking: false,
+                    showFileChanges: false
                 )
             }
         }
     }
 
     @ViewBuilder private var changesContent: some View {
-        let changes = Self.changes(in: convo)
-        if changes.isEmpty {
-            emptyRow("No file changes in this session.", systemImage: "doc.text.magnifyingglass")
-        } else {
-            ForEach(changes) { change in
-                VStack(alignment: .leading, spacing: 5) {
-                    HStack(spacing: 7) {
-                        FileTypeIcon(path: change.path)
-                        Text(change.path)
-                            .font(.system(size: 13, weight: .medium, design: .monospaced))
-                            .foregroundStyle(t.text)
-                            .lineLimit(2)
-                        Spacer(minLength: 0)
-                        Text("+\(change.diff.additions)  -\(change.diff.removals)")
-                            .font(.system(size: 10.5, design: .monospaced))
-                            .foregroundStyle(t.text3)
-                    }
-                    DiffView(diff: change.diff)
-                }
-                .padding(12)
-                .background(t.surface, in: .rect(cornerRadius: 14))
-                .overlay { RoundedRectangle(cornerRadius: 14).stroke(t.border, lineWidth: 0.7) }
-            }
+        let turns = ConversationTurnFileChange.turns(in: convo.selectedAgentItems)
+        #if canImport(harness_runtimeFFI)
+        let id = canonicalSessionID(convo.activeSessionId)
+        if let engine = source as? EngineConversationSource, !engine.isSideChat,
+           !id.isEmpty, (session.id == "new" || canonicalSessionID(session.id) == id),
+           convo.selectedAgentID == ConversationModel.mainAgentID, !convo.streaming,
+           !convo.sessionTransitionPending, !convo.isCancelling, !convo.slashCommandPending {
+            ConversationTurnRecoveryList(engine: engine, session: id, hasDiffs: !turns.isEmpty)
+                .id(id)
+        } else if turns.isEmpty {
+            emptyRow(String(localized: "chat_summary_changes_empty"), systemImage: "doc.text.magnifyingglass")
+        }
+        #else
+        if turns.isEmpty {
+            emptyRow(String(localized: "chat_summary_changes_empty"), systemImage: "doc.text.magnifyingglass")
+        }
+        #endif
+        ForEach(turns.indices, id: \.self) { index in
+            ForEach(turns[index]) { change in ConversationFileChangeReview(change: change) }
         }
     }
 
@@ -261,6 +450,24 @@ struct ConversationSummarySheet: View {
                         .foregroundStyle(t.danger)
                         .lineLimit(3)
                 }
+                #if canImport(harness_runtimeFFI)
+                if let engine = source as? EngineConversationSource, !engine.isSideChat {
+                    Button {
+                        expandedTask = expandedTask == task.id ? nil : task.id
+                    } label: {
+                        Label("chat_tool_verb_output", systemImage: expandedTask == task.id ? "chevron.up" : "chevron.down")
+                    }
+                    .buttonStyle(.plain)
+                    .font(.subheadline)
+                    .foregroundStyle(t.accent)
+                    .frame(minHeight: 44)
+                    .accessibilityIdentifier("conversation.summary.output.\(task.id)")
+                    if expandedTask == task.id && !convo.sessionTransitionPending {
+                        TaskOutputDetail(source: engine, task: task)
+                            .id(convo.activeSessionId + ":" + task.id)
+                    }
+                }
+                #endif
             }
             Spacer(minLength: 0)
         }
@@ -272,9 +479,28 @@ struct ConversationSummarySheet: View {
     private var resourcesContent: some View {
         VStack(alignment: .leading, spacing: 10) {
             let resources = Self.resources(in: convo)
-            if resources.isEmpty {
-                emptyRow("No resources in this session.", systemImage: "shippingbox")
+            let apps = PublishedLocalApp.latest(in: convo.selectedAgentItems)
+            let widgets = convo.selectedAgentMessages.filter { $0.visualization != nil }
+            let paths = convo.selectedAgentID == ConversationModel.mainAgentID ? convo.workspaceAttachments : []
+            if resources.isEmpty && apps.isEmpty && widgets.isEmpty && paths.isEmpty {
+                emptyRow(String(localized: "chat_summary_resources_empty"), systemImage: "shippingbox")
             } else {
+                ForEach(paths, id: \.self) { path in
+                    // Display-only metadata, never a URL or a file-opening capability.
+                    HStack(spacing: 8) {
+                        FileTypeIcon(path: path)
+                        Text(verbatim: path).font(.callout.monospaced()).foregroundStyle(t.text)
+                    }
+                }
+                ForEach(apps, id: \.id) { app in LocalAppCard(app: app) }
+                ForEach(widgets) { message in
+                    if let visualization = message.visualization {
+                        VisualizationCardView(sessionId: convo.activeSessionId, visualization: visualization) { followup in
+                            dismiss()
+                            convo.visualizationFollowup = followup
+                        }
+                    }
+                }
                 ForEach(resources) { resource in
                     Button {
                         selectedResource = resource
@@ -311,7 +537,7 @@ struct ConversationSummarySheet: View {
         VStack(alignment: .leading, spacing: 12) {
             let documents = Self.planDocuments(in: convo)
             if documents.isEmpty {
-                emptyRow("No submitted plan in this session.", systemImage: "list.bullet.clipboard")
+                emptyRow(String(localized: "chat_summary_plan_empty"), systemImage: "list.bullet.clipboard")
             } else {
                 ForEach(Array(documents.enumerated()), id: \.offset) { _, document in
                     PlanDocumentCard(document: document)
@@ -344,12 +570,6 @@ struct ConversationSummarySheet: View {
         }
     }
 
-    private struct Change: Identifiable {
-        let id: String
-        let path: String
-        let diff: ConversationStructuredDiff
-    }
-
     fileprivate struct Resource: Identifiable, Hashable {
         let id: String
         let icon: String
@@ -358,34 +578,18 @@ struct ConversationSummarySheet: View {
         let url: String
     }
 
-    static func hasChanges(_ convo: ConversationModel) -> Bool { !changes(in: convo).isEmpty }
+    static func hasChanges(_ convo: ConversationModel) -> Bool {
+        !ConversationTurnFileChange.turns(in: convo.selectedAgentItems).isEmpty
+    }
 
     static func hasAgents(_ convo: ConversationModel) -> Bool {
         convo.agentSummaries.contains { $0.id != ConversationModel.mainAgentID } || !convo.backgroundTasks.isEmpty
     }
 
     static func hasResources(_ convo: ConversationModel) -> Bool {
-        !resources(in: convo).isEmpty
-    }
-
-    private static func changes(in convo: ConversationModel) -> [Change] {
-        var result: [Change] = []
-        var seen = Set<String>()
-        for item in convo.selectedAgentItems {
-            let traces: [ConversationToolTrace]
-            switch item {
-            case let .run(run): traces = run.tools
-            case let .toolCall(trace): traces = [trace]
-            default: traces = []
-            }
-            for trace in traces {
-                guard let diff = trace.display?.diff else { continue }
-                let path = diff.filePath?.nilIfBlank ?? trace.header?.primary ?? trace.tool
-                let change = Change(id: trace.id, path: path, diff: diff)
-                if seen.insert(change.id).inserted { result.append(change) }
-            }
-        }
-        return result
+        (convo.selectedAgentID == ConversationModel.mainAgentID && !convo.workspaceAttachments.isEmpty) ||
+            !resources(in: convo).isEmpty || !PublishedLocalApp.latest(in: convo.selectedAgentItems).isEmpty ||
+            convo.selectedAgentMessages.contains { $0.visualization != nil }
     }
 
     private static func resources(in convo: ConversationModel) -> [Resource] {
@@ -472,3 +676,99 @@ private extension String {
         return trimmed.isEmpty ? nil : trimmed
     }
 }
+
+#if canImport(harness_runtimeFFI)
+struct TaskOutputDetail: View {
+    let source: EngineConversationSource
+    let task: BackgroundTaskSnapshot
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var output: TaskOutputSnapshot?
+    @State private var failed = false
+    @State private var confirming = false
+    @State private var stopping = false
+    @State private var stopFailed = false
+    @State private var message = ""
+    @State private var sending = false
+    @State private var accepted: Bool?
+    @State private var refresh = 0
+
+    private struct LoadID: Equatable {
+        let active: Bool
+        let status: BackgroundTaskSnapshot.Status
+        let startedAt: UInt64?
+        let refresh: Int
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Button("settings_linux_refresh_button") { refresh += 1 }
+                if task.status.requiresExecutionLease {
+                    Button("settings_linux_stop_task_short", role: .destructive) { confirming = true }
+                        .disabled(stopping)
+                        .confirmationDialog("teams_speech_confirm_stop", isPresented: $confirming, titleVisibility: .visible) {
+                            Button("composer_stop", role: .destructive) {
+                                stopping = true
+                                stopFailed = false
+                                Task {
+                                    defer { stopping = false }
+                                    do { try await source.stopBackgroundTask(task.id) }
+                                    catch is CancellationError {}
+                                    catch { stopFailed = true }
+                                }
+                            }
+                        } message: { Text(task.descriptionText.isEmpty ? task.id : task.descriptionText) }
+                }
+            }.font(.subheadline)
+            if stopFailed { Text("chat_task_stop_failed").foregroundStyle(.red) }
+            if task.canMessage && source.canMessageTask(task.id) {
+                HStack {
+                    TextField("chat_task_message", text: $message, axis: .vertical)
+                        .lineLimit(1...5)
+                        .disabled(sending)
+                        .onChange(of: message) { _, text in if !text.isEmpty { accepted = nil } }
+                    Button("composer_send") {
+                        guard !sending else { return }
+                        sending = true
+                        accepted = nil
+                        let draft = message
+                        Task { @MainActor in
+                            defer { sending = false }
+                            do {
+                                try await source.sendTaskMessage(task.id, message: draft)
+                                if message == draft { message = "" }
+                                accepted = true
+                            } catch is CancellationError {}
+                            catch { accepted = false }
+                        }
+                    }
+                    .disabled(sending || message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+                if accepted == true { Text("chat_task_message_sent").font(.caption).foregroundStyle(.secondary) }
+                if accepted == false { Text("chat_task_message_failed").font(.caption).foregroundStyle(.red) }
+            }
+            if failed { Text("chat_task_output_failed").foregroundStyle(.red) }
+            if let output {
+                if output.truncated { Text("chat_output_truncated").foregroundStyle(.secondary) }
+                Text(verbatim: output.content.isEmpty ? String(localized: "cron_no_output") : output.content)
+                    .font(.caption.monospaced())
+                    .textSelection(.enabled)
+            } else if !failed { ProgressView() }
+        }
+        .task(id: LoadID(active: scenePhase == .active, status: task.status, startedAt: task.startedAtMs, refresh: refresh)) {
+            guard scenePhase == .active else { return }
+            failed = false
+            var previous: TaskOutputSnapshot?
+            while !Task.isCancelled {
+                let reply = await source.readTaskOutput(task.id, previous: previous)
+                guard !Task.isCancelled else { return }
+                guard let reply else { failed = true; return }
+                output = reply
+                guard task.status.requiresExecutionLease else { return }
+                previous = reply.nextOffset == 0 ? nil : reply
+                try? await Task.sleep(for: .milliseconds(1500))
+            }
+        }
+    }
+}
+#endif

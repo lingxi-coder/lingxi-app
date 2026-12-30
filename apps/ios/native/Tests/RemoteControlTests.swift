@@ -445,7 +445,7 @@ final class RemoteControlTests: XCTestCase {
             remote.receive(conflict ? update(.live, mode: .code) : update(.loading, mode: nil))
             XCTAssertEqual(remote.phase, conflict ? .error : .loading)
             await remote.stop()
-            let reopened = RemoteConversationSource(hostID: host, sessionID: "sess:" + session, uid: "A", manager: manager)
+            let reopened = RemoteConversationSource(hostID: host, sessionID: session, uid: "A", manager: manager)
             XCTAssertTrue(reopened.draftOwner === remote.draftOwner)
             XCTAssertFalse(RemoteConversationSource(hostID: "other", sessionID: session, uid: "A", manager: manager).draftOwner === remote.draftOwner)
             XCTAssertFalse(RemoteConversationSource(hostID: host, sessionID: session, uid: "B", manager: manager).draftOwner === remote.draftOwner)
@@ -785,7 +785,7 @@ final class RemoteControlTests: XCTestCase {
         XCTAssertEqual(manager.botDirectory.chats(host: host, bot: "bot-1"), RemoteBotThreadsStateFfi(threads: nil, error: nil))
         XCTAssertEqual(manager.botDirectory.bots(host: "another-computer"), .unknown)
 
-        manager.receive(bots: .unsupported, hostID: host, generation: 1)
+        manager.receive(bots: .unavailable, hostID: host, generation: 1)
         manager.receive(botThreads: RemoteBotThreadsStateFfi(threads: nil, error: nil), hostID: host, botID: "bot-1", generation: 1)
         XCTAssertEqual(manager.botDirectory.bots(host: host), .unknown)
         XCTAssertEqual(manager.botDirectory.chats(host: host, bot: "bot-1"), RemoteBotThreadsStateFfi(threads: nil, error: nil))

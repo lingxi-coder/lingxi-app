@@ -67,7 +67,17 @@ internal val computerUseSearchKeys = listOf(
     "用户界面", "ユーザー補助", "アプリ操作", "접근성", "앱 제어",
 )
 
+internal val providerRoutingSearchKeys = listOf(
+    "providers", "routing", "baseUrl", "models", "aliases", "fallback", "retry",
+    "maxAttempts", "backoffMs", "providerRegion", "connections", "apiKeyEnv", "credentialIds",
+)
+internal val permissionSearchKeys = listOf("allow", "deny", "ask", "additionalDirectories", "defaultMode", "bypassPermissions")
+internal val pluginSearchKeys = listOf("enabledPlugins", "pluginConfigs", "extraKnownMarketplaces", "marketplace")
+internal val hookSearchKeys = listOf("ConfigChange", "PreToolUse", "PostToolUse")
+internal val diagnosticsSearchKeys = listOf("settings.json", "logs", "doctor", "status", "export", "json")
+
 internal val toolsAgentSearchKeys = listOf(
+    "agents", "queue", "排队", "中断", "消息优先级",
     "Now", "Next", "Later", "pendingMessagePriority", "Pending messages", "待发送消息", "待傳送訊息",
     "送信待ちのメッセージ", "대기 중인 메시지", "promptSuggestionEnabled", "enabledTools", "thinking", "outputStyle",
     "modelOverrides", "disableAllHooks", "skipWebFetchPreflight", "disableArtifact", "disableAgentView",
@@ -75,27 +85,24 @@ internal val toolsAgentSearchKeys = listOf(
 )
 
 /**
- * Every page, once, in display order. The mock-only `SKILLS` list and the
- * placeholder `FUSION`/`DREAM` routes are deliberately not linked: the real,
- * engine-backed pages are `ENGINE_SKILLS` and the layered engine pages.
- * Scheduled tasks live in the drawer, not in settings.
+ * Each settings page appears once in display order. Scheduled tasks live in the drawer.
  */
 private val allEntries = listOf(
     SettingsGroupEntry(SettingsGroup.Models, SettingsRoutes.providerList(ProviderKind.Llm.name), "Models & providers", listOf("model", "llm", "provider", "vision")),
     SettingsGroupEntry(SettingsGroup.Models, SettingsRoutes.PROVIDER_ACCOUNTS, "Provider credentials", listOf("api key", "auth")),
-    SettingsGroupEntry(SettingsGroup.Models, SettingsRoutes.CUSTOM_PROVIDERS, "Custom providers & routing", listOf("providers", "aliases", "fallback", "retry")),
+    SettingsGroupEntry(SettingsGroup.Models, SettingsRoutes.CUSTOM_PROVIDERS, "Custom providers & routing", providerRoutingSearchKeys),
     SettingsGroupEntry(SettingsGroup.Models, SettingsRoutes.providerList(ProviderKind.Search.name), "Web search providers", listOf("search")),
     SettingsGroupEntry(SettingsGroup.Models, SettingsRoutes.providerList(ProviderKind.Fetch.name), "Web fetch providers", listOf("fetch")),
 
     SettingsGroupEntry(SettingsGroup.Voice, SettingsRoutes.VOICE, "Voice & audio", listOf("tts", "stt", "audio", "speech", "microphone")),
     SettingsGroupEntry(SettingsGroup.Connect, SettingsRoutes.CONNECT, "Connect", connectSearchKeys),
 
-    SettingsGroupEntry(SettingsGroup.Modes, SettingsRoutes.ENGINE_SKILLS, "Skills"),
-    SettingsGroupEntry(SettingsGroup.Modes, SettingsRoutes.PLUGINS, "Plugins & marketplace"),
-    SettingsGroupEntry(SettingsGroup.Modes, SettingsRoutes.ENGINE_MCP, "MCP servers"),
-    SettingsGroupEntry(SettingsGroup.Modes, SettingsRoutes.HOOKS, "Hooks", listOf("PreToolUse", "PostToolUse")),
+    SettingsGroupEntry(SettingsGroup.Modes, SettingsRoutes.ENGINE_SKILLS, "Skills", listOf("reload", "sync", "同步")),
+    SettingsGroupEntry(SettingsGroup.Modes, SettingsRoutes.PLUGINS, "Plugins & marketplace", pluginSearchKeys),
+    SettingsGroupEntry(SettingsGroup.Modes, SettingsRoutes.ENGINE_MCP, "MCP servers", listOf("mcpServers", "server", "服务器")),
+    SettingsGroupEntry(SettingsGroup.Modes, SettingsRoutes.HOOKS, "Hooks", hookSearchKeys),
     SettingsGroupEntry(SettingsGroup.Modes, SettingsRoutes.TOOLS_AGENT, "Tools & agent behavior", toolsAgentSearchKeys),
-    SettingsGroupEntry(SettingsGroup.Modes, SettingsRoutes.ENGINE_PERMISSIONS, "Permissions", listOf("allow", "deny", "ask")),
+    SettingsGroupEntry(SettingsGroup.Modes, SettingsRoutes.ENGINE_PERMISSIONS, "Permissions", permissionSearchKeys),
     SettingsGroupEntry(SettingsGroup.Modes, SettingsRoutes.PERMISSION_MODE, "Permission mode"),
 
     SettingsGroupEntry(SettingsGroup.Phone, SettingsRoutes.LINUX_RUNTIME, "Linux runtime", listOf("terminal", "rootfs")),
@@ -111,7 +118,7 @@ private val allEntries = listOf(
     SettingsGroupEntry(SettingsGroup.Data, SettingsRoutes.ARCHIVED, "Archived chats", listOf("restore")),
     SettingsGroupEntry(SettingsGroup.Data, SettingsRoutes.PROJECTS, "Projects & trust", listOf("trust")),
     SettingsGroupEntry(SettingsGroup.Data, SettingsRoutes.PRIVACY, "Data & privacy"),
-    SettingsGroupEntry(SettingsGroup.Data, SettingsRoutes.DIAGNOSTICS, "Diagnostics", listOf("settings.json", "logs")),
+    SettingsGroupEntry(SettingsGroup.Data, SettingsRoutes.DIAGNOSTICS, "Diagnostics", diagnosticsSearchKeys),
 
     SettingsGroupEntry(SettingsGroup.About, SettingsRoutes.ABOUT, "About", listOf("version")),
     SettingsGroupEntry(SettingsGroup.About, SettingsRoutes.OPEN_SOURCE, "Open-source licenses", listOf("licenses")),

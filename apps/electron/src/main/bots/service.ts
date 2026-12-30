@@ -1237,7 +1237,10 @@ export class BotService {
   }
 
   private remoteBotOf(record: BotRecord): RemoteBot {
-    return { botId: record.bot_id, name: record.name, description: record.description, workspace: this.store.workspaceDir(record.bot_id) };
+    return {
+      botId: record.bot_id, name: record.name, description: record.description, workspace: this.store.workspaceDir(record.bot_id),
+      ...(record.remote && record.remote_routine_folders ? { routineAccessRevision: record.revision } : {}),
+    };
   }
 
   /** Whether a working directory is shaped like a Bot's workspace, whether or not the Bot still exists. */

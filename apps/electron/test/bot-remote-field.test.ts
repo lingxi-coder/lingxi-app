@@ -145,3 +145,22 @@ test('moving the switch changes only the draft\'s remote setting', () => {
   switches[0]!.onChange(true);
   assert.deepEqual(changes, [{ remote: true }]);
 });
+
+test('task folder access is separate, off by default and can be revoked offline', () => {
+  const renderField = (remote: boolean, granted: boolean, available = true) => render(React.createElement(BotRemoteField, {
+    draft: { ...draft(remote), remoteRoutineFolders: granted },
+    availability: available ? { available: true } : { available: false, reason: 'offline' },
+    onChange: noop,
+  }));
+  const switches = (html: string) => html.match(/<button[^>]*role="switch"[^>]*>/g) ?? [];
+  assert.equal(switches(renderField(false, false)).length, 1);
+  const pending = switches(renderField(true, false));
+  assert.equal(pending.length, 2);
+  assert.match(pending[1]!, /aria-checked="false"/);
+  assert.match(pending[1]!, /Allow remote changes to scheduled task folders/);
+  assert.match(switches(renderField(true, false, false))[1]!, /disabled=""/);
+  assert.doesNotMatch(switches(renderField(true, true, false))[1]!, /disabled=""/);
+  assert.equal(emptyBotDraft().remoteRoutineFolders, false);
+  assert.equal(draftFromBot(bot({ remote: true }), '').remoteRoutineFolders, false);
+  assert.ok(!('remoteRoutineFolders' in botCreateRequest({ ...draft(true), remoteRoutineFolders: true })));
+});

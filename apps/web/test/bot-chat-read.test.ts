@@ -81,11 +81,8 @@ test('a receipt, newer intent, teardown or revoked access prevents stale retries
   }
 });
 
-test('legacy Bot counters compare change revisions only with change revisions', () => {
-  const legacy = { ...bot, unreadSourceCursor: undefined };
+test('a receipt cannot clear a count without an observed recipient cursor', () => {
+  const pending = { ...bot, unreadSourceCursor: undefined };
   const receipt = { lastReadSeq: 31, fromCache: false };
-  const cleared = mergeConversationRead(legacy, receipt);
-  assert.equal(cleared.unreadCount, 0, 'seven edits do not require reading seven extra rows');
-  assert.equal(mergeConversationRead(cleared, { ...legacy, unreadCount: 1, unreadSourceRevision: 39 }).unreadCount, 1,
-    'a projection ahead of the directory could contain a new message');
+  assert.equal(mergeConversationRead(pending, receipt).unreadCount, 31);
 });

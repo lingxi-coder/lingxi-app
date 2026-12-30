@@ -19,7 +19,6 @@ struct DeepLinkRuntimeDetail: View {
     private var tools: [ConversationToolTrace] {
         convo.items.flatMap { item -> [ConversationToolTrace] in
             if case let .run(run) = item { return run.tools }
-            if case let .toolCall(tool) = item { return [tool] }
             return []
         }
     }
@@ -42,6 +41,11 @@ struct DeepLinkRuntimeDetail: View {
                 Text(task.descriptionText).font(.headline)
                 Text(String(describing: task.status))
                 if let error = task.errorText { Text(error).foregroundStyle(.red) }
+                #if canImport(harness_runtimeFFI)
+                if let engine = source as? EngineConversationSource, !engine.isSideChat, !convo.sessionTransitionPending {
+                    TaskOutputDetail(source: engine, task: task).id(convo.activeSessionId + ":" + task.id)
+                }
+                #endif
             } else if let task = convo.planTasks.first(where: { $0.id == identifier }) {
                 Text(task.subject).font(.headline)
                 Text(task.state.label)

@@ -29,16 +29,16 @@ struct WorkspaceGroupSeed: Equatable, Sendable {
 enum WorkspaceGroupBuilder {
     static func mergedSessionRows(live: [EngineSession], cached: [ProjectSessionSummary]) -> [WorkspaceSessionRow] {
         guard !live.isEmpty else { return cached.filter { !$0.isArchived }.map(projectRow) }
-        let archived = Set(cached.filter(\.isArchived).map(\.sessionId))
-        let submissions = Dictionary(grouping: cached.lazy.filter(\.pendingCatalogConfirmation), by: \.sessionId)
-        let liveRows = live.filter { !archived.contains($0.id) }.map { row in
-            if let submitted = submissions[row.id]?.first(where: { $0.messageCount > row.messageCount }) {
+        let archived = Set(cached.filter(\.isArchived).map { canonicalSessionID($0.sessionId) })
+        let submissions = Dictionary(grouping: cached.lazy.filter(\.pendingCatalogConfirmation), by: { canonicalSessionID($0.sessionId) })
+        let liveRows = live.filter { !archived.contains(canonicalSessionID($0.id)) }.map { row in
+            if let submitted = submissions[canonicalSessionID(row.id)]?.first(where: { $0.messageCount > row.messageCount }) {
                 return projectRow(submitted)
             }
             return engineRow(row)
         }
-        let liveIDs = Set(liveRows.map(\.id))
-        let pending = cached.filter { !$0.isArchived && !liveIDs.contains($0.sessionId) }
+        let liveIDs = Set(liveRows.map { canonicalSessionID($0.id) })
+        let pending = cached.filter { !$0.isArchived && !liveIDs.contains(canonicalSessionID($0.sessionId)) }
         return pending.map(projectRow) + liveRows
     }
 

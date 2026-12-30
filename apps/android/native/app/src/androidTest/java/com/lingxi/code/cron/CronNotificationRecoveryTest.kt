@@ -25,8 +25,7 @@ class CronNotificationRecoveryTest {
             val history = CronRunHistoryStore(root)
             val scope = CronScope("global", null, "None", root.path, "/home/lingxi/lingxi/global")
             fun terminal(task: String, policy: String, status: CronRunStatus): String {
-                val run = history.enqueue(scope, task, "Saved prompt", 900L)!!
-                history.attachExecution(run.runId, notificationPolicy = policy)
+                val run = history.enqueue(scope, task, "Saved prompt", 900L, notificationPolicy = policy)!!
                 history.markTerminal(run.runId, status, resultText = "Saved result")
                 return run.runId
             }
@@ -34,6 +33,9 @@ class CronNotificationRecoveryTest {
             val failure = terminal("failure", "failed", CronRunStatus.Failed)
             terminal("off", "none", CronRunStatus.Failed)
             terminal("filtered", "failed", CronRunStatus.Succeeded)
+            val stopped = history.enqueue(scope, "stopped", "prompt", 900L, notificationPolicy = "failed")!!
+            history.markRunning(stopped.runId, 1)
+            history.markInterruptedWithoutReceipt(stopped.runId)
             val queued = history.enqueue(scope, "queued", "prompt", 900L)!!
             repeat(2) {
                 CronRunHistoryStore(root).postPendingNotifications { record ->

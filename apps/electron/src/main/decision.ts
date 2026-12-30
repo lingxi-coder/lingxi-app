@@ -15,8 +15,7 @@ type Stored = Omit<DecisionSnapshot, 'providers'> & { providers: StoredProvider[
 const maxProviders = 32;
 const maxSettingsBytes = 512 * 1024;
 
-// Older Desktop and remote clients save a reference to the global OpenAI account
-// inside a dedicated service. Give it the same policy checks as a new selection.
+// A dedicated OpenAI service and a global model selection share account policy checks.
 function savedBinding(settings: Stored, id: string | null, provider?: StoredProvider): DecisionModelBinding | undefined {
   if (id === DECISION_MODEL_ID) return settings.modelBinding;
   const config = provider?.configuration;
@@ -54,14 +53,6 @@ export class DecisionHost {
       const value = JSON.parse(bytes.toString('utf8'));
       if (typeof value?.revision !== 'string' || !value.revision) throw new Error('Invalid Decision settings');
       const revision: string = value.revision;
-      if (!Object.hasOwn(value, 'providers')) {
-        // The original single-provider file already points at a secure credential.
-        if (value.configuration === null && value.credentialRef === undefined) {
-          return { revision, activeProviderId: null, providers: [] };
-        }
-        const provider = parseStoredProvider('legacy', value.configuration, value.credentialRef);
-        return { revision, activeProviderId: provider.id, providers: [provider] };
-      }
       if (!Array.isArray(value.providers) || value.providers.length > maxProviders) throw new Error('Invalid Decision settings');
       const providers: StoredProvider[] = value.providers.map((provider: Record<string, unknown>) =>
         parseStoredProvider(provider?.id, provider?.configuration, provider?.credentialRef));

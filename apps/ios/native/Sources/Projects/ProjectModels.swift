@@ -166,7 +166,6 @@ struct ProjectRecord: Identifiable, Codable, Equatable, Sendable {
     var lastSyncAt: Date? = nil
     var syncState: ProjectSyncState
     // Publish the review and state in the same atomic project manifest.
-    // Older manifests have only the state and require a read-only rescan.
     var syncConflicts: [ProjectSyncConflict]?
     var directory: String
     var activeDirectory: String

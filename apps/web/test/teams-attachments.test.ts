@@ -651,19 +651,18 @@ test('large text previews use one bounded read and reject damaged or revoked dat
   assert.equal(sha(await previewAttachment(api, scope, file)), sha(prefix));
   assert.equal(calls, 1);
   for (result of [{ ...response, sha256: 'x' }, { ...response, preview: { ...preview, sha256: 'x' } },
-    { ...response, preview: { ...preview, data: 'AA==' } }, { ...response, preview: undefined }, null]) {
+    { ...response, preview: { ...preview, data: 'AA==' } }, { ...response, preview: undefined }, { ...response, preview: null }, null]) {
     await assert.rejects(previewAttachment(api, scope, file), /ATTACHMENT_DAMAGED/u);
   }
   result = new Error('ATTACHMENT_REVOKED');
   await assert.rejects(previewAttachment(api, scope, file), /ATTACHMENT_REVOKED/u);
   assert.deepEqual(pages, []);
-  for (result of [{ ...response, preview: null }, new Error('INVALID_INPUT')]) {
-    pages.length = 0;
-    assert.equal(sha(await previewAttachment(api, scope, file)), sha(prefix));
-    assert.equal(pages.length, 3);
-  }
+  result = new Error('INVALID_INPUT');
+  await assert.rejects(previewAttachment(api, scope, file), /INVALID_INPUT/u);
+  assert.deepEqual(pages, []);
+  // Explicit download remains available independently of preview support.
   assert.equal(sha(await downloadAttachment(api, scope, file)), file.sha256);
-  assert.equal(pages.length, 6);
+  assert.equal(pages.length, 3);
 });
 
 test('attachments: immutable picker files are hashed once and uploaded in bounded slices', async () => {

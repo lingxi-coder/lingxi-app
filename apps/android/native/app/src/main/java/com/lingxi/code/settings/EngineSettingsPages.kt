@@ -9,6 +9,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.lingxi.code.BuildConfig
 import com.lingxi.code.R
+import com.lingxi.code.conversation.displayText
 import com.lingxi.code.project.MobileUserStorage
 import com.lingxi.code.theme.LingXiTheme
 import kotlinx.coroutines.launch
@@ -91,11 +92,19 @@ internal fun EngineSettingsPage(route: String, bridge: SettingsEngineBridge, onR
             Text(settingsLabel("Connect an engine to view and edit its configuration. Device settings remain available."), color = LingXiTheme.palette.text4)
             return@Column
         }
-        TextButton(onClick = { scope.launch { runCatching { bridge.refresh() } } }) { Text(settingsLabel("Refresh from engine")) }
+        val diagnostics = route == SettingsRoutes.DIAGNOSTICS
+        LaunchedEffect(bridge, state.generation, route) {
+            if (diagnostics) runCatching { bridge.refreshDiagnostics() }
+            if (route == SettingsRoutes.TOOLS_AGENT) runCatching { bridge.refreshAgents() }
+        }
+        TextButton(onClick = { scope.launch {
+            runCatching { if (diagnostics) bridge.refreshDiagnostics() else bridge.refresh() }
+        } }) { Text(settingsLabel("Refresh from engine")) }
         state.notice?.let { Text(it, color = LingXiTheme.palette.text4) }
         val snapshot = state.snapshot
         if (snapshot == null) { Text(settingsLabel("Waiting for engine settings snapshot…")); return@Column }
-        if (route == SettingsRoutes.DIAGNOSTICS) {
+        if (diagnostics) {
+            EngineDiagnostics(state)
             TextButton(onClick = {
                 val report = JSONObject().put("platform", "Android").put("version", BuildConfig.VERSION_NAME)
                     .put("files", JSONArray(snapshot.filesJson ?: "[]")).put("locked", JSONArray(snapshot.locked.orEmpty()))
@@ -179,33 +188,87 @@ internal fun EngineSettingsPage(route: String, bridge: SettingsEngineBridge, onR
                     if (draft.externalChange) Text(settingsLabel("This layer changed while you were editing. Review your draft before saving."))
                     if (draft.dirty) TextButton(onClick = { draft.reset(rawValue) }) { Text(settingsLabel("Discard draft and reload")) }
                     error?.let { Text(settingsLabel(it), color = MaterialTheme.colorScheme.error) }
-                    Button(enabled = !readOnly, onClick = {
+                    Button(enabled = !readOnly && !state.savingSettings, onClick = {
+                        val destination = layer
+                        val generation = state.generation
+                        val submitted = draft.value
                         scope.launch {
+                            if (bridge.state.value.generation != generation) return@launch
                             runCatching {
-                                val patch = JSONObject("{\"$key\":${draft.value}}")
+                                val patch = JSONObject("{\"$key\":${submitted}}")
                                 require(patch.length() == 1) { "Enter one JSON value" }
+                                if (key == "outputStyle" && !patch.isNull(key)) {
+                                    val style = patch.getString(key).trim()
+                                    patch.put(key, if (style.isEmpty()) JSONObject.NULL else style)
+                                    draft.edit(prettyJsonValue(patch.opt(key)))
+                                }
                                 if (key == "providers") validateProviderDefinitions(patch.optJSONObject("providers"))
                                 if (route == SettingsRoutes.PLUGINS) {
-                                    validateSettingsPatch(snapshot, layer, patch)
+                                    validateSettingsPatch(snapshot, destination, patch)
                                     val catalog = JSONObject(state.catalogs["plugins"] ?: "{}")
-                                    val revision = catalog.optJSONObject("revisions")?.optString(layer)?.takeIf(String::isNotBlank)
+                                    val revision = catalog.optJSONObject("revisions")?.optString(destination)?.takeIf(String::isNotBlank)
                                         ?: error("Refresh the plugin catalog before saving")
-                                    val payload = JSONObject().put("scope", layer)
+                                    val payload = JSONObject().put("scope", destination)
                                     listOf("enabledPlugins", "pluginConfigs", "extraKnownMarketplaces").forEach { pluginKey ->
                                         payload.put(pluginKey, if (patch.has(pluginKey)) patch.opt(pluginKey) else raw?.opt(pluginKey) ?: JSONObject())
                                     }
-                                    bridge.admin("plugins", "save_config", scope = layer, revision = revision, payload = payload.toString())
+                                    bridge.admin("plugins", "save_config", scope = destination, revision = revision, payload = payload.toString())
                                 } else if (key == "permissions") {
-                                    bridge.updatePermissions(layer, patch.getJSONObject("permissions"))
-                                } else bridge.update(layer, patch)
+                                    bridge.updatePermissions(destination, patch.getJSONObject("permissions"))
+                                } else bridge.update(destination, patch)
                             }.onFailure { error = it.message }
                         }
                     }) { Text(stringResource(R.string.settings_save_to_layer_fmt, settingsLabel(layer))) }
                 }
             }
         }
+        if (toolsPage) {
+            SettingsSection(label = stringResource(R.string.settings_tools_loaded_agents)) {
+                TextButton(onClick = { scope.launch { runCatching { bridge.refreshAgents() } } }) {
+                    Text(stringResource(R.string.settings_parity_refresh_catalog))
+                }
+                val agents = state.agents
+                if (agents != null && agents.isEmpty()) Text(stringResource(R.string.settings_tools_agents_empty))
+                agents?.forEach { agent ->
+                    SettingsRow(
+                        label = agent.name,
+                        sub = listOf(agent.description, agent.toolsAllowed.joinToString(", "))
+                            .filter(String::isNotBlank).joinToString(" · ").ifEmpty { null },
+                        chevron = false,
+                    )
+                }
+            }
+        }
         if (route == SettingsRoutes.HOOKS) HookManager(bridge, layer)
         if (route == SettingsRoutes.PLUGINS) PluginManager(bridge, layer, onReconnect)
+    }
+}
+
+@Composable
+private fun EngineDiagnostics(state: SettingsEngineBridge.State) {
+    state.status?.let { status ->
+        SettingsSection(label = stringResource(R.string.chat_agent_primary_status)) {
+            status.statusLine?.takeIf(String::isNotBlank)?.let { Text(it) }
+            SettingsRow(label = stringResource(R.string.session_details_model),
+                sub = status.modelSource?.displayText() ?: status.model, chevron = false)
+            SettingsRow(label = stringResource(R.string.settings_parity_current_project),
+                sub = status.cwd, chevron = false)
+            val usage = stringResource(R.string.teams_usage_tokens_total_fmt, "↓" + status.inputTokens + "  ↑" + status.outputTokens)
+            val cost = java.lang.String.format(java.util.Locale.ROOT, "USD %.4f", status.totalCostUsd)
+            SettingsRow(label = stringResource(R.string.session_details_messages),
+                sub = "${status.nMessages} · $usage · $cost", chevron = false)
+            SettingsRow(label = "MCP / Hooks / Agents",
+                sub = "${status.nMcpConnected}/${status.nMcpTotal} · ${status.nHooks} · ${status.nAgents}", chevron = false, isLast = true)
+        }
+    }
+    state.doctor?.let { report ->
+        SettingsSection(label = "Doctor") {
+            val summary = report.summary
+            Text("PASS ${summary.passed}  ·  WARN ${summary.warnings}  ·  FAIL ${summary.failed}")
+            report.checks.forEach { check ->
+                SettingsRow(label = check.name, sub = check.detail, chevron = false, trailing = { Text(check.status.name) })
+            }
+        }
     }
 }
 

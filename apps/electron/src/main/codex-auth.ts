@@ -31,11 +31,7 @@ export function parseCodexSession(value: unknown): CodexOAuthSession {
     || (row.email != null && (typeof row.email !== 'string' || row.email.length === 0
       || row.email.length > 320 || /[\u0000-\u001f\u007f]/.test(row.email)))
     || typeof row.fedramp !== 'boolean') throw new Error('Codex 登录凭据无效，请重新登录。');
-  const access = claims(row.access_token);
-  const profile = access['https://api.openai.com/profile'] as Record<string, unknown> | undefined;
-  const legacySubject = access.sub;
-  const subject = row.subject ?? (typeof legacySubject === 'string' && legacySubject.length > 0 && legacySubject.length <= 512
-    && !/[\u0000-\u001f\u007f]/.test(legacySubject) ? legacySubject : undefined);
+  const subject = row.subject;
   return {
     access_token: row.access_token,
     ...(row.refresh_token ? { refresh_token: row.refresh_token as string } : {}),
@@ -43,7 +39,7 @@ export function parseCodexSession(value: unknown): CodexOAuthSession {
     ...(row.account_id ? { account_id: row.account_id as string } : {}),
     ...(subject ? { subject: subject as string } : {}),
     fedramp: row.fedramp,
-    ...displayProfile(row.name ?? access.name ?? profile?.name, row.email ?? access.email ?? profile?.email,
+    ...displayProfile(row.name, row.email,
       [row.access_token, row.refresh_token, row.account_id, subject]),
   };
 }
@@ -61,6 +57,7 @@ export function sessionFromTokenResponse(value: unknown, now = Date.now()): Code
   if (!value || typeof value !== 'object') throw new Error('Codex 登录响应无效。');
   const row = value as Record<string, unknown>;
   const identity = { ...claims(row.access_token), ...claims(row.id_token) };
+  const profile = identity['https://api.openai.com/profile'] as Record<string, unknown> | undefined;
   const auth = identity['https://api.openai.com/auth'] as Record<string, unknown> | undefined;
   const expiresIn = row.expires_in === undefined ? 3600 : row.expires_in;
   if (typeof expiresIn !== 'number' || !Number.isFinite(expiresIn) || expiresIn <= 0) throw new Error('Codex 登录响应有效期无效。');
@@ -71,8 +68,8 @@ export function sessionFromTokenResponse(value: unknown, now = Date.now()): Code
     account_id: auth?.chatgpt_account_id ?? identity.chatgpt_account_id,
     subject: identity.sub,
     fedramp: auth?.chatgpt_account_is_fedramp === true,
-    email: identity.email,
-    name: identity.name,
+    email: identity.email ?? profile?.email,
+    name: identity.name ?? profile?.name,
   });
 }
 

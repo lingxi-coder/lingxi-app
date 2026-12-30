@@ -422,6 +422,25 @@ test('a Bot is made with Remote Control off, and the switch is turned on and off
   assert.equal(f.store.update(bot.bot_id, 4, { remote: false }).revision, 4, 'off when it is off changes nothing');
 });
 
+test('routine folders have their own opt-in and disabling chat access revokes it permanently', (t) => {
+  const f = botFixture(t);
+  const id = f.store.create({ name: 'Private schedules' }).bot_id;
+  assert.throws(() => f.store.update(id, 1, { remoteRoutineFolders: true }), /Remote Control is off/);
+  const chat = f.store.update(id, 1, { remote: true });
+  assert.equal(chat.remote_routine_folders, undefined);
+  const permitted = f.store.update(id, 2, { remoteRoutineFolders: true });
+  assert.equal(permitted.revision, 3);
+  assert.equal(f.store.get(id).remote_routine_folders, true);
+  assert.equal(f.store.update(id, 3, { remoteRoutineFolders: true }).revision, 3);
+  for (const bad of ['true', 1, null, {}]) {
+    assert.throws(() => parseRecord(JSON.stringify({ ...permitted, remote_routine_folders: bad }), id), /invalid remote/);
+  }
+  const disabled = f.store.update(id, 3, { remote: false });
+  assert.equal(disabled.remote_routine_folders, undefined);
+  assert.equal(f.store.update(id, 4, { remote: true }).remote_routine_folders, undefined);
+  assert.equal(parseRecord(JSON.stringify({ ...disabled, remote_routine_folders: true }), id).remote_routine_folders, undefined);
+});
+
 test('the record is read strictly where the switch is concerned', (t) => {
   const f = botFixture(t);
   const bot = f.store.create({ name: 'Strict switch' });

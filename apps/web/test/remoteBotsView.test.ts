@@ -141,7 +141,7 @@ const SESSIONS = [
 
 test('the shared session list shows loading and empty states without a Bot', async () => {
   for (const [sessions, expected] of [[undefined, 'Loading…'], [[], 'No shared sessions']] as const) {
-    const client = stubClient({ sessions: sessions as RemoteClientState['sessions'], bots: 'unsupported' });
+    const client = stubClient({ sessions: sessions as RemoteClientState['sessions'], bots: 'unavailable' });
     const page = await Mounted.create(createElement(Fragment, null, botList(client),
       createElement(SessionList, { locale: 'en', client, onOpen: noop })));
     try {
@@ -159,10 +159,10 @@ test('the shared session list shows loading and empty states without a Bot', asy
 
 test('shared session rows belong to the connected device and open its sessions', async () => {
   const c = await computer(host => {
-    host.supported = false;
+    host.failWith.set('bots.watch', new RemoteRpcError('internal', 'directory unavailable'));
     host.sessions = [...SESSIONS];
   });
-  assert.equal(c.client.getState().bots, 'unsupported');
+  assert.equal(c.client.getState().bots, 'unavailable');
   const opened: string[] = [];
   const devices = [
     { hostId: 'desk', name: 'Studio Mac', platform: 'darwin', appVersion: '1', online: true },
@@ -369,9 +369,9 @@ test('a listing that fails is shown as such, in place, with a way to try again',
   }
 });
 
-test('on a computer that does not know Bots, a Bot page says the Bot cannot be reached and asks nothing more about Bots', async () => {
+test('a failed directory prevents chat controls from making further requests', async () => {
   const c = await computer((host) => {
-    host.supported = false;
+    host.failWith.set('bots.watch', new RemoteRpcError('internal', 'directory unavailable'));
   });
   const page = await Mounted.create(botPage(c.client, c.connection.state, 'a'), c.wait);
   try {
@@ -493,15 +493,14 @@ test('a Bot with no folder, no request and no project to give shows nothing abou
   }
 });
 
-test('a desktop with Bots but not folders shows no folders and no failure', async () => {
+test('folder failures are visible without suppressing the Bot chats', async () => {
   const c = await computer((host) => {
     withChats(host);
     host.failWith.set('bot.workspaces.list', new RemoteRpcError('invalid_params', 'unknown method bot.workspaces.list'));
   });
   const page = await Mounted.create(botPage(c.client, c.connection.state, 'a'), c.wait);
   try {
-    assert.deepEqual(page.texts('.rc-bot-folders'), []);
-    assert.deepEqual(page.texts('.rc-folder-failure'), []);
+    assert.equal(page.texts('.rc-folder-failure').length, 1);
     assert.deepEqual(page.texts('.rc-bot-chats strong'), ['Newer', 'Older']);
   } finally {
     await page.unmount();

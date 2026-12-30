@@ -4,6 +4,7 @@
  */
 
 import { assignSkillNames, workspaceSkillNames } from '../../shared/botSkillNames';
+import { isBotSkillSelectionId } from '../../shared/bots';
 import type { BotSkillCatalog, BotSkillInventory, BotSkillCreate, BotSkillEntry, BotSkillProfile, BotSkillUi, BotsApi } from '../../shared/bots';
 import { ipcErrorMessage } from './botForm';
 import { ObservableState } from './observableState';
@@ -64,8 +65,7 @@ export class BotSkillsController extends ObservableState<BotSkillsState> {
     // A session changing does not change the owner's Desktop plugin archives.
     // Reuse the inventory, but always recheck names against the live catalog.
     if (!runtimeChange || !this.inventory) {
-      this.inventory = this.api.inventory?.()
-        ?? this.api.listImportable().then(skills => ({ skills, pluginsUnavailable: false }));
+      this.inventory = this.api.inventory();
     }
     if (!accountChange || !this.latestFiles) this.latestFiles = this.api.list(this.botId);
     const [files, catalog, imports] = await Promise.allSettled([
@@ -172,29 +172,12 @@ export class BotSkillsController extends ObservableState<BotSkillsState> {
 }
 
 /** A custom profile is a snapshot, including selections missing from the current workspace. */
-export function selectedSkills(profile: BotSkillProfile, entries: readonly BotSkillEntry[], incomplete = false): Set<string> {
+export function selectedSkills(profile: BotSkillProfile, entries: readonly BotSkillEntry[]): Set<string> {
   if (profile.mode !== 'custom') {
     return new Set(entries.filter(entry => !entry.manualOnly && entry.source !== 'account' && entry[profile.mode]).map(entry => entry.id));
   }
-  // Upgrade a legacy exact-name selection to the matching source identities
-  // when editing. Keep missing selections so an offline session loses nothing.
-  const selected = new Set(profile.enabled);
-  // An offline workspace may share a legacy ID with any visible row.
-  // Retain the original selection for edits until every source can be resolved.
-  if (incomplete) return selected;
-  const original = new Set(profile.enabled);
+  const selected = new Set(profile.enabled.filter(isBotSkillSelectionId));
   for (const entry of entries) {
-    for (const old of entry.previousIds ?? (entry.previousId ? [entry.previousId] : [])) {
-      if (original.has(old)) {
-        selected.delete(old);
-        selected.add(entry.id);
-      }
-    }
-    if (!entry.name.includes('/') && original.has(entry.name) && entry.source !== 'account'
-        && !entry.id.startsWith('user-command/')) {
-      selected.delete(entry.name);
-      selected.add(entry.id);
-    }
     if (entry.manualOnly) selected.delete(entry.id);
   }
   return selected;

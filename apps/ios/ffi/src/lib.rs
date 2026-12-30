@@ -195,18 +195,6 @@ pub use host::PlatformImpls;
 use linux_conversion::event_to_ffi;
 #[cfg(feature = "uniffi")]
 pub use linux_runtime::create_ios_mobile_linux_runtime;
-#[cfg(feature = "uniffi")]
-pub use linux_runtime::ios_mobile_linux_status;
-#[cfg(test)]
-use linux_runtime::ios_mobile_linux_status_from_config;
-#[cfg(feature = "uniffi")]
-pub use linux_runtime::probe_ios_mobile_linux;
-#[cfg(feature = "uniffi")]
-pub use linux_runtime::repair_ios_mobile_linux;
-#[cfg(feature = "uniffi")]
-pub use linux_runtime::reset_ios_mobile_linux;
-#[cfg(feature = "uniffi")]
-pub use linux_runtime::verify_ios_mobile_linux;
 pub use linux_runtime::IosMobileLinuxRuntimeHandle;
 #[cfg(feature = "uniffi")]
 pub use linux_types::IosMobileLinuxEventSink;

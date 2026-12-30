@@ -147,6 +147,7 @@ fun ChatScreen(
     onNewChat: () -> Unit,
     onSelectModel: (ModelOption) -> Unit,
     onSelectReasoning: (String) -> Unit = {},
+    onSetFastMode: ((Boolean) -> Unit)? = null,
     isDark: Boolean,
     modifier: Modifier = Modifier,
     sessionMode: SessionMode = SessionMode.Code,
@@ -182,11 +183,14 @@ fun ChatScreen(
     onDraftChange: (String) -> Unit = {},
     onSuggestionContext: (String, String, Boolean, Boolean) -> Unit = { _, _, _, _ -> },
     onSuggestionFeedback: (String, String, String) -> Unit = { _, _, _ -> },
+    onLocalCommandSubmission: (String) -> Unit = {},
+    onRunUtility: ((ComposerControlCommand, String) -> Boolean)? = null,
     pendingPermission: Boolean = false,
     onCameraClick: () -> Unit = {},
     attachment: ComposerAttachment? = null,
     onRemoveAttachment: () -> Unit = {},
     hasUnsentDraft: Boolean = false,
+    onWithdrawQueuedPrompt: ((Long) -> Unit)? = null,
     canRestoreUnsentDraft: Boolean = false,
     onRestoreUnsentDraft: () -> Unit = {},
     onRetryAuthoring: (() -> Unit)? = null,
@@ -212,6 +216,7 @@ fun ChatScreen(
     /** Settings/credential state displayed alongside each provider section. */
     modelProviderStatuses: List<ModelProviderStatus> = emptyList(),
     accountRepository: com.lingxi.code.settings.ProviderAccountsRepository? = null,
+    sessionAccounts: SessionAccountPicker? = null,
     accountModelAvailability: List<ProviderAccountModelAvailability> = emptyList(),
     /** Remote choices are validated by the host, independently of local credentials. */
     remoteModelSelection: Boolean = false,
@@ -230,6 +235,12 @@ fun ChatScreen(
     onAnswerQuestion: (requestId: ULong, answers: AskUserQuestionAnswersDto) -> Unit = { _, _ -> },
     /** Dismiss the pending questionnaire card. */
     onCancelQuestion: (requestId: ULong) -> Unit = {},
+    mentionContext: ComposerMentionContext? = null,
+    turnFileRecovery: TurnFileRecovery? = null,
+    readTaskOutput: (suspend (String, ULong) -> com.lingxi.code.bindings.client.ClientEvent.TaskOutputChunk?)? = null,
+    onStopBackgroundTask: ((String) -> Unit)? = null,
+    sendTaskMessage: (suspend (String, String) -> Boolean)? = null,
+    onLoadAgentTranscript: ((String) -> Unit)? = null,
     /**
      * Expand / collapse one tool call's result body or diff, by tool-use id.
      * The expanded set lives in [ChatState] (not row-local state) because every
@@ -420,7 +431,10 @@ fun ChatScreen(
         onMessageLinkHandled(index >= 0)
     }
 
-    ConversationDetailHost(state, linkedDetailKey, onLinkedDetailHandled, modifier = modifier) {
+    ConversationDetailHost(state, linkedDetailKey, onLinkedDetailHandled, modifier = modifier,
+        readTaskOutput = readTaskOutput, onStopBackgroundTask = onStopBackgroundTask,
+        sendTaskMessage = sendTaskMessage.takeUnless { readOnly || remoteModelSelection },
+        onLoadAgentTranscript = onLoadAgentTranscript) {
     val inboxLifecycle by suggestionLifecycle.currentStateFlow.collectAsState()
     val latestVisibleInboxCallback by rememberUpdatedState(onInboxVisibleMessages)
     val visibleInboxRows by remember(listState) {
@@ -470,6 +484,7 @@ fun ChatScreen(
                 )
             }
             if (showTopBar) CompositionLocalProvider(LocalAppCardHost provides localAppCardLinks,
+                LocalToolImageHost provides ToolImageHost(remoteImageCacheKey, loadRemoteImage),
                 LocalVisualizationContext provides visualizationContext) {
                 PageTopBar(
                     title = {
@@ -491,6 +506,7 @@ fun ChatScreen(
                         onToggleToolCall = onToggleToolCall,
                         onOpenFiles = onOpenFiles,
                         onOpenComputerUseSettings = onOpenComputerUseSettings,
+                        turnFileRecovery = turnFileRecovery,
                         onOpenSideChats = onOpenSideChats,
                         onOpenSettings = onOpenSettings,
                         onSwitchSpace = onSwitchSpace?.takeIf { modeSelectionEnabled && !isNewChat },
@@ -614,15 +630,69 @@ fun ChatScreen(
                     modeSelectionEnabled = modeSelectionEnabled,
                 )
             }
+            if (onWithdrawQueuedPrompt != null && state.editableQueuedPrompts.isNotEmpty() &&
+                !state.sessionTransitioning && !readOnly
+            ) {
+                Column(Modifier.fillMaxWidth().heightIn(max = 144.dp).verticalScroll(rememberScrollState())) {
+                    state.editableQueuedPrompts.forEach { (turnId, preview) ->
+                        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text(preview, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                style = MaterialTheme.typography.bodySmall)
+                            TextButton(onClick = { onWithdrawQueuedPrompt(turnId) },
+                                enabled = !state.cancellationInFlight && state.withdrawingQueuedPrompt == null) {
+                                Text(stringResource(R.string.chat_queued_edit))
+                            }
+                        }
+                    }
+                }
+            }
             if (hasUnsentDraft && !readOnly) {
                 TextButton(onClick = onRestoreUnsentDraft, enabled = draftReady && canRestoreUnsentDraft) {
                     Text(stringResource(R.string.chat_restore_unsent_message))
+                }
+            }
+            if (!state.sessionTransitioning && (state.pluginToast != null || state.pluginStatuses.isNotEmpty())) {
+                Column(Modifier.fillMaxWidth().heightIn(max = 100.dp).verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
+                    .semantics { liveRegion = androidx.compose.ui.semantics.LiveRegionMode.Polite }) {
+                    state.pluginToast?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                    state.pluginStatuses.values.forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
+                }
+            }
+            if (state.creditsExhausted && !state.isStreaming && !state.sessionTransitioning && !readOnly && !remoteModelSelection) {
+                Text(stringResource(R.string.provider_account_unavailable_quota),
+                    Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+                        .semantics { liveRegion = androidx.compose.ui.semantics.LiveRegionMode.Polite },
+                    style = MaterialTheme.typography.bodySmall, color = LingXiTheme.palette.danger)
+            }
+            if (state.storagePaused && !readOnly && !remoteModelSelection) {
+                val retryPrompt = stringResource(R.string.chat_storage_resume_prompt)
+                val canRetry = draftReady && state.sessionReady && !state.sessionTransitioning && !state.isStreaming &&
+                    !state.cancellationInFlight && !state.durableRecoveryBlocked && !pendingPermission &&
+                    !modelSetupRequired && draft.isEmpty() && attachment == null && attachments.isEmpty() &&
+                    state.visualizationChip == null && state.pendingQuestions.isEmpty()
+                Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)
+                    .semantics { liveRegion = androidx.compose.ui.semantics.LiveRegionMode.Assertive }
+                    .testTag("conversation.storage-paused")) {
+                    Text(stringResource(R.string.chat_storage_full), color = LingXiTheme.palette.danger,
+                        style = MaterialTheme.typography.titleSmall)
+                    Text(stringResource(R.string.chat_storage_hint), style = MaterialTheme.typography.bodySmall)
+                    TextButton(enabled = canRetry, onClick = {
+                        sendComposerIfAdmitted(
+                            admitted = onSendPreflight(retryPrompt, null),
+                            send = { onSendWithAttachment(retryPrompt, null) },
+                            clearDraft = { onDraftChange("") },
+                            removeAttachment = onRemoveAttachment,
+                            followTail = rearmTail,
+                        )
+                    }) { Text(stringResource(R.string.chat_storage_retry)) }
                 }
             }
             onRetryAuthoring?.let { retry ->
                 TextButton(onClick = retry) { Text(stringResource(R.string.common_retry)) }
             }
             if (!readOnly) Composer(
+                mentionContext = mentionContext,
                 text = draft,
                 historySessionKey = state.session.id,
                 historyMessages = if (state.sessionTransitioning) emptyList() else remember(state.messages) {
@@ -633,6 +703,8 @@ fun ChatScreen(
                 onDismissCommandResult = onDismissCommandResult,
                 promptSuggestion = state.promptSuggestion,
                 promptSuggestionNotice = state.promptSuggestionNotice,
+                onLocalCommandSubmission = onLocalCommandSubmission,
+                onRunUtility = onRunUtility,
                 suggestionTurnKey = "${state.session.id}:${state.promptSuggestionUuid}",
                 onSuggestionFeedback = { action -> state.promptSuggestionUuid?.let { uuid ->
                     onSuggestionFeedback(state.session.id, uuid, action)
@@ -646,6 +718,9 @@ fun ChatScreen(
                 onModelChange = onSelectModel,
                 reasoning = state.reasoning,
                 onReasoningChange = onSelectReasoning,
+                fastMode = state.fastMode,
+                fastModePending = state.pendingFastMode != null || !state.sessionReady || state.sessionTransitioning,
+                onSetFastMode = onSetFastMode,
                 onSend = {
                     if (modelSetupRequired) {
                         onOpenModelSettings()
@@ -684,6 +759,7 @@ fun ChatScreen(
                 modelAvailabilityNotice = modelAvailabilityNotice,
                 onOpenModelSettings = onOpenModelSettings,
                 modelProviderStatuses = modelProviderStatuses,
+                sessionAccounts = sessionAccounts,
                 accountRepository = accountRepository,
                 accountUsage = state.accountUsage,
                 accountModelAvailability = accountModelAvailability,
@@ -901,12 +977,18 @@ private fun MessageList(
                             loadRemoteImage = loadRemoteImage,
                         )
                     }
-                    is ChatRenderItem.AgentRun -> AgentRunTimeline(
-                        state = item.run,
-                        expandedToolCalls = state.expandedToolCalls,
-                        onToggleToolCall = stableOnToggleToolCall,
-                        agents = state.sessionAgents,
-                    )
+                    is ChatRenderItem.AgentRun -> {
+                        if (item.changes.isNotEmpty()) {
+                            val key = "changes:${item.key}"
+                            TurnFileChangesView(item.changes, key in state.expandedToolCalls) { stableOnToggleToolCall(key) }
+                        }
+                        AgentRunTimeline(
+                            state = item.run,
+                            expandedToolCalls = state.expandedToolCalls,
+                            onToggleToolCall = stableOnToggleToolCall,
+                            agents = state.sessionAgents,
+                        )
+                    }
                     is ChatRenderItem.Shell -> ShellToolCard(
                         state = item.shell,
                         onOpenTerminal = onOpenTerminal,

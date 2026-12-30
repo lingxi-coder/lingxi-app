@@ -10,6 +10,39 @@ import XCTest
 
 @MainActor
 final class ConversationTurnCompletionTests: XCTestCase {
+    #if canImport(harness_runtimeFFI)
+    func testMobileSurfaceSerializesForegroundChangesAndDetachesExactlyOnce() async {
+        let surface = MobileUISurface()
+        var calls = [String]()
+        var attachID: String?
+        let operation: MobileUISurface.Submit = { command in
+            switch command {
+            case let .uiAttach(kind, id):
+                XCTAssertEqual(kind, .mobile)
+                attachID = id
+                calls.append("attach")
+                await Task.yield()
+            case let .uiDetach(id):
+                XCTAssertEqual(attachID, id)
+                calls.append("detach")
+            default: XCTFail("Unexpected surface command")
+            }
+        }
+        surface.attach(operation)
+        surface.attach(operation)
+        await surface.tail?.value
+        surface.detach()
+        surface.detach()
+        await surface.tail?.value
+        XCTAssertEqual(calls, ["attach", "detach"])
+        surface.attach(operation)
+        await surface.tail?.value
+        surface.detach()
+        await surface.tail?.value
+        XCTAssertEqual(calls, ["attach", "detach", "attach", "detach"])
+    }
+    #endif
+
     func testMockBackgroundingKeepsActiveTurnRunning() async {
         let source = MockConversationSource()
 
@@ -162,6 +195,55 @@ final class ConversationTurnCompletionTests: XCTestCase {
             }
             XCTAssertEqual(text.codeUnits, Array("pending 🧭".utf16))
             XCTAssertTrue(images.isEmpty)
+        }
+
+        func testWithdrawQueuedPromptPreservesExactSourceAndCurrentExecutor() async throws {
+            let source = makeSource()
+            var withdrawals: [UInt64] = []
+            source.setQueuedWithdrawalForTesting { session, id in
+                XCTAssertEqual(session, "test-session")
+                withdrawals.append(id)
+                return true
+            }
+            let firstSent = await source.send("first")
+            let first = try XCTUnwrap(firstSent)
+            await flushTasks()
+            source.applyForTesting(.turnStarted(turnId: first.clientTurnId))
+            let units: [UInt16] = [0xD800, 0x0078]
+            _ = await source.send("\u{FFFD}x", sourceCodeUnits: units, images: [], selectedSlashCommand: nil)
+            await flushTasks()
+            let pending = try XCTUnwrap(source.model.editableQueuedPrompts.first)
+            _ = await source.send("other")
+            await flushTasks()
+            let removed = await source.withdrawQueuedPrompt(pending)
+            let duplicate = await source.withdrawQueuedPrompt(pending)
+            XCTAssertTrue(removed)
+            XCTAssertFalse(duplicate)
+            XCTAssertEqual(withdrawals, [pending.token.clientTurnId])
+            XCTAssertEqual(source.model.editableQueuedPrompts.map(\.text), ["other"])
+            XCTAssertEqual(source.model.unsentPrompts.map(\.id), [pending.id])
+            XCTAssertEqual(source.model.unsentPrompts.first?.sourceCodeUnits, units)
+            XCTAssertEqual(source.model.messages.suffix(2).map(\.text), ["first", "other"])
+            XCTAssertEqual(source.model.activeTurnToken, first)
+            XCTAssertTrue(source.model.streaming)
+        }
+
+        func testWithdrawalRefusalDoesNotRestoreOrDiscardClaimedInput() async throws {
+            let source = makeSource()
+            source.setQueuedWithdrawalForTesting { _, _ in false }
+            let firstSent = await source.send("first")
+            let first = try XCTUnwrap(firstSent)
+            await flushTasks()
+            source.applyForTesting(.turnStarted(turnId: first.clientTurnId))
+            _ = await source.send("pending")
+            await flushTasks()
+            let pending = try XCTUnwrap(source.model.editableQueuedPrompts.first)
+            let removed = await source.withdrawQueuedPrompt(pending)
+            XCTAssertFalse(removed)
+            XCTAssertTrue(source.model.unsentPrompts.isEmpty)
+            XCTAssertTrue(source.model.editableQueuedPrompts.isEmpty)
+            XCTAssertEqual(source.model.messages.last?.text, "pending")
+            XCTAssertEqual(source.model.activeTurnToken, first)
         }
 
         func testEngineRunningSendQueuesBashModeAndExactCommandBody() async {
@@ -836,7 +918,6 @@ final class ConversationTurnCompletionTests: XCTestCase {
                 switch item {
                 case .message: return "message"
                 case .run: return "run"
-                case .toolCall: return "tool"
                 case .notice: return "notice"
                 case .commandOutput: return "command"
                 }
@@ -946,6 +1027,43 @@ final class ConversationTurnCompletionTests: XCTestCase {
             XCTAssertEqual(source.model.turnCompletion?.token, token)
             XCTAssertEqual(source.model.turnCompletion?.outcome, .completed)
             XCTAssertEqual(source.model.turnCompletion?.finalAssistantText, "spoken answer")
+        }
+
+        func testTerminalAPIDiagnosticWaitsForTurnEndAndIsNeverSpeakable() async throws {
+            let source = makeSource()
+            let submitted = await source.send("question")
+            let token = try XCTUnwrap(submitted)
+            source.applyForTesting(.turnStarted(turnId: token.clientTurnId))
+            let detail = "500 You have no credits remaining. Contact the provider."
+            source.applyForTesting(.textDelta(text: detail.clientTextDto))
+            XCTAssertFalse(source.model.creditsExhausted)
+            source.applyForTesting(.terminalApiError(apiErrorStatus: 500, terminalReason: "provider", stopReason: "stop_sequence"))
+            XCTAssertTrue(source.model.creditsExhausted)
+            XCTAssertTrue(source.model.streaming)
+            XCTAssertNil(source.model.turnCompletion)
+            source.applyForTesting(.turnEnded(outcome: .endTurn, stopReason: "stop_sequence", cost: zeroCost))
+            XCTAssertEqual(source.model.turnCompletion?.token, token)
+            XCTAssertEqual(source.model.turnCompletion?.outcome, .failed)
+            XCTAssertEqual(source.model.turnCompletion?.finalAssistantText, "")
+            XCTAssertEqual(source.model.messages.last?.text, detail)
+            source.applyForTesting(.modelChanged(model: "provider/other", modelSource: nil))
+            XCTAssertFalse(source.model.creditsExhausted)
+            source.applyForTesting(.terminalApiError(apiErrorStatus: 402, terminalReason: "provider", stopReason: "end_turn"))
+            XCTAssertFalse(source.model.creditsExhausted)
+        }
+
+        func testFlowDropsDiagnosticAndCreditDetectionIsBounded() {
+            var speech = ProviderSpeechBuffer()
+            XCTAssertNil(speech.append("first sentence!"))
+            XCTAssertEqual(speech.append("provider diagnostic!"), "first sentence!")
+            XCTAssertNil(speech.finish(success: false))
+            XCTAssertNil(speech.append("normal answer"))
+            XCTAssertEqual(speech.finish(success: true), "normal answer")
+            XCTAssertTrue(isCreditExhaustion(status: 402, diagnostic: ""))
+            XCTAssertTrue(isCreditExhaustion(status: nil, diagnostic: "余额不足"))
+            XCTAssertTrue(isCreditExhaustion(status: 500, diagnostic: "error: insufficient_quota"))
+            XCTAssertFalse(isCreditExhaustion(status: 429, diagnostic: "too many requests"))
+            XCTAssertFalse(isCreditExhaustion(status: 500, diagnostic: String(repeating: "x", count: 2048) + " quota_exhausted"))
         }
 
         func testEngineFailurePublishesNonSpeakableCompletion() async {

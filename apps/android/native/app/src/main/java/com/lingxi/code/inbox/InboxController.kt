@@ -224,6 +224,7 @@ internal class InboxController private constructor(
         if (owner == uid && localOwner.isNotEmpty()) return
         val listenerEpoch = ++accountEpoch
         owner = uid
+        cloudQuery = InboxQuery(category = "messages")
         localOwner = uid ?: "local:$deviceIdSeed"
         notifications.accountChanged(uid, localOwner)
         registrations.forEach(ListenerRegistration::remove)
@@ -394,24 +395,21 @@ internal class InboxController private constructor(
         val cursor = if (reset) null else next ?: return
         val requestedPages = if (repair) loadedPages.coerceAtLeast(1) else 1
         val currentRequest = ++listRequest
-        val cacheKey = JSONArray(listOf(requestedQuery.filter.wire, requestedQuery.category, requestedQuery.search, cursor?.json()?.toString())).toString()
+        val filterKey = if (requestedQuery.archivedOnly) "archived:" + requestedQuery.filter.wire else requestedQuery.filter.wire
+        val cacheKey = JSONArray(listOf(filterKey, requestedQuery.category, requestedQuery.search, cursor?.json()?.toString())).toString()
         loadJob?.cancel()
         mutable.update { it.copy(loading = true) }
         loadJob = scope.launch {
             try {
                 if (allowCache && cloudItems.isEmpty()) {
                     val cached = withContext(Dispatchers.IO) { store.cached(uid, cacheKey, System.currentTimeMillis()) }
-                    if (cached != null && valid(uid) && epoch == authorityEpoch) {
+                    if (cached != null && valid(uid) && epoch == authorityEpoch && requestedQuery == cloudQuery && listRequest == currentRequest) {
                         consumePage(cached.value, reset, offline = true, authorizedAt = cached.verifiedAt)
                     }
                 }
                 val command = JSONObject().put("action", "list")
                     .put("filter", if (requestedQuery.filter == InboxFilter.Archived) InboxFilter.All.wire else requestedQuery.filter.wire)
-                when (requestedQuery.filter) {
-                    InboxFilter.All -> command.put("archived", false)
-                    InboxFilter.Archived -> command.put("archived", true)
-                    InboxFilter.Unread, InboxFilter.Attention -> Unit
-                }
+                if (requestedQuery.archived || requestedQuery.filter == InboxFilter.All) command.put("archived", requestedQuery.archived)
                 requestedQuery.category?.let { command.put("category", it) }
                 requestedQuery.search.takeIf(String::isNotEmpty)?.let { command.put("searchPrefix", it) }
                 if (reset) command.put("includeSignals", true)
@@ -1400,7 +1398,7 @@ internal class InboxController private constructor(
     fun assistantRoute(key: String): InboxAssistantRoute? = assistantSources[key]?.route
 
     fun remoteAssistant(hostId: String, sessionId: String): InboxItem? {
-        val id = sessionId.removePrefix("sess:")
+        val id = sessionId
         val key = assistantSources.values.firstOrNull { it.route.hostId == hostId && it.item.ref.conversationId == id }?.item?.key
         return state.value.rows.firstOrNull { item ->
             item.ref.kind == "assistant" && item.ref.conversationId == id &&

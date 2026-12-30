@@ -5,9 +5,7 @@ struct PushInstallationIdentity: Codable, Equatable {
     let secret: String
     var revision: Int64 = 0
     var mayBeBound = false
-    // Older versions only set mayBeBound after initialization succeeded.
-    var initialized: Bool?
-    var canBindDirectly: Bool { initialized ?? mayBeBound }
+    var initialized = false
 
     static func create() -> Self {
         var generator = SystemRandomNumberGenerator()

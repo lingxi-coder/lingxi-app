@@ -683,6 +683,8 @@
   "bots_login_item_failed": "系統未接受此變更。請檢查「系統設定 → 一般 → 登入項目」。",
   "bots_remote_title": "在手機和瀏覽器上使用這個 Bot",
   "bots_remote_hint": "已獲你批准的裝置可以查看這個 Bot 的對話、開啟新的對話、回答它的提問，並停止它正在進行的回覆。",
+  "bots_remote_routine_folders": "允許遠端變更排程任務的執行目錄",
+  "bots_remote_routine_folders_hint": "已核准的裝置可以查看此 Bot 可變更目錄的任務名稱和時間表，並在 Bot 已獲授權的目錄之間切換。關閉 Bot 遠端存取會一併撤銷此權限。",
   "bots_remote_computer_off": "這台電腦上的遠端控制已關閉。請先在「設定」中開啟。",
   "bots_sidebar_new_chat_named": "與 %1$s 開始新對話",
   "bots_sidebar_settings": "Bot 設定",

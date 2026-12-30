@@ -111,6 +111,9 @@ class TeamsTabUiTest {
                             onNew = { events += "new:$it" }, onToggleSection = { events += "toggle:$it" }, onMarkRead = { events += "read:${it.id}" },
                             onReconnect = { events += "reconnect" }, onDiscardCreation = { events += "discard" },
                             onMessageBot = { events += "assistant:$it" },
+                            projectedUnread = if (state.readsReady) mapOf(
+                                "b" to ConversationUnread(9), "dm1" to ConversationUnread(2), "busy" to ConversationUnread(250),
+                            ) else emptyMap(),
                         )
                     }
                 }

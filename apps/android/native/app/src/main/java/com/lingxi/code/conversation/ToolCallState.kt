@@ -10,6 +10,7 @@ import com.lingxi.code.bindings.client.PlanTaskStateDto
 import com.lingxi.code.bindings.client.StructuredDiffDto
 import com.lingxi.code.bindings.client.SyntaxClassDto
 import com.lingxi.code.bindings.client.ToolHeaderDto
+import com.lingxi.code.bindings.client.ToolIconDto
 import com.lingxi.code.bindings.client.ToolResultDisplayDto
 import com.lingxi.code.bindings.client.ToolSubLineDto
 import com.lingxi.code.bindings.client.ToolVerbDto
@@ -89,6 +90,7 @@ data class ToolHeaderUi(
     val subLine: ToolSubLineUi? = null,
     /** Pre-composed English `label(primary)qualifier`, for non-localizing surfaces. */
     val title: String,
+    val icon: ToolIconDto? = null,
 )
 
 // MARK: - Diff -------------------------------------------------------------
@@ -318,8 +320,6 @@ data class ToolCallUi(
     val questionAnswers: List<AnsweredQuestion>? = null,
     /** The app a `LocalApp` publish stored; the row is drawn as its card. */
     val localApp: PublishedLocalApp? = null,
-    /** Original skill body used to identify the adjacent injected prompt. */
-    val skillBody: String? = null,
     val spawnedAgentId: String? = null,
     val images: List<ToolImage> = emptyList(),
 )
@@ -363,6 +363,7 @@ fun ToolSubLineDto.toUi(): ToolSubLineUi = ToolSubLineUi(prefix = prefix, text =
 
 fun ToolHeaderDto.toUi(): ToolHeaderUi = ToolHeaderUi(
     verb = verb.toUi(),
+    icon = icon,
     label = label,
     primary = primary,
     qualifier = qualifier,

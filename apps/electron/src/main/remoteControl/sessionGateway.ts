@@ -71,7 +71,7 @@ export interface SessionGatewayDeps {
   liveVoice?: Pick<import('../audio/accountCalls.js').AccountCalls, 'receive' | 'close'>;
   desktop?: { receive(viewer: RemoteViewer, params: unknown, channel: RemoteViewerChannel): unknown; close(viewer: RemoteViewer): void };
   runtimes: RemoteRuntimes;
-  policy: Pick<RemotePolicy, 'enabledSessions' | 'find' | 'wasEnabled' | 'onChange' | 'botChat'>;
+  policy: Pick<RemotePolicy, 'enabledSessions' | 'find' | 'wasEnabled' | 'onChange' | 'botChat' | 'botReachable'>;
   /** The Bots, asked each time: they are made after the gateway, and only where Bots can run. */
   bots?: () => RemoteBotDirectory | null | undefined;
   /** The desktop's projects and the Bots' requests for folders, asked each time. */
@@ -224,6 +224,11 @@ export class SessionGateway implements RemoteSessionGateway, PushPresence {
       case 'bot.thread.create':
         this.requireBotAware(viewer, method);
         return this.bots.create(viewer, params);
+      case 'bot.routines.list':
+      case 'bot.routine.set_workspace':
+        this.requireBotAware(viewer, method);
+        return this.bots.routines(params, method === 'bot.routine.set_workspace', (workspace) =>
+          !signal?.aborted && !state.closed && !this.disposed && this.deps.policy.botReachable(workspace));
       case 'bot.workspaces.list':
         this.requireBotAware(viewer, method);
         return this.bots.workspaces(params);

@@ -161,6 +161,7 @@ class EngineConversationSource internal constructor(
         { activeSession.value?.sessionId }, { session, ids -> queryQueuedAdmissions(handle, session, ids) }),
     private val providerLaunch: com.lingxi.code.settings.ProviderEngineLaunchConfig? = null,
     private val pendingPriority: () -> String = { "later" },
+    private val refreshAccountMedia: suspend () -> Unit = {},
     private val snapshotCapture: java.util.concurrent.atomic.AtomicReference<HeadlessSnapshotCapture?> = java.util.concurrent.atomic.AtomicReference(null),
 ) : ConversationSource, SlashCommandConversationSource, BackgroundRetainableConversationSource, DurableTranscriptSource, NativePromptReceiptSource {
     private val closed = java.util.concurrent.atomic.AtomicBoolean(false)
@@ -171,6 +172,21 @@ class EngineConversationSource internal constructor(
     override val coldAuthoringRecoveryState: StateFlow<ColdAuthoringRecoveryState> = coldAuthoringRecovery.asStateFlow()
     override val turnAdmissionReady: Boolean get() = authoringSelectionFence.ready && pendingAuthoringAdmission?.ready != false &&
         (authoringSessionBoundary?.permits(activeSession.value?.sessionId) != false)
+
+    private fun ownsTurnFiles(sessionId: String): Boolean = !closed.get() && turnAdmissionReady &&
+        activeSession.value?.sessionId?.let(::canonicalSessionId) == sessionId
+
+    override suspend fun turnFileSnapshots(sessionId: String): List<TurnFileEntry> =
+        kotlinx.coroutines.withContext(Dispatchers.IO) {
+            if (!ownsTurnFiles(sessionId)) return@withContext emptyList()
+            handle.turnFileSnapshots(sessionId).map { TurnFileEntry(it.token, it.files, it.action) }
+        }
+
+    override suspend fun applyTurnFileAction(sessionId: String, token: String, undo: Boolean): String =
+        kotlinx.coroutines.withContext(Dispatchers.IO) {
+            if (!ownsTurnFiles(sessionId)) return@withContext "unavailable"
+            handle.applyTurnFileAction(sessionId, token, undo)
+        }
 
     internal fun reserveAuthoringSelection(): Boolean = !closed.get() && authoringSourceIdentity != null && authoringSelectionFence.reserve()
     internal fun releaseAuthoringSelection() = authoringSelectionFence.release()
@@ -397,6 +413,14 @@ class EngineConversationSource internal constructor(
     internal fun isQueuedRejection(event: ClientEvent): Boolean = queuedTurns.isRejection(event)
     override fun hasQueuedTurnRecovery(): Boolean = queuedTurns.blocksNewTurn()
 
+    override val canWithdrawQueuedPrompt: Boolean get() = true
+    override suspend fun withdrawQueuedPrompt(expectedSessionId: String, turnId: Long): Boolean =
+        kotlinx.coroutines.withContext(Dispatchers.IO) {
+            queuedTurns.withdraw(expectedSessionId, turnId) {
+                handle.withdrawQueuedPrompt(expectedSessionId, turnId.toULong())
+            }
+        }
+
     override suspend fun submitQueuedPrompt(command: ClientCommand.SendPrompt, ownerTurnId: Long,
                                            tryBeginNative: () -> Boolean, onNotAdmitted: () -> Unit) {
         if (!SharingConsent.admit(launch = providerLaunch)) { onNotAdmitted(); return }
@@ -432,8 +456,16 @@ class EngineConversationSource internal constructor(
         }
     }
 
+    internal suspend fun observeForegroundSurface(expectedSession: String, expectedMode: SessionMode) {
+        val active = activeSession.value ?: return
+        if (closed.get() || !turnAdmissionReady || !active.transcriptComplete || active.mode != expectedMode ||
+            canonicalSessionId(active.sessionId) != canonicalSessionId(expectedSession)) return
+        observeMobileSurface(::submitClientCommand)
+    }
+
     override suspend fun submitClientCommand(command: ClientCommand) {
-        if (command is ClientCommand.UpdatePromptSuggestionContext && !SharingConsent.admit(prompt = false, launch = providerLaunch)) return
+        if ((command is ClientCommand.UpdatePromptSuggestionContext || command is ClientCommand.RecordPromptSuggestionSubmission)
+            && !SharingConsent.admit(prompt = false, launch = providerLaunch)) return
         if (requiresAiSharing(command)) {
             check(SharingConsent.admit(launch = providerLaunch)) { "Review AI sharing before sending." }
         }
@@ -457,8 +489,8 @@ class EngineConversationSource internal constructor(
     override suspend fun providerAccountCommand(requestJson: String, credential: String?): String =
         handle.providerAccountCommand(requestJson, credential)
 
-    override suspend fun refreshExecutionStatus() {
-        handle.submit(ClientCommand.TaskList(statusFilter = null, requestId = null))
+    override suspend fun refreshExecutionStatus(requestId: String) {
+        handle.submit(ClientCommand.TaskList(statusFilter = null, requestId = requestId))
         handle.submit(ClientCommand.ListSessionAgents)
     }
 
@@ -623,6 +655,16 @@ class EngineConversationSource internal constructor(
         }
     }
 
+    suspend fun prepareSessionMetadata(sessionId: String, transcriptPath: String, mode: SessionMode): suspend (String?) -> Unit {
+        check(!closed.get() && turnAdmissionReady)
+        val receipt = handle.captureWorkspaceMetadata(sessionId, transcriptPath, mode.toDto())
+        return { title ->
+            check(!closed.get() && turnAdmissionReady)
+            if (title == null) handle.touchWorkspaceSession(receipt)
+            else handle.renameWorkspaceSession(receipt, title)
+        }
+    }
+
     override suspend fun changeWorkspace(path: String, expectedSessionId: String) {
         if (authoringSourceIdentity == null) handle.changeWorkspace(path, expectedSessionId)
         else {
@@ -680,6 +722,17 @@ class EngineConversationSource internal constructor(
         headlessUiSnapshotRequested = false
         durableTurns.clear()
         handle.submit(ClientCommand.NewSession(cwd = cwd, model = null, mode = initialRecoverySpec.sessionMode.toDto()))
+    }
+
+    internal suspend fun sessionAccount(sessionId: String) = handle.sessionAccount(sessionId)
+
+    internal suspend fun setSessionAccount(sessionId: String, request: String) {
+        check(turnAdmissionReady && !closed.get())
+        handle.setSessionAccount(sessionId, request)
+        // A pin on the current model does not produce a ModelChanged event.
+        if (!closed.get() && activeSession.value?.sessionId?.let(::canonicalSessionId) == sessionId) {
+            refreshAccountMedia()
+        }
     }
 
     override suspend fun setModel(id: String) {
@@ -887,11 +940,8 @@ class EngineConversationSource internal constructor(
         raw: ClientTextDto,
         images: List<ImageRefDto>,
         turnId: Long,
-    ): Flow<ReplyEvent> = submitSlashForComposer(raw, images, turnId, onNotAdmitted = {})
-
-    internal fun submitSlashForComposer(
-        raw: ClientTextDto, images: List<ImageRefDto>, turnId: Long, onNotAdmitted: () -> Unit,
-        tryBeginNative: () -> Boolean = { true },
+        onNotAdmitted: () -> Unit,
+        tryBeginNative: () -> Boolean,
     ): Flow<ReplyEvent> =
         mapReplyStream(
             events.onSubscription {
@@ -1417,14 +1467,6 @@ class EngineConversationSource internal constructor(
                         ),
                     )
                 }
-                // Prime the unified execution card on cold start as well as
-                // after lifecycle resume. Task rows and session-agent rows are
-                // independent listing replies and may arrive in either order.
-                try {
-                    handle.submit(ClientCommand.TaskList(statusFilter = null, requestId = null))
-                } catch (_: Throwable) {
-                    // Status is best-effort; a later foreground refresh retries.
-                }
             }
             val appContext = context.applicationContext
             val source = EngineConversationSource(
@@ -1432,6 +1474,7 @@ class EngineConversationSource internal constructor(
                 handle = handle,
                 mediaHost = mediaHost,
                 mediaContextBindings = mediaContextBindings,
+                refreshAccountMedia = { refreshMediaContext(handle) },
                 events = eventRelay.events,
                 eventRelay = eventRelay,
                 eventScope = eventScope,

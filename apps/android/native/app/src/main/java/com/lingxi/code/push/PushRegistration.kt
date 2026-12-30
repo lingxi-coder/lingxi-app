@@ -70,7 +70,6 @@ class LingxiApplication : Application(), SingletonImageLoader.Factory {
         super.onCreate()
         com.lingxi.code.safety.SharingConsent.initialize(this)
         com.lingxi.code.bindings.android.configureAndroidLocalApps(com.lingxi.code.distribution.localApps)
-        com.lingxi.code.inbox.NotificationLaunch.cleanLegacyData(this)
         com.lingxi.code.diagnostics.CrashReporting.initialize()
         val firestore = com.google.firebase.firestore.FirebaseFirestore.getInstance()
         firestore.firestoreSettings = com.google.firebase.firestore.FirebaseFirestoreSettings.Builder(firestore.firestoreSettings)
@@ -178,7 +177,7 @@ object PushRegistration {
         val json = JSONObject(file.openRead().bufferedReader().use { it.readText() })
         return PushIdentity(json.getString("id"), json.getString("secret"), json.getLong("revision"), json.getBoolean("mayBeBound"),
             json.optString("registrationId").takeIf(String::isNotEmpty),
-            json.optBoolean("initialized", json.getBoolean("mayBeBound")))
+            json.getBoolean("initialized"))
     }
     private fun write(context: Context, value: PushIdentity) {
         val file = file(context)

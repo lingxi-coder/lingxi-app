@@ -183,12 +183,12 @@ function adopt(peer: Peer, channel: RTCDataChannel): void {
   else channel.onopen = opened;
 }
 
-async function negotiate(conn: string, offer: string | undefined, ice: (string | RtcIceServer)[]): Promise<void> {
+async function negotiate(conn: string, offer: string | undefined, ice: RtcIceServer[]): Promise<void> {
   if (peers.has(conn) || peers.size >= MAX_RTC_PEERS) {
     post({ t: 'error', conn, message: 'no room for another peer connection' });
     return;
   }
-  const pc = new RTCPeerConnection({ iceServers: ice.map(server => typeof server === 'string' ? { urls: server } : server) });
+  const pc = new RTCPeerConnection({ iceServers: ice });
   const peer: Peer = { conn, pc, channel: undefined, paused: false };
   peers.set(conn, peer);
   pc.ondatachannel = (event) => adopt(peer, event.channel);

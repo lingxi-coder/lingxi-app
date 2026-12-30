@@ -65,9 +65,13 @@ final class InboxStore {
     private(set) var signalRevisions: [String: Int]?
     private var teamRows: [InboxRef: InboxRow] = [:]
     var filter: InboxFilter = .all { didSet { if filter != oldValue { resetQuery() } } }
-    var search = "" {
-        didSet {
-            if InboxTitleSearch.prefix(search) != InboxTitleSearch.prefix(oldValue) { resetQuery() }
+    private var searchText = ""
+    var search: String {
+        get { searchText }
+        set {
+            let old = InboxTitleSearch.prefix(searchText)
+            searchText = newValue
+            if InboxTitleSearch.prefix(newValue) != old { resetQuery() }
         }
     }
     var showArchived = false { didSet { if showArchived != oldValue { resetQuery() } } }
@@ -154,6 +158,10 @@ final class InboxStore {
         drafts.select(account)
         drafts.failed = { [weak self] in self?.issue = .storage }
         uid = account
+        // Never issue the previous member's search against the next account.
+        searchText = ""
+        next = nil
+        limit = Self.pageSize
         if account != nil { acceptsUnresolvedNotificationOwner = false }
         state = InboxAccountState()
         pendingByKey = [:]

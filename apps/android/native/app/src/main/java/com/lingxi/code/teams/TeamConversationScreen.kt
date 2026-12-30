@@ -108,7 +108,8 @@ private sealed interface StreamItem {
     data object Earlier : StreamItem { override val key = "earlier" }
     data class Day(val row: StreamRow.Date) : StreamItem { override val key get() = row.key }
     data object NewMessages : StreamItem { override val key = "unread" }
-    data class Msg(val message: TeamMessage, val grouped: Boolean) : StreamItem { override val key get() = "message:${message.id}" }
+    data class Msg(val message: TeamMessage, val grouped: Boolean, val taskIds: List<String>) : StreamItem { override val key get() = "message:${message.id}" }
+    data class Run(val task: TeamTask) : StreamItem { override val key get() = "run:${task.taskId}" }
     data class Local(val intent: JSONObject, val kind: String, val acknowledged: Boolean = false) : StreamItem {
         override val key get() = "$kind:" + (intent.optJSONObject("payload") ?: intent).getString("changeId")
     }
@@ -547,7 +548,12 @@ private fun ConversationBody(
     // A reply nobody asked for has no task in the Chat: it is a row of its own at the end, as the stream is.
     val heldOrphans = remember(heldList.rows, messaging.tasks) { TeamHeldRules.place(heldList.rows, messaging.tasks.mapTo(mutableSetOf()) { it.taskId }).orphans }
     val historyReady = openingReady && thread != null
-    val stream: List<StreamItem> = remember(rows, byId, outbox, start, disclosure, thread?.hasEarlier, thread?.hasLater, conversation.kind, heldOrphans, historyReady, postId, missingPosts) {
+    val placement = remember(conversationId, messages, start, messaging.tasks, postId, thread?.hasEarlier, thread?.hasLater) {
+        TeamTaskPlacement(conversationId, messages.subList(start, messages.size), messaging.tasks,
+            olderHidden = start > 0 || thread?.hasEarlier == true,
+            includeStandalone = postId == null && thread?.hasLater != true)
+    }
+    val stream: List<StreamItem> = remember(rows, byId, outbox, start, disclosure, thread?.hasEarlier, thread?.hasLater, conversation.kind, heldOrphans, historyReady, postId, missingPosts, placement) {
         buildList {
             if (historyReady) {
                 // A friend chat omits the Teams disclosure, as on iOS and Web.
@@ -555,11 +561,16 @@ private fun ConversationBody(
                     if (start > 0 || thread?.hasEarlier == true) add(StreamItem.Earlier) else if (disclosure) add(StreamItem.Notice)
                     missingPosts.forEach { add(StreamItem.OpenPost(it)) }
                 }
+                placement.head.forEach { add(StreamItem.Run(it)) }
                 for (row in rows) when (row) {
                     is StreamRow.Date -> add(StreamItem.Day(row))
                     StreamRow.Unread -> add(StreamItem.NewMessages)
-                    is StreamRow.Message -> byId[row.message.id]?.let { add(StreamItem.Msg(it, row.grouped && !it.channelPost && it.postId == null)) }
+                    is StreamRow.Message -> byId[row.message.id]?.let { message ->
+                        add(StreamItem.Msg(message, row.grouped && !message.channelPost && message.postId == null, placement.inlineIds[message.id].orEmpty()))
+                        placement.after[message.id]?.forEach { add(StreamItem.Run(it)) }
+                    }
                 }
+                placement.tail.forEach { add(StreamItem.Run(it)) }
                 if (thread?.hasLater == true && conversation.kind == "bot_dm") add(StreamItem.Later)
                 if (postId == null) heldOrphans.forEach { add(StreamItem.Held(it)) }
             }
@@ -634,7 +645,9 @@ private fun ConversationBody(
         if (wasAtBottom) { listState.scrollToItem(maxOf(0, stream.lastIndex)); unseen = 0 } else unseen += arrived
     }
     LaunchedEffect(atBottom) { if (atBottom && thread?.hasLater != true) unseen = 0 }
-    LaunchedEffect(heldOrphans.size) { if (initial && listState.isAtBottom()) listState.scrollToItem(maxOf(0, stream.lastIndex)) }
+    LaunchedEffect(heldOrphans.size, placement.head.size, placement.tail.size, placement.after.size) {
+        if (initial && listState.isAtBottom()) listState.scrollToItem(maxOf(0, stream.lastIndex))
+    }
 
     val minReadHeight = with(androidx.compose.ui.platform.LocalDensity.current) { 16.dp.roundToPx() }
     val visibleKeys by remember(listState, minReadHeight) {
@@ -649,10 +662,15 @@ private fun ConversationBody(
     val visibleSeq = remember(byId, visibleKeys) {
         visibleKeys.mapNotNullTo(mutableSetOf()) { key -> if (key.startsWith("message:")) byId[key.removePrefix("message:")]?.seq else null }
     }
-    val notificationMessages = remember(byId, visibleKeys, uid) {
+    val taskNotices = remember(conversationId, messaging.tasks, viewer) {
+        messaging.tasks.mapNotNullTo(mutableSetOf()) { task ->
+            if (task.conversationId == conversationId) task.noticeMessageId(viewer) else null
+        }
+    }
+    val notificationMessages = remember(byId, visibleKeys, uid, taskNotices) {
         visibleKeys.mapNotNull { key ->
             if (!key.startsWith("message:")) null
-            else byId[key.removePrefix("message:")]?.notificationObservationId(uid)
+            else byId[key.removePrefix("message:")]?.notificationObservationId(uid, taskNotices)
         }.toSet()
     }
     val reportedNotifications = remember(uid, inboxRef) { mutableSetOf<String>() }
@@ -787,6 +805,18 @@ private fun ConversationBody(
     var showDataset by remember(uid, inboxRef) { mutableStateOf(false) }
     var showVisualization by remember(uid, inboxRef) { mutableStateOf(false) }
     val messagingModel = workspace.messagingModel
+    val taskCard: @Composable (TeamTask, (() -> Unit)?) -> Unit = { task, reply ->
+        val bot = botsById[task.sharedBotId]
+        val heldRow = if (task.state == "awaiting_approval") held.list.row(task.taskId) else null
+        if (heldRow != null) TeamHeldCard(heldRow, held.list.now, held, botName = bot?.name ?: strings.bot)
+        else TeamTaskCard(
+            task, bot?.name ?: strings.bot, { messagingModel.openArtifact(it) }, { messagingModel.refreshTask(it) },
+            viewer = viewer, maintainer = bot?.maintainer, bots = bots, tasks = messaging.tasks,
+            recipientName = task.wait?.let { personName(it.recipient.uid) }.orEmpty(),
+            onCancel = { messagingModel.cancelTask(it) }, onReply = reply, onReview = { reviewing = it },
+            reason = messaging.triageReasons[task.taskId],
+        )
+    }
     var visualizationAudience by remember(uid, inboxRef, messagingModel) { mutableStateOf<JSONObject?>(null) }
     LaunchedEffect(inboxRef, messagingModel, canShareResources, conversation.kind) {
         visualizationAudience = null
@@ -833,7 +863,7 @@ private fun ConversationBody(
         }
         Box(Modifier.weight(1f).widthIn(max = ConversationContentWidth).fillMaxWidth()) {
             if (!historyReady && outbox.isEmpty()) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text(stringResource(R.string.teams_loading_messages), color = MaterialTheme.colorScheme.onSurfaceVariant) }
-            else if (messages.isEmpty() && outbox.isEmpty() && missingPosts.isEmpty()) TeamsMessageState(stringResource(R.string.teams_preview_none), body = stringResource(R.string.teams_empty_thread_hint))
+            else if (messages.isEmpty() && outbox.isEmpty() && missingPosts.isEmpty() && stream.none { it is StreamItem.Run || it is StreamItem.Held }) TeamsMessageState(stringResource(R.string.teams_preview_none), body = stringResource(R.string.teams_empty_thread_hint))
             else LazyColumn(
                 Modifier.fillMaxSize().nestedScroll(openingScroll).testTag(TeamsTags.STREAM),
                 state = listState,
@@ -877,9 +907,10 @@ private fun ConversationBody(
                         is StreamItem.OpenPost -> TextButton(onClick = { showPost(item.postId) }) {
                             Text(stringResource(R.string.teams_settings_channel_open_thread))
                         }
+                        is StreamItem.Run -> Box(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) { taskCard(item.task, null) }
                         is StreamItem.Msg -> Column {
                             MessageCell(
-                                item, uid, viewer, pendingWaits, ::personName, conversation, bots, strings, messaging, tick, byId, ::authorOf, workspace, pictures,
+                                item, uid, viewer, pendingWaits, ::personName, conversation, messaging, tick, byId, ::authorOf, workspace, pictures,
                                 botsById = botsById, tasksById = tasksById, messagesByWait = messagesByWait, forwardTargets = forwardTargets,
                                 onReply = {
                                     val awaitingAnswer = TeamTaskActions.answerableWait(it, tasksById, viewer, pendingWaits) != null
@@ -891,9 +922,9 @@ private fun ConversationBody(
                                     }
                                 },
                                 onEdit = { if (draft.answer == null) { editingId = it.id; setDraft(draft.copy(replyToId = null)); composerFocusRequest++ } },
-                                onRecall = onRecall, onCopy = { copyText(it.text) }, onArtifact = { workspace.messagingModel.openArtifact(it) }, onRefreshTask = { workspace.messagingModel.refreshTask(it) }, onCancelTask = { workspace.messagingModel.cancelTask(it) }, onReviewTask = { reviewing = it },
+                                onRecall = onRecall, onCopy = { copyText(it.text) }, onArtifact = { workspace.messagingModel.openArtifact(it) }, onRefreshTask = { workspace.messagingModel.refreshTask(it) },
                                 onDecideWait = { waitId, taskId, approve, ids -> workspace.messagingModel.decideWait(waitId, taskId, approve, ids) },
-                                held = held,
+                                taskCard = taskCard,
                             )
                             val scheduleId = item.message.chatScheduleId.takeIf { !item.message.recalled && item.message.authorKind == "shared_bot" }
                             if (scheduleId != null && onScheduleLink != null) {
@@ -1065,15 +1096,15 @@ private fun NewMessagesDivider() {
  */
 @Composable
 private fun MessageCell(
-    item: StreamItem.Msg, uid: String, viewer: TeamMemberRef, pendingWaits: Set<String>, personName: (String) -> String, conversation: TeamMessageConversation, bots: List<TeamBotCard>, strings: TeamsListStrings,
+    item: StreamItem.Msg, uid: String, viewer: TeamMemberRef, pendingWaits: Set<String>, personName: (String) -> String, conversation: TeamMessageConversation,
     messaging: TeamMessagingState, tick: androidx.compose.runtime.State<Long>, byId: Map<String, TeamMessage>, authorOf: (TeamMessage) -> String,
     workspace: TeamsWorkspace, pictures: TeamThumbnailCache<androidx.compose.ui.graphics.ImageBitmap>,
     botsById: Map<String, TeamBotCard>, tasksById: Map<String, TeamTask>, messagesByWait: Map<String, List<TeamMessage>>,
     forwardTargets: Lazy<List<TeamMessageConversation>>,
     onReply: (TeamMessage) -> Unit, onEdit: (TeamMessage) -> Unit, onRecall: (TeamMessage) -> Unit, onCopy: (TeamMessage) -> Unit,
-    onArtifact: (String) -> Unit, onRefreshTask: (String) -> Unit, onCancelTask: (String) -> Unit, onReviewTask: (String) -> Unit,
+    onArtifact: (String) -> Unit, onRefreshTask: (String) -> Unit,
     onDecideWait: (waitId: String, taskId: String, approve: Boolean, ids: TeamDecisionIds) -> Unit,
-    held: TeamHeldKeeper,
+    taskCard: @Composable (TeamTask, (() -> Unit)?) -> Unit,
 ) {
     val message = item.message
     var menu by remember { mutableStateOf(false) }
@@ -1108,7 +1139,7 @@ private fun MessageCell(
             if (own) Spacer(Modifier.width(36.dp))
             else if (item.grouped) Spacer(Modifier.size(32.dp))
             else if (bot) BotAvatar(card?.avatarId ?: message.sharedBotId ?: "shared_bot", 32.dp)
-            else PersonAvatar(message.authorUid, authorOf(message), 32.dp)
+            else PersonAvatar(message.authorTaskId ?: message.authorUid, authorOf(message), 32.dp)
             Column(
                 Modifier.weight(1f, fill = bot)
                     .widthIn(max = if (bot) 704.dp else 544.dp),
@@ -1246,20 +1277,10 @@ private fun MessageCell(
                     val decider = when (state) { is TeamApprovalState.Waiting -> personName(state.uid); is TeamApprovalState.Approved -> personName(state.uid); is TeamApprovalState.Declined -> personName(state.uid); else -> "" }
                     TeamApprovalCard(request, message.waitId, state, decider) { approve, ids -> onDecideWait(message.waitId, requestTask, approve, ids) }
                 }
-                val taskIds = message.taskId?.let { listOf(it) } ?: message.taskIds
+                val taskIds = item.taskIds
                 taskIds.forEach { taskId ->
                     val task = tasksById[taskId]
-                    // A reply that waits for this person to let it go is shown with its words and its decisions; for anyone else, and while it is not read, the task says it waits.
-                    val heldRow = task?.takeIf { it.state == "awaiting_approval" }?.let { held.list.row(it.taskId) }
-                    if (task != null && heldRow != null) TeamHeldCard(heldRow, held.list.now, held, botName = botsById[task.sharedBotId]?.name ?: strings.bot)
-                    else if (task != null) {
-                        val taskBot = botsById[task.sharedBotId]
-                        TeamTaskCard(
-                            task, taskBot?.name ?: strings.bot, onArtifact, onRefreshTask, viewer = viewer, maintainer = taskBot?.maintainer, bots = bots, tasks = messaging.tasks,
-                            recipientName = task.wait?.let { personName(it.recipient.uid) }.orEmpty(), onCancel = onCancelTask, onReply = if (canReply && answerable) ({ onReply(message) }) else null, onReview = onReviewTask,
-                            reason = messaging.triageReasons[taskId],
-                        )
-                    }
+                    if (task != null) taskCard(task, if (canReply && answerable && message.taskId == taskId) ({ onReply(message) }) else null)
                     else TextButton(onClick = { onRefreshTask(taskId) }) { Text(stringResource(R.string.teams_task_view)) }
                 }
                 message.artifactId?.takeUnless { id -> taskIds.any { tasksById[it]?.artifactId == id } }?.let { id ->

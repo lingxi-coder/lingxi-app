@@ -1,9 +1,14 @@
 #!/usr/bin/env python3
 """Host-owned native half of the protocol's obsolete selector regression."""
+import argparse
 import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("--cargo-workspace", type=Path, default=ROOT,
+                    help="Validate against the selected local integration workspace's locked Cargo graph")
+args = parser.parse_args()
 # The native clients never choose a runtime profile themselves; the Host does. Scan every native source that is left, so
 # a client that grows a selector again is caught wherever it is written. Only tracked files count: the UniFFI bindings
 # are generated locally, ignored by git, and carry the runtime's own types.
@@ -34,7 +39,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 from runtime_source import resolve_runtime
 from bridge_protocol_generator import check_or_write
 
-runtime_root = Path(resolve_runtime()["root"])
+runtime_root = Path(resolve_runtime(args.cargo_workspace.resolve())["root"])
 mirrors = json.loads((Path(__file__).resolve().parent / "../lib/runtime-fixture-mirrors.json").read_text())
 if not mirrors:
     raise SystemExit("CLIENT-PROTOCOL FAIL: runtime fixture mirror inventory is empty")
@@ -45,7 +50,7 @@ for mirror in mirrors:
         raise SystemExit(
             f"CLIENT-PROTOCOL FAIL: {mirror['host']} differs from pinned {mirror['upstream']}"
         )
-print(f"CLIENT-PROTOCOL OK: {len(mirrors)} host fixture mirrors match the pinned runtime")
+print(f"CLIENT-PROTOCOL OK: {len(mirrors)} host fixture mirrors match the resolved runtime")
 
 # Verify the generated wire roots against the same resolved Cargo source.
 check_or_write(runtime_root, check=True)

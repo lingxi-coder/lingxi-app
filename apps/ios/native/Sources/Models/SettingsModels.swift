@@ -51,31 +51,6 @@ struct GenericProvider: Identifiable, Equatable {
     var enabled: Bool
 }
 
-struct Skill: Identifiable, Equatable {
-    let id: String
-    var name: String
-    let author: String
-    let desc: String
-    let triggers: [String]
-    var enabled: Bool
-    let builtin: Bool
-    let source: String
-
-    var sourceLabel: String {
-        switch source {
-        case "builtin": return String(localized: "skills_source_builtin")
-        case "bundled": return String(localized: "skills_source_bundled")
-        case "user": return String(localized: "skills_source_user")
-        case "project": return String(localized: "skills_source_project")
-        case "local": return String(localized: "skills_source_local")
-        case "plugin": return String(localized: "skills_source_plugin")
-        case "managed": return String(localized: "skills_source_managed")
-        case "mcp": return "MCP"
-        default: return source
-        }
-    }
-}
-
 struct MCPServer: Identifiable, Equatable {
     let id: String
     var name: String
@@ -134,7 +109,6 @@ struct DreamConfig: Equatable {
         "reorganize": true, "plan": true, "recap": true, "prefetch": false, "polish": false,
     ]
     var budget: String = "medium"         // low | medium | high
-    let lastRun: String = String(localized: "settings_dream_last_run_seed")
 }
 
 /// When a system notification is warranted.
@@ -225,10 +199,6 @@ struct NotifConfig: Equatable {
     }
 }
 
-enum LinuxRuntimeMode: String, CaseIterable, Equatable {
-    case mobileLinux = "Mobile Linux"
-}
-
 enum LinuxRuntimeAction: Equatable {
     case refresh, verify, repair, reset
 
@@ -260,7 +230,6 @@ enum LinuxRuntimeRootfsState: Equatable {
 }
 
 struct LinuxRuntimeState: Equatable {
-    var selectedMode: LinuxRuntimeMode = .mobileLinux
     var backend: String = "ios-ish"
     var rootfsState: LinuxRuntimeRootfsState = .missing
     var version: String? = nil
@@ -389,14 +358,7 @@ final class SettingsStore {
     var searchProviders: [GenericProvider] = []
     var fetchProviders: [GenericProvider] = []
     var linuxRuntime = LinuxRuntimeState()
-    /// Populated only by the engine's SlashCommandCatalog; no placeholder
-    /// skills are shown while the real catalog is still loading.
-    var skills: [Skill] = []
-    var skillsLoaded = false
     /// Populated from the engine's MCP listing and app-private config file.
-    var mcpServers: [MCPServer] = []
-    var mcpListingLoaded = false
-    var mcpConfigurationError: String?
     var dream = DreamConfig()
     var language = "zh-CN"
     var notifs = NotificationPreferencesStore.load()

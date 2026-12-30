@@ -247,7 +247,7 @@ struct SessionDetailsView: View {
     }
 
     private var modelName: String {
-        convo.activeModelSource ?? (convo.activeModelId.isEmpty ? convo.model.name : convo.activeModelId)
+        convo.activeModelSource ?? (convo.activeModelId.isEmpty ? String(localized: "composer_loading_model") : convo.activeModelId)
     }
 
     private func statusLabel(_ status: ConversationExecutionStatus?) -> String {

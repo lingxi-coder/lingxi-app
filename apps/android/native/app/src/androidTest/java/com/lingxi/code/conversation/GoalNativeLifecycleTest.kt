@@ -173,7 +173,7 @@ class GoalNativeLifecycleTest {
             assertTrue(result(9u).contains("Goal paused"))
 
             val state = first.workspaceState()
-            val sessionId = state.sessionId.removePrefix("sess:")
+            val sessionId = state.sessionId
             val transcript = File(directories.configHome, "projects").walkTopDown()
                 .first { it.isFile && it.name == "$sessionId.jsonl" }
             first.destroy()

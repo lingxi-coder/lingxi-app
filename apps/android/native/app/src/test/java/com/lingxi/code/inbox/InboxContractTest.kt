@@ -16,6 +16,17 @@ class InboxContractTest {
     private val team = InboxRef("team", "pair_42", "chat", 4)
     private val assistant = InboxRef("assistant", "host", "session", 0)
 
+    @Test fun privateChatSearchCombinesArchiveAndUnreadAndDoesNotSplitEmoji() {
+        val row = InboxItem(InboxRef("team", "f_pair", "friend_chat", 1), "friend", "Alpha", unreadCount = 1, archived = true)
+        val query = InboxQuery(InboxFilter.Unread, category = "messages", search = "  ＡＬ ", archivedOnly = true)
+        val later = row.copy(title = "Alpine")
+        val rows = listOf(later, row.copy(archived = false), row.copy(title = "Other"), row.copy(unreadCount = 0), row)
+        assertEquals(listOf(row, later), query.listed(rows))
+        assertEquals("x".repeat(119), query.copy(search = "x".repeat(119) + "🐦").searchPrefix)
+        assertTrue(query.copy(filter = InboxFilter.All).listed(rows).all { it.archived })
+        assertEquals(3, query.copy(archivedOnly = false).listed(rows).size)
+    }
+
     @Test fun splitOnlyKnownValidationFailuresAndKeepTheOriginalWriteOrder() {
         val first = InboxOperation.read(team, 8, 2)
         val invalid = InboxOperation.read(team.copy(conversationId = "bad"), 3, 5)

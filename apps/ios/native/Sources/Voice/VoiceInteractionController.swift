@@ -556,6 +556,7 @@ private final class FlowResponseContext {
     let audioConfigurationSnapshot: AudioConfigurationSnapshot
     let speechConfiguration: VoiceSpeechConfiguration
     var segmenter = StreamingSpeechSegmenter()
+    var providerSpeech = ProviderSpeechBuffer()
     var lastSpeechSequence: UInt64 = 0
     var pendingSegments: [String] = []
     var speechSession: (any VoiceSpeechStreamingSession)?
@@ -1052,7 +1053,14 @@ final class VoiceInteractionController {
         else { return }
 
         context.lastSpeechSequence = update.sequence
-        context.pendingSegments.append(contentsOf: context.segmenter.append(update.delta))
+        var delta = update.delta
+        #if canImport(harness_runtimeFFI)
+        if source is EngineConversationSource {
+            guard let confirmed = context.providerSpeech.append(delta) else { return }
+            delta = confirmed
+        }
+        #endif
+        context.pendingSegments.append(contentsOf: context.segmenter.append(delta))
         enqueuePendingSpeechIfPossible(context)
     }
 
@@ -1073,6 +1081,9 @@ final class VoiceInteractionController {
         else { return }
 
         context.terminalCompletion = completion
+        if let finalDelta = context.providerSpeech.finish(success: completion.outcome == .completed) {
+            context.pendingSegments.append(contentsOf: context.segmenter.append(finalDelta))
+        }
         if flowPausedInBackground {
             if completion.outcome == .completed {
                 context.pendingSegments.append(contentsOf: context.segmenter.finish(
@@ -1561,7 +1572,7 @@ final class VoiceInteractionController {
         let relevantIssues = readiness.issues.filter { issue in
             mode == .flow || issue.component != .tts
         }
-        if let account = relevantIssues.first(where: { $0.kind == .unavailable && AudioAccountIssue.legacy($0.message) != nil }) {
+        if let account = relevantIssues.first(where: { $0.kind == .unavailable && AudioAccountIssue.displayedIssue($0.message) != nil }) {
             return account.message
         }
         if relevantIssues.contains(where: { $0.kind == .unavailable }) {
@@ -2393,7 +2404,7 @@ final class VoiceInteractionController {
         // must not relabel a previous failure with the new account's name.
         quotaNotice = nil
         if (newPhase == .failed || newPhase == .configurationRequired),
-           AudioAccountIssue.legacy(detailOverride ?? "") == .quota {
+           AudioAccountIssue.displayedIssue(detailOverride ?? "") == .quota {
             quotaNotice = capability.cloudService.quotaNotice(
                 bindings: voiceBindings, owner: activeVoiceAudioOwner, knownOnly: false
             )

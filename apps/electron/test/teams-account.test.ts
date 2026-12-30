@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { TeamsService } from '../src/main/teams/service';
-import type { MessageSnapshot } from '../../../packages/teams/messages';
+import type { MessageCommand, MessageSnapshot } from '../../../packages/teams/messages';
+import { ATTACHMENT_PREVIEW_BYTES, previewAttachment } from '../../../packages/teams/attachments';
 import type { TeamsMessageSession } from '../src/main/teams/messageWindow';
 
 test('Teams mutation is bound to the panel account across a token refresh', async context => {
@@ -230,4 +231,36 @@ test('a notice preview goes directly through the authorized message API in both 
   await service.serviceMessages(hosted, 'alice');
   await assert.rejects(service.messages(team, 'bob'), /INVALID_SESSION/);
   assert.deepEqual(calls, [team, hosted]);
+});
+
+test('Desktop sends one bounded text preview request and never fetches file parts on missing proof', async context => {
+  const service = new TeamsService({ snapshot: () => ({ user: { uid: 'alice' } }), getIdToken: async () => 'fixture',
+    onChanged() { return () => {}; } }, {});
+  context.after(() => service.close());
+  Object.assign(service, { connect: async () => {} });
+  const file = { attachmentId: 'file_12345', name: 'orders.txt', mime: 'text/plain' as const,
+    byteLength: ATTACHMENT_PREVIEW_BYTES + 12, sha256: 'a'.repeat(64) };
+  const requests: unknown[] = [];
+  context.mock.method(globalThis, 'fetch', async (_url: unknown, options: RequestInit) => {
+    requests.push(JSON.parse(String(options.body)).payload);
+    return Response.json({ ...file, preview: null });
+  });
+  const api = { messages: <T>(command: MessageCommand, signal?: AbortSignal) => service.messages<T>(command, 'alice', signal) };
+  await assert.rejects(previewAttachment(api, { teamId: 'team_0123', generation: 1 }, file), /ATTACHMENT_DAMAGED/u);
+  assert.deepEqual(requests, [{ attachmentId: file.attachmentId, index: 0, previewOnly: true }]);
+});
+
+test('Desktop sends page verification directly to the authorized dataset page endpoint', async context => {
+  const service = new TeamsService({ snapshot: () => ({ user: { uid: 'alice' } }), getIdToken: async () => 'fixture',
+    onChanged() { return () => {}; } }, {});
+  context.after(() => service.close());
+  const request = { action: 'verify', page: 'orders_page', version: 'a'.repeat(64) };
+  const requests: unknown[] = [];
+  context.mock.method(globalThis, 'fetch', async (url: unknown, options: RequestInit) => {
+    requests.push([new URL(String(url)).pathname.split('/').at(-1), JSON.parse(String(options.body))]);
+    return Response.json({ verified: true });
+  });
+  assert.deepEqual(await service.datasets('alice', { action: 'page', request }), { verified: true });
+  await assert.rejects(service.datasets('bob', { action: 'page', request }), /INVALID_SESSION/u);
+  assert.deepEqual(requests, [['dataset-pages', request]]);
 });

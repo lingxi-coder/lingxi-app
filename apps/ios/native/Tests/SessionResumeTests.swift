@@ -662,6 +662,25 @@ visionDelegationEnabled: true)
             XCTAssertEqual(source.model.selectedAgentMessages.map(\.text), ["same", "same"])
         }
 
+        func testAgentRowsRequireHostIdentityAndAValidSnapshotWatermark() {
+            let source = makeSource()
+            source.model.activeSessionId = "session-a"
+            let id = "agent:child-1"
+            let message = MessageDto(transcriptUuid: nil, role: "assistant", blocks: [.text(text: "row".clientTextDto)])
+            let valid = agentRow(index: 0, message: message)
+            let invalid = SessionAgentMessageRowDto(messageIndex: 1, messageUuid: "", message: message, apiErrorJson: nil)
+            source.applyForTesting(.sessionAgentMessage(sessionId: "session-a", agentId: id, row: invalid))
+            source.applyForTesting(.sessionAgentTranscript(sessionId: "session-a", agentId: id,
+                messages: [valid, valid], nextMessageIndex: 1, revision: 1))
+            source.applyForTesting(.sessionAgentTranscript(sessionId: "session-a", agentId: id,
+                messages: [valid], nextMessageIndex: 0, revision: 1))
+            XCTAssertNil(source.model.agentTranscripts[id])
+            source.applyForTesting(.sessionAgentMessage(sessionId: "session-a", agentId: id, row: valid))
+            let repeated = SessionAgentMessageRowDto(messageIndex: 2, messageUuid: valid.messageUuid, message: message, apiErrorJson: nil)
+            source.applyForTesting(.sessionAgentMessage(sessionId: "session-a", agentId: id, row: repeated))
+            XCTAssertEqual(source.model.agentTranscripts[id]?.rows.keys.sorted(), [0])
+        }
+
         func testSessionAgentTranscriptIDsAreStableAndOccurrenceAware() {
             let source = makeSource()
             source.model.activeSessionId = "session-a"
@@ -708,18 +727,18 @@ visionDelegationEnabled: true)
             deliver(257)
             deliver(257)
             let transcript = try XCTUnwrap(source.model.agentTranscripts[id])
-            XCTAssertEqual(transcript.wireIndices, (0...257).map { Optional(UInt64($0)) })
-            XCTAssertEqual(transcript.wireSignatures.count, 258)
+            XCTAssertEqual(transcript.rows.keys.sorted(), (0...257).map { UInt64($0) })
+            XCTAssertEqual(Set(transcript.rows.values.map(\.messageUuid)).count, 258)
             XCTAssertEqual(Set(transcript.messages.map(\.id)).count, 258)
             source.applyForTesting(.sessionAgentTranscript(sessionId: "session-a", agentId: id,
                 messages: agentRows([message]), nextMessageIndex: 258, revision: 2))
             deliver(257)
             deliver(258)
-            XCTAssertEqual(source.model.agentTranscripts[id]?.wireIndices, [0, 258])
+            XCTAssertEqual(source.model.agentTranscripts[id]?.rows.keys.sorted(), [0, 258])
             source.model.activeSessionId = "session-b"
             source.applyForTesting(.sessionAgentMessage(sessionId: "session-b", agentId: id,
                 row: agentRow(index: 258, message: message)))
-            XCTAssertEqual(source.model.agentTranscripts[id]?.wireIndices, [258])
+            XCTAssertEqual(source.model.agentTranscripts[id]?.rows.keys.sorted(), [258])
         }
 
         func testTranscriptRevisionAcceptsCompactBoundaryWithSameVisibleWatermark() {
@@ -905,6 +924,68 @@ visionDelegationEnabled: true)
                 Set(source.model.selectedAgentItems.map(\.id)).count,
                 source.model.selectedAgentItems.count
             )
+        }
+
+        func testAgentTombstoneUsesHostUUIDAndSuppressesDelayedSnapshotsAndLiveRows() {
+            let source = makeSource()
+            source.model.activeSessionId = "session-a"
+            let id = "agent:child-1"
+            let row = agentRow(index: 0, message: MessageDto(transcriptUuid: uuid(), role: "assistant",
+                blocks: [.text(text: "withdrawn".clientTextDto)]))
+            let tail = agentRow(index: 2, message: MessageDto(transcriptUuid: nil, role: "assistant",
+                blocks: [.text(text: "live".clientTextDto)]))
+            for event in [row, tail] {
+                source.applyForTesting(.sessionAgentMessage(sessionId: "session-a", agentId: id, row: event))
+            }
+            source.applyForTesting(.sessionAgentTombstone(sessionId: "other", agentId: id,
+                messageUuid: row.messageUuid, displayOnly: false))
+            XCTAssertEqual(source.model.agentTranscripts[id]?.messages.map(\.text), ["withdrawn", "live"])
+            source.applyForTesting(.sessionAgentTombstone(sessionId: "session-a", agentId: id,
+                messageUuid: row.messageUuid, displayOnly: true))
+            XCTAssertEqual(source.model.agentTranscripts[id]?.messages.map(\.text), ["live"])
+            source.applyForTesting(.sessionAgentTranscript(sessionId: "session-a", agentId: id,
+                messages: [row], nextMessageIndex: 1, revision: 2))
+            source.applyForTesting(.sessionAgentMessage(sessionId: "session-a", agentId: id, row: row))
+            XCTAssertEqual(source.model.agentTranscripts[id]?.messages.map(\.text), ["live"])
+            XCTAssertEqual(source.model.agentTranscripts[id]?.rows.keys.sorted(), [2])
+            XCTAssertEqual(source.model.agentTranscripts[id]?.nextMessageIndex, 3)
+        }
+
+        func testAgentResultsKeepRepeatedIDsAndParallelRunsSeparate() {
+            let source = makeSource()
+            source.model.activeSessionId = "session-a"
+            let agentID = "agent:child-1"
+            source.applyForTesting(.sessionAgentList(sessionId: "session-a", agents: [
+                SessionAgentSummaryDto(reportDelivery: nil, agentId: agentID, name: sourceText("worker"), agentType: "general", model: nil, modelProfile: nil, status: "working", latestActivity: nil, updatedAtMs: nil)
+            ]))
+            source.selectAgent(agentID)
+            var position = UInt64(0)
+            func push(_ role: String, _ blocks: [MessageBlockDto]) {
+                source.applyForTesting(.sessionAgentMessage(sessionId: "session-a", agentId: agentID,
+                    row: agentRow(index: position, message: MessageDto(transcriptUuid: nil, role: role, blocks: blocks))))
+                position += 1
+            }
+            func runs() -> [ConversationExecutionRun] {
+                source.model.selectedAgentItems.compactMap {
+                    guard case let .run(run) = $0 else { return nil }
+                    return run
+                }
+            }
+            let skill = MessageBlockDto.toolUse(id: "same", tool: "Skill", inputJson: "{}", header: currentToolHeader())
+            push("assistant", [skill, .toolUse(id: "second", tool: "Read", inputJson: "{}", header: currentToolHeader())])
+            push("user", [.toolResult(id: "same", tool: "Skill", resultJson: #"{"body":"first"}"#, isError: false, display: currentToolDisplay())])
+            XCTAssertEqual(runs().first?.status, .running)
+            push("assistant", [.toolUse(id: "third", tool: "Read", inputJson: "{}", header: currentToolHeader())])
+            push("user", [
+                .toolResult(id: "third", tool: "Read", resultJson: "{}", isError: true, display: currentToolDisplay()),
+                .toolResult(id: "second", tool: "Read", resultJson: "{}", isError: false, display: currentToolDisplay())
+            ])
+            push("assistant", [skill])
+            push("user", [.toolResult(id: "same", tool: "Skill", resultJson: #"{"body":"last"}"#, isError: false, display: currentToolDisplay())])
+            XCTAssertEqual(runs().map { $0.tools.map(\.id) }, [["same", "second"], ["third"], ["same"]])
+            XCTAssertEqual(runs().flatMap(\.tools).map(\.tool), ["Skill", "Read", "Read", "Skill"])
+            XCTAssertEqual(runs().flatMap(\.tools).map(\.status), [.completed, .completed, .failed, .completed])
+            XCTAssertTrue(runs().allSatisfy { $0.status == .completed })
         }
 
         func testSnapshotAheadOfLiveToolUseCannotRegressCompletedRun() {
@@ -1722,7 +1803,6 @@ visionDelegationEnabled: true)
                 case .commandOutput: return "command-output"
                 case .run: return "run"
                 case .notice: return "notice"
-                case .toolCall: return "tool"
                 }
             }
             XCTAssertEqual(kinds, ["message", "message", "run", "message"])
@@ -1844,7 +1924,6 @@ visionDelegationEnabled: true)
                 switch item {
                 case .message: return "message"
                 case .commandOutput: return "command-output"
-                case .toolCall: return "tool"
                 case .run: return "run"
                 case .notice: return "notice"
                 }

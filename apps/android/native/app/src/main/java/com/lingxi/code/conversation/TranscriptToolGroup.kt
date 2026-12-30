@@ -26,6 +26,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.res.stringResource
 import com.lingxi.code.R
 import com.lingxi.code.components.LXIcon
+import com.lingxi.code.bindings.client.ToolIconDto
 import com.lingxi.code.components.LXIconName
 import com.lingxi.code.theme.LingXiTheme
 
@@ -66,6 +67,8 @@ internal fun isTaskCoordination(call: ToolCallUi): Boolean {
 
 /** A nil key makes questions, permissions, deliverables and agents standalone. */
 internal fun toolGroupingKey(call: ToolCallUi): String? {
+    if (call.header?.label?.contains("permission", ignoreCase = true) == true ||
+        isLocalAppCodeRequired(call.tool, call.status, call.display?.headline, call.display?.body)) return null
     if (isAgentLaunchTool(call.tool) && call.planMarkdown == null && call.questionAnswers == null && call.localApp == null) return "agent-launch"
     if (call.images.isNotEmpty() || call.spawnedAgentId != null || call.planMarkdown != null || call.questionAnswers != null || call.localApp != null ||
         call.tool.lowercase() in setOf("agent", "task", "spawn_agent", "fork_agent", "askuserquestion", "exitplanmode", "enterplanmode", "submitplan") ||
@@ -77,8 +80,8 @@ internal fun toolGroupingKey(call: ToolCallUi): String? {
     return call.header?.verb?.takeIf { it != ToolVerbUi.Generic }?.name ?: call.tool.takeIf { it.isNotEmpty() }
 }
 
-internal fun isImageInspectionTool(name: String): Boolean =
-    name.substringAfterLast("__").lowercase() in setOf("view_image", "viewimage", "read_image", "readimage")
+private val imageInspectionTool = Regex("(?:^|[_./:])(?:view_?image|read_?image)(?:$|[_./:])", RegexOption.IGNORE_CASE)
+internal fun isImageInspectionTool(name: String): Boolean = imageInspectionTool.containsMatchIn(name)
 
 private fun summaryAction(call: ToolCallUi, coordination: Boolean): String? {
     if (coordination) return "task-coordination"
@@ -157,24 +160,37 @@ internal fun transcriptBlocks(blocks: List<MessageContent>): List<TranscriptBloc
     flush()
 }
 
-internal fun toolIconName(verb: ToolVerbUi?, tool: String = "") = when {
+internal fun toolIconName(header: ToolHeaderUi?, tool: String) = when {
     tool.equals("computer", ignoreCase = true) -> LXIconName.Computer
     tool == "LocalApp" -> LXIconName.Apps
     tool.equals("browser", ignoreCase = true) -> LXIconName.Globe
     isTaskProgressTool(tool) -> LXIconName.ListChecks
     tool.lowercase() in setOf("sendmessage", "send_message") || tool.lowercase().endsWith("__send_message") -> LXIconName.Send
     tool == "ToolSearch" -> LXIconName.Search
-    tool.startsWith("mcp__", ignoreCase = true) && (verb == null || verb == ToolVerbUi.Generic) -> LXIconName.McpFallback
-    else -> when (verb) {
-    ToolVerbUi.Read -> LXIconName.Book
-    ToolVerbUi.Search -> LXIconName.Search
-    ToolVerbUi.Update, ToolVerbUi.Create -> LXIconName.Edit
-    ToolVerbUi.Shell, ToolVerbUi.Output, ToolVerbUi.Kill -> LXIconName.Terminal
-    ToolVerbUi.Fetch -> LXIconName.Link
-    ToolVerbUi.Task -> LXIconName.Branch
-    ToolVerbUi.Todo -> LXIconName.Check
-    ToolVerbUi.Skill -> LXIconName.Skill
-    else -> LXIconName.Plug
+    tool.startsWith("mcp__", ignoreCase = true) && (header == null || header.verb == ToolVerbUi.Generic) &&
+        (header?.icon == null || header.icon == ToolIconDto.WRENCH) -> LXIconName.McpFallback
+    else -> when (header?.icon) {
+        ToolIconDto.READ -> LXIconName.Book
+        ToolIconDto.SEARCH -> LXIconName.Search
+        ToolIconDto.LIST -> LXIconName.Folder
+        ToolIconDto.EDIT -> LXIconName.Edit
+        ToolIconDto.TERMINAL, ToolIconDto.OUTPUT, ToolIconDto.STOP -> LXIconName.Terminal
+        ToolIconDto.GLOBE -> LXIconName.Globe
+        ToolIconDto.AGENT -> LXIconName.Branch
+        ToolIconDto.LIST_CHECKS -> LXIconName.ListChecks
+        ToolIconDto.SPARKLES -> LXIconName.Sparkle
+        ToolIconDto.PLUG, ToolIconDto.WRENCH -> LXIconName.Plug
+        null -> when (header?.verb) {
+            ToolVerbUi.Read -> LXIconName.Book
+            ToolVerbUi.Search -> LXIconName.Search
+            ToolVerbUi.Update, ToolVerbUi.Create -> LXIconName.Edit
+            ToolVerbUi.Shell, ToolVerbUi.Output, ToolVerbUi.Kill -> LXIconName.Terminal
+            ToolVerbUi.Fetch -> LXIconName.Link
+            ToolVerbUi.Task -> LXIconName.Branch
+            ToolVerbUi.Todo -> LXIconName.ListChecks
+            ToolVerbUi.Skill -> LXIconName.Skill
+            ToolVerbUi.Generic, null -> LXIconName.Plug
+        }
     }
 }
 
@@ -242,7 +258,7 @@ internal fun ToolGroupView(group: TranscriptBlock.Tools, expandedIds: Set<String
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            LXIcon(if (coordination) LXIconName.ListChecks else toolIconName(first.header?.verb, first.tool), size = 18.dp, color = t.text3)
+            LXIcon(if (coordination) LXIconName.ListChecks else toolIconName(first.header, first.tool), size = 18.dp, color = t.text3)
             Text(if (open || coordination || group.running || group.summary.header == null) labels.distinct().joinToString(", ")
                 else toolCallTitle(group.summary),
                 modifier = Modifier.weight(1f, fill = false), color = if (open || focused || hovered) t.text else t.text3,

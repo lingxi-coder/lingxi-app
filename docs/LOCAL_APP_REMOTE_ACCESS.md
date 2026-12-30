@@ -147,7 +147,8 @@ Full HTML that still carries an unsupported content coding receives a 502
 response before injection; encoded bytes are never rewritten as UTF-8 HTML.
 
 Trusted optional ICE configuration is provided as JSON in
-`LINGXI_LOCAL_APP_ICE_SERVERS`, for example an array containing a STUN entry and
+`LINGXI_LOCAL_APP_ICE_SERVERS`, an array of server objects. Each object has a nonempty
+`urls` array, for example `[{"urls":["stun:host.example:3478"]}]`. Configure
 TURN entries with short-lived `username` / `credential` values. TURN/TURNS URLs
 and credential structure are validated. Provision/refresh these credentials in
 the deployment environment; never put relay secrets in application manifests.

@@ -140,10 +140,7 @@ export class BotEditorController extends ObservableState<BotEditorState> {
     const selected = new Set(profile?.mode === 'custom' ? profile.enabled : []);
     // Editing a disabled draft must leave it off, including after a rename.
     let enable = previousName === undefined || selected.delete('user/' + previousName);
-    if (skill.renameFrom) {
-      const legacy = selected.delete(skill.renameFrom);
-      enable = selected.delete('user/' + skill.renameFrom) || legacy;
-    }
+    if (skill.renameFrom) enable = selected.delete('user/' + skill.renameFrom);
     const target = 'user/' + skill.name;
     if (enable && !skill.manualOnly) selected.add(target);
     else selected.delete(target);

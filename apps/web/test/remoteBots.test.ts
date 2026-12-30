@@ -56,16 +56,16 @@ test('bots.changed replaces the list, in the order the desktop sends it', async 
   assert.deepEqual(client.getState().bots, [], 'a desktop with no Bot to show is not one that does not know Bots');
 });
 
-test('a desktop from before Bots answers unknown method: Bots are unsupported, and nothing more about them is asked', async () => {
+test('a failed directory request prevents further Bot requests', async () => {
   const h = await harness();
   const host = new BotHost(h.host);
-  host.supported = false;
+  host.failWith.set('bots.watch', new RemoteRpcError('internal', 'directory unavailable'));
   host.sessions = [{ session_id: 's1', title: 'Fix', project_label: 'app', status: 'idle', viewers: 0 }];
   const { client } = await open(h);
   await answered(h, client);
   await drive(h.clock, () => client.getState().sessions !== undefined, 'the sessions');
 
-  assert.equal(client.getState().bots, 'unsupported');
+  assert.equal(client.getState().bots, 'unavailable');
   assert.deepEqual(knownBots(client.getState()), []);
   assert.deepEqual(client.getState().sessions!.map((session) => session.session_id), ['s1'], 'the sessions are what they were');
 
@@ -80,43 +80,42 @@ test('a desktop from before Bots answers unknown method: Bots are unsupported, a
   assert.equal(store.getState().threads, undefined);
 });
 
-test('only the unknown-method answer means unsupported: any other failure leaves the list as it was', async () => {
+test('failed Bot directory requests clear stale access regardless of the error code', async () => {
   const h = await harness();
   const host = new BotHost(h.host);
   host.failWith.set('bots.watch', new RemoteRpcError('internal', 'internal error'));
   const { client } = await open(h);
   await drive(h.clock, () => host.requests('bots.watch').length === 1, 'bots.watch');
   await quiet(h);
-  assert.equal(client.getState().bots, undefined);
+  assert.equal(client.getState().bots, 'unavailable');
 
-  // `invalid_params` for another reason is not the answer of a desktop that has never heard of the method either.
   const second = await harness();
   const other = new BotHost(second.host);
   other.failWith.set('bots.watch', new RemoteRpcError('invalid_params', 'bad params'));
   const again = await open(second);
   await drive(second.clock, () => other.requests('bots.watch').length === 1, 'bots.watch');
   await quiet(second);
-  assert.equal(again.client.getState().bots, undefined);
+  assert.equal(again.client.getState().bots, 'unavailable');
 });
 
-test('every connection asks again, so a desktop that was updated, or rolled back, in between is met as it is', async () => {
+test('a new connection reloads the directory and clears stale grants on failure', async () => {
   const h = await harness();
   const host = new BotHost(h.host);
-  host.supported = false;
+  host.failWith.set('bots.watch', new RemoteRpcError('internal', 'directory unavailable'));
   const { connection, client } = await open(h);
   await answered(h, client);
-  assert.equal(client.getState().bots, 'unsupported');
+  assert.equal(client.getState().bots, 'unavailable');
 
-  host.supported = true;
+  host.failWith.clear();
   host.bots = [bot('a')];
   await reconnect(h, connection);
-  await drive(h.clock, () => Array.isArray(client.getState().bots), 'the Bots of the updated desktop');
+  await drive(h.clock, () => Array.isArray(client.getState().bots), 'the refreshed Bot directory');
   assert.deepEqual(knownBots(client.getState()).map((entry) => entry.bot_id), ['a']);
   assert.equal(host.requests('bots.watch').length, 2);
 
-  host.supported = false;
+  host.failWith.set('bots.watch', new RemoteRpcError('internal', 'directory unavailable'));
   await reconnect(h, connection);
-  await drive(h.clock, () => client.getState().bots === 'unsupported', 'the rolled-back desktop');
+  await drive(h.clock, () => client.getState().bots === 'unavailable', 'the failed directory request');
   assert.equal(host.requests('bots.watch').length, 3);
 });
 
@@ -605,36 +604,30 @@ test('the folders are listed again when the Bot has requests to answer or its ac
   assert.equal(listings(), 5);
 });
 
-test('a desktop with Bots but not folders has none to show, is not asked again on that connection, and is asked after the next', async () => {
+test('folder listing failures are surfaced and an explicit refresh retries', async () => {
   const h = await harness();
   const host = new BotHost(h.host);
   host.bots = [bot('a')];
   host.failWith.set('bot.workspaces.list', new RemoteRpcError('invalid_params', 'unknown method bot.workspaces.list'));
-  const { connection, client } = await open(h);
+  const { client } = await open(h);
   await answered(h, client);
   const store = client.botWorkspaces('a');
   store.activate();
-  await drive(h.clock, () => store.getState().folders !== undefined, 'the answer');
-  assert.deepEqual(store.getState().folders, { workspaces: [], projects: [], requests: [] });
-  assert.equal(store.getState().error, undefined, 'no failure to show');
-
-  store.refresh();
-  host.bots = [bot('a', { last_activity_at: 4 })];
-  await announce(h, client, host);
-  await quiet(h);
-  assert.equal(host.requests('bot.workspaces.list').length, 1);
-
+  await drive(h.clock, () => store.getState().error !== undefined, 'the failure');
+  assert.equal(store.getState().folders, undefined);
+  assert.equal(store.getState().error?.code, 'invalid_params');
   host.failWith.clear();
   host.folders.set('a', { workspaces: [folder('w1')], projects: [], requests: [] });
-  await reconnect(h, connection);
-  await drive(h.clock, () => store.getState().folders!.workspaces.length === 1, 'the folders of the updated desktop');
+  store.refresh();
+  await drive(h.clock, () => store.getState().folders?.workspaces.length === 1, 'the refreshed folders');
+  assert.equal(store.getState().error, undefined);
   assert.equal(host.requests('bot.workspaces.list').length, 2);
 });
 
-test('on a desktop that does not know Bots the folders are not asked for', async () => {
+test('a failed Bot directory prevents folder requests', async () => {
   const h = await harness();
   const host = new BotHost(h.host);
-  host.supported = false;
+  host.failWith.set('bots.watch', new RemoteRpcError('internal', 'directory unavailable'));
   const { client } = await open(h);
   await answered(h, client);
   const store = client.botWorkspaces('a');

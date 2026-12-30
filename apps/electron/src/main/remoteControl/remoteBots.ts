@@ -10,13 +10,14 @@
  * `bot_id` in the parameters here and in the policy's `botChat`.
  */
 
-import type { SessionRowDto } from '@lingxi/bridge-client';
+import type { CronJobDto, SessionRowDto } from '@lingxi/bridge-client';
 import {
   RemoteRpcError,
   type BotThreadCreateResult,
   type BotThreadsListResult,
   type BotWorkspacesResult,
   type Clock,
+  type RemoteBotRoutine,
   type RemoteBotStatus,
   type RemoteBotSummary,
   type RemoteBotWorkspaceMode,
@@ -24,6 +25,7 @@ import {
   type RemoteSessionSummary,
 } from '@lingxi/bridge-client/remote';
 
+import type { RoutineBot } from '../scheduled.js';
 import type { BotRecord } from '../bots/store.js';
 import type { SessionRef } from '../bridgeTypes.js';
 import { describeError, type RemoteDiagnostics } from './diagnostics.js';
@@ -43,6 +45,8 @@ export interface RemoteBot {
   description: string;
   /** The working directory of the Bot's sessions. */
   workspace: string;
+  /** Host-only grant fence. Never included in the remote Bot summary. */
+  routineAccessRevision?: number;
 }
 
 /** Where a Bot stands for remote devices. */
@@ -77,6 +81,7 @@ export interface RemoteBotDirectory {
   /** The Bots whose switch is on, oldest first; none where Bots cannot run, and not one that is being deleted. */
   remoteBots(): RemoteBot[];
   remoteBot(botId: string): RemoteBotLookup;
+  routineBotFor(workspace: string): RoutineBot | undefined;
   /**
    * The Bot a chat belongs to, if it belongs to one. Synchronous, because every
    * request asks: a chat open in a Bot's workspace, or a transcript in a Bot's
@@ -104,6 +109,8 @@ export interface RemoteBotDirectory {
 export interface RemoteBotFolderSource {
   /** The projects of the desktop's own list: the only folders a viewer may give a Bot. */
   projects(): readonly string[];
+  /** List the Bot's schedules in its own workspace, resolved on the desktop. */
+  routines(workspace: string): Promise<readonly CronJobDto[]>;
   /** What the Bot asked for and nobody has answered, oldest first. */
   requests(botId: string): ReadonlyArray<{ id: string; path: string; mode: RemoteBotWorkspaceMode; reason: string; createdAt: number }>;
   /** The owner answers a request; approving it gives the Bot the folder. */
@@ -280,6 +287,52 @@ export class RemoteBots {
   /** `bot.workspaces.list`. */
   workspaces(value: unknown): BotWorkspacesResult {
     return this.foldersOf(boundedString(params(value)['bot_id'], 'bot_id'));
+  }
+
+  /** Reading the schedule may start a controller. Check the live Bot and
+   * grants again once it responds, then write only the folder mapping, without
+   * resubmitting stale task settings or creating a grant. */
+  async routines(value: unknown, change: boolean, authorized: (workspace: string) => boolean): Promise<RemoteBotRoutine[]> {
+    const input = params(value);
+    const botId = boundedString(input['bot_id'], 'bot_id');
+    const permitted = () => {
+      const entry = this.reachable(botId);
+      if (entry.bot.routineAccessRevision === undefined || !authorized(entry.bot.workspace)) {
+        throw new RemoteRpcError('not_remote_enabled', 'Remote task folders are unavailable');
+      }
+      return entry;
+    };
+    const { bot, directory } = permitted();
+    const source = this.deps.folders?.();
+    if (!source) throw new RemoteRpcError('internal', 'scheduled tasks unavailable');
+    const nullableId = (key: string): string | null => input[key] === null ? null : boundedString(input[key], key);
+    const update = change ? {
+      id: boundedString(input['routine_id'], 'routine_id'),
+      expected: nullableId('expected_workspace_id'),
+      workspace: nullableId('workspace_id'),
+    } : undefined;
+    const jobs = await source.routines(bot.workspace).catch(() => { throw new RemoteRpcError('internal', 'scheduled tasks unavailable'); });
+    const current = permitted();
+    if (current.directory !== directory || current.bot.routineAccessRevision !== bot.routineAccessRevision) {
+      throw new RemoteRpcError('not_remote_enabled', 'Remote task folders are unavailable');
+    }
+    const owner = current.directory.routineBotFor(bot.workspace);
+    if (current.bot.workspace !== bot.workspace || owner?.botId !== botId) throw invalid('Bot changed');
+    const selectable = jobs.filter(({ automation, durable, permanent }) => durable && !permanent && automation?.version === 2 &&
+      (automation.runMode === 'new_session' || (automation.runMode === 'task_session' && !automation.ownedSessionId)));
+    const chosen = owner.chosenFolders();
+    if (update) {
+      if (selectable.filter((job) => job.id === update.id).length !== 1) throw invalid('no such configurable task');
+      if ((chosen[update.id] ?? null) !== update.expected) throw invalid('task folder changed');
+      if (update.workspace !== null && (!current.directory.workspaces(botId).some((folder) => folder.id === update.workspace)
+          || !owner.folders().some((folder) => folder.id === update.workspace))) throw invalid('no such folder');
+      try { owner.setFolder(update.id, update.workspace ?? undefined); }
+      catch { throw new RemoteRpcError('internal', 'could not change task folder'); }
+    }
+    const folders = update ? owner.chosenFolders() : chosen;
+    return selectable.map((job) => ({
+      routine_id: job.id, name: job.automation?.name ?? '', cron: job.cron, workspace_id: folders[job.id] ?? null,
+    }));
   }
 
   /** `bot.workspace.add`: a project of the desktop, and no other folder, to the Bot. */

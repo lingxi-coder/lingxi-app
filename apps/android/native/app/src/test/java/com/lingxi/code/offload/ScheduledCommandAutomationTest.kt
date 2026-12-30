@@ -27,17 +27,21 @@ class ScheduledCommandAutomationTest {
     @Test
     fun commandPassesExplicitModeModelAndOwnerToCreateAndRejectsMissingValues() = runTest {
         val calls = mutableListOf<Pair<String, CronAutomation>>()
-        val create: suspend (String, String, String, Boolean, CronAutomation) -> CronTaskDto =
-            { scope, cron, prompt, recurring, automation ->
+        val cutoffs = mutableListOf<Long?>()
+        val create: suspend (String, String, String, Boolean, CronAutomation, Long?) -> CronTaskDto =
+            { scope, cron, prompt, recurring, automation, end ->
                 calls += scope to automation
-                CronTaskDto(automation.json, "task", cron, prompt, 0uL, null, recurring, null, "", true, null)
+                cutoffs += end
+                CronTaskDto(automation.json, "task", cron, prompt, 0uL, null, recurring, null, "", true, null, end?.toULong())
             }
         fun arguments(vararg extra: String) = listOf("--cron", "0 9 * * *", "--prompt", "hello") + extra
 
         assertEquals(NativeOffloadResult.EXIT_SUCCESS,
             executeScheduledCreate(arguments("--mode", "chat", "--model", "provider/chat"), create).exitCode)
         assertEquals(NativeOffloadResult.EXIT_SUCCESS,
-            executeScheduledCreate(arguments("--mode", "code", "--model", "provider/code", "--scope", "project-a"), create).exitCode)
+            executeScheduledCreate(arguments("--mode", "code", "--model", "provider/code", "--scope", "project-a",
+                "--expires-at-ms", "4102444800123"), create).exitCode)
+        assertEquals(listOf(null, 4102444800123L), cutoffs)
         assertEquals(listOf("global", "project-a"), calls.map { it.first })
         assertEquals(listOf("chat", "code"), calls.map { it.second.sessionMode })
         assertEquals(listOf("provider/chat", "provider/code"), calls.map { it.second.model })
@@ -48,6 +52,8 @@ class ScheduledCommandAutomationTest {
             listOf("--mode", "", "--model", "provider/chat"),
             listOf("--mode", "chat"),
             listOf("--mode", "chat", "--model", "  "),
+            listOf("--mode", "chat", "--model", "provider/chat", "--expires-at-ms", "0"),
+            listOf("--mode", "chat", "--model", "provider/chat", "--expires-at-ms", "invalid"),
         )) {
             assertEquals(NativeOffloadResult.EXIT_USAGE, executeScheduledCreate(arguments(*extra.toTypedArray()), create).exitCode)
         }

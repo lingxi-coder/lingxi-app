@@ -32,10 +32,21 @@ import com.lingxi.code.R
 import com.lingxi.code.apps.AppCover
 import com.lingxi.code.theme.LingXiTheme
 import org.json.JSONObject
+import org.json.JSONTokener
 
 /** The app a `LocalApp` publish stored, decoded at the live and persisted result boundaries. */
 @Immutable
-data class PublishedLocalApp(val id: String, val name: String, val revision: Int)
+data class PublishedLocalApp(val id: String, val name: String, val revision: Int, val summary: String? = null)
+
+internal fun latestPublishedApps(calls: List<ToolCallUi>): List<PublishedLocalApp> {
+    val apps = linkedMapOf<String, PublishedLocalApp>()
+    for (call in calls) {
+        if (call.status != AgentToolStatus.Completed) continue
+        val app = call.localApp ?: continue
+        if (app.revision >= (apps[app.id]?.revision ?: 0)) apps[app.id] = app
+    }
+    return apps.values.toList()
+}
 
 private val LocalAppId = Regex("a[a-f0-9]{32}")
 
@@ -47,15 +58,21 @@ private val LocalAppId = Regex("a[a-f0-9]{32}")
 internal fun parseLocalAppResult(tool: String, json: String): PublishedLocalApp? {
     if (tool != "LocalApp") return null
     return runCatching {
-        val output = JSONObject(json)
-        if (output.optString("action", "publish") != "publish") return null
-        val id = output.getString("id")
+        val output = when (val value = JSONTokener(json).nextValue()) {
+            is JSONObject -> value
+            is String -> JSONObject(value)
+            else -> return null
+        }
+        if (output.opt("action") != "publish") return null
+        val id = output.opt("id") as? String ?: return null
         require(LocalAppId.matches(id))
-        val revision = output.getInt("revision")
-        require(revision >= 1)
-        val name = output.getString("name")
+        val number = output.opt("revision") as? Number ?: return null
+        val revision = number.toInt()
+        require(revision >= 1 && number.toDouble() == revision.toDouble())
+        val name = output.opt("name") as? String ?: return null
         require(name.isNotBlank())
-        PublishedLocalApp(id, name, revision)
+        val summary = (output.opt("summary") as? String)?.trim()?.takeIf { it.isNotEmpty() }
+        PublishedLocalApp(id, name, revision, summary)
     }.getOrNull()
 }
 
@@ -103,16 +120,9 @@ internal fun LocalAppCard(app: PublishedLocalApp, modifier: Modifier = Modifier)
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            Text(
-                text = if (exists == false) {
-                    stringResource(R.string.chat_local_app_deleted)
-                } else {
-                    "${stringResource(R.string.chat_local_app_kind)} · ${stringResource(R.string.apps_version_fmt, app.revision)}"
-                },
-                color = t.text3,
-                fontSize = androidx.compose.material3.MaterialTheme.typography.bodySmall.fontSize,
-                maxLines = 1,
-            )
+            val summary = if (exists == false) stringResource(R.string.chat_local_app_deleted) else app.summary
+            if (summary != null) Text(summary, color = t.text3,
+                style = androidx.compose.material3.MaterialTheme.typography.bodySmall)
         }
         if (openable) {
             Text(

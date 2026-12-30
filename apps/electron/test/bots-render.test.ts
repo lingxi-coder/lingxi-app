@@ -463,12 +463,12 @@ test('deleting a memory asks in the app first and says that chats already had ke
 
 test('skill selection mounts one page and counts the full catalog including off-page selections', () => {
   const entries = Array.from({ length: 200 }, (_, i) => ({
-    id: 'project/' + i, name: 'shared', workspace: 'Space ' + i, source: 'project', chat: true, code: true, loaded: 0,
+    id: `project/${i.toString(16).padStart(24, '0')}/shared`, name: 'shared', workspace: 'Space ' + i, source: 'project', chat: true, code: true, loaded: 0,
     manualOnly: i === 0,
   }));
   const html = render(React.createElement(BotSkillSelection, {
     catalog: { sessions: 0, incomplete: false, entries },
-    profile: { mode: 'custom', enabled: ['project/199', 'user/absent'] },
+    profile: { mode: 'custom', enabled: [entries[199]!.id, 'user/absent'] },
     pending: [{ name: 'draft' }], available: [{ name: 'importable' }, { name: 'plugin', requiresPlugin: true }],
     disabled: false, onChange: noop, refresh: noop, importButton: null,
   }));
@@ -487,7 +487,7 @@ test('partial or restarting catalogs cannot overwrite a template with an incompl
   for (const status of [{ incomplete: true }, { incomplete: false, pending: 'applying' as const }]) {
     const html = render(React.createElement(BotSkillSelection, {
       catalog: { ...status, sessions: 0, entries: [
-        { id: 'project/a/notes', name: 'notes', workspace: 'Alpha', source: 'project', chat: true, code: true, loaded: 0 },
+        { id: 'project/aaaaaaaaaaaaaaaaaaaaaaaa/notes', name: 'notes', workspace: 'Alpha', source: 'project', chat: true, code: true, loaded: 0 },
       ] },
       profile: { mode: 'code' }, disabled: false, onChange: noop, refresh: noop, importButton: null,
     }));
@@ -503,7 +503,7 @@ test('a saved custom selection can be removed while unavailable, and offline row
     catalog: { sessions: 0, incomplete: false, entries: [
       { id: 'bundled/simplify', name: 'simplify', source: 'bundled', chat: true, code: true, loaded: 0 },
     ] },
-    profile: { mode: 'custom', enabled: ['plugin:absent'] },
+    profile: { mode: 'custom', enabled: ['plugin/plugin:absent'] },
     disabled: false, onChange: noop, refresh: noop, importButton: null,
   }));
   assert.match(html, /No running sessions/);
@@ -520,7 +520,7 @@ function skillsController(present: BotSkillUi[], importable: BotSkillUi[]) {
     async create(_botId, { name, description }) { return { name, description }; },
     async catalog() { return { entries: [], sessions: 0, incomplete: false }; },
     async list() { return present; },
-    async listImportable() { return importable; },
+    async inventory() { return { skills: importable, pluginsUnavailable: false }; },
     async importFromUser(_botId, name) { return { name }; },
     async delete() {},
   };
@@ -920,7 +920,7 @@ test('an offline workspace never blocks removal from a saved custom selection', 
     catalog: { sessions: 1, incomplete: true, entries: [
       { id: 'user/reports', source: 'user', name: 'reports', loaded: 1, listed: 0, chat: true, code: true },
     ] },
-    profile: { mode: 'custom', enabled: ['user/reports', 'project/offline/absent'] },
+    profile: { mode: 'custom', enabled: ['user/reports', 'project/aaaaaaaaaaaaaaaaaaaaaaaa/absent'] },
     disabled: false, onChange: noop, refresh: noop, importButton: null,
   }));
   assert.match(html, /Registered, currently hidden/);

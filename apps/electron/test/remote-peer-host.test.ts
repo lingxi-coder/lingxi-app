@@ -56,7 +56,7 @@ function setup() {
 
 /** Ask for an answer and let the page give it. */
 async function answered(t: ReturnType<typeof setup>, id = A): Promise<string> {
-  const pending = t.host.answer(id, 'v=0 offer', ['stun:s.example']);
+  const pending = t.host.answer(id, 'v=0 offer', [{ urls: ['stun:s.example'] }]);
   await settle();
   t.windows.at(-1)!.port.say({ t: 'answered', conn: id, sdp: `v=0 answer ${id}` });
   return pending;
@@ -65,10 +65,10 @@ async function answered(t: ReturnType<typeof setup>, id = A): Promise<string> {
 test('the window opens on the first offer, and the page is asked for the answer', async () => {
   const t = setup();
   assert.equal(t.host.windowOpen, false);
-  const pending = t.host.answer(A, 'v=0 offer', ['stun:s.example:3478']);
+  const pending = t.host.answer(A, 'v=0 offer', [{ urls: ['stun:s.example:3478'] }]);
   await settle();
   assert.equal(t.windows.length, 1);
-  assert.deepEqual(t.windows[0]!.port.posted, [{ t: 'answer', conn: A, sdp: 'v=0 offer', ice: ['stun:s.example:3478'] }]);
+  assert.deepEqual(t.windows[0]!.port.posted, [{ t: 'answer', conn: A, sdp: 'v=0 offer', ice: [{ urls: ['stun:s.example:3478'] }] }]);
   t.windows[0]!.port.say({ t: 'answered', conn: A, sdp: 'v=0 answer' });
   assert.equal(await pending, 'v=0 answer');
   assert.equal(t.host.connectionCount, 1);
@@ -85,8 +85,8 @@ test('bad requests are refused before anything happens', async () => {
   await assert.rejects(t.host.answer('short', 'v=0', []), /invalid/);
   await assert.rejects(t.host.answer(A, '', []), /invalid/);
   await assert.rejects(t.host.answer(A, 'x'.repeat(SDP_MAX_CHARS + 1), []), /invalid/);
-  await assert.rejects(t.host.answer(A, 'v=0', ['turn:t.example']), /invalid/);
-  await assert.rejects(t.host.answer(A, 'v=0', Array.from({ length: 9 }, () => 'stun:s.example')), /invalid/);
+  await assert.rejects(t.host.answer(A, 'v=0', [{ urls: ['turn:t.example'] }]), /invalid/);
+  await assert.rejects(t.host.answer(A, 'v=0', Array.from({ length: 9 }, () => ({ urls: [{ urls: ['stun:s.example'] }] }))), /invalid/);
   assert.equal(t.windows.length, 0, 'nothing reached the page');
 });
 
@@ -355,8 +355,9 @@ test('rtcBytes gives an exact ArrayBuffer for buffers, views and buffers of anot
 
 test('messages to the page: shapes, sizes and the STUN list are checked', () => {
   assert.deepEqual(parseMainToPage({ t: 'close', conn: A }), { t: 'close', conn: A });
-  assert.deepEqual(parseMainToPage({ t: 'answer', conn: A, sdp: 'v=0', ice: ['stun:a.example', 'stuns:b.example:5349'] }), { t: 'answer', conn: A, sdp: 'v=0', ice: ['stun:a.example', 'stuns:b.example:5349'] });
-  assert.equal(parseMainToPage({ t: 'answer', conn: A, sdp: 'v=0', ice: ['turn:a.example'] }), undefined);
+  assert.deepEqual(parseMainToPage({ t: 'answer', conn: A, sdp: 'v=0', ice: [{ urls: ['stun:a.example', 'stuns:b.example:5349'] }] }), { t: 'answer', conn: A, sdp: 'v=0', ice: [{ urls: ['stun:a.example', 'stuns:b.example:5349'] }] });
+  assert.equal(parseMainToPage({ t: 'answer', conn: A, sdp: 'v=0', ice: ['stun:a.example'] }), undefined);
+  assert.equal(parseMainToPage({ t: 'answer', conn: A, sdp: 'v=0', ice: [{ urls: ['turn:a.example'] }] }), undefined);
   assert.equal(parseMainToPage({ t: 'answer', conn: A, sdp: 'v=0', ice: 'stun:a.example' }), undefined);
   assert.equal(parseMainToPage({ t: 'answer', conn: A, sdp: 'v=0' }), undefined);
   assert.equal(parseMainToPage({ t: 'send', conn: A, data: new ArrayBuffer(0) }), undefined);

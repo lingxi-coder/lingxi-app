@@ -229,11 +229,6 @@ pub(super) fn ios_mobile_config_from_launch_config(
 ) -> Result<MobileConfig, MobileEngineError> {
     let (brand_profile, config_home, cwd, logical_cwd) = match config.mobile_linux.as_ref() {
         Some(linux) => {
-            if !matches!(linux.mode, MobileLinuxRuntimeModeFfi::MobileLinux) {
-                return Err(MobileEngineError::Internal(
-                    "iOS conversations require Mobile Linux".into(),
-                ));
-            }
             let directories =
                 harness_runtime::mobile::mobile_user_directories(linux.managed_root.clone())?;
             let brand_profile = mobile_brand_profile_from_directories(
@@ -413,14 +408,8 @@ pub(super) fn ios_mobile_config_from_launch_config(
         cfg.provider_profiles = profiles;
         cfg.routing = routing;
     }
-    let mobile_linux_selected = config
-        .mobile_linux
-        .as_ref()
-        .is_some_and(|runtime| matches!(runtime.mode, MobileLinuxRuntimeModeFfi::MobileLinux));
-    if mobile_linux_selected {
-        // Advertise the shell carrier only when the Mobile Linux runtime is the
-        // selected terminal; harness-runtime::mobile's capability gate still
-        // fails closed when the runtime is unavailable.
+    if config.mobile_linux.is_some() {
+        // The provider-only Local App host has no Linux shell.
         cfg.enable_mobile_linux_shell();
     }
     Ok(cfg)
@@ -549,11 +538,6 @@ pub(super) fn ios_project_mount_grants(
     };
     if config.project_mount_grants.is_empty() {
         return Ok(Vec::new());
-    }
-    if !matches!(linux.mode, MobileLinuxRuntimeModeFfi::MobileLinux) {
-        return Err(MobileEngineError::Internal(
-            "project mount grants require Mobile Linux mode".into(),
-        ));
     }
     let directories = harness_runtime::mobile::mobile_user_directories(linux.managed_root.clone())?;
     directories.prepare()?;

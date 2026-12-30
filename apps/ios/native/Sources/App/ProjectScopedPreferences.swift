@@ -46,6 +46,7 @@ struct ProjectScopedPreferences {
     private let draftAccount = DraftAccountNamespace()
     private static let workspacePinnedAtKey = "conversation.workspace.pinned-at"
     private static let sessionPinnedAtKey = "conversation.session.pinned-at"
+    private static let sessionOrdersKey = "conversation.session.orders"
     private static let cronResultsSeenAtKey = "conversation.cron.results-seen-at"
     private static let lastModeKey = "conversation.spaces.last-mode"
     private static let currentModeKey = "conversation.spaces.current-mode"
@@ -106,10 +107,6 @@ struct ProjectScopedPreferences {
     func setDraftAccountUID(_ uid: String?) { draftAccount.use(uid) }
     var draftAccountRevision: UInt64 { draftAccount.currentRevision }
 
-    func draft(scope: ConversationScope, mode: SessionMode) -> String {
-        defaults.string(forKey: draftAccount.key(key("draft", scope: scope, mode: mode))) ?? ""
-    }
-
     private func storeDraft(_ value: String, at key: String) {
         // Both the text binding and lifecycle observer save the current owner.
         // Canonically equivalent glyphs may carry different UTF-16 offsets.
@@ -117,58 +114,34 @@ struct ProjectScopedPreferences {
         defaults.set(value, forKey: key)
     }
 
-    func setDraft(_ value: String, scope: ConversationScope, mode: SessionMode) {
-        storeDraft(value, at: draftAccount.key(key("draft", scope: scope, mode: mode)))
-    }
-
-    /// Read the previous dictionary once per owner. An explicitly saved empty
-    /// string shadows its legacy entry, whereas a missing key is still absent.
-    private func sessionDraft(_ owner: String, scope: ConversationScope) -> String? {
-        let legacy = draftAccount.key(key("session-drafts", scope: scope))
-        let slot = legacy + ".owner." + owner
-        if let value = defaults.string(forKey: slot) { return value }
-        guard let value = defaults.dictionary(forKey: legacy)?[owner] as? String else { return nil }
-        defaults.set(value, forKey: slot)
-        return value
-    }
-
-    /// A session UUID owns one draft. The mode-scoped slot is used before a
-    /// new session receives its ID.
-    func draft(scope: ConversationScope, mode: SessionMode, ownerSessionID: String) -> String {
+    /// A new conversation uses its mode slot until it receives its own UUID.
+    private func draftKey(_ scope: ConversationScope, _ mode: SessionMode, _ ownerSessionID: String) -> String {
         let owner = canonicalSessionID(ownerSessionID)
-        guard !owner.isEmpty else { return draft(scope: scope, mode: mode) }
-        return sessionDraft(owner, scope: scope) ?? ""
+        if owner.isEmpty { return draftAccount.key(key("draft", scope: scope, mode: mode)) }
+        return draftAccount.key(key("session-drafts", scope: scope)) + ".owner." + owner
+    }
+
+    func draft(scope: ConversationScope, mode: SessionMode, ownerSessionID: String) -> String {
+        defaults.string(forKey: draftKey(scope, mode, ownerSessionID)) ?? ""
     }
 
     func hasDraft(scope: ConversationScope, mode: SessionMode, ownerSessionID: String) -> Bool {
-        let owner = canonicalSessionID(ownerSessionID)
-        if owner.isEmpty { return defaults.object(forKey: draftAccount.key(key("draft", scope: scope, mode: mode))) != nil }
-        return sessionDraft(owner, scope: scope) != nil
+        defaults.string(forKey: draftKey(scope, mode, ownerSessionID)) != nil
     }
 
     func setDraft(_ value: String, scope: ConversationScope, mode: SessionMode, ownerSessionID: String) {
-        let owner = canonicalSessionID(ownerSessionID)
-        guard !owner.isEmpty else {
-            setDraft(value, scope: scope, mode: mode)
-            return
-        }
-        storeDraft(value, at: draftAccount.key(key("session-drafts", scope: scope)) + ".owner." + owner)
+        storeDraft(value, at: draftKey(scope, mode, ownerSessionID))
+    }
+
+    private func unitsKey(_ scope: ConversationScope, _ mode: SessionMode, _ owner: String) -> String {
+        draftAccount.key(key("draft-source-units", scope: scope, mode: mode)) + ".owner." + canonicalSessionID(owner)
     }
 
     /// Store the original UTF-16 alongside its display draft so a restored
     /// handoff or suggestion does not normalize otherwise unrepresentable units.
     func draftSourceCodeUnits(scope: ConversationScope, mode: SessionMode, ownerSessionID: String) -> [UInt16]? {
-        let legacy = draftAccount.key(key("draft-source-units", scope: scope, mode: mode))
-        let owner = canonicalSessionID(ownerSessionID)
-        let slot = legacy + ".owner." + owner
-        let data: Data
-        if let saved = defaults.data(forKey: slot) {
-            data = saved
-        } else if let saved = defaults.dictionary(forKey: legacy)?[owner] as? Data {
-            data = saved
-            defaults.set(saved, forKey: slot)
-        } else { return nil }
-        guard !data.isEmpty, let units = try? JSONDecoder().decode([UInt16].self, from: data),
+        guard let data = defaults.data(forKey: unitsKey(scope, mode, ownerSessionID)),
+              !data.isEmpty, let units = try? JSONDecoder().decode([UInt16].self, from: data),
               String(decoding: units, as: UTF16.self).utf16.elementsEqual(
                 draft(scope: scope, mode: mode, ownerSessionID: ownerSessionID).utf16)
         else { return nil }
@@ -177,8 +150,7 @@ struct ProjectScopedPreferences {
 
     func setDraftSourceCodeUnits(_ units: [UInt16]?, scope: ConversationScope,
                                  mode: SessionMode, ownerSessionID: String) {
-        let legacy = draftAccount.key(key("draft-source-units", scope: scope, mode: mode))
-        let slot = legacy + ".owner." + canonicalSessionID(ownerSessionID)
+        let slot = unitsKey(scope, mode, ownerSessionID)
         // Empty data is an explicit clear, distinct from an encoded empty array.
         let data = units.flatMap { try? JSONEncoder().encode($0) } ?? Data()
         guard defaults.data(forKey: slot) != data else { return }
@@ -339,6 +311,26 @@ struct ProjectScopedPreferences {
         }
         defaults.set(current.mapValues(\.timeIntervalSince1970), forKey: Self.sessionPinnedAtKey)
         return current
+    }
+
+    private func isSessionOrderGroup(_ group: String) -> Bool {
+        let parts = group.split(separator: ":", maxSplits: 1)
+        guard parts.count == 2, SessionMode(rawValue: String(parts[0])) != nil,
+              let scope = ConversationScope(workspaceKey: String(parts[1])) else { return false }
+        return scope == .global || scope.projectID != nil
+    }
+
+    func sessionOrders() -> [String: [String]] {
+        let orders = defaults.dictionary(forKey: Self.sessionOrdersKey) as? [String: [String]] ?? [:]
+        return orders.filter { isSessionOrderGroup($0.key) }
+    }
+
+    func setSessionOrder(_ ids: [String], group: String) -> [String: [String]] {
+        var orders = sessionOrders()
+        guard isSessionOrderGroup(group), !ids.contains(""), Set(ids).count == ids.count else { return orders }
+        orders[group] = ids
+        defaults.set(orders, forKey: Self.sessionOrdersKey)
+        return orders
     }
 
     /// When the user last looked at the scheduled-task page; results that

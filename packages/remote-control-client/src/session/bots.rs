@@ -4,10 +4,8 @@
 //! (`bot.workspaces.list` and the methods that change them). The Rust twin of
 //! the Bot parts of `apps/web/src/remote/remoteClient.ts`.
 //!
-//! Only a computer that has Bots answers any of it. One from before them answers
-//! `bots.watch` with the unknown-method error: the state is then
-//! [`BotsState::Unsupported`], and nothing more about Bots is asked of it until
-//! the link is ready again. A Bot's chats are ordinary sessions: a screen uses
+//! A failed watch closes Bot access until the desktop supplies a fresh list.
+//! A Bot's chats are ordinary sessions: a screen uses
 //! them through [`RemoteClient::session`] with the `session_id` listed here.
 
 use std::collections::HashMap;
@@ -22,11 +20,11 @@ use super::{
 };
 use crate::encoding::random_id;
 use crate::messages::{
-    methods, BotThreadCreateParams, BotThreadCreateResult, BotThreadsListParams,
-    BotThreadsListResult, BotWorkspaceAddParams, BotWorkspaceRemoveParams,
+    methods, BotRoutineSetWorkspaceParams, BotThreadCreateParams, BotThreadCreateResult,
+    BotThreadsListParams, BotThreadsListResult, BotWorkspaceAddParams, BotWorkspaceRemoveParams,
     BotWorkspaceRequestDecideParams, BotWorkspaceSetModeParams, BotWorkspacesListParams,
-    BotWorkspacesResult, RemoteBotSummary, RemoteBotWorkspaceDecision, RemoteBotWorkspaceMode,
-    RemoteSessionSummary,
+    BotWorkspacesResult, RemoteBotRoutine, RemoteBotSummary, RemoteBotWorkspaceDecision,
+    RemoteBotWorkspaceMode, RemoteSessionSummary,
 };
 use crate::rpc::{RemoteErrorCode, RpcError};
 use crate::text::display_text;
@@ -44,9 +42,8 @@ pub enum BotsState {
     /// The computer has not answered yet.
     #[default]
     Unknown,
-    /// The computer answered that it does not know Bots (a version from before
-    /// them). It is asked again after every reconnect.
-    Unsupported,
+    /// A failed watch cleared the desktop's directory.
+    Unavailable,
     /// The Bots whose Remote Control switch is on, as the computer sent them last.
     Bots(Vec<RemoteBotSummary>),
 }
@@ -56,7 +53,7 @@ impl BotsState {
     pub fn known(&self) -> &[RemoteBotSummary] {
         match self {
             Self::Bots(bots) => bots,
-            Self::Unknown | Self::Unsupported => &[],
+            Self::Unknown | Self::Unavailable => &[],
         }
     }
 }
@@ -136,12 +133,6 @@ fn parse_bots(value: &Value) -> Option<Vec<RemoteBotSummary>> {
     )
 }
 
-/// What a computer that has never heard of a method answers: `invalid_params`,
-/// "unknown method <name>".
-fn is_unknown_method(error: &RpcError) -> bool {
-    error.code == RemoteErrorCode::InvalidParams && error.message.starts_with("unknown method")
-}
-
 /// Whether `bots.changed` shows something in the Bot's chats that its last summary did not.
 fn activity_changed(was: Option<&RemoteBotSummary>, now: &RemoteBotSummary) -> bool {
     was.is_none_or(|was| {
@@ -152,15 +143,15 @@ fn activity_changed(was: Option<&RemoteBotSummary>, now: &RemoteBotSummary) -> b
 }
 
 impl ClientInner {
-    /// Whether the computer may be asked about Bots: it has not said it does not know them.
+    /// Bot requests require a directory that has not failed to load.
     fn can_ask_bots(&self) -> bool {
         !matches!(
             *self.bots.state.lock().expect("bots"),
-            BotsState::Unsupported
+            BotsState::Unavailable
         )
     }
 
-    /// Whether a Bot request can go out now: the link is ready and the computer knows Bots.
+    /// Whether a Bot request can go out now: the link is ready and access is available.
     fn can_request_bots(&self) -> bool {
         self.io.connected() && self.can_ask_bots()
     }
@@ -168,7 +159,7 @@ impl ClientInner {
 
 impl RemoteClient {
     /// The computer's Bots: [`BotsState::Unknown`] until it has answered, and
-    /// [`BotsState::Unsupported`] when it answered that it does not know Bots.
+    /// [`BotsState::Unavailable`] when the watch failed.
     pub fn bots(&self) -> BotsState {
         self.inner.bots.state.lock().expect("bots").clone()
     }
@@ -213,7 +204,7 @@ impl RemoteClient {
         if !self.inner.can_ask_bots() {
             return Err(RpcError::new(
                 RemoteErrorCode::UnknownSession,
-                "this computer does not know Bots",
+                "Bot access unavailable",
             ));
         }
         let params = json!(BotThreadCreateParams {
@@ -256,6 +247,41 @@ impl RemoteClient {
             }),
         )
         .await
+    }
+
+    /// List only tasks whose execution folder can be selected independently.
+    pub async fn bot_routines(&self, bot_id: &str) -> Result<Vec<RemoteBotRoutine>, RpcError> {
+        self.routines_request(methods::BOT_ROUTINES_LIST, json!({ "bot_id": bot_id }))
+            .await
+    }
+
+    /// Select a currently granted folder without changing the schedule or its mode.
+    pub async fn set_bot_routine_workspace(
+        &self,
+        request: BotRoutineSetWorkspaceParams,
+    ) -> Result<Vec<RemoteBotRoutine>, RpcError> {
+        self.routines_request(methods::BOT_ROUTINE_SET_WORKSPACE, json!(request))
+            .await
+    }
+
+    async fn routines_request(
+        &self,
+        method: &'static str,
+        params: Value,
+    ) -> Result<Vec<RemoteBotRoutine>, RpcError> {
+        if !self.inner.can_ask_bots() {
+            return Err(RpcError::new(
+                RemoteErrorCode::UnknownSession,
+                "Bot access unavailable",
+            ));
+        }
+        let answer = self.inner.io.request(method, Some(params), None).await?;
+        let mut rows = parse::<Vec<RemoteBotRoutine>>(answer)?;
+        for row in &mut rows {
+            row.name = display_text(&row.name, BOT_NAME_CHARS);
+            row.cron = display_text(&row.cron, BOT_NAME_CHARS);
+        }
+        Ok(rows)
     }
 
     /// Give a Bot one of the desktop's projects: `path` is the `path` of one of
@@ -333,7 +359,7 @@ impl RemoteClient {
     }
 
     /// One of the folder methods, which all answer with the Bot's folders as
-    /// they are afterwards. A computer from before Bots is not asked.
+    /// they are afterwards.
     async fn workspaces_request(
         &self,
         method: &'static str,
@@ -342,7 +368,7 @@ impl RemoteClient {
         if !self.inner.can_ask_bots() {
             return Err(RpcError::new(
                 RemoteErrorCode::UnknownSession,
-                "this computer does not know Bots",
+                "Bot access unavailable",
             ));
         }
         let answer = self.inner.io.request(method, Some(params), None).await?;
@@ -384,24 +410,19 @@ impl RemoteClient {
         self.inner.bots.readied.send_modify(|ready| *ready += 1);
     }
 
-    /// Ask for the Bots and to be told when they change. A computer from before
-    /// Bots answers with the unknown-method error: it has none, and nothing more
-    /// about Bots is asked of it until the link is ready again. Any other
-    /// failure leaves the state as it was.
+    /// Treat all failures alike. Never expose stale grants after reconnect.
     fn watch_bots(&self) {
         let client = self.clone();
         tokio::spawn(async move {
-            match client
+            let answer = client
                 .inner
                 .io
                 .request(methods::BOTS_WATCH, Some(json!({})), None)
-                .await
-            {
-                Ok(answer) => client.bots_changed(&answer),
-                Err(error) if is_unknown_method(&error) => {
-                    client.change_bots(BotsState::Unsupported);
-                }
-                Err(_) => {}
+                .await;
+            if let Some(bots) = answer.ok().as_ref().and_then(parse_bots) {
+                client.set_bots(bots);
+            } else {
+                client.change_bots(BotsState::Unavailable);
             }
         });
     }

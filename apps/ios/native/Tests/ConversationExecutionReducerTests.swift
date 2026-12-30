@@ -196,6 +196,35 @@ import Combine
             }
         }
 
+        func testContinuationReplacesOnlyItsAssistantRowsAndConsumesThePrefixOnce() {
+            let source = makeSource()
+            source.beginTurnForTesting(turnId: 901)
+            source.applyForTesting(.turnStarted(turnId: 901))
+            let uuid = UUID().uuidString
+            source.applyForTesting(.assistantBlockStart(blockKey: 1))
+            source.applyForTesting(.textDelta(text: "obsolete".clientTextDto))
+            source.applyForTesting(.assistantBlockIdentity(blockKey: 1, messageUuid: uuid))
+            source.applyForTesting(.refusalContinuation(phase: .begin, salvageText: "part ",
+                join: .exact, replacesUuids: [uuid], displaySalvageText: true))
+            source.applyForTesting(.assistantBlockStart(blockKey: 2))
+            source.applyForTesting(.textDelta(text: "two".clientTextDto))
+            source.applyForTesting(.assistantBlockStart(blockKey: 3))
+            source.applyForTesting(.textDelta(text: "next".clientTextDto))
+            XCTAssertEqual(source.model.messages.filter { $0.role == .ai }.map(\.text), ["part two", "next"])
+        }
+
+        func testPluginStatusesAndToastsDoNotReplaceEachOther() {
+            let source = makeSource()
+            source.applyForTesting(.uiStatus(plugin: "first", text: "old".clientTextDto))
+            source.applyForTesting(.uiStatus(plugin: "other", text: "visible".clientTextDto))
+            source.applyForTesting(.uiStatus(plugin: "first", text: "new".clientTextDto))
+            source.applyForTesting(.uiStatus(plugin: "other", text: nil))
+            source.applyForTesting(.uiToast(plugin: "first", text: "toast".clientTextDto, timeoutMs: 2000))
+            source.applyForTesting(.uiNotify(plugin: "other", text: "notice".clientTextDto))
+            XCTAssertEqual(source.model.pluginStatuses, [.init(id: "first", text: "new")])
+            XCTAssertEqual(source.model.pluginToast, "notice")
+        }
+
         func testAssistantBlockIdentityBindsPersistedUUIDWithoutChangingVisibleRow() {
             let source = makeSource()
             source.beginTurnForTesting(turnId: 901)
@@ -477,6 +506,36 @@ import Combine
             XCTAssertNil(source.model.error)
         }
 
+        func testProactivityUsesConfirmedOptInAndCannotOverridePlanOrBypass() async {
+            let source = makeSource()
+            var submitted: [ClientCommand] = []
+            source.setCommandSubmitterForTesting { submitted.append($0) }
+            guard case .conversationControlsChanged(var controls) = planSnapshot(false, mode: "default") else {
+                return XCTFail("Expected controls")
+            }
+            controls.proactivity = .init(optedIn: false, selectorGate: false, selectorGateEverOn: false,
+                                         attachmentsEnabled: false, optInAvailable: true, level: "default")
+            source.applyForTesting(.conversationControlsChanged(controls: controls))
+            source.changeProactivity(.select("proactive"))
+            source.changeProactivity(.enable(true))
+            await waitForSubmittedCommands(1, commands: submitted)
+            guard case .initializeProactivity(true, nil)? = submitted.first else { return XCTFail("Expected opt-in") }
+            XCTAssertEqual(source.model.proactivity?.optedIn, false)
+            controls.proactivity?.optedIn = true
+            controls.proactivity?.selectorGate = true
+            source.applyForTesting(.conversationControlsChanged(controls: controls))
+            source.changeProactivity(.select("bypassPermissions"))
+            source.changeProactivity(.select("proactive"))
+            await waitForSubmittedCommands(2, commands: submitted)
+            guard case .setProactivityLevel("proactive", false)? = submitted.last else { return XCTFail("Expected level") }
+            controls.planActive = true
+            source.applyForTesting(.conversationControlsChanged(controls: controls))
+            XCTAssertNil(source.model.proactivity)
+            source.changeProactivity(.enable(false))
+            await Task.yield()
+            XCTAssertEqual(submitted.count, 2)
+        }
+
         private func planSnapshot(_ active: Bool, mode: String) -> ClientEvent {
             .conversationControlsChanged(controls: ConversationControlsDto(
                 qualifiedModel: "test-model",
@@ -705,6 +764,34 @@ import Combine
             }
         }
 
+        func testHeartbeatsAreClockOnlyAndUnpairedResultsEnterTheActivityLedger() {
+            let source = makeSource()
+            source.beginTurnForTesting(turnId: 7, sessionId: "session-a")
+            source.applyForTesting(.turnStarted(turnId: 7))
+            let initial = source.model.items
+            source.applyForTesting(.toolHeartbeat(id: "missing", tool: "Read", elapsedMs: 2_000))
+            XCTAssertEqual(source.model.items, initial)
+            source.applyForTesting(.toolUseStarted(id: "known", tool: "Read", inputJson: "{}", header: currentToolHeader()))
+            source.applyForTesting(.toolHeartbeat(id: "known", tool: "Read", elapsedMs: 1_100))
+            let firstTick = source.model.items
+            source.applyForTesting(.toolHeartbeat(id: "known", tool: "Read", elapsedMs: 1_900))
+            source.applyForTesting(.toolHeartbeat(id: "known", tool: "Read", elapsedMs: 800))
+            XCTAssertEqual(source.model.items, firstTick)
+            for id in ["known", "orphan"] {
+                source.applyForTesting(.toolUseResult(id: id, tool: "Read", resultJson: "{}",
+                    isError: false, display: currentToolDisplay()))
+            }
+            let settled = source.model.items
+            let rows = ConversationRenderLayout.timelineRows(settled)
+            let tools = rows.compactMap { row -> String? in
+                if case let .tool(_, tool) = row { return tool.id }
+                return nil
+            }
+            XCTAssertEqual(tools, ["known", "orphan"])
+            source.applyForTesting(.toolHeartbeat(id: "known", tool: "Read", elapsedMs: 5_000))
+            XCTAssertEqual(source.model.items, settled)
+        }
+
         func testShellLifecycleBuildsStructuredRunCard() {
             let source = makeSource()
             source.beginTurnForTesting(turnId: 7, sessionId: "session-a")
@@ -744,6 +831,34 @@ import Combine
             XCTAssertEqual(run.tools.first?.tool, "Shell")
             XCTAssertEqual(run.tools.first?.status, .completed)
             XCTAssertEqual(source.model.statusLine, "Shell 完成")
+        }
+
+        func testStoragePauseFollowsRuntimeAcknowledgmentAndSessionEnd() {
+            let source = makeSource()
+            source.applyForTesting(.sessionStorageState(diskFull: true))
+            XCTAssertTrue(source.model.storagePaused)
+            source.applyForTesting(.sessionStorageState(diskFull: false))
+            XCTAssertFalse(source.model.storagePaused)
+            source.applyForTesting(.sessionStorageState(diskFull: true))
+            source.applyForTesting(.sessionEnded)
+            XCTAssertFalse(source.model.storagePaused)
+        }
+
+        func testQueryModelReceiptDoesNotChangeSelectionOrLeakIntoNextTurn() {
+            let source = makeSource()
+            source.model.activeModelId = "selected"
+            source.beginTurnForTesting(turnId: 9, sessionId: "session-a")
+            source.applyForTesting(.turnStarted(turnId: 9))
+            source.applyForTesting(.queryModelChange(toModel: "served-model"))
+            source.applyForTesting(.textDelta(text: "a".clientTextDto))
+            source.applyForTesting(.textDelta(text: "b".clientTextDto))
+            source.applyForTesting(.turnEnded(outcome: .endTurn, stopReason: "end_turn", cost: zeroCost))
+            XCTAssertEqual(source.model.messages.last?.servedModel, "served-model")
+            XCTAssertEqual(source.model.activeModelId, "selected")
+            source.beginTurnForTesting(turnId: 10, sessionId: "session-a")
+            source.applyForTesting(.turnStarted(turnId: 10))
+            source.applyForTesting(.textDelta(text: "next".clientTextDto))
+            XCTAssertNil(source.model.messages.last?.servedModel)
         }
 
         func testLiveActivityLedgerPreservesWireOrderAndTextBoundaries() {
@@ -849,13 +964,51 @@ import Combine
                 case .commandOutput: return "command-output"
                 case .run: return "run"
                 case .notice: return "notice"
-                case .toolCall: return "tool"
                 }
             }
             XCTAssertEqual(
                 kinds,
                 ["run", "message", "notice"],
                 "the terminal result belongs to its assistant message, not the list tail")
+        }
+
+        func testCoordinatorWorkerOutlivesStaleRosterAndKeepsReportMetadata() {
+            let source = makeSource()
+            source.model.activeSessionId = "session-a"
+            let agent = SessionAgentSummaryDto(reportDelivery: "flagged", agentId: "agent:worker",
+                name: "snapshot".clientTextDto, agentType: "worker", model: "model", modelProfile: nil,
+                status: "completed", latestActivity: nil, updatedAtMs: 10)
+            func worker(_ status: String) {
+                source.applyForTesting(.coordinatorWorker(worker: CoordinatorWorkerDto(
+                    agentId: agent.agentId, name: "live", agentType: "executor", status: status)))
+            }
+            worker("working")
+            source.applyForTesting(.sessionAgentList(sessionId: "session-a", agents: [agent]))
+            source.applyForTesting(.sessionAgentUpdated(sessionId: "session-a", agent: agent))
+            source.applyForTesting(.sessionAgentList(sessionId: "session-a", agents: []))
+            let live = source.model.agentSummaries.first { $0.id == agent.agentId }
+            XCTAssertEqual(live?.name, "live")
+            XCTAssertEqual(live?.status, "running")
+            XCTAssertEqual(live?.model, "model")
+            XCTAssertEqual(live?.reportDelivery, "flagged")
+            worker("failed")
+            source.applyForTesting(.sessionAgentList(sessionId: "session-a", agents: [agent]))
+            XCTAssertEqual(source.model.agentSummaries.first { $0.id == agent.agentId }?.status, "failed")
+            source.applyForTesting(.sessionAgentList(sessionId: "session-a", agents: []))
+            XCTAssertFalse(source.model.agentSummaries.contains { $0.id == agent.agentId })
+            XCTAssertTrue(source.model.items.isEmpty)
+        }
+
+        func testWorkspaceAttachmentPathsAreScopedAndDeduplicated() {
+            let source = makeSource()
+            source.model.activeSessionId = "session-a"
+            for path in ["sub/LINGXI.md", "sub/LINGXI.md", "  ", "other/LINGXI.md"] {
+                source.applyForTesting(.attachment(attachment: .nestedMemory(displayPath: path)))
+            }
+            XCTAssertEqual(source.model.workspaceAttachments, ["sub/LINGXI.md", "other/LINGXI.md"])
+            XCTAssertTrue(ConversationSummarySheet.hasResources(source.model))
+            source.model.activeSessionId = "session-b"
+            XCTAssertTrue(source.model.workspaceAttachments.isEmpty)
         }
 
         func testCoordinatorWorkersKeepBackgroundExecutionAfterTurnEndsUntilIdlePush() {
@@ -2351,11 +2504,11 @@ import Combine
                 ToolDisplayText.verbLabel(bash),
                 String(localized: "chat_tool_verb_shell \(1)"))
             XCTAssertNotEqual(ToolDisplayText.verbLabel(bash), bash.label)
-            XCTAssertEqual(bash.icon(for: "bash"), .terminal)
-            let legacy = ConversationToolHeader(
+            XCTAssertEqual(bash.resolvedIcon, .terminal)
+            let generic = ConversationToolHeader(
                 verb: .generic, label: "custom", primary: nil, qualifier: nil,
                 count: nil, subLine: nil, title: "custom")
-            XCTAssertEqual(legacy.icon(for: "WebSearch"), .globe)
+            XCTAssertEqual(generic.resolvedIcon, .wrench)
         }
 
         func testPlanUpdatedReplacesTheWholeListAndAnEmptyListClearsIt() {

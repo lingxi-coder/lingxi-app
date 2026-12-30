@@ -45,14 +45,17 @@ fun reduceModelEvent(prev: EngineModelState, event: ClientEvent): EngineModelSta
                 detail.reference to com.lingxi.code.model.CatalogModelDetails.fromDto(detail)
             },
             reasoning = prev.reasoning.takeIf { event.current == prev.active },
+            proactivity = prev.proactivity.takeIf { event.current == prev.active },
         )
         is ClientEvent.SessionEnded, is ClientEvent.SessionResumed, is ClientEvent.SessionStarted ->
-            prev.copy(effectivePermissionMode = null)
+            prev.copy(proactivity = null, effectivePermissionMode = null)
         is ClientEvent.PermissionModeChanged -> prev.copy(effectivePermissionMode = event.mode)
+        is ClientEvent.FastModeChanged -> prev.copy(fastMode = event.enabled)
         is ClientEvent.ModelChanged -> prev.copy(
             active = event.model,
             activeSourceDisplay = event.modelSource.displayTextOrNull(),
             reasoning = prev.reasoning.takeIf { event.model == prev.active },
+            proactivity = prev.proactivity.takeIf { event.model == prev.active },
         )
         is ClientEvent.ConversationControlsChanged ->
             if (prev.active.isEmpty() || prev.active == event.controls.qualifiedModel) {
@@ -60,6 +63,9 @@ fun reduceModelEvent(prev: EngineModelState, event: ClientEvent): EngineModelSta
                     reasoning = ReasoningControl.from(event.controls),
                     planActive = event.controls.planActive,
                     effectivePermissionMode = event.controls.permission.effective,
+                    proactivity = event.controls.proactivity?.takeIf {
+                        !event.controls.planActive && (it.optedIn || it.optInAvailable)
+                    },
                 )
             } else {
                 prev
@@ -113,7 +119,7 @@ fun reduceSessionEvent(
                 ).copy(
                     transcriptPath = dto.path,
                     workspaceDirectory = dto.workspacePath,
-                    inboxActivityJson = com.lingxi.code.inbox.AssistantActivityBinding.activity(dto),
+                    inboxActivityJson = dto.activityJson,
                 )
             },
         )

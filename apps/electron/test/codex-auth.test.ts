@@ -126,11 +126,17 @@ test('token endpoint failure does not expose response secrets', async () => {
   }), (error: Error) => error.message.includes('401') && !error.message.includes('private'));
 });
 
-test('profile display fields prefer the sign-in response and recover legacy OAuth profile metadata', () => {
+test('only the sign-in response supplies profile metadata, stored records never infer it from tokens', () => {
   const access_token = jwt({ sub: 'internal-subject', 'https://api.openai.com/profile': { name: 'Ari', email: 'ari@example.org' } });
   const old = parseCodexSession({ access_token, expires_at: 1000, fedramp: false });
-  assert.equal(old.name, 'Ari');
-  assert.equal(old.email, 'ari@example.org');
+  assert.equal(old.name, undefined);
+  assert.equal(old.email, undefined);
+  assert.equal(old.subject, undefined);
+  const fresh = sessionFromTokenResponse({ access_token });
+  assert.equal(fresh.name, 'Ari');
+  assert.equal(fresh.email, 'ari@example.org');
+  assert.equal(fresh.subject, 'internal-subject');
+  assert.deepEqual(parseCodexSession(fresh), fresh);
   const signed = sessionFromTokenResponse({ access_token, id_token: jwt({ name: '林 云', email: 'lin@example.org' }) });
   assert.equal(signed.name, '林 云');
   assert.equal(signed.email, 'lin@example.org');

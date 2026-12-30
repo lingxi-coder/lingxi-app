@@ -26,7 +26,7 @@ internal fun GeneralSettingsPage(onNavigate: (String) -> Unit, onReplayOnboardin
         "TypeScript language server" to SettingsRoutes.TYPESCRIPT_LSP,
         "Linux runtime" to SettingsRoutes.LINUX_RUNTIME,
         "Computer use" to SettingsRoutes.COMPUTER_USE,
-        "Skills" to SettingsRoutes.SKILLS,
+        "Skills" to SettingsRoutes.ENGINE_SKILLS,
     )
     SettingsSection(label = settingsLabel("Device & mobile capabilities")) {
         pages.filter { it.second != SettingsRoutes.COMPUTER_USE || com.lingxi.code.computeruse.ComputerUseFeatureProvider.available }.forEach { (title, route) -> TextButton(onClick = { onNavigate(route) }) { Text(settingsLabel(title)) } }

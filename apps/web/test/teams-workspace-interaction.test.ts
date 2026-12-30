@@ -825,19 +825,27 @@ scenario('replying, editing and recalling go through the same queue as sending',
 });
 
 scenario('marking read goes to the server and clears the unread divider and the button', async context => {
-  const { fake, workspace, snapshot } = await open(context);
+  const { fake, workspace, snapshot } = await open(context, fake => {
+    Object.assign(fake.conversations.get('team-aaaa')![0]!, { unreadCount: 1, unreadSourceCursor: 3,
+      unreadSourceRevision: 3, unreadStateRevision: 1 });
+  });
   workspace.selectConversation('chan-general'); await until(() => snapshot().messages.length === 3, 'the thread');
   const page = await mount(workspace, conversationView(workspace)); context.after(() => page.unmount());
   assert.equal(page.find(node => node.props['data-unread-divider'] !== undefined).length, 1);
   await page.click(page.button('Mark as read'));
   await until(() => snapshot().conversation?.lastReadSeq === 3, 'the read mark');
+  await page.during(() => fake.emit(fake.open('team-aaaa', 'chan-general')[0]!, {
+    kind: 'read', conversationId: 'chan-general', lastReadSeq: 3, unreadCount: 0,
+    unreadSourceCursor: 3, unreadSourceRevision: 3, unreadStateRevision: 2,
+  }));
   assert.deepEqual(commandsOf(fake, 'read').map(command => (command as { lastReadSeq: number }).lastReadSeq), [3]);
   assert.equal(page.has('Mark as read'), false); assert.equal(page.find(node => node.props['data-unread-divider'] !== undefined).length, 0);
 });
 
 scenario('jumping from history loads the latest page and preserves skipped unread messages', async context => {
   const { fake, workspace, snapshot } = await open(context, fake => {
-    fake.conversations.get('team-aaaa')![0]!.lastSeq = 5;
+    Object.assign(fake.conversations.get('team-aaaa')![0]!, { lastSeq: 5, unreadCount: 3,
+      unreadSourceCursor: 5, unreadSourceRevision: 5, unreadStateRevision: 1 });
   });
   workspace.selectConversation('chan-general');
   await until(() => snapshot().messages.length === 3, 'the historical page');
@@ -917,7 +925,10 @@ scenario('sidebar: a cached conversation opens before the team list responds', a
 });
 
 scenario('sidebar: choosing a row opens it, the team menu switches teams, the row menu marks read', async context => {
-  const { fake, workspace, snapshot } = await open(context);
+  const { fake, workspace, snapshot } = await open(context, fake => {
+    Object.assign(fake.conversations.get('team-aaaa')![0]!, { unreadCount: 1, unreadSourceCursor: 3,
+      unreadSourceRevision: 3, unreadStateRevision: 1 });
+  });
   const chosen: string[] = [];
   const page = await mount(workspace, snapshot => createElement(TeamSidebar, { workspace, snapshot, locale: 'en', now: new Date(2026, 10, 2, 12).getTime(), onConversationSelected: (id: string) => chosen.push(id) } as never)); context.after(() => page.unmount());
   const row = (id: string) => page.find(node => node.props['data-row'] === id)[0];

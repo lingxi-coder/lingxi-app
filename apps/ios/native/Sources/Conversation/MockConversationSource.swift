@@ -292,17 +292,18 @@ final class MockConversationSource: ConversationSource {
             source.pendingFixtureSessionID = fixtureID
             if ProcessInfo.processInfo.environment["LINGXI_UI_TEST_SKILL_INSTRUCTIONS"] == "1" {
                 let body = "# LingXi API guide\n\nSupporting instructions for the current task."
-                let prompt = Message(role: .user, text: "Base directory for this skill: /skills/lingxi-api\nResolve relative references and assets from this directory; use their exact paths instead of searching the application home directory. Use read-only file tools for skill assets; keep project writes in the project directory.\n\n" + body)
+                var prompt = Message(role: .user, text: "Base directory for this skill: /skills/lingxi-api\nResolve relative references and assets from this directory; use their exact paths instead of searching the application home directory. Use read-only file tools for skill assets; keep project writes in the project directory.\n\n" + body)
+                prompt.skillName = "lingxi-api"
                 let skill = ConversationToolTrace(id: "ui-skill", tool: "Skill", status: .completed,
-                    inputSummary: "lingxi-api", elapsedMs: 12, skillBody: body)
+                    inputSummary: "lingxi-api", elapsedMs: 12)
                 let reads = [
                     ConversationToolTrace(id: "ui-skill-read-first", tool: "Read", status: .completed, inputSummary: "first.md"),
                     ConversationToolTrace(id: "ui-skill-read-second", tool: "Read", status: .running, inputSummary: "second.md"),
                 ]
                 let active = ConversationExecutionRun(id: "ui-skill-run", sessionId: fixtureID, turnId: 2,
-                    status: .running, tools: reads, activities: reads.map { .tool(id: $0.id) })
+                    status: .running, tools: reads + [skill], activities: (reads + [skill]).map { .tool(id: $0.id) })
                 source.model.messages = [user, prompt, assistant]
-                source.model.items = [.message(user), .run(active), .toolCall(skill), .message(prompt), .message(assistant)]
+                source.model.items = [.message(user), .run(active), .message(prompt), .message(assistant)]
                 source.model.streaming = true
                 return source
             }
@@ -314,7 +315,8 @@ final class MockConversationSource: ConversationSource {
                 let trace = ConversationToolTrace(id: "ui-local-app-requires-code", tool: "LocalApp", status: .failed,
                                                   inputSummary: nil, elapsedMs: nil, display: result)
                 source.model.messages = []
-                source.model.items = [.toolCall(trace)]
+                source.model.items = [.run(ConversationExecutionRun(id: "ui-local-app", sessionId: fixtureID, turnId: 1,
+                    status: .failed, tools: [trace], activities: [.tool(id: trace.id)]))]
             }
             if multiAgent {
                 // The prompt a subagent is DISPATCHED with arrives as the first
@@ -530,9 +532,9 @@ final class MockConversationSource: ConversationSource {
                     if !accounts.contains(where: { $0.accountId == account }) {
                         accounts.append(ProviderAccount(
                             accountId: account, providerId: provider, displayName: "Fixture \(binding)",
-                            authKind: binding == "openai-chatgpt" ? "chatgpt_oauth" : "api_key",
+                            authKind: binding == "openai-chatgpt" ? "oauth" : "api_key",
                             executionBindingId: binding, enabled: true, userPriority: 0,
-                            configRevision: 1, identityGeneration: 1
+                            configRevision: 1, identityGeneration: 1, credentialRef: .init(storeScope: "ui-test")
                         ))
                     }
                     availability.append(ProviderAccountModelAvailability(
@@ -727,15 +729,8 @@ final class MockConversationSource: ConversationSource {
 
     func dismissError() { model.error = nil }
 
-    /// Mock model switch: no engine, so just swap the chip locally. Ordinarily
-    /// `availableModels` is empty and `id` is a mock id from `MockData.models`;
-    /// the UI-test fixture seeds a curated catalog, and there `id` is a real
-    /// provider-qualified ref that only `activeModelId` can represent.
     func setModel(_ id: String) {
-        if let opt = MockData.models.first(where: { $0.id == id }) {
-            model.model = opt
-        }
-        if !model.availableModels.isEmpty {
+        if model.availableModels.contains(id) {
             model.activeModelId = id
             model.reasoningSelection = "automatic"
             model.reasoningOptionDetails = model.availableModelDetails[id]?.reasoning.options.map { option in

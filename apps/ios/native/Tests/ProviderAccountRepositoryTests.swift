@@ -6,7 +6,8 @@ import XCTest
 final class ProviderAccountRepositoryTests: XCTestCase {
     func testChatUsageCombinesModelsOnlyForTheCurrentProviderAndCredential() {
         let account = ProviderAccount(accountId: "key", providerId: "openai", displayName: "Work", authKind: "api_key",
-            executionBindingId: "openai", enabled: true, userPriority: 0, configRevision: 4, identityGeneration: 2)
+            executionBindingId: "openai", enabled: true, userPriority: 0, configRevision: 4, identityGeneration: 2,
+            credentialRef: .init(storeScope: "test-scope"))
         let other = [ChatAccountUsage(provider: "openai", id: "key", generation: 1, tokens: 100, nanoUSD: 1),
                      ChatAccountUsage(provider: "gemini", id: "key", generation: 2, tokens: 100, nanoUSD: 1),
                      ChatAccountUsage(provider: "openai", id: "different", generation: 2, tokens: 100, nanoUSD: 1)]
@@ -79,6 +80,7 @@ final class ProviderAccountRepositoryTests: XCTestCase {
         let rows: [[String: Any]] = accounts.enumerated().map { priority, id in
             ["accountId": id, "providerId": "openai", "displayName": "Account \(id)",
              "authKind": "oauth", "executionBindingId": "openai-chatgpt", "enabled": true,
+             "credentialRef": ["storeScope": "test-scope"],
              "userPriority": priority, "configRevision": revision, "identityGeneration": 1]
         }
         let health: [[String: Any]] = accounts.map { id in

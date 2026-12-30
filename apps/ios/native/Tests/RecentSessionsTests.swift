@@ -165,6 +165,79 @@ final class RecentSessionsTests: XCTestCase {
         XCTAssertEqual(result.first?.sessions.first?.scope, .global)
     }
 
+    func testModeSelectionPrecedesCanonicalUUIDDeduplication() {
+        let id = "11111111-aaaa-4333-8444-555555555555"
+        let result = groups([
+            seed(.global, "Global", [row(id, mode: .chat)]),
+            seed(.project("p"), "Alpha", [row(id), row(id.uppercased())]),
+        ])
+        XCTAssertEqual(result.flatMap(\.sessions).map(\.id), [id])
+        XCTAssertEqual(result.first?.sessions.first?.scope, .project("p"))
+    }
+
+    func testProjectPreviewIncludesUnreadAndActiveRowsOnce() {
+        let rows = (1...7).map { row("s\($0)", daysAgo: Double($0)) }
+        let sessions = groups([seed(.project("p"), "Alpha", rows)]).flatMap(\.sessions)
+        let preview = RecentSessionsBuilder.projectSessionPreview(sessions, activeSession: "s7") {
+            ["s2", "s5", "s7"].contains($0.id)
+        }
+        XCTAssertEqual(preview.map(\.id), ["s1", "s2", "s3", "s5", "s7"])
+    }
+
+    func testStandaloneDragSpansDaysKeepsHiddenRowsAndIgnoresOtherOwners() throws {
+        let global = (0...4).map { row("s\($0)", mode: .chat, daysAgo: Double($0)) }
+        let rows = groups([
+            seed(.global, "Global", global),
+            seed(.project("p"), "Alpha", [row("p1", mode: .chat, daysAgo: 0.5)]),
+        ], mode: .chat).flatMap(\.sessions)
+        let shown = rows.filter { ["s0", "s2", "s4", "p1"].contains($0.id) }
+        let choice = try XCTUnwrap(RecentSessionsBuilder.ordersForRows(rows, visible: shown)["chat:global"])
+        let moved = try XCTUnwrap(choice.reorderedIDs([choice.visible[1], choice.visible[2], choice.visible[0]]))
+        XCTAssertEqual(moved, ["s2", "s1", "s4", "s3", "s0"])
+        let preferences = ["chat:global": moved, "code:global": ["s4", "s2"]]
+        let ordered = RecentSessionsBuilder.orderedInScopes(rows, orders: preferences)
+        XCTAssertEqual(ordered.map(\.id), ["s2", "p1", "s1", "s4", "s3", "s0"])
+        XCTAssertNil(SessionOrder(rows: rows, visible: shown).reorderedIDs(Array(shown.reversed())))
+    }
+
+    func testManualOrderPreservesHiddenSlotsAndKeepsNewRowsFirst() throws {
+        let rows = (1...6).map { row("s\($0)", daysAgo: Double($0)) }
+        let sessions = groups([seed(.project("p"), "Alpha", rows)]).flatMap(\.sessions)
+        let preview = RecentSessionsBuilder.projectSessionPreview(sessions, activeSession: "") { $0.id == "s6" }
+        let order = try XCTUnwrap(RecentSessionsBuilder.reorderedSessionIDs(sessions, visible: preview, from: 3, to: 2))
+        XCTAssertEqual(order, ["s1", "s2", "s6", "s4", "s5", "s3"])
+        let fresh = groups([seed(.project("p"), "Alpha", [row("a"), row("b")])]).flatMap(\.sessions)
+        XCTAssertEqual(RecentSessionsBuilder.ordered(fresh + sessions, by: order).map(\.id), ["a", "b"] + order)
+        XCTAssertNil(RecentSessionsBuilder.reorderedSessionIDs(sessions, visible: preview, from: 0, to: -1))
+        XCTAssertNil(RecentSessionsBuilder.reorderedSessionIDs(sessions, visible: preview, from: 3, to: 3))
+        XCTAssertNil(RecentSessionsBuilder.reorderedSessionIDs(sessions, visible: Array(preview.reversed()), from: 1, to: 0))
+    }
+
+    func testSearchIncludesRelativeTime() {
+        let timed = WorkspaceSessionRow(id: "s", title: "Build", mode: .code, modifiedAt: now,
+                                        relativeTime: "Yesterday", messageCount: 1, transcriptPath: "/s")
+        let result = groups([seed(.global, "Global", [row("other"), timed])], query: " yesterday ")
+        XCTAssertEqual(result.flatMap(\.sessions).map(\.id), ["s"])
+    }
+
+    func testReadActionsStayWithTheExactLocalSourceAndTranscript() throws {
+        let selected = try XCTUnwrap(groups([seed(.global, "Global", [row("s")])]).first?.sessions.first)
+        let ref = InboxRef(kind: .assistant, sourceId: "local", conversationId: "s", generation: 1)
+        let item = InboxRow(key: ref.key, ref: ref, category: .assistant, title: "Local", manualUnread: true)
+        var cached = ProjectSessionSummary(sessionId: "s", title: "Local", messageCount: 1, relativeTime: "",
+                                           updatedAt: now, transcriptPath: selected.transcriptPath)
+        let entry = InboxLocalSession(session: cached, scope: .global, context: nil, ref: ref)
+        XCTAssertTrue(selected.matchesInboxEntry(entry, row: item))
+        var remote = item
+        remote.remoteHostId = "host"
+        XCTAssertFalse(selected.matchesInboxEntry(entry, row: remote))
+        let mismatched = InboxLocalSession(session: cached, scope: .project("p"), context: nil, ref: ref)
+        XCTAssertFalse(selected.matchesInboxEntry(mismatched, row: item))
+        cached.transcriptPath = "/other.jsonl"
+        let changed = InboxLocalSession(session: cached, scope: .global, context: nil, ref: ref)
+        XCTAssertFalse(selected.matchesInboxEntry(changed, row: item))
+    }
+
     func testStatusComesFromTheLiveSessionOnly() {
         let result = groups(
             [seed(.global, "Global", [row("live"), row("idle", daysAgo: 1)])],

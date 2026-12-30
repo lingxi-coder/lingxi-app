@@ -197,8 +197,16 @@ export function BotRemoteField({ draft, availability, disabled = false, onChange
         {!availability.available ? <span role="status" className="bots-row-text bots-remote-why">{availability.reason}</span> : null}
       </div>
       <Toggle value={draft.remote} disabled={disabled || (!availability.available && !draft.remote)} label={tr('bots_remote_title')}
-        onChange={(remote) => onChange({ remote })} />
+        onChange={(remote) => onChange(remote ? { remote } : { remote, remoteRoutineFolders: false })} />
     </li>
+    {draft.remote ? <li className="bots-row">
+      <div className="bots-row-main">
+        <span className="bots-row-title">{tr('bots_remote_routine_folders')}</span>
+        <span className="bots-row-text">{tr('bots_remote_routine_folders_hint')}</span>
+      </div>
+      <Toggle value={draft.remoteRoutineFolders} disabled={disabled || (!availability.available && !draft.remoteRoutineFolders)}
+        label={tr('bots_remote_routine_folders')} onChange={(remoteRoutineFolders) => onChange({ remoteRoutineFolders })} />
+    </li> : null}
   </ul>;
 }
 

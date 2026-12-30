@@ -6,12 +6,11 @@ import org.json.JSONObject
 
 /** Strictly import the SDK journal's captured session identity, never infer it from cwd. */
 internal fun sdkCronReceipts(scope: CronScope, task: CronTaskDto): List<CronRunRecord> =
-    sdkCronReceipts(scope, task.id, task.prompt, task.automationJson)
+    sdkCronReceipts(scope, task.id, task.prompt, requireNotNull(task.automationJson))
 
-internal fun sdkCronReceipts(scope: CronScope, taskId: String, prompt: String, raw: String?): List<CronRunRecord> {
-    if (raw == null) return emptyList()
+internal fun sdkCronReceipts(scope: CronScope, taskId: String, prompt: String, raw: String): List<CronRunRecord> {
     val metadata = JSONObject(raw)
-    if (!metadata.has("runs") || metadata.isNull("runs")) return emptyList()
+    require(metadata.getInt("version") == 2) { "Unsupported scheduled task configuration" }
     val runs = metadata.getJSONArray("runs")
     return (0 until runs.length()).mapNotNull { index ->
         val run = runs.getJSONObject(index)
@@ -30,19 +29,21 @@ internal fun sdkCronReceipts(scope: CronScope, taskId: String, prompt: String, r
         val scopeKey = requireNotNull(scopeField) { "Scheduled receipt has no session owner" }
         validateCronOwnerIdentity(CronOwnerIdentity(sessionId, path, mode, scopeKey))
         val runId = requireNotNull(optional("id")) { "Scheduled receipt has no run id" }
-        val timestamp = run.optLong("scheduledAt", 0L)
+        val timestamp = run.getLong("scheduledAt")
         CronRunRecord(
             runId = "sdk:${scope.scopeId}:$taskId:$runId", taskId = taskId, scopeId = scope.scopeId,
             projectId = scope.projectId, projectName = scope.projectName, prompt = prompt,
             scheduledAtMs = timestamp, triggeredAtMs = timestamp,
             finishedAtMs = run.optLong("finishedAt", 0L).takeIf { it > 0L },
-            status = when (run.optString("status")) {
+            status = when (run.getString("status")) {
                 "succeeded" -> CronRunStatus.Succeeded
                 "failed" -> CronRunStatus.Failed
                 "cancelled" -> CronRunStatus.Cancelled
                 "interrupted" -> CronRunStatus.Interrupted
                 "outcome_unknown" -> CronRunStatus.OutcomeUnknown
-                else -> CronRunStatus.Running
+                "queued" -> CronRunStatus.Queued
+                "running" -> CronRunStatus.Running
+                else -> error("Scheduled receipt has an invalid status")
             },
             sessionId = sessionId, sessionTranscriptPath = path, sessionMode = mode, sessionScopeKey = scopeKey,
         )

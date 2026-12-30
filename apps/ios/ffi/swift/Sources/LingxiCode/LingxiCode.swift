@@ -20,7 +20,7 @@ public final class LingxiCodeEngine {
   /// Construct the engine, wiring the native iOS capability implementations.
   public static func make(
     appSandboxRoot: String,
-    mobileLinux: IosMobileLinuxConfigFfi? = nil
+    mobileLinux: IosMobileLinuxConfigFfi
   ) throws -> LingxiCodeEngine {
     let impls = PlatformImpls(
       camera: IosCameraImpl(),
@@ -46,33 +46,13 @@ public final class LingxiMobileLinux {
     self.handle = handle
   }
 
-  public static func probe(config: IosMobileLinuxConfigFfi? = nil) -> MobileLinuxCapabilityFfi {
-    probeIosMobileLinux(config: config)
-  }
-
-  public static func status(config: IosMobileLinuxConfigFfi? = nil) -> MobileLinuxStatusFfi {
-    iosMobileLinuxStatus(config: config)
-  }
-
-  public static func verify(config: IosMobileLinuxConfigFfi? = nil) -> MobileLinuxStatusFfi {
-    verifyIosMobileLinux(config: config)
-  }
-
-  public static func repair(config: IosMobileLinuxConfigFfi? = nil) -> MobileLinuxStatusFfi {
-    repairIosMobileLinux(config: config)
-  }
-
-  public static func reset(config: IosMobileLinuxConfigFfi? = nil) -> MobileLinuxStatusFfi {
-    resetIosMobileLinux(config: config)
-  }
-
   public static func make(config: IosMobileLinuxConfigFfi) throws -> LingxiMobileLinux {
     let handle = try createIosMobileLinuxRuntime(config: config)
     return LingxiMobileLinux(config: config, handle: handle)
   }
 
-  public func capability() async -> MobileLinuxCapabilityFfi {
-    await handle.capability()
+  public func capability() async throws -> MobileLinuxCapabilityFfi {
+    try await handle.capability()
   }
 
   public func boot() async throws -> MobileLinuxStatusFfi {

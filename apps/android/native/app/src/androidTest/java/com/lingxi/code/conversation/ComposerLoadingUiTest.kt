@@ -31,6 +31,66 @@ import org.junit.runner.RunWith
 class ComposerLoadingUiTest {
     @get:Rule val rule = createComposeRule()
 
+    @Test fun invalidMultilineCommandLeavesDraftAndShowsUsageInsteadOfCompletions() {
+        val raw = "/theme dark\n  /hel"
+        val draft = mutableStateOf(raw)
+        val output = mutableStateOf<ConversationCommandOutput?>(null)
+        val catalog = listOf(ConversationSlashCommand("theme"), ConversationSlashCommand("help"))
+        val state = ChatState(SessionRef("current", "Current"), emptyList(), model = EngineModelCatalog.pending, slashCommands = catalog)
+        rule.setContent {
+            LingXiTheme(darkTheme = false) {
+                Composer(
+                    text = draft.value, onTextChange = { draft.value = it }, model = state.model,
+                    onModelChange = {}, onSend = { error("invalid utility reached runtime") },
+                    slashCommands = catalog, commandResult = output.value,
+                    onDismissCommandResult = { output.value = null },
+                    onLocalCommandSubmission = { error("invalid utility was counted") },
+                    onRunUtility = { command, text ->
+                        executeComposerUtility(command, text, state, { "Usage" }, {}, {}, {}, { output.value = it })
+                    },
+                )
+            }
+        }
+        rule.onNodeWithTag(UiTags.COMPOSER_SEND).performClick()
+        rule.onNodeWithTag("composer.command-result").assertExists()
+        rule.runOnIdle {
+            assertEquals(raw, draft.value)
+            assertEquals(true, output.value?.isError)
+            assertEquals("Usage /theme [dark|light|system]", output.value?.text)
+        }
+    }
+
+    @Test fun streamingControlStaysEditableThenOpensLocalPickerOnlyOnce() {
+        val draft = mutableStateOf("/model")
+        val streaming = mutableStateOf(true)
+        val recorded = mutableListOf<String>()
+        var sent = 0
+        rule.setContent {
+            LingXiTheme(darkTheme = false) {
+                Composer(
+                    text = draft.value, onTextChange = { draft.value = it }, model = EngineModelCatalog.pending,
+                    onModelChange = {}, onSend = { sent++ }, isStreaming = streaming.value,
+                    slashCommands = listOf(ConversationSlashCommand("model")),
+                    onLocalCommandSubmission = { recorded += it },
+                )
+            }
+        }
+        rule.onNodeWithTag(UiTags.COMPOSER_SEND).assertIsNotEnabled()
+        rule.onNode(hasSetTextAction()).performImeAction()
+        rule.runOnIdle {
+            assertEquals("/model", draft.value)
+            assertEquals(0, sent)
+            streaming.value = false
+        }
+        rule.onNodeWithTag(UiTags.COMPOSER_SEND).assertIsEnabled().performClick()
+        rule.onNodeWithTag(UiTags.MODEL_PICKER_SEARCH).assertExists()
+        rule.runOnIdle {
+            assertEquals("", draft.value)
+            assertEquals(listOf("/model"), recorded)
+            assertEquals(0, sent)
+        }
+    }
+
     @Test fun startupAllowsTypingAndKeepsMiddleCaret() {
         assertLoadingKeepsSelection("new", transitioning = false, selection = TextRange(5))
     }
@@ -48,11 +108,17 @@ class ComposerLoadingUiTest {
             selection = TextRange(14), text = "first line\nsecond line")
     }
 
+    @Test fun switchingEstablishedSessionsResetsSelectionEvenForIdenticalDrafts() {
+        assertLoadingKeepsSelection("other-session", transitioning = true, selection = TextRange(2, 8),
+            afterLoading = TextRange("hello world".length))
+    }
+
     private fun assertLoadingKeepsSelection(
         sessionId: String,
         transitioning: Boolean,
         selection: TextRange,
         text: String = "hello world",
+        afterLoading: TextRange = selection,
     ) {
         val state = mutableStateOf(ChatState(
             session = SessionRef(sessionId, "Loading session"),
@@ -93,11 +159,11 @@ class ComposerLoadingUiTest {
         }
 
         input.assertIsFocused().assertTextContains(text).assert(
-            SemanticsMatcher.expectValue(SemanticsProperties.TextSelectionRange, selection),
+            SemanticsMatcher.expectValue(SemanticsProperties.TextSelectionRange, afterLoading),
         )
         input.performTextInput("!")
-        val edited = text.replaceRange(minOf(selection.start, selection.end),
-            maxOf(selection.start, selection.end), "!")
+        val edited = text.replaceRange(minOf(afterLoading.start, afterLoading.end),
+            maxOf(afterLoading.start, afterLoading.end), "!")
         input.assertTextContains(edited)
         rule.onNodeWithTag(UiTags.COMPOSER_SEND).assertIsEnabled().performClick()
         rule.runOnIdle {

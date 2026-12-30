@@ -41,6 +41,8 @@ final class DesktopSettingsRepository {
     private(set) var mergedKeys: Set<String> = []
     private(set) var filesJSON = "[]"
     private(set) var doctor: DoctorReportDto?
+    private(set) var status: StatusSnapshotDto?
+    private(set) var agents: [AgentDto]?
     private(set) var catalogs: [String: String] = [:]
     private(set) var pluginCatalog = PluginCatalog()
     private(set) var documents: [String: String] = [:]
@@ -82,12 +84,26 @@ final class DesktopSettingsRepository {
         skillCatalog = nil
         skillDocument = nil
         doctor = nil
+        status = nil
+        agents = nil
         if saving { errorMessage = "The engine connection changed before the save was confirmed." }
         saving = false
         pending = nil
         operations = []
         readRequests = []
         if connected { Task { await refresh() } }
+    }
+
+    func refreshAgents() async {
+        guard connected else { return }
+        readRequests.insert("agents")
+        await send(.refreshListings(which: [.agents]))
+    }
+
+    func refreshDiagnostics() async {
+        guard connected else { return }
+        readRequests.formUnion(["status", "doctor", "settings"])
+        await send(.refreshListings(which: [.status, .doctor, .settings]))
     }
 
     func refresh() async {
@@ -153,7 +169,61 @@ final class DesktopSettingsRepository {
         (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any]
     }
 
-    func save(key: String, json: String, layer: DesktopSettingsLayer, command: ClientCommand? = nil) async {
+    var canEditMCPApproval: Bool {
+        canEdit(key: "enableAllProjectMcpServers", layer: .local) &&
+            locked.isDisjoint(with: ["enabledMcpjsonServers", "disabledMcpjsonServers"])
+    }
+
+    func disableAutomaticMCPApproval() async {
+        guard canEditMCPApproval else { return }
+        let generation = sourceGeneration
+        await save(key: "enableAllProjectMcpServers", json: "false", layer: .local)
+        do { try await waitForConfirmation(generation: generation) } catch { return }
+        await admin(domain: "mcp", action: "get_snapshot")
+    }
+
+    static let defaultPermissionModes = ["default", "acceptEdits", "auto", "dontAsk"]
+
+    /// The engine reserves permissions for dedicated delta commands. Build the
+    /// delta from the destination's own rules, never the merged effective set.
+    func savePermission(field: String, value: Any, layer: DesktopSettingsLayer) async {
+        guard let destination = layer.destination, canEdit(key: "permissions", layer: layer) else { return }
+        var own = ownValue(key: "permissions", layer: layer) as? [String: Any] ?? [:]
+        let command: ClientCommand
+        if field == "defaultMode" {
+            guard let mode = value as? String, Self.defaultPermissionModes.contains(mode) else {
+                errorMessage = String(localized: "settings_permission_mode_session_footer")
+                return
+            }
+            command = .setDefaultPermissionMode(destination: destination, mode: mode)
+        } else {
+            guard let new = value as? [String] else { return }
+            let old = own[field] as? [String] ?? []
+            let add = new.filter { !old.contains($0) }
+            let remove = old.filter { !new.contains($0) }
+            guard !add.isEmpty || !remove.isEmpty else { return }
+            switch field {
+            case "additionalDirectories":
+                command = .updateWorkspaceDirectories(destination: destination, add: add, remove: remove)
+            case "deny", "ask", "allow":
+                let behavior: PermissionBehaviorDto = field == "deny" ? .deny : field == "ask" ? .ask : .allow
+                command = .updatePermissionRules(destination: destination, behavior: behavior, add: add, remove: remove)
+            default: return
+            }
+        }
+        own[field] = value
+        await save(key: "permissions", json: Self.json(own), layer: layer, command: command)
+    }
+
+    func save(key: String, json: String, layer: DesktopSettingsLayer) async {
+        guard key != "permissions" else {
+            errorMessage = String(localized: "settings_parity_permissions")
+            return
+        }
+        await save(key: key, json: json, layer: layer, command: nil)
+    }
+
+    private func save(key: String, json: String, layer: DesktopSettingsLayer, command: ClientCommand?) async {
         guard canEdit(key: key, layer: layer), let destination = layer.destination, let submitter else {
             errorMessage = "Connect the engine and load a writable layer. Managed values are read-only."
             return
@@ -161,13 +231,14 @@ final class DesktopSettingsRepository {
         let generation = sourceGeneration
         do {
             let value = try JSONSerialization.jsonObject(with: Data(json.utf8), options: [.fragmentsAllowed])
-            if key == "providers", let providers = value as? [String: [String: Any]] {
-                let credentialKeys: Set<String> = ["apiKey", "api_key", "apiToken", "accessToken", "secretValue"]
-                if providers.values.contains(where: { provider in
-                    provider.contains { credentialKeys.contains($0.key) && !($0.value is NSNull) }
-                }) {
-                    throw NSError(domain: "DesktopSettings", code: 1, userInfo: [NSLocalizedDescriptionKey:
-                        String(localized: "settings_parity_provider_validation_secret")])
+            if key == "providers", !(value is NSNull) {
+                guard let providers = value as? [String: [String: Any]] else {
+                    throw ProviderBulkImport.ImportError(String(localized: "settings_parity_provider_validation_invalid"))
+                }
+                for (name, provider) in providers {
+                    if let issue = ProviderBulkImport.validateStoredProvider(provider, name: name) {
+                        throw ProviderBulkImport.ImportError(issue)
+                    }
                 }
             }
             let patch = Self.json([key: value])
@@ -275,7 +346,15 @@ final class DesktopSettingsRepository {
             }
         case let .providerModelCatalog(providers):
             providerModels = providers
-        case let .doctorReport(report): doctor = report
+        case let .doctorReport(report):
+            readRequests.remove("doctor")
+            doctor = report
+        case let .statusSnapshot(snapshot):
+            readRequests.remove("status")
+            status = snapshot
+        case let .agents(agents):
+            readRequests.remove("agents")
+            self.agents = agents.filter { FusionAvailability.enabled || $0.name.lowercased() != "fusion" }
         case let .skillCatalog(json):
             readRequests.remove("skill")
             catalogs["skill"] = json

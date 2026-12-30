@@ -5,7 +5,7 @@ final class TeamsDirectoryReadTests: XCTestCase {
     private let ref = InboxRef(kind: .team, sourceId: "team", conversationId: "dm", generation: 3)
 
     private func state(_ id: String, shard: String, fields: [String: Any] = [:]) throws -> TeamDirectoryReadState {
-        var record: [String: Any] = ["id": id, "shard": shard, "lastReadSeq": 2]
+        var record: [String: Any] = ["id": id, "shard": shard, "lastReadSeq": 2, "unreadCount": 0]
         record.merge(fields) { _, new in new }
         return try JSONDecoder().decode(TeamDirectoryReadState.self, from: JSONSerialization.data(withJSONObject: record))
     }
@@ -99,7 +99,7 @@ final class TeamsDirectoryReadTests: XCTestCase {
         XCTAssertEqual(reminder + InboxUnread(count: 4), InboxUnread(count: 4, manual: true))
     }
 
-    func testProjectedAndLegacyCountsFreezeTheObservedBounds() throws {
+    func testProjectedCountsFreezeOnlyTheObservedBounds() throws {
         let projected = try state("dm", shard: "1", fields: [
             "unreadCount": 1, "manualUnread": true, "manualUnreadRevision": 7,
             "unreadSourceCursor": 12, "unreadSourceRevision": 15, "unreadStateRevision": 3,
@@ -110,12 +110,25 @@ final class TeamsDirectoryReadTests: XCTestCase {
         XCTAssertEqual(projected.frozenRead().manualUnreadRevision, 7)
         XCTAssertEqual(projected.frozenRead().observedPendingActionRevision, 4)
 
-        let legacy = try state("dm", shard: "1", fields: ["personalMissing": true]).inboxRow(for: ref, title: "DM", lastSeq: 5)
-        XCTAssertEqual(legacy.unread.count, 3)
         let missing = try state("dm", shard: "1", fields: ["personalMissing": true, "lastReadSeq": 0, "unreadCount": 0])
             .inboxRow(for: ref, title: "DM", lastSeq: 30)
         XCTAssertEqual(missing.unread.count, 0)
-        XCTAssertTrue(projected.isNewer(than: legacy))
+        XCTAssertEqual(missing.frozenRead().through, 0)
+        XCTAssertTrue(projected.isNewer(than: missing))
+    }
+
+    @MainActor
+    func testMissingPersonalProjectionCannotClearAnObservedCount() throws {
+        let cache = TeamDirectoryReadCache()
+        cache.updateDirectory(["dm"])
+        let projected = try state("dm", shard: "1", fields: [
+            "unreadCount": 4, "unreadSourceCursor": 15, "unreadSourceRevision": 16, "unreadStateRevision": 2
+        ])
+        cache.receive([projected], for: try XCTUnwrap(cache.takeRequest()))
+        cache.updateSignals(["1": 2])
+        let missing = try state("dm", shard: "1", fields: ["personalMissing": true, "lastReadSeq": 0])
+        cache.receive([missing], for: try XCTUnwrap(cache.takeRequest()))
+        XCTAssertEqual(cache.states["dm"], projected)
     }
 
     func testQualifyingCellsWaitForTheInboxAndNeverJumpAVisibilityGap() {
@@ -126,10 +139,8 @@ final class TeamsDirectoryReadTests: XCTestCase {
         XCTAssertEqual(row.frozenRead(through: 15).through, 14)
     }
 
-    func testLegacyAndRecalledPreviewRowsDecode() throws {
+    func testRecalledPreviewRowsDecode() throws {
         var row = InboxRow(key: ref.key, ref: ref, category: .team, title: "DM")
-        let legacy = try JSONEncoder().encode(row)
-        XCTAssertNil(try JSONDecoder().decode(InboxRow.self, from: legacy).previewRecalled)
         row.previewRecalled = true
         let updated = try JSONEncoder().encode(row)
         XCTAssertEqual(try JSONDecoder().decode(InboxRow.self, from: updated).previewRecalled, true)

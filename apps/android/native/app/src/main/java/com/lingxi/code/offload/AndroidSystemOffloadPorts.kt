@@ -486,7 +486,7 @@ private class ScheduledPort(private val context: Context) : NativeCommandPort {
                 NativeOffloadResult.success("runId=${record.runId}\nstatus=${record.status}\n")
             }
             else -> NativeOffloadResult.usage(
-                "Usage: scheduled list | scheduled create --cron <expr> --prompt <text> --mode <chat|code> --model <model> [--scope global] | scheduled delete|run <id> [scope]",
+                "Usage: scheduled list | scheduled create --cron <expr> --prompt <text> --mode <chat|code> --model <model> [--scope global] [--expires-at-ms <epoch-ms>] | scheduled delete|run <id> [scope]",
             )
         }
 
@@ -506,14 +506,14 @@ private class ScheduledPort(private val context: Context) : NativeCommandPort {
     }
 
     private suspend fun create(raw: List<String>): NativeOffloadResult =
-        executeScheduledCreate(raw) { scope, cron, prompt, recurring, automation ->
-            repository.create(scope, cron, prompt, recurring, automation)
+        executeScheduledCreate(raw) { scope, cron, prompt, recurring, automation, expiresAtMs ->
+            repository.create(scope, cron, prompt, recurring, automation, expiresAtMs)
         }
 }
 
 internal suspend fun executeScheduledCreate(
     raw: List<String>,
-    create: suspend (String, String, String, Boolean, CronAutomation) -> CronTaskDto,
+    create: suspend (String, String, String, Boolean, CronAutomation, Long?) -> CronTaskDto,
 ): NativeOffloadResult {
     val args = CommandArguments.parse(raw)
         ?: return NativeOffloadResult.usage("scheduled create --cron <expr> --prompt <text> --mode <chat|code> --model <model>")
@@ -524,7 +524,11 @@ internal suspend fun executeScheduledCreate(
     val scope = args.option("scope") ?: "global"
     val automation = scheduledCommandAutomation(args.option("mode"), args.option("model"), scope)
         ?: return NativeOffloadResult.usage("scheduled: --mode must be chat or code and --model is required")
-    val task = create(scope, cron, prompt, args.option("recurring")?.toBooleanStrictOrNull() ?: true, automation)
+    val expiresAtMs = args.option("expires-at-ms")?.let { value ->
+        value.toLongOrNull()?.takeIf { it > System.currentTimeMillis() }
+            ?: return NativeOffloadResult.usage("scheduled: --expires-at-ms must be a future epoch time in milliseconds")
+    }
+    val task = create(scope, cron, prompt, args.option("recurring")?.toBooleanStrictOrNull() ?: true, automation, expiresAtMs)
     return NativeOffloadResult.success("id=${task.id}\nnextFireMs=${task.nextFireMs ?: ""}\n")
 }
 

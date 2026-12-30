@@ -18,7 +18,6 @@ final class ProjectStore {
     var projects: [ProjectSnapshot] = []
     var activeProjectId: String?
     var globalSessions: [ProjectSessionSummary] = []
-    private var legacyReviews: [String: LegacyConflictReview] = [:]
 
     var conflicts: [ProjectSyncConflict] {
         projects.flatMap { conflictDetails(for: $0) ?? [] }
@@ -26,32 +25,11 @@ final class ProjectStore {
 
     func conflictDetails(for project: ProjectSnapshot) -> [ProjectSyncConflict]? {
         guard project.record.syncState == .conflict else { return [] }
-        if let saved = project.record.syncConflicts, !saved.isEmpty,
-           saved.allSatisfy({ $0.projectId == project.id && $0.reviewID == saved.first?.reviewID }) {
-            return saved
-        }
-        return legacyReviews[project.id]?.conflicts
+        guard let saved = project.record.syncConflicts, let reviewID = saved.first?.reviewID,
+              saved.allSatisfy({ $0.projectId == project.id && $0.reviewID == reviewID }) else { return nil }
+        return saved
     }
 
-    func conflictReviewError(projectID: String) -> String? {
-        legacyReviews[projectID]?.error
-    }
-
-    func reviewMissingConflicts(for project: ProjectSnapshot) async {
-        guard conflictDetails(for: project) == nil else { return }
-        let synchronizer = self.synchronizer
-        let review: LegacyConflictReview
-        do {
-            let conflicts = try await executionDomain.async {
-                try synchronizer.reviewConflicts(projectId: project.id)
-            }
-            review = LegacyConflictReview(record: project.record, conflicts: conflicts, error: nil)
-        } catch {
-            review = LegacyConflictReview(record: project.record, conflicts: [], error: error.localizedDescription)
-        }
-        guard projects.contains(where: { $0.record == project.record }) else { return }
-        legacyReviews[project.id] = review
-    }
     var loading = true
     var operation: ProjectOperation?
     var errorMessage: String?
@@ -758,13 +736,36 @@ final class ProjectStore {
         publish(next)
     }
 
-    func setSessionArchived(projectId: String?, sessionId: String, archived: Bool) async throws {
+    /// Called only after the transcript writer commits the custom title.
+    func cacheSessionTitle(sessionId: String, title: String, expected: SessionOwnerEvidence) async throws {
+        let projectId = expected.scope.projectID
         let scope = try requireConsistentOwners(projectId: projectId)
-        guard allowsSession(sessionId, in: scope) else { throw ProjectRepositoryError.conflictingSessionScope }
-        if archived { try await onWillArchiveSession?(projectId, sessionId) }
+        guard scope == expected.scope,
+              try transcriptPathForSession(sessionId, in: scope, mode: expected.mode) == expected.transcriptPath else {
+            throw ProjectRepositoryError.conflictingSessionScope
+        }
         let repository = repository
         let next = try await executionDomain.async {
-            try repository.setSessionArchived(projectId: projectId, sessionId: sessionId, archived: archived)
+            try repository.cacheSessionTitle(projectId: projectId, sessionId: sessionId, title: title, expected: expected)
+        }
+        publish(next)
+    }
+
+    func setSessionArchived(projectId: String?, sessionId: String, archived: Bool,
+                            expected: SessionOwnerEvidence? = nil) async throws {
+        let scope = try requireConsistentOwners(projectId: projectId)
+        guard allowsSession(sessionId, in: scope, mode: expected?.mode) else { throw ProjectRepositoryError.conflictingSessionScope }
+        let id = canonicalSessionID(sessionId)
+        if let expected {
+            // Check before pausing scheduled tasks, then again at the catalog write after suspension.
+            guard expected.scope == scope, try transcriptPathForSession(id, in: scope, mode: expected.mode) == expected.transcriptPath else {
+                throw ProjectRepositoryError.conflictingSessionScope
+            }
+        }
+        if archived { try await onWillArchiveSession?(projectId, id) }
+        let repository = repository
+        let next = try await executionDomain.async {
+            try repository.setSessionArchived(projectId: projectId, sessionId: id, archived: archived, expected: expected)
         }
         publish(next)
     }
@@ -915,7 +916,6 @@ final class ProjectStore {
         globalSessions = state.globalSessions
         loading = state.loading
         errorMessage = state.errorMessage ?? sessionOwnershipError
-        legacyReviews = legacyReviews.filter { _, review in projects.contains { $0.record == review.record } }
     }
 }
 
@@ -928,12 +928,6 @@ private struct StoreAuthoringCreateResult: Sendable {
     let project: ProjectSnapshot
     let intent: LocalAppAuthoringIntent
     let state: ProjectRepositoryState
-}
-
-private struct LegacyConflictReview {
-    let record: ProjectRecord
-    let conflicts: [ProjectSyncConflict]
-    let error: String?
 }
 
 /// Serializes every access to the repository and synchronizer off the main

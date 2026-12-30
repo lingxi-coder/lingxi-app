@@ -15,8 +15,7 @@ import android.util.Log
  * the next due cron minute. The receiver only enqueues durable WorkManager work.
  *
  * One stable [REQUEST_CODE] ⇒ re-arming REPLACES the pending alarm (never stacks
- * a second). [arm] is the cheap path when the next time is already known;
- * [armNext] is the compatibility path used by app-open and existing UI wiring.
+ * a second). [CronCoordinator] chooses the next occurrence across all scopes.
  *
  * Exact-alarm gating uses user-revocable `SCHEDULE_EXACT_ALARM`. Denied devices
  * are handled by the unique 15-minute WorkManager watchdog; this class never
@@ -63,15 +62,6 @@ object CronAlarmScheduler {
         val alarmManager =
             appContext.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
         alarmManager.cancel(pendingIntent(appContext, 0L))
-    }
-
-    /**
-     * Compatibility entry used by existing app/UI wiring. Reconciliation scans
-     * global and Project scopes, ensures the watchdog, and arms the single global
-     * earliest alarm.
-     */
-    suspend fun armNext(context: Context) {
-        CronCoordinator(context.applicationContext).reconcile("legacy-arm-next")
     }
 
     /** Whether exact alarms can be scheduled (always pre-Android 12). */

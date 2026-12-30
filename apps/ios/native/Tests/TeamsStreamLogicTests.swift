@@ -69,6 +69,22 @@ final class TeamsStreamLogicTests: XCTestCase {
         XCTAssertEqual(try rows([], lastReadSeq: 0), [])
     }
 
+    func testScheduledMessagesGroupByTaskEvenWhenNamesMatchAndRunsChange() throws {
+        let messages = try ["taskA", "taskB", "taskB"].enumerated().map { index, id in
+            let json = """
+            {"id":"m\(index)","seq":\(index),"changeSeq":\(index),"changeId":"c\(index)",
+             "kind":"text","text":"summary","createdAt":"2026-11-01T12:00:00Z",
+             "author":{"kind":"task","taskId":"\(id)","displayName":"Report","logicalRun":"run\(index)"}}
+            """
+            return StreamMessage(try JSONDecoder().decode(TeamMessage.self, from: Data(json.utf8)))
+        }
+        let rows = TeamsStreamLogic.buildStreamRows(messages, lastReadSeq: 3, uid: "u1", nowMs: 0, zone: utc)
+        XCTAssertEqual(rows.compactMap { row -> Bool? in
+            if case .message(_, let grouped) = row { return grouped }
+            return nil
+        }, [false, false, true])
+    }
+
     // MARK: window
 
     /// "n1..n150 (150, alternating)" = n1..n150, odd seq by u2 and even by u1; "c1..c600 (600, all u2)" = c1..c600 by u2.
@@ -236,6 +252,76 @@ final class FirestoreRecoveryTests: XCTestCase {
         var awaitingNetwork = true
     }
 
+    func testVerifiedStartupKeepsAuthorizedDiskCache() async {
+        let startup = FirestoreCacheStartup()
+        startup.prepare(
+            ownerMatches: true, deletionPending: false,
+            writeFence: { XCTFail("Unexpected cleanup fence") },
+            clear: { XCTFail("Unexpected disk deletion") },
+            persistOwner: { XCTFail("Unexpected ownership change"); return false },
+            finish: { _ in XCTFail("Unexpected cache replacement") }
+        )
+        XCTAssertFalse(startup.preparing)
+        await startup.wait()
+    }
+
+    func testPendingCleanupFencesAllReadersUntilOwnerIsPublished() async {
+        let startup = FirestoreCacheStartup()
+        var events: [String] = []
+        var owner = "previous"
+        startup.prepare(
+            ownerMatches: true, deletionPending: true,
+            writeFence: { events.append("fence") },
+            clear: {
+                events.append("clear")
+                await Task.yield()
+                XCTAssertFalse(Task.isCancelled)
+                owner = "restored"
+            },
+            persistOwner: { events.append(owner); return true },
+            finish: { safe in events.append(safe ? "disk" : "memory") }
+        )
+        XCTAssertTrue(startup.preparing)
+        XCTAssertEqual(events, ["fence"])
+        startup.prepare(
+            ownerMatches: false, deletionPending: true,
+            writeFence: { XCTFail("Duplicate cleanup") },
+            clear: { XCTFail("Duplicate deletion") },
+            persistOwner: { XCTFail("Duplicate ownership change"); return false },
+            finish: { _ in XCTFail("Duplicate completion") }
+        )
+        let cancelled = Task { await startup.wait() }
+        cancelled.cancel()
+        let reader = Task {
+            await startup.wait()
+            XCTAssertFalse(startup.preparing)
+            events.append("read")
+        }
+        await cancelled.value
+        await reader.value
+        XCTAssertEqual(events, ["fence", "clear", "restored", "disk", "read"])
+    }
+
+    func testColdCleanupFailureNeverReopensUnverifiedDisk() async {
+        for clearFails in [true, false] {
+            let startup = FirestoreCacheStartup()
+            var events: [String] = []
+            startup.prepare(
+                ownerMatches: false, deletionPending: false,
+                writeFence: { events.append("fence") },
+                clear: {
+                    events.append("clear")
+                    if clearFails { throw URLError(.cannotRemoveFile) }
+                },
+                persistOwner: { events.append("persist"); return false },
+                finish: { safe in events.append(safe ? "disk" : "memory") }
+            )
+            await startup.wait()
+            XCTAssertFalse(startup.preparing)
+            XCTAssertEqual(events, clearFails ? ["fence", "clear", "memory"] : ["fence", "clear", "persist", "memory"])
+        }
+    }
+
     func testSecondOfflineScreenKeepsTheSharedProbeAlive() async {
         let recovery = FirestoreRecovery<Reader>()
         let first = Reader(), second = Reader()
@@ -302,11 +388,61 @@ final class FirestoreRecoveryTests: XCTestCase {
     }
 }
 
-#if DEBUG && targetEnvironment(simulator)
+#if DEBUG
 import CryptoKit
 import FirebaseCore
 import FirebaseAuth
 import FirebaseFirestore
+#endif
+
+#if DEBUG && !targetEnvironment(simulator)
+/// Use the actual device SDK without touching the default app or an existing
+/// user's cache. No emulator server, authentication, or server read is needed.
+@MainActor
+final class DeviceFirestoreStartupTests: XCTestCase {
+    func testFirstLaunchClearsTheUnopenedStoreAndKeepsItsListener() async throws {
+        let name = "ColdStore" + UUID().uuidString.replacingOccurrences(of: "-", with: "")
+        let options = FirebaseOptions(googleAppID: "1:1234567890:ios:0123456789abcdef", gcmSenderID: "1234567890")
+        options.apiKey = "AIza" + String(repeating: "x", count: 35)
+        options.projectID = "demo-lingxi-cache-startup"
+        options.bundleID = try XCTUnwrap(Bundle.main.bundleIdentifier)
+        FirebaseApp.configure(name: name, options: options)
+        let app = try XCTUnwrap(FirebaseApp.app(name: name))
+        let auth = Auth.auth(app: app)
+        auth.useEmulator(withHost: "127.0.0.1", port: 9098)
+        let db = Firestore.firestore(app: app)
+        let settings = db.settings
+        settings.host = "127.0.0.1:8085"
+        settings.isSSLEnabled = false
+        db.settings = settings
+        let key = "firestore-owner." + name + "." + (options.projectID ?? "")
+        let digest = SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined()
+        let marker = URL.applicationSupportDirectory.appendingPathComponent("firestore-cleanup-" + digest)
+        let owner = marker.appendingPathExtension("owner")
+        defer {
+            try? FileManager.default.removeItem(at: marker)
+            try? FileManager.default.removeItem(at: owner)
+        }
+        // A matching preference cannot authorize a cache without an owner
+        // file. This unique, in-memory default never touches persisted accounts.
+        UserDefaults.standard.register(defaults: [key: ""])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: owner.path))
+        let cache = AccountFirestoreCache.install(db, auth: auth)
+        XCTAssertTrue(cache.clearing)
+        let deadline = ContinuousClock.now + .seconds(10)
+        while cache.clearing && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertFalse(cache.clearing)
+        XCTAssertTrue(cache.current === db)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: marker.path))
+        XCTAssertEqual(try Data(contentsOf: owner), Data(SHA256.hash(data: Data())))
+        // First access starts the SDK token listener, after disk cleanup.
+        let documents = try await db.collection("empty").getDocuments(source: .cache)
+        XCTAssertTrue(documents.documents.isEmpty)
+    }
+}
+#endif
+
+#if DEBUG && targetEnvironment(simulator)
 
 @MainActor
 final class TeamCacheLifecycleTests: XCTestCase {
@@ -353,6 +489,7 @@ final class TeamCacheLifecycleTests: XCTestCase {
             try await cache.current.collection("teams/\(team)/conversations/\(chat)/messages").getDocuments(source: source).documents.count
         }
         try await until { !cache.clearing }
+        XCTAssertTrue(cache.current === db, "Cold startup must keep the original unopened Firestore instance")
         if phase == "warm" {
             _ = try await auth.signIn(withCustomToken: token)
             let n = try await count(.server)
@@ -434,6 +571,7 @@ final class TeamCacheLifecycleTests: XCTestCase {
         }
         let a = try await fixture("ios-second")
         try await waitFor { !cache.clearing }
+        XCTAssertTrue(cache.current === db, "Cold startup must keep the original unopened Firestore instance")
         if phase == "resume" {
             XCTAssertEqual(auth.currentUser?.uid, a.uid)
             try await cache.current.disableNetwork()

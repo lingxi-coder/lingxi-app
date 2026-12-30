@@ -141,24 +141,44 @@ test('removing the active provider revokes discovery immediately even while cred
  } finally { release?.();f.clean(); }
 });
 
-test('legacy provider and credential are retained when adding, testing and switching providers', async () => {
+test('single-provider files cannot activate a service, resolve a credential or be overwritten', async () => {
   const f = fixture();
   try {
+    const path = join(f.directory, 'decision.json');
     const credentialRef = 'decision.' + 'a'.repeat(48);
-    f.secrets.set(credentialRef, 'original');
-    writeFileSync(join(f.directory, 'decision.json'), JSON.stringify({ revision: 'legacy-revision', configuration, credentialRef }));
-    const legacy = await f.host.snapshot();
-    assert.equal(legacy.activeProviderId, legacy.providers[0].id);
-    assert.equal(legacy.providers[0].credentialConfigured, true);
+    f.secrets.set(credentialRef, 'untouched');
+    let previews = 0;
+    f.broker.preview = async () => { previews++; throw Error('unexpected preview'); };
+    for (const value of [{ configuration, credentialRef }, { configuration: null }]) {
+      const text = JSON.stringify({ revision: 'unsupported', ...value });
+      writeFileSync(path, text);
+      await assert.rejects(f.host.snapshot(), /Invalid Decision settings/);
+      await assert.rejects(f.host.command(1, { action: 'save', revision: 'unsupported', configuration }), /Invalid Decision settings/);
+      assert.equal(readFileSync(path, 'utf8'), text);
+      assert.equal(previews, 0);
+      assert.deepEqual([...f.secrets.values()], ['untouched']);
+      assert.deepEqual(f.changes, []);
+    }
+  } finally { f.clean(); }
+});
+
+test('dedicated credentials remain isolated when adding, testing and switching providers', async () => {
+  const f = fixture();
+  try {
+    const original = await f.host.command(1, {
+      action: 'save', revision: 'initial', configuration, credential: 'original',
+    }) as DecisionSnapshot;
+    assert.equal(original.activeProviderId, original.providers[0].id);
+    assert.equal(original.providers[0].credentialConfigured, true);
 
     // Even identical endpoints have separate credentials and provider identities.
     const added = await f.host.command(1, {
-      action: 'save', revision: legacy.revision, configuration: { ...configuration, name: 'Second' }, credential: 'second',
+      action: 'save', revision: original.revision, configuration: { ...configuration, name: 'Second' }, credential: 'second',
     }) as DecisionSnapshot;
     assert.equal(added.providers.length, 2);
-    assert.equal(added.activeProviderId, legacy.activeProviderId);
+    assert.equal(added.activeProviderId, original.activeProviderId);
     const second = added.providers[1];
-    assert.notEqual(second.id, legacy.activeProviderId);
+    assert.notEqual(second.id, original.activeProviderId);
     assert.deepEqual(await f.reopen().snapshot(), added);
     assert.equal(f.secrets.size, 2);
     await f.host.command(1, { action: 'evaluate', operationId: 'test-second', input, providerId: second.id });
@@ -177,7 +197,7 @@ test('legacy provider and credential are retained when adding, testing and switc
     assert.equal(await f.host.isConfigured(), false);
     await assert.rejects(f.host.evaluateTool(input, new AbortController().signal, 1000), /Choose and save/);
     const removed = await f.host.command(1, { action: 'remove', revision: disabled.revision, providerId: second.id }) as DecisionSnapshot;
-    assert.deepEqual(removed.providers, legacy.providers);
+    assert.deepEqual(removed.providers, original.providers);
     assert.deepEqual([...f.secrets.values()], ['original']);
     await assert.rejects(f.host.command(1, { action: 'evaluate', operationId: 'removed', input, providerId: second.id }), /Choose and save/);
   } finally {
@@ -296,16 +316,16 @@ test('Decision shares a global model binding across tests and tools, without cop
     await f.host.evaluateTool(input, new AbortController().signal, 1000);
     assert.equal((f.envelope() as typeof sent).credential, key);
     assert.deepEqual(loads, [account.accountId,account.accountId]);
-    const legacy = await f.host.command(1,{action:'save',revision:selected.revision,configuration,credential:'legacy-only'}) as DecisionSnapshot;
-    assert.equal(legacy.activeProviderId,DECISION_MODEL_ID);
-    const off = await f.host.command(1,{action:'activate',revision:legacy.revision,providerId:null}) as DecisionSnapshot;
+    const dedicated = await f.host.command(1,{action:'save',revision:selected.revision,configuration,credential:'dedicated-only'}) as DecisionSnapshot;
+    assert.equal(dedicated.activeProviderId,DECISION_MODEL_ID);
+    const off = await f.host.command(1,{action:'activate',revision:dedicated.revision,providerId:null}) as DecisionSnapshot;
     assert.equal(await f.host.isConfigured(), false);
     assert.deepEqual(off.modelBinding,binding);
     await assert.rejects(f.host.evaluateTool(input, new AbortController().signal, 1000), /Choose and save/);
     const removed = await f.host.command(1,{action:'remove',revision:off.revision,providerId:DECISION_MODEL_ID}) as DecisionSnapshot;
     assert.equal(removed.modelBinding, undefined);
-    assert.deepEqual(removed.providers, legacy.providers);
-    assert.deepEqual([...f.secrets.values()],['legacy-only']);
+    assert.deepEqual(removed.providers, dedicated.providers);
+    assert.deepEqual([...f.secrets.values()],['dedicated-only']);
   } finally { f.clean(); }
 });
 

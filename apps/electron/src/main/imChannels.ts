@@ -2,7 +2,7 @@ import { CONFIG_DIR_ENV } from './host-utils.js';
 import { FakechatListener } from './fakechatListener.js';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { readdir, readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -31,7 +31,6 @@ interface Options {
   vault: Vault;
   account: () => string;
   epoch?: () => number;
-  legacy?: { root: string; uid: () => string | undefined };
   openLocal?: (url: string) => Promise<void>;
 }
 type Running = {
@@ -82,12 +81,13 @@ function parseConfig(c: Channel, text: string): Config {
     const { revision, binding, values } = JSON.parse(text);
     if (
       typeof revision === 'string' && uuid.test(revision) &&
-      (binding === undefined || (typeof binding === 'string' && uuid.test(binding))) &&
+      typeof binding === 'string' && uuid.test(binding) &&
       values && typeof values === 'object' && !Array.isArray(values) &&
       c.fields.every(key => typeof values[key] === 'string')
-    // The public revision describes the whole file, even after an external
-    // edit which retained its UUID. Legacy state directories use that UUID.
-    ) return { revision: digest(text), binding: binding ?? revision, values };
+    ) {
+      // Detect external edits even when the file's revision UUID is unchanged.
+      return { revision: digest(text), binding, values };
+    }
   } catch {
     // Do not expose the parser error. It may contain part of a credential.
   }
@@ -112,20 +112,7 @@ export class ImChannels {
     this.epoch = options.epoch?.();
   }
   private root() {
-    if (this.directory) return this.directory;
-    const directory = join(this.options.root, digest(this.owner));
-    const legacy = this.options.legacy;
-    const uid = legacy?.uid();
-    // Never assign the ambiguous old "local" directory to either identity.
-    // Only the default production profile can claim an unambiguous legacy UID.
-    if (legacy && uid && uid !== 'local' && !existsSync(directory)) {
-      const previous = join(legacy.root, digest(uid));
-      if (existsSync(previous)) {
-        mkdirSync(this.options.root, { recursive: true, mode: 0o700 });
-        renameSync(previous, directory);
-      }
-    }
-    return this.directory = directory;
+    return this.directory ??= join(this.options.root, digest(this.owner));
   }
   private file(id: string) {
     return join(this.root(), id + '.json');
@@ -230,7 +217,7 @@ export class ImChannels {
       if (['ALLOW', 'ROOMS', 'PORT', 'GRAPH_VERSION'].includes(k)) return true;
       return secretField(k) ? !input[k]?.trim() : values[k] === old.values[k];
     });
-    const oldBinding = old.binding ?? old.revision;
+    const oldBinding = old.binding;
     const binding = sameAccount && oldBinding ? oldBinding : randomUUID();
     const tmp = file + '.' + revision;
     try {
@@ -255,7 +242,7 @@ export class ImChannels {
     }
   }
   private launch(c: Channel, config: Config) {
-    if (!config.revision || (c.id === 'imessage' && process.platform !== 'darwin'))
+    if (!config.binding || (c.id === 'imessage' && process.platform !== 'darwin'))
       throw Error('unavailable');
     const fields: Record<string, string> = {};
     for (const k of c.fields) {
@@ -282,9 +269,7 @@ export class ImChannels {
       if (process.env[k]) env[k] = process.env[k];
     }
     env.LINGXI_IM_CLI = this.options.cli;
-    const binding = config.binding ?? config.revision;
-    if (!uuid.test(binding)) throw Error('invalid connection');
-    env.LINGXI_IM_STATE = join(this.root(), c.id, 'state', binding);
+    env.LINGXI_IM_STATE = join(this.root(), c.id, 'state', config.binding);
     const local =
       c.id === 'fakechat'
         ? new FakechatListener(Number(fields.PORT), (state) => {
@@ -455,7 +440,7 @@ export class ImChannels {
       else if (cmd.action === 'remove') {
         rmSync(this.file(c.id), { force: true });
         this.invalidate(c.id);
-        if (config.revision && !config.configError) this.forget(c.id, config.binding ?? config.revision);
+        if (config.binding) this.forget(c.id, config.binding);
         this.failures.delete(c.id);
       } else if (cmd.action === 'start') this.launch(c, config);
       else throw Error('invalid action');

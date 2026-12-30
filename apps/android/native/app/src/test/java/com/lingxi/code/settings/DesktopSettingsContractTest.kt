@@ -1,6 +1,13 @@
 package com.lingxi.code.settings
 
+import com.lingxi.code.bindings.client.AgentDto
+import com.lingxi.code.bindings.client.CheckStatusDto
 import com.lingxi.code.bindings.client.ClientCommand
+import com.lingxi.code.bindings.client.DoctorCheckDto
+import com.lingxi.code.bindings.client.DoctorReportDto
+import com.lingxi.code.bindings.client.DoctorSummaryDto
+import com.lingxi.code.bindings.client.ListingKindDto
+import com.lingxi.code.bindings.client.StatusSnapshotDto
 import com.lingxi.code.bindings.client.ClientEvent
 import com.lingxi.code.conversation.ConversationSource
 import kotlinx.coroutines.CompletableDeferred
@@ -70,12 +77,164 @@ class DesktopSettingsContractTest {
         assertEquals("acceptEdits",commands.filterIsInstance<ClientCommand.SetDefaultPermissionMode>().single().mode)
         assertEquals(listOf("/tmp/work"),commands.filterIsInstance<ClientCommand.UpdateWorkspaceDirectories>().single().add)
     }
+    @Test fun toolsAcceptDesktopListsWithoutSplittingPermissionPatterns() {
+        assertEquals(listOf("Read", "Edit", "Grep"), settingListEntries("enabledTools", " Read, Edit,\r\nGrep,\nRead "))
+        assertEquals(listOf("Bash(echo a,b)", "Read"), settingListEntries("allow", "Bash(echo a,b)\nRead"))
+    }
+
+    @Test fun retryClearingInheritsAndRetainsUnrelatedRouting() {
+        val original = JSONObject("""{"aliases":{"fast":"openai/model"},"retry":{"maxAttempts":5,"backoffMs":250}}""")
+        assertNull(routingWithRetryInput(original, "maxAttempts", "0"))
+        assertNull(routingWithRetryInput(original, "maxAttempts", "2.5"))
+        assertNull(routingWithRetryInput(original, "backoffMs", "-1"))
+        val edited = routingWithRetryInput(original, "backoffMs", "0")!!
+        assertEquals(0, edited.getJSONObject("retry").getInt("backoffMs"))
+        assertEquals(250, original.getJSONObject("retry").getInt("backoffMs"))
+        val result = routingWithRetryInput(routingWithRetryInput(edited, "maxAttempts", "")!!, "backoffMs", " ")!!
+        assertFalse(result.has("retry"))
+        assertEquals("openai/model", result.getJSONObject("aliases").getString("fast"))
+    }
+
+    @Test fun desktopConfigurationKeysFindTheSamePagesOnPhoneAndTablet() {
+        val entries = settingsGroupEntries(true)
+        for ((key, route) in mapOf(
+            "baseUrl" to SettingsRoutes.CUSTOM_PROVIDERS, "maxAttempts" to SettingsRoutes.CUSTOM_PROVIDERS,
+            "additionalDirectories" to SettingsRoutes.ENGINE_PERMISSIONS, "disableArtifact" to SettingsRoutes.TOOLS_AGENT,
+            "mcpServers" to SettingsRoutes.ENGINE_MCP, "pluginConfigs" to SettingsRoutes.PLUGINS,
+            "ConfigChange" to SettingsRoutes.HOOKS, "doctor" to SettingsRoutes.DIAGNOSTICS,
+        )) {
+            assertTrue(key, searchDesktopSettings(key).any { it.route == route })
+            assertTrue(key, searchSettingsEntries(entries, key, { it.title }, { it.key }).any { it.route == route })
+        }
+    }
+
+    @Test fun autoIsAValidLayerDefaultButSessionBypassIsNot() {
+        assertTrue("auto" in PermissionModeOptions.persistable)
+        assertFalse("bypassPermissions" in PermissionModeOptions.persistable)
+        val command = permissionSettingsCommands("project", JSONObject(), JSONObject().put("defaultMode", "auto"))
+            .single() as ClientCommand.SetDefaultPermissionMode
+        assertEquals("auto", command.mode)
+        assertThrows(IllegalArgumentException::class.java) {
+            permissionSettingsCommands("project", JSONObject(), JSONObject().put("defaultMode", "bypassPermissions"))
+        }
+    }
     @Test fun advancedProvidersPreserveMetadataButRefuseInlineSecrets() {
         val definition=JSONObject("{\"custom\":{\"type\":\"openai\",\"baseUrl\":\"https://api.example.test/v1\",\"models\":[{\"id\":\"model\",\"metadata\":{\"contextWindowTokens\":32000}}]}}")
         validateProviderDefinitions(definition)
         definition.getJSONObject("custom").put("headers",JSONObject().put("Authorization","fixture"))
         assertThrows(IllegalArgumentException::class.java) { validateProviderDefinitions(definition) }
     }
+    @Test fun overriddenProviderAddressCannotHideEmbeddedCredentials() {
+        for (base in listOf("https://user:fixture-hidden@example.test", "https://fixture-hidden@host invalid")) {
+            val source = """{"p":{"type":"openai","baseUrl":"$base","models":["m"],
+                "connections":[{"id":"regional","baseUrl":"https://example.test/v1"}]}}"""
+            val entry = parseProviderImport(source, JSONObject()).entries.single()
+            assertNotNull(entry.error)
+            assertFalse(entry.error!!.contains("fixture-hidden"))
+            assertThrows(IllegalArgumentException::class.java) { mergeProviderImport(JSONObject(), listOf(entry)) }
+        }
+    }
+
+    @Test fun providerReferencesRoundTripButInlineConnectionSecretsStayOut() {
+        val source = """{"p":{"type":"openai","baseUrl":"https://example.test/v1","models":["m"],
+            "apiKeyEnv":"PROVIDER_KEY","credentialIds":["acct1","acct2"],
+            "connections":[{"id":"regional","credentialIds":["acct3"],"apiKeyEnv":"REGIONAL_KEY"}]}}"""
+        val parsed = parseProviderImport(source, JSONObject())
+        assertNull(parsed.entries.single().error)
+        val saved = mergeProviderImport(JSONObject(), parsed.entries).getJSONObject("p")
+        assertEquals("PROVIDER_KEY", saved.getString("apiKeyEnv"))
+        assertEquals("acct3", saved.getJSONArray("connections").getJSONObject(0).getJSONArray("credentialIds").getString(0))
+        fun withConnection(field: String, value: Any): String {
+            val document = JSONObject(source)
+            document.getJSONObject("p").getJSONArray("connections").getJSONObject(0).put(field, value)
+            return document.toString()
+        }
+        for (invalid in listOf(
+            source.replace("acct2", " acct1 "),
+            withConnection("apiKeyEnv", "not an env reference"),
+            withConnection("apiToken", "fixture-hidden"),
+            withConnection("credentialIds", org.json.JSONArray()),
+            withConnection("headers", JSONObject().put("Authorization", "fixture-hidden")),
+            withConnection("custom", JSONObject().put("apiKeyEnv", "MISPLACED")),
+        )) {
+            val result = parseProviderImport(invalid, JSONObject())
+            assertNotNull(result.entries.single().error)
+            assertFalse(result.entries.single().error!!.contains("fixture-hidden"))
+            assertThrows(IllegalArgumentException::class.java) { mergeProviderImport(JSONObject(), result.entries) }
+        }
+    }
+
+    @Test fun mcpNewServersNeverReplaceExistingEntriesAndExplicitRejectionWins() {
+        val config = JSONObject().put("command", "demo")
+        assertTrue(mcpSavePayload("project", " demo ", null, config).getBoolean("create_only"))
+        assertTrue(mcpSavePayload("project", "demo", "other", config).getBoolean("create_only"))
+        assertFalse(mcpSavePayload("project", "demo", "demo", config).getBoolean("create_only"))
+        val approval = JSONObject("""{"enable_all_project_servers":true,"disabled_servers":["demo"]}""")
+        val denied = mcpProjectAccess(approval, "demo")
+        assertFalse(denied.allowed)
+        assertFalse(denied.permits("clear"))
+        assertFalse(denied.permits("approve_all"))
+        assertTrue(denied.permits("approve"))
+        assertTrue(denied.permits("reject"))
+        assertTrue(mcpProjectAccess(approval, "other").allowed)
+        assertFalse(mcpProjectAccess(JSONObject(), "new").allowed)
+        approval.put("enable_all_project_servers", false)
+        assertTrue(mcpProjectAccess(approval, "demo").permits("clear"))
+    }
+
+    @Test fun mcpApprovalCollisionsAndDeleteConfirmationsStayBoundToTheirSource() {
+        val access = mcpProjectAccess(JSONObject(), "my.server", listOf("my.server", "my_server"))
+        assertTrue(access.collision)
+        for (decision in listOf("approve", "reject", "clear", "approve_all")) assertFalse(access.permits(decision))
+        assertFalse(mcpProjectAccess(JSONObject(), "plugin:x", listOf("plugin:x", "plugin_x")).collision)
+        assertEquals("claude_ai_name", mcpApprovalName("claude.ai  name___"))
+        assertEquals("a_b", mcpApprovalName("a😀b"))
+        val row = JSONObject().put("scope", "project").put("revision_sha256", "r1")
+            .put("raw_json", """{"mcpServers":{"demo":{"command":"echo"}}}""")
+        val catalog = JSONObject().put("scopes", org.json.JSONArray().put(row)).toString()
+        val state = SettingsEngineBridge.State(connected = true, generation = 7, catalogs = mapOf("mcp" to catalog))
+        assertFalse(state.canEditMcpApproval())
+        assertTrue(state.copy(snapshot = snapshot()).canEditMcpApproval())
+        assertFalse(state.copy(snapshot = snapshot(locked = listOf("enabledMcpjsonServers"))).canEditMcpApproval())
+        val removal = McpRemoval(7, "project", "demo", "r1")
+        assertTrue(removal.matches(state, "project", "demo"))
+        assertFalse(removal.matches(state.copy(generation = 8), "project", "demo"))
+        assertFalse(removal.matches(state, "user", "demo"))
+        assertFalse(removal.matches(state, "project", "other"))
+        assertFalse(removal.copy(revision = "stale").matches(state, "project", "demo"))
+    }
+
+    @Test fun unresolvedMcpLinksDoNotGrantReplacementOfATypedName() {
+        val rows = listOf("user", "project").map { scope ->
+            JSONObject().put("scope", scope).put("raw_json", """{"mcpServers":{"shared":{"command":"echo"}}}""")
+        }
+        val missing = runCatching { resolveMcpDeepLinkSelection(rows, "missing", "user") }.getOrNull()
+        val ambiguous = runCatching { resolveMcpDeepLinkSelection(rows, "shared", null) }.getOrNull()
+        for (selection in listOf(missing, ambiguous)) {
+            assertNull(selection)
+            assertTrue(mcpSavePayload("user", "shared", selection?.name, JSONObject()).getBoolean("create_only"))
+        }
+        val resolved = resolveMcpDeepLinkSelection(rows, "shared", "project")
+        assertEquals("project", resolved.scope)
+        assertFalse(mcpSavePayload("project", "shared", resolved.name, JSONObject()).getBoolean("create_only"))
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test fun disablingAutomaticApprovalWritesOnlyLocalFlagAndRefreshesMcp() = runTest {
+        val source = SettingsSource()
+        val bridge = SettingsEngineBridge()
+        backgroundScope.launch { bridge.bind(source) }
+        runCurrent()
+        bridge.accept(snapshot(locked = listOf("enabledMcpjsonServers")))
+        assertTrue(runCatching { bridge.disableAutomaticMcpApproval() }.isFailure)
+        bridge.accept(snapshot())
+        bridge.disableAutomaticMcpApproval()
+        val write = source.commands.filterIsInstance<ClientCommand.UpdateSettings>().single()
+        assertEquals(com.lingxi.code.bindings.client.WritableScopeDto.LOCAL, write.destination)
+        assertEquals("""{"enableAllProjectMcpServers":false}""", write.patchJson)
+        assertEquals("get_snapshot", (source.commands.last() as ClientCommand.McpAdmin).command.action)
+    }
+
     @Test fun desktopGroupsAndSearchRemainReachable() {
         assertEquals(listOf("Personal", "Models & services", "Coding", "Advanced"), desktopSettingsEntries.map { it.group }.distinct())
         assertEquals(19, desktopSettingsEntries.size)
@@ -139,6 +298,40 @@ class DesktopSettingsContractTest {
         gate.complete(Unit); write.join()
         assertEquals(commandCount, commands.size)
         assertEquals(before,bridge.state.value)
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test fun agentsAndDiagnosticsFollowTheCurrentEngineOnly() = runTest {
+        val source = SettingsSource()
+        val bridge = SettingsEngineBridge()
+        val binding = backgroundScope.launch { bridge.bind(source) }
+        runCurrent()
+        bridge.refreshAgents()
+        bridge.refreshDiagnostics()
+        assertEquals(listOf(
+            ClientCommand.RefreshListings(listOf(ListingKindDto.AGENTS)),
+            ClientCommand.RefreshListings(listOf(ListingKindDto.STATUS, ListingKindDto.DOCTOR, ListingKindDto.SETTINGS)),
+        ), source.commands.takeLast(2))
+        val agent = AgentDto("reviewer", "Review changes", listOf("Read", "Grep"))
+        val status = StatusSnapshotDto("session", "model", null, 3u, 0.25, 11uL, 4uL, 1u, 2u, 4u, 1u, "start", "/project", "OK", null)
+        val doctor = DoctorReportDto(listOf(DoctorCheckDto("config", CheckStatusDto.WARN, "check")), DoctorSummaryDto(0u, 1u, 0u))
+        assertNull(bridge.state.value.agents)
+        source.clientEvents.emit(ClientEvent.Agents(listOf(agent, AgentDto("Fusion", "", emptyList()))))
+        source.clientEvents.emit(ClientEvent.StatusSnapshot(status))
+        source.clientEvents.emit(ClientEvent.DoctorReport(doctor))
+        runCurrent()
+        assertEquals(listOf(agent), bridge.state.value.agents)
+        assertEquals(status, bridge.state.value.status)
+        assertEquals(doctor, bridge.state.value.doctor)
+        source.clientEvents.emit(ClientEvent.Agents(emptyList()))
+        runCurrent()
+        assertEquals(emptyList<AgentDto>(), bridge.state.value.agents)
+        binding.cancelAndJoin()
+        backgroundScope.launch { bridge.bind(SettingsSource()) }
+        runCurrent()
+        assertNull(bridge.state.value.status)
+        assertNull(bridge.state.value.doctor)
+        assertNull(bridge.state.value.agents)
     }
 
     private class SettingsSource(

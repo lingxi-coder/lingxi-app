@@ -13,6 +13,7 @@ final class UnifiedInboxUITests: XCTestCase {
         app.launchEnvironment["LINGXI_UI_TEST_INBOX"] = "1"
         app.launchEnvironment["LINGXI_ISOLATED_SIM_TEST"] = "1"
         app.launchEnvironment["LINGXI_UI_TEST_INBOX_LOADING"] = "1"
+        app.launchEnvironment["LINGXI_UI_TEST_INBOX_SEARCH"] = "1"
         app.launchArguments += ["-AppleLanguages", "(en)"]
         app.launch()
         app.selectTab(.messages, timeout: 20)
@@ -92,7 +93,17 @@ final class UnifiedInboxUITests: XCTestCase {
         XCTAssertTrue(app.buttons["inbox.add-friend"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["inbox.new-conversation"].exists)
         XCTAssertFalse(app.buttons["inbox.workspace"].exists)
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9)).tap()
+        app.buttons["inbox.search-menu"].tap()
+        let search = app.textFields["inbox.search"]
+        XCTAssertTrue(search.waitForExistence(timeout: 5))
+        search.tap()
+        search.typeText("ALP")
+        XCTAssertTrue(beta.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(alpha.exists)
+        XCTAssertFalse(channel.exists)
+        app.buttons["inbox.close-search"].tap()
+        XCTAssertTrue(beta.waitForExistence(timeout: 5))
+        XCTAssertFalse(search.exists)
         XCTAssertTrue(app.buttons["friends.contacts"].waitForExistence(timeout: 5))
         app.buttons["friends.contacts"].tap()
         XCTAssertTrue(app.collectionViews["friends.list"].waitForExistence(timeout: 5))

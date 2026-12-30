@@ -71,7 +71,6 @@ struct TeamMessageConversation: Equatable, Identifiable, Sendable {
             confirmed: confirmedReadSeq, upper: upper), manual: row.manualUnread)
     }
 
-    var unread: Int { max(0, lastSeq - lastReadSeq) }
     /// The raw SharedBot ID stored on a DM or carried by its explicit `shared_bot:` participant.
     var effectiveSharedBotId: String? { sharedBotId ?? participants.first { $0.hasPrefix("shared_bot:") }.map { String($0.dropFirst(11)) } }
 }
@@ -205,12 +204,16 @@ struct TeamMessage: Decodable, Equatable, Identifiable, Sendable {
     var files: [TeamMessageAttachment] {
         recalled == true || (author.kind == "shared_bot" && restrictedReply == true) ? [] : (attachments ?? [])
     }
-    func notificationObservationID(viewer: String) -> String? {
+    /// A hosted service has no Team task list. In a Team only a matching run can own a Bot notice.
+    func notificationObservationID(viewer: String, teamTaskNotices: Set<String>? = nil) -> String? {
         guard recalled != true else { return nil }
         if author.kind == "user" {
             guard author.uid != viewer,
                   ["text", "status", "question", "task_ref", "app_ref", "visualization"].contains(kind) else { return nil }
             return id
+        }
+        if let teamTaskNotices {
+            return author.kind == "shared_bot" && teamTaskNotices.contains(id) ? id : nil
         }
         guard taskId != nil || author.taskId != nil || waitId != nil else { return nil }
         return id

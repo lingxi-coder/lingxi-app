@@ -30,8 +30,8 @@ function configFixture(t: TestContext) {
 test('incremental Connect polls coalesce and notice external edits, deletion and concurrent writes', async t => {
   const { dir, list, service } = configFixture(t);
   const file = join(dir, 'telegram.json');
-  const revision = randomUUID();
-  const write = (ALLOW: string) => writeFileSync(file, JSON.stringify({ revision, values: { ALLOW, BOT_TOKEN: 'private' } }));
+  const revision = randomUUID(), binding = randomUUID();
+  const write = (ALLOW: string) => writeFileSync(file, JSON.stringify({ revision, binding, values: { ALLOW, BOT_TOKEN: 'private' } }));
   write('12');
   const first = await list();
   const scope = first[0]!.scope;
@@ -80,18 +80,40 @@ test('an unreadable or damaged file cannot poison other channels or be silently 
   await assert.rejects(service.execute({ ...command, action: 'start' }));
   const saved = await service.execute({ action: 'save', scope, id: 'fakechat', revision: '', values: { PORT: '8787' } });
   assert.equal(saved.find(row => row.id === 'fakechat')?.values.PORT, '8787');
-  const repaired = { revision: randomUUID(), values: { ALLOW: '123', BOT_TOKEN: 'c2VjcmV0' } };
+  const repaired = { revision: randomUUID(), binding: randomUUID(), values: { ALLOW: '123', BOT_TOKEN: 'c2VjcmV0' } };
   writeFileSync(path, JSON.stringify(repaired));
   await assert.rejects(service.execute({ ...command, action: 'remove' }), /stale/);
   assert.equal((await list()).find(row => row.id === bad.id)?.values.ALLOW, '123');
-  writeFileSync(path, JSON.stringify({ revision: randomUUID(), values: { ALLOW: 123 } }));
+  writeFileSync(path, JSON.stringify({ revision: randomUUID(), binding: randomUUID(), values: { ALLOW: 123 } }));
   const invalid = (await list()).find(row => row.id === bad.id)!;
   assert.equal(invalid.configError, 'damaged');
   await service.execute({ ...command, action: 'remove', revision: invalid.revision });
   assert.equal(existsSync(path), false);
 });
 
-test('Graph version and port edits keep paused sessions, a new principal clears them, including legacy bindings', async t => {
+test('a file without a binding cannot reuse a revision as a session directory', async t => {
+  const { dir, list, service } = configFixture(t);
+  const id = 'telegram', revision = randomUUID();
+  const file = join(dir, id + '.json');
+  const state = join(dir, id, 'state', revision);
+  mkdirSync(state, { recursive: true });
+  const snapshot = join(state, 'sessions.json');
+  writeFileSync(snapshot, '{"paused":true}');
+  const text = JSON.stringify({ revision, values: { ALLOW: '123', BOT_TOKEN: 'private' } });
+  writeFileSync(file, text);
+  const row = (await list()).find(entry => entry.id === id)!;
+  assert.equal(row.configError, 'damaged');
+  assert.deepEqual(row.values, {});
+  assert.deepEqual(row.saved, []);
+  const command = { id, scope: row.scope, revision: row.revision };
+  await assert.rejects(service.execute({ ...command, action: 'start' }), /config unavailable/);
+  await assert.rejects(service.execute({ ...command, action: 'save', values: { ALLOW: '123', BOT_TOKEN: '' } }), /config unavailable/);
+  assert.equal(readFileSync(file, 'utf8'), text);
+  await service.execute({ ...command, action: 'remove' });
+  assert.equal(readFileSync(snapshot, 'utf8'), '{"paused":true}');
+});
+
+test('Graph version and port edits keep paused sessions, a new principal clears them', async t => {
   const { dir, list, service } = configFixture(t);
   const id = 'whatsapp', { scope } = (await list())[0]!;
   const file = join(dir, id + '.json');
@@ -102,22 +124,21 @@ test('Graph version and port edits keep paused sessions, a new principal clears 
     assert.ok(!JSON.stringify(rows).includes('test-secret'));
     return { file: JSON.parse(readFileSync(file, 'utf8')), revision: rows.find(row => row.id === id)!.revision };
   };
-  const { file: initial } = await save('', values);
-  delete initial.binding;
-  writeFileSync(file, JSON.stringify(initial));
-  const state = join(dir, id, 'state', initial.revision);
+  const { file: initial, revision } = await save('', values);
+  assert.ok(initial.binding);
+  assert.notEqual(initial.binding, initial.revision);
+  const state = join(dir, id, 'state', initial.binding);
   mkdirSync(state, { recursive: true });
   const snapshot = join(state, 'sessions.json');
   writeFileSync(snapshot, '{"paused":true}');
   const update = { ...values, APP_SECRET: '', ACCESS_TOKEN: '', VERIFY_TOKEN: '', GRAPH_VERSION: 'v23.0' };
-  const legacy = (await list()).find(row => row.id === id)!;
-  const upgraded = await save(legacy.revision, update);
-  assert.equal(upgraded.file.binding, initial.revision);
-  const moved = await save(upgraded.revision, { ...update, PORT: '9876' });
-  assert.equal(moved.file.binding, initial.revision);
+  const updated = await save(revision, update);
+  assert.equal(updated.file.binding, initial.binding);
+  const moved = await save(updated.revision, { ...update, PORT: '9876' });
+  assert.equal(moved.file.binding, initial.binding);
   assert.equal(readFileSync(snapshot, 'utf8'), '{"paused":true}');
   const switched = await save(moved.revision, { ...update, PHONE_ID: '2' });
-  assert.notEqual(switched.file.binding, initial.revision);
+  assert.notEqual(switched.file.binding, initial.binding);
   assert.equal(existsSync(snapshot), false);
   // Simulate a detached snapshot that the OS cannot unlink. Removal and
   // replacement should still report the actual on-disk configuration.
@@ -155,17 +176,18 @@ test('channel validation matches numeric sender, room, version and HTTPS origin 
     values: { ALLOW: '@name', BOT_TOKEN: 'test' } }), /invalid ALLOW/);
 });
 
-test('owner namespace separates guests, diagnostic profiles and projects and migrates only a known user', async t => {
-  const root = mkdtempSync(join(tmpdir(), 'im-upgrade-'));
+test('owner namespace separates guests, diagnostic profiles and projects without moving UID directories', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'im-owner-'));
   const legacy = (id: string) => join(root, createHash('sha256').update(id).digest('hex'));
+  const text = JSON.stringify({ revision: randomUUID(), binding: randomUUID(), values: { PORT: '8787' } });
   for (const uid of ['local', 'known']) {
     mkdirSync(legacy(uid));
-    writeFileSync(join(legacy(uid), 'fakechat.json'), JSON.stringify({ revision: randomUUID(), values: { PORT: '8787' } }));
+    writeFileSync(join(legacy(uid), 'fakechat.json'), text);
   }
   let uid: string | undefined = 'local';
   const service = new ImChannels({
     root: join(root, 'v2'), account: () => connectOwner('prod', undefined, uid),
-    legacy: { root, uid: () => uid }, bun: 'unused', entry: 'unused', cli: 'unused',
+    bun: 'unused', entry: 'unused', cli: 'unused',
     vault: { isEncryptionAvailable: () => false, encryptString: () => { throw Error() }, decryptString: () => { throw Error() } },
   });
   t.after(async () => { await service.dispose(); rmSync(root, { recursive: true, force: true }); });
@@ -178,8 +200,13 @@ test('owner namespace separates guests, diagnostic profiles and projects and mig
   assert.equal(guest.revision, '');
   assert.ok(existsSync(legacy('local')));
   uid = 'known';
-  assert.equal((await read()).values.PORT, '8787');
-  assert.ok(!existsSync(legacy('known')));
+  const current = await read();
+  assert.equal(current.revision, '');
+  assert.equal(existsSync(join(root, 'v2')), false);
+  await service.execute({ action: 'save', scope: current.scope, id: 'fakechat', revision: '',
+    values: { PORT: '9876' } });
+  assert.equal((await read()).values.PORT, '9876');
+  for (const key of ['local', 'known']) assert.equal(readFileSync(join(legacy(key), 'fakechat.json'), 'utf8'), text);
   const owners = [connectOwner('prod', undefined, uid), connectOwner('stage', undefined, uid),
     connectOwner('prod', 'diag', uid), connectOwner('prod', undefined, undefined), connectOwner('prod', undefined, 'local')];
   assert.equal(new Set(owners).size, owners.length);

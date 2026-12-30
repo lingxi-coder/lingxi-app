@@ -3,6 +3,9 @@ package com.lingxi.code.remote
 import androidx.annotation.StringRes
 import com.lingxi.code.R
 import com.lingxi.code.bindings.android.RemoteBotStatusFfi
+import com.lingxi.code.bindings.android.RemoteBotWorkspaceDecisionFfi
+import com.lingxi.code.bindings.android.RemoteBotWorkspaceModeFfi
+import com.lingxi.code.bindings.android.RemoteBotWorkspacesFfi
 import com.lingxi.code.bindings.android.RemoteBotSummaryFfi
 import com.lingxi.code.bindings.android.RemoteBotsStateFfi
 import com.lingxi.code.bindings.android.RemoteFfiException
@@ -12,6 +15,25 @@ import com.lingxi.code.bindings.android.RemoteSessionSummaryFfi
  * What the Bots tab (`bots/BotsTab.kt`) needs to know of a computer's Bots and their chats, without any drawing:
  * the data models of the retired Bot page. The tree is built from them by `bots/BotsLogic.kt`.
  */
+
+/** Restrict every operation to an item listed by this Bot's connected host. */
+sealed interface BotFolderAction {
+    data object Load : BotFolderAction
+    data class Add(val path: String, val mode: RemoteBotWorkspaceModeFfi) : BotFolderAction
+    data class Change(val id: String, val mode: RemoteBotWorkspaceModeFfi) : BotFolderAction
+    data class Remove(val id: String) : BotFolderAction
+    data class Decide(val id: String, val decision: RemoteBotWorkspaceDecisionFfi) : BotFolderAction
+
+    fun validFor(snapshot: RemoteBotWorkspacesFfi?): Boolean = when (this) {
+        Load -> true
+        is Add -> path.isNotBlank() && snapshot?.projects?.any { it.path == path } == true
+        is Change -> snapshot?.workspaces?.any { it.workspaceId == id && it.mode != mode } == true
+        is Remove -> snapshot?.workspaces?.any { it.workspaceId == id } == true
+        is Decide -> snapshot?.requests?.any { it.requestId == id } == true
+    }
+}
+
+internal data class BotFolderTarget(val uid: String, val hostId: String, val botId: String, val epoch: Int)
 
 /** The Bots to list for [hostId]: none while the held state is another computer's, still unknown, or says the computer has no Bots to show. */
 fun RemoteBotsState.listFor(hostId: String): List<RemoteBotSummaryFfi> =
@@ -50,7 +72,7 @@ private val BOT_GONE_CODES = setOf("unknown_session", "not_remote_enabled")
 fun remoteBotPageUi(hostId: String, botId: String, bots: RemoteBotsState, chats: RemoteBotChatsState): RemoteBotPageUi {
     val listed = when (val state = if (bots.hostId == hostId) bots.bots else RemoteBotsStateFfi.Unknown) {
         RemoteBotsStateFfi.Unknown -> return RemoteBotPageUi.Loading
-        RemoteBotsStateFfi.Unsupported -> return RemoteBotPageUi.Gone
+        RemoteBotsStateFfi.Unavailable -> return RemoteBotPageUi.Gone
         is RemoteBotsStateFfi.Bots -> state.bots
     }
     val bot = listed.firstOrNull { it.botId == botId } ?: return RemoteBotPageUi.Gone

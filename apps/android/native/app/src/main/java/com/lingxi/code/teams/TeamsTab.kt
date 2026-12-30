@@ -291,6 +291,7 @@ internal fun TeamsTab(joinCode: String?, onJoinCodeHandled: () -> Unit, modifier
                         openConversationId = if (wide) conversationId else "", listState = listState, projectedUnread = projectedUnread,
                         onOpenConversation = ::openConversation, onSwitchTeam = { sheet = "switcher" }, onNew = { sheet = it },
                         onToggleSection = workspace::toggleSection, onLoadConversations = directoryModel::moreConversations,
+                        reportModel = directoryModel,
                         onMarkRead = { workspace.messagingModel.markRead(it.id, it.lastSeq) },
                         onMessageBot = { id -> messageBot(workspace, messaging, uid, id, isCurrent = entryIsCurrent) { openConversation(it) } },
                         onBotExample = { id, example -> messageBot(workspace, messaging, uid, id, example, entryIsCurrent) { openConversation(it) } },

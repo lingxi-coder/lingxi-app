@@ -57,6 +57,21 @@ test('one bulk read populates a directory; changing a shard and switching rooms 
   assert.ok(h.calls.slice(3).every(call => call.ids.length === 1 && call.ids[0] === room));
 });
 
+test('an absent projection cannot acknowledge an existing recipient counter', async t => {
+  const h = setup(), stop = h.open();
+  t.after(stop);
+  h.shard(1); h.directory([room]);
+  await until(() => h.calls.length === 1);
+  h.calls[0]!.resolve({states:[state(room, 4)]});
+  await until(() => h.rows()[0]?.unreadCount === 4);
+  h.shard(2);
+  await until(() => h.calls.length === 2);
+  h.calls[1]!.resolve({states:[{id:room, shard:'1', personalMissing:true, lastReadSeq:0, unreadCount:0}]});
+  await Promise.resolve();
+  h.directory([room]);
+  assert.equal(h.rows()[0]?.unreadCount, 4);
+});
+
 test('access loss hides omitted rows and a membership error prevents cached directory replay', async t => {
   const h = setup(), stop = h.open();
   t.after(stop);

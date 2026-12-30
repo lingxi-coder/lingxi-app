@@ -215,6 +215,15 @@ final class ModelPickerTests: XCTestCase {
         XCTAssertEqual(recents.references(), [])
     }
 
+    func testUnqualifiedPicksAreNeitherReadNorSaved() throws {
+        let (recents, defaults, suite) = try makeRecents()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(["unqualified", "/missing-provider", "missing-model/", "openrouter/nested/id"],
+                     forKey: "conversation.model.recents")
+        recents.record("bare")
+        XCTAssertEqual(recents.references(), ["openrouter/nested/id"])
+    }
+
     func testRecentsPersistAcrossInstances() throws {
         let (recents, defaults, suite) = try makeRecents()
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -252,5 +261,140 @@ final class ModelPickerTests: XCTestCase {
         XCTAssertEqual(
             recents.resolved(against: catalog),
             ["deepseek/deepseek-flash", "openai/gpt-5.5"])
+    }
+}
+
+final class SessionAccountPickerTests: XCTestCase {
+    private let subscription = "openai-chatgpt"
+
+    private func account(_ id: String, priority: UInt32 = 0, api: Bool = false, enabled: Bool = true,
+                         scope: String = "local", generation: UInt64 = 1) -> ProviderAccount {
+        ProviderAccount(accountId: id, providerId: "openai", displayName: "Work",
+            authKind: api ? "api_key" : "oauth", executionBindingId: api ? "openai" : subscription,
+            enabled: enabled, userPriority: priority, configRevision: 8, identityGeneration: generation,
+            credentialRef: .init(storeScope: scope))
+    }
+
+    private func model(_ id: String, binding: String = "openai-chatgpt", accounts: [String]) -> ProviderAccountModelAvailability {
+        .init(providerId: "openai", executionBindingId: binding, modelId: id, eligibleAccountIds: accounts,
+              confirmedAccountIds: [], unverifiedAccountIds: accounts, forbiddenAccountIds: [])
+    }
+
+    private func directory(_ accounts: [ProviderAccount], selection: SessionAccountSelection? = nil,
+                           current: String = "openai-chatgpt/shared", scope: String = "local") -> SessionAccountDirectory {
+        let snapshot = ProviderAccountSnapshot(storeScope: scope, configRevision: 8, accounts: accounts, health: [],
+            modelAvailability: [model("hidden", accounts: ["a"]), model("other", accounts: ["b"]),
+                                model("shared", accounts: ["a", "b", "key", "disabled", "foreign"]),
+                                model("nested/model", binding: "openai", accounts: ["key"]),
+                                model("shared", binding: "openai", accounts: ["key"])])
+        return SessionAccountDirectory(current: current, snapshot: snapshot, selection: selection,
+            visible: ["openai-chatgpt/other", "openai/nested/model", "openai/shared"])
+    }
+
+    func testAccountRequiresTheCurrentCredentialScope() throws {
+        var raw = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(account("a"))) as? [String: Any])
+        raw.removeValue(forKey: "credentialRef")
+        XCTAssertThrowsError(try JSONDecoder().decode(ProviderAccount.self, from: JSONSerialization.data(withJSONObject: raw)))
+        raw["credentialRef"] = ["secretRef": "unused"]
+        XCTAssertThrowsError(try JSONDecoder().decode(ProviderAccount.self, from: JSONSerialization.data(withJSONObject: raw)))
+    }
+
+    func testOnlyExplicitCurrentSelectionsCanBeRestored() throws {
+        let a = account("a"), b = account("b")
+        let request = try directory([a, b]).request(.prefer(.init(a)))
+        let wire = try JSONEncoder().encode(request)
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: wire) as? [String: Any])
+        XCTAssertEqual(Set(json.keys), ["action", "expectedRevision", "storeScope", "expectedModel",
+                                        "targetModel", "confirmMetered", "selection"])
+        XCTAssertEqual(json["expectedModel"] as? String, json["targetModel"] as? String)
+        XCTAssertEqual(json["confirmMetered"] as? Bool, false)
+        let choice = try XCTUnwrap(json["selection"] as? [String: Any])
+        XCTAssertTrue(choice["pinned"] is NSNull)
+        let decoder = JSONDecoder()
+        func read(_ raw: [String: Any]) throws -> SessionAccountSelection {
+            try decoder.decode(SessionAccountSelection.self, from: JSONSerialization.data(withJSONObject: raw))
+        }
+        XCTAssertEqual(try read(choice), request.selection)
+        for key in ["storeScope", "providerId", "executionBindingId", "pinned", "order"] {
+            var incomplete = choice
+            incomplete.removeValue(forKey: key)
+            XCTAssertThrowsError(try read(incomplete), key)
+        }
+        var invalid = choice
+        invalid["order"] = [String]()
+        XCTAssertThrowsError(try read(invalid))
+        let first = try XCTUnwrap((choice["order"] as? [[String: Any]])?.first)
+        invalid["order"] = [first, first]
+        XCTAssertThrowsError(try read(invalid))
+    }
+
+    func testModelsAreBoundToTheExactAccountAndVisibilityWithStableLabels() {
+        let rows = directory([account("a"), account("b", priority: 1), account("key", api: true),
+                              account("disabled", enabled: false), account("foreign", scope: "elsewhere")]).rows
+        XCTAssertEqual(rows.map { $0.account.accountId }, ["a", "b", "key"])
+        XCTAssertEqual(rows.map(\.label), ["Work (1)", "Work (2)", "Work"])
+        XCTAssertEqual(rows.map(\.models), [["openai-chatgpt/shared"],
+                                          ["openai-chatgpt/shared", "openai-chatgpt/other"],
+                                          ["openai/shared", "openai/nested/model"]])
+    }
+
+    func testMeteredPinCarriesOnlyTheConfirmedRouteAndIdentity() throws {
+        let key = account("key", api: true)
+        let identity = SessionAccountSelection.Identity(key)
+        let catalog = directory([key])
+        let action = SessionAccountDirectory.Action.pin(identity, "openai/nested/model")
+        XCTAssertThrowsError(try catalog.request(action))
+        XCTAssertThrowsError(try catalog.request(.pin(identity, "openai-chatgpt/shared"), confirmed: true))
+        XCTAssertThrowsError(try catalog.request(.prefer(identity), confirmed: true))
+        let request = try catalog.request(action, confirmed: true)
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(request)) as? [String: Any])
+        XCTAssertEqual(json["action"] as? String, "set_session_account")
+        XCTAssertEqual(json["storeScope"] as? String, "local")
+        XCTAssertEqual(json["expectedRevision"] as? Int, 8)
+        XCTAssertEqual(json["expectedModel"] as? String, "openai-chatgpt/shared")
+        XCTAssertEqual(json["targetModel"] as? String, "openai/nested/model")
+        XCTAssertEqual(json["confirmMetered"] as? Bool, true)
+        let selection = try XCTUnwrap(json["selection"] as? [String: Any])
+        let pin = try XCTUnwrap(selection["pinned"] as? [String: Any])
+        XCTAssertEqual(Set(pin.keys), ["accountId", "identityGeneration"])
+        XCTAssertEqual(pin["accountId"] as? String, "key")
+        XCTAssertEqual(selection["executionBindingId"] as? String, "openai")
+    }
+
+    func testSelectionRoundTripRestoresOnlyTheMatchingGenerationAndScope() throws {
+        let a = account("a")
+        let catalog = directory([a])
+        let action = SessionAccountDirectory.Action.pin(.init(a), "openai-chatgpt/shared")
+        let request = try catalog.request(action)
+        XCTAssertFalse(request.confirmMetered)
+        let restored = try JSONDecoder().decode(SessionAccountSelection.self, from: JSONEncoder().encode(request.selection))
+        XCTAssertEqual(directory([a], selection: restored).pinned?.account, a)
+        XCTAssertNil(directory([account("a", generation: 2)], selection: restored).pinned)
+        XCTAssertNil(directory([account("a", scope: "other")], selection: restored, scope: "other").pinned)
+        XCTAssertNil(directory([a], selection: restored, current: "openai/shared").pinned)
+        XCTAssertThrowsError(try directory([account("a", generation: 2)]).request(action))
+        XCTAssertThrowsError(try directory([account("a", enabled: false)]).request(action))
+        XCTAssertThrowsError(try directory([a]).request(.pin(.init(a), "openai-chatgpt/hidden")))
+    }
+
+    func testPreferSubscriptionChangesOnlyThisSessionAndAutomaticClearsWithExplicitNull() throws {
+        let a = account("a"), b = account("b", priority: 1), key = account("key", api: true)
+        let accounts = [a, b, key]
+        let first = directory(accounts)
+        let request = try first.request(.prefer(.init(b)))
+        let choice = try XCTUnwrap(request.selection)
+        XCTAssertNil(choice.pinned)
+        XCTAssertEqual(choice.order.map(\.accountId), ["b", "a"])
+        let restored = directory(accounts, selection: choice)
+        XCTAssertEqual(restored.rows.map(\.label), ["Work (2)", "Work (1)", "Work"])
+        XCTAssertEqual(directory(accounts).rows.map(\.label), ["Work (1)", "Work (2)", "Work"])
+        let reset = try restored.request(.automatic)
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(reset)) as? [String: Any])
+        XCTAssertEqual(Set(json.keys), ["action", "expectedRevision", "storeScope", "expectedModel",
+                                        "targetModel", "confirmMetered", "selection"])
+        XCTAssertTrue(json["selection"] is NSNull)
+        XCTAssertEqual(json["expectedModel"] as? String, json["targetModel"] as? String)
+        XCTAssertEqual(json["confirmMetered"] as? Bool, false)
+        XCTAssertEqual(reset.expectedModel, reset.targetModel)
     }
 }

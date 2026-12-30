@@ -30,7 +30,7 @@ struct ModelRecents {
 
     /// The remembered references, most-recently-picked first.
     func references() -> [String] {
-        defaults.stringArray(forKey: Self.storageKey) ?? []
+        (defaults.stringArray(forKey: Self.storageKey) ?? []).filter { !SessionAccountDirectory.binding($0).isEmpty }
     }
 
     /// Record an explicit user pick: move it to the front, keep one entry per
@@ -42,7 +42,7 @@ struct ModelRecents {
     /// with models the user never chose.
     func record(_ reference: String) {
         let trimmed = reference.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
+        guard !SessionAccountDirectory.binding(trimmed).isEmpty else { return }
         var next = references().filter { $0 != trimmed }
         next.insert(trimmed, at: 0)
         defaults.set(Array(next.prefix(Self.limit)), forKey: Self.storageKey)

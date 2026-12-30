@@ -54,6 +54,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -296,6 +297,10 @@ class ChatViewModel(
 
     private fun rejectSessionOwner() {
         sessionOwnerRejected = true
+        clearEditableFollowUps()
+        taskListRefresh = null
+        pendingTaskReads.values.forEach { it.complete(null) }
+        pendingTaskReads.clear()
         _pendingPermission.value = null
         _state.update { it.copy(sessionReady = false, sessionTransitioning = false, statusLine = null) }
         reportConversationLaunchFailed()
@@ -362,6 +367,7 @@ class ChatViewModel(
     private var pendingSubmission: NativeSubmissionGate? = null
     private var pendingNativePrompt: NativePromptSubmission? = null
     private val pendingFollowUps = mutableMapOf<Long, NativeSubmissionGate>()
+    private val editableFollowUps = mutableMapOf<Long, NativeSubmissionGate>()
     private val nativeTurnAdmission = NativeTurnAdmission()
     private var visualizationDraftRevision = 0L
     internal fun visualizationDraftRevision(): Long = visualizationDraftRevision
@@ -393,8 +399,21 @@ class ChatViewModel(
     private val optimisticRowsByToken = mutableMapOf<String, String>()
     private val assistantTranscriptUuidsByIdentity = mutableMapOf<String, List<String>>()
     private val pendingAssistantTranscriptUuids = linkedSetOf<String>()
+    private var pendingContinuationText: String? = null
+    private var pluginToastJob: Job? = null
+
+    private fun showPluginToast(message: String, duration: ULong) {
+        pluginToastJob?.cancel()
+        _state.update { it.copy(pluginToast = message) }
+        pluginToastJob = viewModelScope.launch {
+            delay(duration.coerceAtMost(Int.MAX_VALUE.toULong()).toLong())
+            _state.update { it.copy(pluginToast = null) }
+        }
+    }
     private val assistantRowsByIdentity = mutableMapOf<String, String>()
     private var reasoningBeforeResponse: String? = null
+    private var serverFallbackModel: String? = null
+    private var failedApiTurnToken: Long? = null
     private val assistantReasoningByIdentity = mutableMapOf<String, Pair<String, String>>()
     private var assistantIdentityTurnToken: Long = -1L
     private var durableTurnId: Long? = null
@@ -527,6 +546,12 @@ class ChatViewModel(
 
     /** True while the current transition expects SessionStarted. */
     private var pendingNewSession: Boolean = false
+    // There is no wire request ID. An abandoned read still owns its eventual
+    // reply. A reopened inspector drains it before requesting another offset.
+    private val pendingTaskReads = mutableMapOf<String, CompletableDeferred<ClientEvent.TaskOutputChunk?>>()
+    private var taskListRefresh: TaskListRefresh? = null
+    private val taskMessagesInFlight = mutableSetOf<Pair<String, String>>()
+
     init {
         bindSource()
         viewModelScope.launch {
@@ -560,16 +585,20 @@ class ChatViewModel(
      * source being replaced during provider reconnect.
      */
     private fun bindSource() {
+        taskListRefresh = null
+        pendingTaskReads.values.forEach { it.complete(null) }
+        pendingTaskReads.clear()
         pendingAuthoringRetry = null
         _authoringRetryAvailable.value = false
         optimisticRowsByToken.clear()
+        clearEditableFollowUps()
         assistantTranscriptUuidsByIdentity.clear()
         pendingAssistantTranscriptUuids.clear()
         sourceBindingJob?.cancel()
         queuedOwnerProjection = false
         headlessUiProjection = false
         queuedOwnerAwaitingResume = false
-        _state.update { it.copy(slashCommands = emptyList()) }
+        _state.update { it.copy(slashCommands = emptyList(), fastMode = null, pendingFastMode = null) }
         val boundSource = source
         val generation = sourceGeneration
         sourceBindingJob = viewModelScope.launch {
@@ -705,6 +734,7 @@ class ChatViewModel(
                                 // initial owner/base decision. The ingress and
                                 // private snapshot reply remain independently live.
                                 activationReady.complete(Unit)
+                                if (boundSource is BackgroundRetainableConversationSource) refreshExecutionStatus()
                                 boundSource.attachDurableTurnForUi(afterSequence = durableTurnUiSequence)
                                 if (sourceGeneration == generation && sessionToken == activationToken) {
                                     retainedAttachSubmissionPending = false
@@ -789,6 +819,7 @@ class ChatViewModel(
         if (boundSource.queuedProjectionSessionFor(event)?.let { it != ownerSession } == true) return
         if (boundSource.queuedRecoveryOwnerFor(event) != null) queuedOwnerProjection = true
         val id = boundSource.queuedExecutorFor(event) ?: return
+        retireEditableFollowUp(id)
         queuedOwnerAwaitingResume = false
         if (durableTurnId == id && recoveredTurnToken != null) return
         // A's reply collector can lag the shared observer. Its final buffered
@@ -925,7 +956,11 @@ class ChatViewModel(
             is ClientEvent.UserTranscriptRowIdentity -> {
                 if (!event.rowToken.startsWith("client-turn:")) return
                 val rowIds = event.rowToken.removePrefix("client-turn:").split(',')
-                    .mapNotNull { id -> id.takeIf { it.isNotEmpty() && it.all(Char::isDigit) }?.let { optimisticRowsByToken.remove("client-turn:$it") } }.toSet()
+                    .mapNotNull { id ->
+                        if (id.isEmpty() || !id.all(Char::isDigit)) return@mapNotNull null
+                        id.toLongOrNull()?.let(::retireEditableFollowUp)
+                        optimisticRowsByToken.remove("client-turn:$id")
+                    }.toSet()
                 if (rowIds.isEmpty()) return
                 _state.update { state -> state.copy(messages = state.messages.map { message ->
                     if (message.id in rowIds) message.copy(transcriptUuid = event.uuid) else message
@@ -945,20 +980,8 @@ class ChatViewModel(
                     if (message.id == rowId) message.copy(transcriptUuid = uuids.firstOrNull() ?: message.transcriptUuid, transcriptAliases = message.transcriptAliases + uuids) else message
                 }) }
             }
-            is ClientEvent.SlashCommandCatalog -> _state.update { state ->
-                state.copy(slashCommands = event.commands.mapNotNull { command ->
-                    if (unavailableFusionCommand("/" + command.name.displayText())) return@mapNotNull null
-                    ConversationSlashCommand(
-                        name = command.name.displayText(),
-                        aliases = command.aliases.map { it.displayText() },
-                        argumentHint = command.argumentHint?.displayText(),
-                        argumentNames = command.argumentNames.map { it.displayText() },
-                        description = command.menuDescription ?: command.description.displayText(),
-                        source = command.source,
-                        hidden = command.hidden,
-                    )
-                })
-            }
+            is ClientEvent.SlashCommandCatalog -> applySlashCatalog(event.commands)
+            is ClientEvent.CommandsChanged -> applySlashCatalog(event.commands)
             is ClientEvent.TurnStarted -> {
                 pendingSlash?.takeIf { event.turnId == null || event.turnId.toLong() == it.turnId }?.let { pending ->
                     if (!pending.echoed) {
@@ -1023,8 +1046,20 @@ class ChatViewModel(
             is ClientEvent.AskUserQuestionResolved -> _state.update { s ->
                 s.copy(pendingQuestions = s.pendingQuestions.filterNot { it.requestId == event.requestId })
             }
+            is ClientEvent.UiToast -> showPluginToast(event.text.displayText(), event.timeoutMs)
+            is ClientEvent.UiNotify -> showPluginToast(event.text.displayText(), 4_000uL)
+            is ClientEvent.UiStatus -> _state.update { state ->
+                val text = event.text?.displayText()
+                state.copy(pluginStatuses = if (text == null) state.pluginStatuses - event.plugin
+                    else state.pluginStatuses + (event.plugin to text))
+            }
+            is ClientEvent.SessionStorageState -> if (source !is SideChatSource && source !is ExternalTurnConversationSource) {
+                _state.update { it.copy(storagePaused = event.diskFull) }
+            }
+            is ClientEvent.ModelChanged -> _state.update { if (it.creditsExhausted) it.copy(creditsExhausted = false) else it }
             is ClientEvent.SessionEnded -> _state.update {
-                it.copy(pendingQuestions = emptyList(), compaction = null, promptSuggestion = null, promptSuggestionUuid = null)
+                it.copy(pendingQuestions = emptyList(), compaction = null, promptSuggestion = null, promptSuggestionUuid = null,
+                    storagePaused = false, creditsExhausted = false, confirmedSpeechPrefix = "", pluginStatuses = emptyMap(), pluginToast = null)
             }
             is ClientEvent.CompactionStatus -> _state.update {
                 it.copy(compaction = reduceCompactionStatus(it.compaction, event.phase, event.error))
@@ -1058,9 +1093,52 @@ class ChatViewModel(
                     }
                 }
             }
+            is ClientEvent.TaskOutputChunk -> {
+                pendingTaskReads.remove(event.taskId)?.complete(event)
+            }
+            is ClientEvent.TaskListComplete -> {
+                val refresh = taskListRefresh?.takeIf { it.requestId == event.requestId } ?: return
+                taskListRefresh = null
+                if (refresh.sessionId != _state.value.session.id || _state.value.sessionTransitioning) return
+                if (event.error != null || !refresh.complete(event.activeCount)) {
+                    reportHostError(strings.resolve(R.string.chat_task_refresh_failed, "后台任务列表刷新失败。"))
+                    return
+                }
+                val retained = refresh.listed.keys + refresh.changed
+                _state.update { state ->
+                    state.copy(
+                        backgroundTasks = state.backgroundTasks.filterKeys { it in retained },
+                        activeBackgroundTaskIds = state.activeBackgroundTaskIds.intersect(retained),
+                    )
+                }
+                if (backgroundTurnActive) reportBackgroundTurnState()
+            }
+            is ClientEvent.TaskLifecycle -> {
+                if (sessionOwnerRejected || _state.value.sessionTransitioning) return
+                val receipt = taskLifecycleReceipt(event.eventJson) ?: return
+                taskListRefresh?.changed?.add(receipt.id)
+                _state.update { state ->
+                    val prior = state.backgroundTasks[receipt.id]
+                    val task = BackgroundTaskUi(
+                        taskId = receipt.id, taskType = prior?.taskType?.ifBlank { null } ?: receipt.type.orEmpty(),
+                        description = receipt.description ?: prior?.description.orEmpty(),
+                        status = receipt.status, startedAtMs = prior?.startedAtMs,
+                        error = prior?.error?.takeIf { receipt.status == TaskStatusDto.FAILED },
+                    )
+                    state.copy(
+                        backgroundTasks = state.backgroundTasks + (receipt.id to task),
+                        activeBackgroundTaskIds = state.activeBackgroundTaskIds.withTaskStatus(receipt.id, receipt.status),
+                    )
+                }
+                if (backgroundTurnActive) reportBackgroundTurnState()
+            }
             is ClientEvent.TaskRow -> {
+                taskListRefresh?.listed?.put(event.task.taskId, event.task.status)
                 _state.update {
-                    val task = event.task.toBackgroundTaskUi()
+                    val row = event.task.toBackgroundTaskUi()
+                    val newer = it.backgroundTasks[row.taskId]?.takeIf { taskListRefresh?.changed?.contains(row.taskId) == true }
+                    val task = if (newer == null || newer.status == row.status) row else
+                        row.copy(status = newer.status, error = newer.error)
                     it.copy(
                         backgroundTasks = it.backgroundTasks + (task.taskId to task),
                         activeBackgroundTaskIds = it.activeBackgroundTaskIds.withTaskStatus(task.taskId, task.status),
@@ -1068,22 +1146,37 @@ class ChatViewModel(
                 }
                 if (backgroundTurnActive) reportBackgroundTurnState()
             }
+            is ClientEvent.Attachment -> {
+                val path = when (val attachment = event.attachment) {
+                    is com.lingxi.code.bindings.client.AttachmentDto.NestedMemory -> attachment.displayPath
+                }
+                _state.update { state ->
+                    if (state.sessionTransitioning || path.isBlank() || path in state.workspaceAttachments) state
+                    else state.copy(workspaceAttachments = state.workspaceAttachments + path)
+                }
+            }
+            is ClientEvent.CoordinatorWorker -> _state.update { it.withCoordinatorWorker(event.worker) }
+            is ClientEvent.SessionAgentTranscript -> updateAgentTranscript(event.sessionId, event.agentId) { it.snapshot(event) }
+            is ClientEvent.SessionAgentMessage -> updateAgentTranscript(event.sessionId, event.agentId) { it.append(event.row) }
+            is ClientEvent.SessionAgentTombstone -> updateAgentTranscript(event.sessionId, event.agentId) { it.retract(event.messageUuid) }
             is ClientEvent.SessionAgentList -> _state.update { state ->
                 if (canonicalSessionId(event.sessionId) != canonicalSessionId(state.session.id)) {
                     state
                 } else {
-                    state.copy(sessionAgents = event.agents.map { it.toSessionAgentUi() })
+                    state.withSessionAgents(event.agents, replace = true)
                 }
             }
             is ClientEvent.SessionAgentUpdated -> _state.update { state ->
                 if (canonicalSessionId(event.sessionId) != canonicalSessionId(state.session.id)) {
                     state
                 } else {
-                    val agent = event.agent.toSessionAgentUi()
-                    state.copy(sessionAgents = if (state.sessionAgents.any { it.agentId == agent.agentId }) state.sessionAgents.map { if (it.agentId == agent.agentId) agent else it } else state.sessionAgents + agent)
+                    state.withSessionAgents(listOf(event.agent), replace = false)
                 }
             }
             is ClientEvent.TaskStatusChanged -> {
+                if (event.originSessionId?.let(::canonicalSessionId)?.let { it == canonicalSessionId(_state.value.session.id) } != false) {
+                    taskListRefresh?.changed?.add(event.taskId)
+                }
                 // `TaskStatusDto` is a UniFFI-generated Kotlin ENUM, not a
                 // sealed class — `is` would not compile.
                 val terminal = event.status == TaskStatusDto.COMPLETED || event.status == TaskStatusDto.FAILED
@@ -2001,10 +2094,142 @@ class ChatViewModel(
         durableDiscardWatchdogJob = null
     }
 
+    private fun updateAgentTranscript(session: String, agent: String, mutate: (SessionAgentTranscriptState) -> SessionAgentTranscriptState) {
+        if (agent == "main" || agent.isBlank()) return
+        _state.update { state ->
+            if (state.sessionTransitioning || canonicalSessionId(session) != canonicalSessionId(state.session.id)) state
+            else {
+                val current = state.agentTranscripts[agent] ?: SessionAgentTranscriptState()
+                val updated = mutate(current)
+                if (updated === current) state else state.copy(
+                    agentTranscripts = state.agentTranscripts + (agent to updated),
+                    sessionAgents = if (updated.tombstones == current.tombstones) state.sessionAgents else
+                        state.sessionAgents.map { if (it.agentId == agent) it.copy(latestActivity = null) else it },
+                )
+            }
+        }
+    }
+
+    internal fun loadAgentTranscript(agentId: String) {
+        val state = _state.value
+        val owner = source
+        val token = sessionToken
+        if (agentId == "main" || state.sessionTransitioning || !state.sessionReady ||
+            state.sessionAgents.none { it.agentId == agentId } || state.agentTranscripts[agentId]?.loading == true) return
+        updateAgentTranscript(state.session.id, agentId) { it.copy(loading = true, failed = false) }
+        viewModelScope.launch {
+            if (owner !== source || token != sessionToken) return@launch
+            try {
+                kotlinx.coroutines.withTimeoutOrNull(10_000L) {
+                    owner.submitClientCommand(ClientCommand.LoadSessionAgentTranscript(agentId))
+                    _state.first { it.agentTranscripts[agentId]?.loading != true }
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // Preserve previously received live rows if the snapshot fails.
+            }
+            if (owner === source && token == sessionToken) updateAgentTranscript(state.session.id, agentId) {
+                if (it.loading) it.copy(loading = false, failed = true) else it
+            }
+        }
+    }
+
+    internal val turnFileRecovery = TurnFileRecovery {
+        val state = _state.value
+        if (sessionOwnerRejected || !state.sessionReady || state.sessionTransitioning ||
+            state.streaming || state.cancellationInFlight || pendingSlash != null || !source.turnAdmissionReady) {
+            null
+        } else TurnFileOwner(source, canonicalSessionId(state.session.id), sessionToken, sourceGeneration)
+    }
+
+    internal suspend fun readTaskOutput(taskId: String, offset: ULong): ClientEvent.TaskOutputChunk? {
+        val owner = source
+        val token = sessionToken
+        val state = _state.value
+        if (!state.sessionReady || state.sessionTransitioning || taskId !in state.backgroundTasks) return null
+        fun current(): Boolean = owner === source && token == sessionToken &&
+            state.session.id == _state.value.session.id && taskId in _state.value.backgroundTasks &&
+            _state.value.sessionReady && !_state.value.sessionTransitioning
+        return kotlinx.coroutines.withTimeoutOrNull(10_000L) {
+            while (pendingTaskReads.containsKey(taskId)) pendingTaskReads[taskId]?.await()
+            if (!current()) return@withTimeoutOrNull null
+            val reply = CompletableDeferred<ClientEvent.TaskOutputChunk?>()
+            pendingTaskReads[taskId] = reply
+            viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                try {
+                    owner.submitClientCommand(ClientCommand.TaskOutput(taskId, offset))
+                } catch (error: Exception) {
+                    if (pendingTaskReads[taskId] === reply) pendingTaskReads.remove(taskId)
+                    reply.complete(null)
+                    if (error is CancellationException) throw error
+                }
+            }
+            reply.await()?.takeIf { current() }
+        }
+    }
+
+    internal suspend fun sendTaskMessage(taskId: String, message: String): Boolean {
+        val owner = source
+        val session = _state.value.session.id
+        val token = sessionToken
+        val key = session to taskId
+        fun current(): Boolean = owner === source && token == sessionToken && !sessionOwnerRejected &&
+            owner !is SideChatSource && owner !is ExternalTurnConversationSource &&
+            _state.value.session.id == session && _state.value.sessionReady && !_state.value.sessionTransitioning &&
+            _state.value.backgroundTasks[taskId]?.canMessage == true
+        if (message.isBlank() || !current() || !admitSharing() || !taskMessagesInFlight.add(key)) return false
+        return try {
+            owner.submitClientCommand(ClientCommand.TaskMessage(taskId, message))
+            if (current()) refreshExecutionStatus()
+            current()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            false
+        } finally {
+            taskMessagesInFlight.remove(key)
+        }
+    }
+
+    internal fun stopBackgroundTask(taskId: String) {
+        val owner = source
+        val token = sessionToken
+        val state = _state.value
+        val task = state.backgroundTasks[taskId] ?: return
+        if (!state.sessionReady || state.sessionTransitioning || !task.canStop) return
+        viewModelScope.launch {
+            if (owner !== source || token != sessionToken || _state.value.session.id != state.session.id ||
+                sessionOwnerRejected || !_state.value.sessionReady || _state.value.sessionTransitioning ||
+                _state.value.backgroundTasks[taskId]?.canStop != true) return@launch
+            try {
+                owner.submitClientCommand(ClientCommand.TaskStop(taskId))
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                if (owner === source && token == sessionToken && state.session.id == _state.value.session.id) {
+                    _state.update { it.copy(error = ChatError(
+                        strings.resolve(R.string.chat_task_stop_failed, "任务停止失败，请重试。"), ChatErrorKind.GENERIC)) }
+                }
+                return@launch
+            }
+            if (owner === source && token == sessionToken) refreshExecutionStatus()
+        }
+    }
+
     /** Re-pull durable execution rows after an Android foreground transition. */
     fun refreshExecutionStatus() {
+        val owner = source
+        val refresh = TaskListRefresh(_state.value.session.id)
+        taskListRefresh = refresh
         viewModelScope.launch {
-            runCatching { source.refreshExecutionStatus() }
+            if (taskListRefresh !== refresh || owner !== source) return@launch
+            try {
+                owner.refreshExecutionStatus(refresh.requestId)
+            } catch (error: Exception) {
+                if (taskListRefresh === refresh) taskListRefresh = null
+                if (error is CancellationException) throw error
+            }
         }
     }
 
@@ -2219,6 +2444,9 @@ class ChatViewModel(
                 activeBackgroundTaskIds = emptySet(),
                 backgroundTasks = emptyMap(),
                 sessionAgents = emptyList(),
+                agentTranscripts = emptyMap(),
+                coordinatorWorkers = emptyMap(),
+                workspaceAttachments = emptySet(),
                 liveTurnWaitingForUser = false,
                 sessionMode = null,
             )
@@ -2392,6 +2620,9 @@ class ChatViewModel(
                 activeBackgroundTaskIds = emptySet(),
                 backgroundTasks = emptyMap(),
                 sessionAgents = emptyList(),
+                agentTranscripts = emptyMap(),
+                coordinatorWorkers = emptyMap(),
+                workspaceAttachments = emptySet(),
                 sessionMode = null,
             )
         }
@@ -2465,7 +2696,13 @@ class ChatViewModel(
      * leaves the pending selection untouched. Extracted for reducer tests.
      */
     internal fun applyModelState(engine: EngineModelState) {
-        _state.update { it.copy(reasoning = engine.reasoning) }
+        _state.update {
+            it.copy(
+                reasoning = engine.reasoning,
+                fastMode = engine.fastMode,
+                pendingFastMode = it.pendingFastMode?.takeUnless { target -> target == engine.fastMode },
+            )
+        }
         if (!engine.hasCatalog) return
         val options = EngineModelCatalog.options(engine.available, engine.details)
         val activeRoute = options.firstOrNull { it.id == engine.active } ?: options.first()
@@ -2541,7 +2778,7 @@ class ChatViewModel(
                         canonicalSessionId(row.uuid) == canonicalSessionId(restored.sessionId)
                     }?.title
                     it.copy(session = it.session.copy(id = restored.sessionId, title = catalogTitle ?: it.session.title),
-                        sessionReady = true, sessionMode = restored.mode)
+                        sessionReady = true, sessionMode = restored.mode, storagePaused = false, creditsExhausted = false, confirmedSpeechPrefix = "", pluginStatuses = emptyMap(), pluginToast = null)
                 }
                 reportBackgroundTurnState()
                 return true
@@ -2589,7 +2826,12 @@ class ChatViewModel(
             }
             setNavigationOwner(restored.sessionId, _sourceScope.value)
             _state.value = retained.state.copy(
+                editableQueuedPrompts = emptyMap(),
+                withdrawingQueuedPrompt = null,
                 session = SessionRef(restored.sessionId, title),
+                storagePaused = false, creditsExhausted = false, confirmedSpeechPrefix = "", pluginStatuses = emptyMap(), pluginToast = null,
+                fastMode = current.fastMode,
+                pendingFastMode = current.pendingFastMode,
                 sessionMode = restored.mode,
                 sessionTransitioning = false,
                 sessionReady = activeTurnId == null,
@@ -2610,6 +2852,7 @@ class ChatViewModel(
                 sessionMode = restored.mode,
                 promptSuggestion = null, promptSuggestionUuid = null,
                 messages = restored.transcript, // clear-then-restore (oldest-first)
+                storagePaused = false, creditsExhausted = false, confirmedSpeechPrefix = "", pluginStatuses = emptyMap(), pluginToast = null,
                 visualizationChip = null,
                 visualizationFollowup = null,
                 streamingMessage = null,
@@ -2631,6 +2874,9 @@ class ChatViewModel(
                 activeBackgroundTaskIds = emptySet(),
                 backgroundTasks = emptyMap(),
                 sessionAgents = emptyList(),
+                agentTranscripts = emptyMap(),
+                coordinatorWorkers = emptyMap(),
+                workspaceAttachments = emptySet(),
                 // The plan and every expansion belong to the session that was
                 // just replaced; carrying them across would attribute one
                 // session's checklist to another.
@@ -2878,6 +3124,8 @@ class ChatViewModel(
         // is accepted but its SessionResumed/SessionStarted event is still in
         // flight. Those events do not carry a client operation id.
         if (_state.value.sessionTransitioning && sessionTransitionJob != null) return
+        taskListRefresh = null
+        clearEditableFollowUps()
         sessionToken++
         val token = sessionToken
         pendingResumeId = target.id.takeUnless { newSession }
@@ -2888,6 +3136,10 @@ class ChatViewModel(
         _state.update {
             it.copy(
                 session = target,
+                sessionAgents = emptyList(),
+                agentTranscripts = emptyMap(),
+                coordinatorWorkers = emptyMap(),
+                workspaceAttachments = emptySet(),
                 promptSuggestion = null, promptSuggestionUuid = null,
                 messages = emptyList(),
                 visualizationChip = null,
@@ -2954,6 +3206,21 @@ class ChatViewModel(
         }
     }
 
+    internal fun sessionAccountPicker(current: ChatState, audioIdle: () -> Boolean): SessionAccountPicker? {
+        val owner = (source as? BackgroundRetainableConversationSource)?.engineSourceForBackgroundRetention() ?: return null
+        if (!owner.turnAdmissionReady || sessionOwnerRejected || !current.sessionReady || current.sessionTransitioning ||
+            current.session.id == "new" || current.session.id.isBlank() || current.model.id.isBlank()) return null
+        return SessionAccountPicker(this, owner, sourceGeneration, current.session.id, current.model.id, current.isStreaming, audioIdle)
+    }
+
+    internal fun ownsAccountPicker(picker: SessionAccountPicker): Boolean {
+        val active = _state.value
+        val engine = (source as? BackgroundRetainableConversationSource)?.engineSourceForBackgroundRetention()
+        return !sessionOwnerRejected && engine === picker.source && engine.turnAdmissionReady && sourceGeneration == picker.generation &&
+            active.sessionReady && !active.sessionTransitioning && active.session.id == picker.session &&
+            active.model.id == picker.model && !active.isStreaming && picker.audioIdle()
+    }
+
     /** The engine's ModelChanged event confirms the model shown in the chip. */
     fun selectModel(model: ModelOption) {
         if (sessionOwnerRejected || model.id.isBlank()) return
@@ -2964,6 +3231,36 @@ class ChatViewModel(
                 throw cancelled
             } catch (error: Throwable) {
                 reportHostError(error.message ?: error.toString())
+            }
+        }
+    }
+
+    private fun applySlashCatalog(commands: List<com.lingxi.code.bindings.client.SlashCommandDto>) {
+        val catalog = slashCatalog(
+            commands, sideChat = source is SideChatSource,
+            sideDescription = if (supportsSideChats) strings.resolve(R.string.side_chat_start_description, "开始临时对话") else null,
+        )
+        _state.update { it.copy(slashCommands = catalog) }
+    }
+
+    fun setFastMode(enabled: Boolean) {
+        val current = _state.value
+        if (sessionOwnerRejected || !current.sessionReady || current.sessionTransitioning ||
+            current.pendingFastMode != null || current.fastMode == null || current.fastMode == enabled ||
+            current.model.details?.supportsFastMode != true) return
+        val owner = source
+        val generation = sourceGeneration
+        _state.update { it.copy(pendingFastMode = enabled) }
+        viewModelScope.launch {
+            if (source !== owner || generation != sourceGeneration) return@launch
+            try {
+                owner.submitClientCommand(ClientCommand.SetFastMode(enabled))
+            } catch (error: Exception) {
+                if (source === owner && generation == sourceGeneration) {
+                    _state.update { it.copy(pendingFastMode = null) }
+                    if (error !is CancellationException) reportHostError(error.message ?: error.toString())
+                }
+                if (error is CancellationException) throw error
             }
         }
     }
@@ -3064,6 +3361,7 @@ class ChatViewModel(
             return false
         }
         if (source is ExternalTurnConversationSource) return true
+        if (current.streaming && slashMustWaitForTurn(text, current.slashCommands)) return false
         if (nativeTurnAdmission.blocksFollowUp(current.streaming)) {
             reportHostError(strings.resolve(R.string.chat_turn_preparing_retry, "会话正在准备，请稍后重试。"))
             return false
@@ -3083,6 +3381,45 @@ class ChatViewModel(
             SideChatSendRejection.Nested -> strings.resolve(R.string.side_chat_nested_unavailable, "旁聊中无法创建新的旁聊")
         })
         return false
+    }
+
+    private fun clearEditableFollowUps() {
+        editableFollowUps.clear()
+        _state.update { it.copy(editableQueuedPrompts = emptyMap(), withdrawingQueuedPrompt = null) }
+    }
+
+    private fun retireEditableFollowUp(id: Long) {
+        if (editableFollowUps.remove(id) == null) return
+        _state.update { it.copy(editableQueuedPrompts = it.editableQueuedPrompts - id) }
+    }
+
+    fun withdrawQueuedPrompt(id: Long) {
+        val gate = editableFollowUps[id] ?: return
+        val state = _state.value
+        if (sessionOwnerRejected || !state.sessionReady || state.sessionTransitioning || state.cancellationInFlight ||
+            state.withdrawingQueuedPrompt != null) return
+        val owner = source
+        val session = canonicalSessionId(state.session.id)
+        _state.update { it.copy(withdrawingQueuedPrompt = id) }
+        viewModelScope.launch {
+            try {
+                if (owner.withdrawQueuedPrompt(session, id)) {
+                    // The original composer gate owns images, visualization and
+                    // the revision at clear time. Never replace a newer draft.
+                    gate.rejectKnown()
+                } else if (editableFollowUps[id] === gate) {
+                    retireEditableFollowUp(id)
+                    reportHostError(strings.resolve(R.string.chat_queued_edit_late, "这条消息已开始处理，无法撤回。"))
+                }
+            } catch (failure: Exception) {
+                if (failure is CancellationException) throw failure
+                if (editableFollowUps[id] === gate) {
+                    reportHostError(strings.resolve(R.string.chat_queued_edit_failed, "无法确认撤回，请检查队列后重试。"))
+                }
+            } finally {
+                _state.update { if (it.withdrawingQueuedPrompt == id) it.copy(withdrawingQueuedPrompt = null) else it }
+            }
+        }
     }
 
     fun send(
@@ -3171,6 +3508,7 @@ class ChatViewModel(
         if (isManualCompactCommand(trimmed)) {
             if (images.isNotEmpty() || _state.value.streaming) { onNotAdmitted?.invoke(); return }
             val compactSource = source
+            recordLocalCommandSubmission(trimmed)
             val compactMessage = Message(role = Role.User, sentAtMs = System.currentTimeMillis(), text = trimmed)
             savedState?.set(KEY_DRAFT, "")
             _state.update {
@@ -3223,10 +3561,13 @@ class ChatViewModel(
             optimisticRowsByToken["client-turn:$queuedTurnId"] = queuedUserMessage.id
             val queuedSource = source
             val queuedGeneration = sourceGeneration
+            val queuedSessionToken = sessionToken
             val queuedAdmission = NativeSubmissionGate {
-                if (source !== queuedSource || sourceGeneration != queuedGeneration) return@NativeSubmissionGate
-                optimisticRowsByToken.remove("client-turn:$queuedTurnId")
-                _state.update { it.copy(messages = it.messages.filterNot { row -> row.id == queuedUserMessage.id }) }
+                if (source === queuedSource && sourceGeneration == queuedGeneration && sessionToken == queuedSessionToken) {
+                    retireEditableFollowUp(queuedTurnId)
+                    optimisticRowsByToken.remove("client-turn:$queuedTurnId")
+                    _state.update { it.copy(messages = it.messages.filterNot { row -> row.id == queuedUserMessage.id }) }
+                }
                 onNotAdmitted?.invoke()
             }
             pendingFollowUps[queuedTurnId] = queuedAdmission
@@ -3250,6 +3591,14 @@ class ChatViewModel(
                     else {
                         queuedSource.submitQueuedPrompt(command, queuedOwnerTurnId, queuedAdmission::enter) {
                             viewModelScope.launch { queuedAdmission.rejectKnown() }
+                        }
+                        if (queuedSource.canWithdrawQueuedPrompt && queuedAdmission.hasEntered() &&
+                            onNotAdmitted != null && origin == ConversationTurnOrigin.Ordinary &&
+                            source === queuedSource && sourceGeneration == queuedGeneration && sessionToken == queuedSessionToken &&
+                            durableTurnId != queuedTurnId && optimisticRowsByToken["client-turn:$queuedTurnId"] == queuedUserMessage.id
+                        ) {
+                            editableFollowUps[queuedTurnId] = queuedAdmission
+                            _state.update { it.copy(editableQueuedPrompts = it.editableQueuedPrompts + (queuedTurnId to trimmed)) }
                         }
                     }
                 } catch (failure: Throwable) {
@@ -3361,14 +3710,9 @@ class ChatViewModel(
             val rejected = { admission.reject(); Unit }
             val knownRejected = { admission.rejectKnown(); Unit }
             val replyStream = when {
-                isSlash && turnSource is EngineConversationSource ->
-                    turnSource.submitSlashForComposer(text.toClientTextDto(), images, submittedTurnId, rejected, admission::enter)
-                isSlash && turnSource is RecoveringConversationSource ->
-                    turnSource.submitSlashForComposer(text.toClientTextDto(), images, submittedTurnId, rejected, admission::enter)
-                isSlash -> {
-                    if (!admission.enter()) throw CancellationException("Turn cancelled before submission")
-                    slashCommandSource!!.submitSlashCommand(text.toClientTextDto(), images, submittedTurnId)
-                }
+                isSlash -> slashCommandSource!!.submitSlashCommand(
+                    text.toClientTextDto(), images, submittedTurnId, rejected, admission::enter,
+                )
                 recording != null && turnSource is EngineConversationSource ->
                     turnSource.submitWithRecording(
                         submittedText, images, submittedTurnId, visualizationChip?.reference, promptMode,
@@ -3508,6 +3852,23 @@ class ChatViewModel(
         }
     }
 
+    /** SendPrompt and RunSlashCommand already account for suggestions in the runtime. */
+    internal fun recordLocalCommandSubmission(raw: String) {
+        val current = _state.value
+        val owner = source
+        if (sessionOwnerRejected || current.streaming || !current.sessionReady || current.sessionTransitioning ||
+            owner is SideChatSource || owner is ExternalTurnConversationSource) return
+        if (!isManualCompactCommand(raw) && composerControlCommand(raw, current.slashCommands) == null) return
+        val generation = sourceGeneration
+        val token = sessionToken
+        _state.update { it.copy(promptSuggestion = null, promptSuggestionUuid = null) }
+        viewModelScope.launch {
+            if (owner !== source || generation != sourceGeneration || token != sessionToken ||
+                current.session.id != _state.value.session.id || _state.value.sessionTransitioning) return@launch
+            runCatching { owner.submitClientCommand(ClientCommand.RecordPromptSuggestionSubmission(raw.trim())) }
+        }
+    }
+
     fun promptSuggestionFeedback(sessionId: String, uuid: String, action: String) {
         viewModelScope.launch {
             runCatching { source.submitClientCommand(ClientCommand.PromptSuggestionFeedback(sessionId, uuid, action)) }
@@ -3532,6 +3893,9 @@ class ChatViewModel(
     fun dismissCompactRejection() { _state.update { it.copy(compactRejectionId = null) } }
 
     fun dismissCommandResult() { _state.update { it.copy(commandResult = null) } }
+    internal fun showLocalCommandResult(output: ConversationCommandOutput) {
+        _state.update { it.copy(commandResult = output) }
+    }
 
     /** Dismiss the persistent error banner (its × affordance). */
     fun dismissError() {
@@ -3614,7 +3978,21 @@ class ChatViewModel(
      */
     internal fun reduce(event: ReplyEvent, token: Long = turnToken) {
         if (token != turnToken) return // stale turn — its session was abandoned
+        if (event is ReplyEvent.ToolActivity && event.status == AgentToolStatus.Running &&
+            event.id != null && event.elapsedMs != null && event.header == null) {
+            _state.update { state ->
+                val run = state.agentRun ?: return@update state
+                val next = run.advanceToolClock(event.id, event.elapsedMs)
+                if (next === run) state else state.copy(agentRun = next)
+            }
+            return
+        }
         if (event is ReplyEvent.End && settledSlashToken == token) return // mapper's trailing End cannot recreate a utility run
+        if (assistantIdentityTurnToken != token || event is ReplyEvent.Thinking || event is ReplyEvent.End ||
+            event is ReplyEvent.Completed || event is ReplyEvent.Error) serverFallbackModel = null
+        if (assistantIdentityTurnToken != token || event is ReplyEvent.End || event is ReplyEvent.Completed ||
+            event is ReplyEvent.Error || event is ReplyEvent.Thinking) pendingContinuationText = null
+        if (assistantIdentityTurnToken != token || event is ReplyEvent.Thinking) failedApiTurnToken = null
         if (assistantIdentityTurnToken != token) {
             assistantIdentityTurnToken = token
             pendingAssistantIdentity = null
@@ -3633,6 +4011,8 @@ class ChatViewModel(
             is ReplyEvent.Thinking -> _state.update {
                 it.copy(
                     streaming = true,
+                    creditsExhausted = false,
+                    confirmedSpeechPrefix = "",
                     agentRun = (it.agentRun ?: AgentRunState(turnId = token))
                         .appendReasoning(""),
                 )
@@ -3647,6 +4027,14 @@ class ChatViewModel(
                 )
             }
 
+            is ReplyEvent.QueryModelChange -> serverFallbackModel = event.toModel.takeIf { it.isNotBlank() }
+            is ReplyEvent.TerminalApiError -> {
+                failedApiTurnToken = token
+                _state.update { state ->
+                    val diagnostic = state.streamingMessage?.text.orEmpty()
+                    state.copy(creditsExhausted = isCreditExhaustion(event.status, diagnostic), confirmedSpeechPrefix = "")
+                }
+            }
             is ReplyEvent.Delta -> _state.update { s ->
                 val run = (s.agentRun ?: AgentRunState(turnId = token)).markGenerating()
                 val live = s.streamingMessage
@@ -3654,13 +4042,16 @@ class ChatViewModel(
                     s.copy(
                         streaming = true,
                         streamingMessage = live.appendingStreamText(event.text),
+                        confirmedSpeechPrefix = if (failedApiTurnToken == token) "" else live.text,
                         agentRun = run,
                     )
                 } else {
                     // First delta of the turn: open a new assistant message.
                     s.copy(
                         streaming = true,
-                        streamingMessage = Message(role = Role.Ai, text = event.text, transcriptUuid = pendingAssistantTranscriptUuids.firstOrNull(), transcriptAliases = pendingAssistantTranscriptUuids.toSet(), streamed = true),
+                        confirmedSpeechPrefix = "",
+                        streamingMessage = Message(role = Role.Ai, text = event.text, servedModel = serverFallbackModel,
+                            transcriptUuid = pendingAssistantTranscriptUuids.firstOrNull(), transcriptAliases = pendingAssistantTranscriptUuids.toSet(), streamed = true),
                         agentRun = run,
                     )
                 }
@@ -3698,6 +4089,7 @@ class ChatViewModel(
                 val sessionId = current.session.id
                 val update = event.update
                 val existing = current.shellTools.firstOrNull { it.taskId == update.taskId }
+                if (existing != null && existing.sessionId != sessionId) return@update current
                 val replacement = when (update) {
                     is ShellToolUpdate.Started -> ShellToolCardState(
                         sessionId = sessionId,
@@ -3705,19 +4097,28 @@ class ChatViewModel(
                         command = update.command,
                         cwd = update.cwd,
                     )
-                    is ShellToolUpdate.Heartbeat -> existing
-                        ?.takeIf { it.sessionId == sessionId }
-                        ?.copy(durationMs = update.elapsedMs)
-                    is ShellToolUpdate.Finished -> existing
-                        ?.takeIf { it.sessionId == sessionId }
-                        ?.copy(
+                    is ShellToolUpdate.Heartbeat -> {
+                        if (existing?.status != ShellToolStatus.Running || update.elapsedMs < 0 ||
+                            existing.durationMs?.let { it / 1000 >= update.elapsedMs / 1000 } == true) return@update current
+                        return@update current.copy(
+                            shellTools = current.shellTools.map { if (it === existing) it.copy(durationMs = update.elapsedMs) else it },
+                            agentRun = current.agentRun?.advanceToolClock(update.taskId, update.elapsedMs),
+                        )
+                    }
+                    is ShellToolUpdate.Finished -> {
+                        // Recovery may miss the start. Keep the authenticated
+                        // result, but never invent a command to run again.
+                        val card = existing ?: if (current.agentRun?.active == true)
+                            ShellToolCardState(sessionId, update.taskId, command = "") else null
+                        card?.copy(
                             stdout = update.stdout,
                             stderr = update.stderr,
                             exitCode = update.exitCode,
-                            durationMs = update.elapsedMs ?: existing.durationMs,
+                            durationMs = update.elapsedMs ?: card.durationMs,
                             status = update.status,
                             truncated = update.truncated,
                         )
+                    }
                 }
                 if (replacement == null) {
                     current
@@ -3852,6 +4253,21 @@ class ChatViewModel(
                 }
                 reasoningBeforeResponse = null
             }
+            is ReplyEvent.Tombstone -> {
+                pendingAssistantTranscriptUuids.remove(event.uuid)
+                _state.update { it.withoutSupersededRows(setOf(event.uuid)) }
+            }
+            is ReplyEvent.Continuation -> {
+                val removed = event.replaces.toSet()
+                pendingAssistantTranscriptUuids.removeAll(removed)
+                _state.update { it.withoutSupersededRows(removed) }
+                pendingContinuationText = event.prefix
+            }
+            ReplyEvent.AssistantBlockStart -> {
+                val prefix = pendingContinuationText
+                pendingContinuationText = null
+                if (prefix != null) reduce(ReplyEvent.Delta(prefix), token)
+            }
             is ReplyEvent.MessageRetracted -> {
                 val rowId = assistantRowsByIdentity.remove(event.messageId)
                 val reasoning = assistantReasoningByIdentity.remove(event.messageId)
@@ -3891,7 +4307,9 @@ class ChatViewModel(
                 pendingAssistantIdentity = null
                 _state.update { state ->
                     val uuids = assistantTranscriptUuidsByIdentity[identity].orEmpty().ifEmpty { pendingAssistantTranscriptUuids.toList() }
-                    val completed = (state.streamingMessage?.let { live -> message.copy(id = live.id, streamed = true) } ?: message)
+                    val completed = (state.streamingMessage?.let { live ->
+                        message.copy(id = live.id, streamed = true, servedModel = live.servedModel)
+                    } ?: message)
                         .copy(transcriptUuid = message.transcriptUuid ?: uuids.firstOrNull(), transcriptAliases = message.transcriptAliases + uuids)
                         .withReceiptTime()
                     pendingAssistantTranscriptUuids.clear()
@@ -3954,10 +4372,11 @@ class ChatViewModel(
             is ReplyEvent.Completed -> {
                 nativeTurnAdmission.clear()
                 turnJob = null
+                val failed = failedApiTurnToken == token
                 emitTurnCompletion(
                     token = token,
-                    outcome = ConversationTurnOutcome.Completed,
-                    finalAssistantText = (
+                    outcome = if (failed) ConversationTurnOutcome.Failed else ConversationTurnOutcome.Completed,
+                    finalAssistantText = if (failed) "" else (
                         _state.value.streamingMessage?.text
                             ?: event.message.text
                         ),
@@ -3972,7 +4391,7 @@ class ChatViewModel(
                     // or they die with it when the next turn starts.
                     val settled = s.settleTurn(
                         run = (s.agentRun ?: AgentRunState(turnId = token))
-                            .finish(AgentRunOutcome.Completed),
+                            .finish(if (failed) AgentRunOutcome.Failed else AgentRunOutcome.Completed),
                         settling = completed.withReceiptTime(),
                     )
                     s.copy(
@@ -3988,10 +4407,11 @@ class ChatViewModel(
             is ReplyEvent.End -> {
                 nativeTurnAdmission.clear()
                 turnJob = null
+                val failed = failedApiTurnToken == token
                 emitTurnCompletion(
                     token = token,
-                    outcome = ConversationTurnOutcome.Completed,
-                    finalAssistantText = _state.value.streamingMessage?.text.orEmpty(),
+                    outcome = if (failed) ConversationTurnOutcome.Failed else ConversationTurnOutcome.Completed,
+                    finalAssistantText = if (failed) "" else _state.value.streamingMessage?.text.orEmpty(),
                 )
                 _state.update {
                     val run = it.agentRun ?: AgentRunState(turnId = token)
@@ -3999,7 +4419,9 @@ class ChatViewModel(
                     // THIS is the settle point a real turn takes — it has to
                     // absorb the run's tool calls too, not just `Completed`.
                     val settled = it.settleTurn(
-                        run = if (run.outcome == AgentRunOutcome.Running) {
+                        run = if (failed) {
+                            run.finish(AgentRunOutcome.Failed)
+                        } else if (run.outcome == AgentRunOutcome.Running) {
                             run.finish(AgentRunOutcome.Completed)
                         } else {
                             run

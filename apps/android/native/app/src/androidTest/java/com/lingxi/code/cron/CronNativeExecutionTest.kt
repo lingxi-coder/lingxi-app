@@ -86,7 +86,7 @@ class CronNativeExecutionTest {
                 val beforeController = transcriptFiles()
                 val controller = buildEngine(scheduler = true)
                 try {
-                val placeholder = controller.workspaceState().sessionId.removePrefix("sess:")
+                val placeholder = controller.workspaceState().sessionId
                 assertEquals("Cron controller must not create a transcript", beforeController, transcriptFiles())
                 assertTrue("Controller cannot submit conversation commands", runCatching { controller.submit(ClientCommand.GetConversationControls) }.isFailure)
                 delay(100)
@@ -102,8 +102,7 @@ class CronNativeExecutionTest {
                             override suspend fun confirmOwner(reservation: CronOwnerReservationDto): Boolean = true
                         })
                         return try {
-                            if (occurrence == null) controller.runCronTaskNow(id, admission)
-                            else controller.runCronTaskNowAt(id, occurrence, admission)
+                            controller.runCronTaskNowAt(id, occurrence ?: System.currentTimeMillis().toULong(), admission)
                         } finally {
                             kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
                                 try { admission.cancelAndWait() } finally { admission.destroy() }
@@ -130,10 +129,10 @@ class CronNativeExecutionTest {
                         }
                         assertNotNull("Configured task must produce a result", fired)
                         assertEquals("Native execution failed: ${fired?.status}", CronFireStatusDto.Ok, fired!!.status)
-                        return requireNotNull(fired.sessionId).removePrefix("sess:")
+                        return requireNotNull(fired.sessionId)
                     }
                     val humanWorkspace = engine.workspaceState()
-                    val human = humanWorkspace.sessionId.removePrefix("sess:")
+                    val human = humanWorkspace.sessionId
                     engine.submit(ClientCommand.SendPrompt(
                         text = ClientTextDto("Create the offline test anchor".map { it.code.toUShort() }),
                         visualizationContext = null, promptMode = null, images = emptyList(), turnId = null,
@@ -155,20 +154,20 @@ class CronNativeExecutionTest {
                         .withReasoning(ReasoningSelectionDto.Level("high"))
                         .change("sessionMode", "code").change("sessionScopeKey", "scheduled")
                     val prompt = "cron-native-fixture: Reply with a brief confirmation. Do not call tools."
-                    val fresh = store.createConfigured("0 9 * * *", prompt, true, fixed.json)
+                    val fresh = store.createConfigured("0 9 * * *", prompt, true, fixed.json, null)
                     val first = fire(fresh.id)
                     val second = fire(fresh.id)
                     assertNotEquals("new_session must allocate each run", first, second)
-                    val dedicated = store.createConfigured("0 9 * * *", prompt, true, fixed.change("runMode", "task_session").json)
+                    val dedicated = store.createConfigured("0 9 * * *", prompt, true, fixed.change("runMode", "task_session").json, null)
                     val owned = fire(dedicated.id)
                     assertEquals("task_session must reuse its durable conversation", owned, fire(dedicated.id))
                     val selected = store.createConfigured("0 9 * * *", prompt, true,
                         fixed.change("runMode", "selected_session").change("targetSessionId", human)
                             .change("targetSessionTranscriptPath", humanWorkspace.transcriptPath)
-                            .change("targetSessionMode", "code").change("targetSessionScopeKey", "scheduled").json)
+                            .change("targetSessionMode", "code").change("targetSessionScopeKey", "scheduled").json, null)
                     assertEquals("selected_session must continue the chosen conversation", human, fire(selected.id))
                     val after = controls()
-                    val oneShot = store.createConfigured("0 9 * * *", prompt, false, fixed.json)
+                    val oneShot = store.createConfigured("0 9 * * *", prompt, false, fixed.json, null)
                     fire(oneShot.id)
                     val completed = store.list().first { it.id == oneShot.id }
                     assertEquals("completed", CronAutomation.from(completed).status)

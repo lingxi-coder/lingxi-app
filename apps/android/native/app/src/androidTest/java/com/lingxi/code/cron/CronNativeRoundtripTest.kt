@@ -35,7 +35,7 @@ class CronNativeRoundtripTest {
                 .change("sessionMode", "code").change("sessionScopeKey", "scheduled")
             val store = buildAndroidCronStore(root.path, File(root, "runtime").path, null)
             val created = try {
-                val task = store.createConfigured("0 9 * * *", "Summarize changes", true, config.json)
+                val task = store.createConfigured("0 9 * * *", "Summarize changes", true, config.json, null)
                 assertEquals("provider/model", CronAutomation.from(task).model)
                 store.updateAutomation(task.id, config.change("status", "paused").json)
             } finally { store.destroy() }
@@ -101,7 +101,7 @@ class CronNativeRoundtripTest {
                 try {
                     if (pass == 0) {
                         val state = engine.workspaceState()
-                        id = state.sessionId.removePrefix("sess:")
+                        id = state.sessionId
                         transcriptPath = state.transcriptPath.takeIf(String::isNotBlank)
                         checkNotNull(transcriptPath)
                         engine.submit(ClientCommand.SendPrompt(
@@ -120,7 +120,7 @@ class CronNativeRoundtripTest {
                         while (true) {
                             when (val event = events.receive()) {
                                 is ClientEvent.SessionResumed -> {
-                                    assertEquals(checkNotNull(id), event.sessionId.removePrefix("sess:"))
+                                    assertEquals(checkNotNull(id), event.sessionId)
                                     return@withTimeout
                                 }
                                 is ClientEvent.Error -> error(event.message.displayText())

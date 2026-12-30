@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// The root of the Teams tab (spec §6.1): the conversations of the selected team in three collapsible
 /// groups, with the unread state, a message preview and the time of each. The data is the selected team's
@@ -95,14 +96,22 @@ struct TeamsListView: View {
                         }
                     }
                 }
-                if let model, !model.tasks.isEmpty {
+                if let model, query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, ready, !model.revoked {
                     Section("teams_recent_tasks") {
+                        TeamTaskReportExport(model: model, team: team, viewer: uid)
+                            .id("\(uid):\(team.id):\(team.generation)")
                         ForEach(model.tasks) { task in
                             let bot = roster.bot(task.sharedBotId)
-                            TeamTaskCard(task: task, botName: bot?.name ?? strings.bot, viewer: TeamMemberRef(uid: uid, generation: team.generation),
-                                         maintainer: bot?.maintainer,
-                                         cards: bots, tasks: model.tasks,
-                                         recipientName: task.wait.flatMap { wait in roster.memberName(wait.recipient.uid) } ?? strings.member)
+                            VStack(alignment: .leading, spacing: 4) {
+                                TeamTaskCard(task: task, botName: bot?.name ?? strings.bot, viewer: TeamMemberRef(uid: uid, generation: team.generation),
+                                             maintainer: bot?.maintainer,
+                                             cards: bots, tasks: model.tasks,
+                                             recipientName: task.wait.flatMap { wait in roster.memberName(wait.recipient.uid) } ?? strings.member)
+                                if labels[task.conversationId] != nil, task.conversationId != selectedConversation {
+                                    Button("inbox_open_conversation") { onOpen(task.conversationId) }
+                                        .buttonStyle(.borderless)
+                                }
+                            }
                         }
                     }
                 }
@@ -340,5 +349,62 @@ struct TeamsListView: View {
             }
         }
         .accessibilityIdentifier("teams.row.\(conversation.id)")
+    }
+}
+
+private struct TaskReportFile: FileDocument {
+    static var readableContentTypes: [UTType] { [.json, .commaSeparatedText] }
+    let bytes: Data
+    init(bytes: Data) { self.bytes = bytes }
+    init(configuration: ReadConfiguration) throws { bytes = configuration.file.regularFileContents ?? Data() }
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper { FileWrapper(regularFileWithContents: bytes) }
+}
+
+private struct TeamTaskReportExport: View {
+    let model: TeamMessagingModel
+    let team: TeamSummary
+    let viewer: String
+    @State private var generating: Task<Void, Never>?
+    @State private var document: TaskReportFile?
+    @State private var contentType: UTType = .json
+    @State private var exporting = false
+    @State private var errorKey: String?
+
+    var body: some View {
+        DisclosureGroup("teams_report_export") {
+            Text("teams_report_intro").font(.caption).foregroundStyle(.secondary)
+            if generating != nil { ProgressView("teams_report_generating") }
+            if let errorKey { Text(LocalizedStringKey(errorKey)).font(.caption).foregroundStyle(.red) }
+            HStack {
+                Button("JSON") { export(csv: false) }
+                Button("CSV") { export(csv: true) }
+            }
+            .buttonStyle(.borderless)
+            .disabled(generating != nil || exporting || model.offline || model.revoked)
+        }
+        .fileExporter(isPresented: $exporting, document: document, contentType: contentType, defaultFilename: "my-task-summaries") { result in
+            if case .failure = result { errorKey = "teams_error_sync_failed" }
+            document = nil
+        }
+        .onDisappear { generating?.cancel(); generating = nil }
+    }
+
+    private func export(csv: Bool) {
+        guard generating == nil, !exporting, !model.offline, !model.revoked else { return }
+        errorKey = nil
+        generating = Task { @MainActor in
+            do {
+                let data = try await model.taskReport(team: team, viewer: viewer, csv: csv)
+                try Task.checkCancellation()
+                contentType = csv ? .commaSeparatedText : .json
+                document = TaskReportFile(bytes: data)
+                exporting = true
+            } catch {
+                guard !Task.isCancelled else { return }
+                let code = (error as? TeamMessageFailure)?.code ?? "SERVICE_UNAVAILABLE"
+                errorKey = code == "TASK_REPORT_CURSOR_LOOP" ? "teams_report_cursor_loop" : TeamsErrors.key(code)
+            }
+            generating = nil
+        }
     }
 }

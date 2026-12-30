@@ -31,6 +31,23 @@ class ScopeStateStoreTest {
 
     private fun store() = ScopeStateStore(File(temp.root, "scope-state.json"))
 
+    @Test fun manualSessionOrderPersistsBySectionWithoutChangingPinsOrDrafts() = runTest {
+        val store = store()
+        store.persistSessionPinned("s1", 5L)
+        store.persistConversationDraft("global", "s1", "draft")
+        assertTrue(store.readSessionOrders().isEmpty())
+        store.persistSessionOrder("code:project.a", listOf("s2", "s1"))
+        store.persistSessionOrder("chat:project.a", listOf("s5", "s3"))
+        store.persistSessionOrder("chat:global", listOf("a", "b"))
+        store.persistSessionOrder("code:global", listOf("c", "d"))
+        val restored = store()
+        assertEquals(mapOf("code:project.a" to listOf("s2", "s1"), "chat:project.a" to listOf("s5", "s3"),
+            "chat:global" to listOf("a", "b"), "code:global" to listOf("c", "d")),
+            restored.readSessionOrders())
+        assertEquals(5L, restored.readPinnedSessions()["s1"])
+        assertEquals("draft", restored.readConversationDraft("global", "s1"))
+    }
+
     @Test
     fun `an observed owner registry deleted while a write is staged stays missing`() = runTest {
         val file = File(temp.root, "scope-state.json")
@@ -204,7 +221,7 @@ class ScopeStateStoreTest {
         first.persistActiveSelection("global", SessionMode.Chat)
         first.persistLastActiveSession("global#chat", "chat-session")
         val id = "19587a33-0725-48db-abca-8a2aed345f6b"
-        assertTrue(first.claimSessionOwner("sess:$id", "global", SessionMode.Chat))
+        assertTrue(first.claimSessionOwner(id, "global", SessionMode.Chat))
         assertFalse(first.claimSessionOwner(id, "project.a", SessionMode.Chat))
         assertFalse(first.claimSessionOwner(id, "global", SessionMode.Code))
         val reopened = store()
@@ -357,7 +374,7 @@ class ScopeStateStoreTest {
     fun `handoff draft and backlink survive UTF16 units and a new store instance`() = runTest {
         val draft = "before\uD800middle\uDC00 after \uD83D\uDE03"
         val sourceId = "19587a33-0725-48db-abca-8a2aed345f6b"
-        val handoff = ScopeStateStore.ConversationHandoff("project.a", "sess:$sourceId", SessionMode.Code,
+        val handoff = ScopeStateStore.ConversationHandoff("project.a", sourceId, SessionMode.Code,
             SessionMode.Chat, "cutoff", "request")
         store().persistHandoffDraft("global", "target", draft, handoff)
         val reopened = store()
@@ -595,7 +612,7 @@ class ScopeStateStoreTest {
         val store = store()
         val scope = ConversationScope.Project("notes").persistenceKey()
         val session = "19587a33-0725-48db-abca-8a2aed345f6b"
-        store.persistConversationDraft(scope, "sess:$session", "first draft")
+        store.persistConversationDraft(scope, session, "first draft")
         store.persistConversationDraft(scope, "other", "second draft")
         store.persistConversationDraft(ConversationScope.Global.persistenceKey(), session, "global draft")
 
@@ -696,7 +713,7 @@ class ScopeStateStoreTest {
         store.persistSelectedMode(SessionMode.Chat)
         val valid = org.json.JSONObject(file.readText())
         val uuid = "19587a33-0725-48db-abca-8a2aed345f6b"
-        for ((id, scope) in listOf("sess:$uuid" to "global", uuid to "app.old")) {
+        for ((id, scope) in listOf(uuid.uppercase() to "global", uuid to "app.old")) {
             val invalid = org.json.JSONObject(valid.toString()).apply {
                 getJSONObject("sessionOwners").put(id, org.json.JSONObject().put("scope", scope).put("mode", "chat"))
             }.toString()

@@ -53,7 +53,14 @@ struct SettingsValueEditor: View {
                     .autocorrectionDisabled().textInputAutocapitalization(.never)
                     .onChange(of: draft) { _, _ in dirty = draft != ownJSON }
                 HStack {
-                    Button("settings_save") { Task { await repository.save(key: key, json: draft, layer: layer) } }
+                    Button("settings_save") {
+                        let generation = repository.sourceGeneration
+                        let submitted = draft
+                        Task {
+                            guard generation == repository.sourceGeneration else { return }
+                            await repository.save(key: key, json: submitted, layer: layer)
+                        }
+                    }
                         .disabled(!dirty || !repository.canEdit(key: key, layer: layer))
                     Button("settings_parity_discard_draft") { reload() }.disabled(!dirty)
                 }
@@ -105,10 +112,35 @@ struct DesktopDiagnosticsPage: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             SettingsConnectionStatus()
-            Button("settings_parity_refresh_engine") { Task { await repository.refresh() } }.disabled(!repository.connected)
+            Button("settings_parity_refresh_engine") { Task { await repository.refreshDiagnostics() } }
+                .disabled(!repository.connected)
+                .task(id: repository.sourceGeneration) { await repository.refreshDiagnostics() }
+            if let status = repository.status {
+                GroupBox("chat_agent_primary_status") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        if let line = status.statusLine, !line.isEmpty { Text(line) }
+                        LabeledContent("session_details_model", value: status.modelSource?.displayText ?? status.model)
+                        LabeledContent("settings_parity_current_project", value: status.cwd)
+                        let tokens = "↓\(status.inputTokens)  ↑\(status.outputTokens)"
+                        let usage = String(localized: "teams_usage_tokens_total \(tokens)")
+                        let cost = String(format: "USD %.4f", status.totalCostUsd)
+                        LabeledContent("session_details_messages", value: "\(status.nMessages) · \(usage) · \(cost)")
+                        LabeledContent("MCP / Hooks / Agents", value: "\(status.nMcpConnected)/\(status.nMcpTotal) · \(status.nHooks) · \(status.nAgents)")
+                    }.textSelection(.enabled)
+                }
+            }
             if let report = repository.doctor {
-                ForEach(Array(report.checks.enumerated()), id: \.offset) { _, check in
-                    LabeledContent(check.name, value: String(describing: check.status))
+                GroupBox("Doctor") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        let summary = report.summary
+                        Text(verbatim: "PASS \(summary.passed)  ·  WARN \(summary.warnings)  ·  FAIL \(summary.failed)")
+                        ForEach(Array(report.checks.enumerated()), id: \.offset) { _, check in
+                            LabeledContent(check.name, value: String(describing: check.status).uppercased())
+                            if let detail = check.detail, !detail.isEmpty {
+                                Text(detail).font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                    }.textSelection(.enabled)
                 }
             }
             DisclosureGroup("settings_parity_configuration_files") {
@@ -343,11 +375,58 @@ private struct PendingMessageSettings: View {
     }
 }
 
+private struct LoadedAgentsSection: View {
+    @State private var repository = DesktopSettingsRepository.shared
+
+    var body: some View {
+        GroupBox("settings_tools_loaded_agents") {
+            VStack(alignment: .leading, spacing: 10) {
+                Button("settings_parity_refresh_catalog") { Task { await repository.refreshAgents() } }
+                    .disabled(!repository.connected)
+                if let agents = repository.agents {
+                    if agents.isEmpty { Text("settings_tools_agents_empty").foregroundStyle(.secondary) }
+                    ForEach(Array(agents.enumerated()), id: \.offset) { _, agent in
+                        Divider()
+                        Text(agent.name).font(.body.weight(.medium))
+                        if !agent.description.isEmpty { Text(agent.description).font(.subheadline) }
+                        if !agent.toolsAllowed.isEmpty {
+                            Text(agent.toolsAllowed.joined(separator: ", ")).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }.frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .task(id: repository.sourceGeneration) { await repository.refreshAgents() }
+    }
+}
+
+enum ToolSettingsInput {
+    static func tools(_ text: String) -> [String] {
+        var seen = Set<String>()
+        return text.split(whereSeparator: { $0 == "," || $0.isNewline })
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty && seen.insert($0).inserted }
+    }
+
+    static func outputStyle(_ text: String) -> Any {
+        let style = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return style.isEmpty ? NSNull() : style as Any
+    }
+}
+
 struct DesktopToolsAgentPage: View {
     @State private var repository = DesktopSettingsRepository.shared
     @State private var layer = DesktopSettingsLayer.user
-    @State private var tools = ""
-    @State private var outputStyle = ""
+    // A late first snapshot populates untouched fields. Unrelated refreshes
+    // must never overwrite the text a user has started editing.
+    @State private var toolsDraft: String?
+    @State private var outputStyleDraft: String?
+    private var tools: String {
+        toolsDraft ?? (repository.ownValue(key: "enabledTools", layer: layer) as? [String] ?? []).joined(separator: ", ")
+    }
+    private var outputStyle: String {
+        outputStyleDraft ?? (repository.ownValue(key: "outputStyle", layer: layer) as? String ?? "")
+    }
     @State private var overrideFrom = ""
     @State private var overrideTo = ""
     private func switches(_ title: String, _ keys: [String]) -> some View {
@@ -381,15 +460,17 @@ struct DesktopToolsAgentPage: View {
                      ["disableArtifact", "disableAgentView", "disableAllHooks", "skipWebFetchPreflight"])
             GroupBox(String(localized: "settings_tools_enabled")) {
                 VStack(alignment: .leading) {
-                    TextField("Bash, Read, Edit", text: $tools).textFieldStyle(.roundedBorder)
+                    TextField("Bash, Read, Edit", text: Binding(get: { tools }, set: { toolsDraft = $0 }), axis: .vertical)
+                        .textFieldStyle(.roundedBorder).autocorrectionDisabled().textInputAutocapitalization(.never)
                     Text(String(localized: "settings_tools_merge_hint")).font(.caption)
-                    Button(String(localized: "settings_tools_save")) { save("enabledTools", tools.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }) }
+                    Button(String(localized: "settings_tools_save")) { save("enabledTools", ToolSettingsInput.tools(tools)) }
                 }.disabled(!repository.canEdit(key: "enabledTools", layer: layer))
             }
             GroupBox("settings_parity_output_style") {
                 HStack {
-                    TextField("Explanatory", text: $outputStyle).textFieldStyle(.roundedBorder)
-                    Button("settings_save") { save("outputStyle", outputStyle.isEmpty ? NSNull() : outputStyle as Any) }
+                    TextField("Explanatory", text: Binding(get: { outputStyle }, set: { outputStyleDraft = $0 }))
+                        .textFieldStyle(.roundedBorder)
+                    Button("settings_save") { save("outputStyle", ToolSettingsInput.outputStyle(outputStyle)) }
                 }.disabled(!repository.canEdit(key: "outputStyle", layer: layer))
             }
             GroupBox(String(localized: "settings_model_overrides")) {
@@ -403,11 +484,29 @@ struct DesktopToolsAgentPage: View {
                     }
                     TextField(String(localized: "settings_model_original_id"), text: $overrideFrom).textFieldStyle(.roundedBorder)
                     TextField(String(localized: "settings_model_replacement_id"), text: $overrideTo).textFieldStyle(.roundedBorder)
-                    Button(String(localized: "settings_model_add_override")) { var next = overrides; next[overrideFrom] = overrideTo; save("modelOverrides", next) }
-                        .disabled(overrideFrom.isEmpty || overrideTo.isEmpty)
+                    let original = overrideFrom.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let replacement = overrideTo.trimmingCharacters(in: .whitespacesAndNewlines)
+                    Button(String(localized: "settings_model_add_override")) {
+                        var next = overrides
+                        next[original] = replacement
+                        save("modelOverrides", next)
+                    }.disabled(original.isEmpty || replacement.isEmpty)
                 }.disabled(!repository.canEdit(key: "modelOverrides", layer: layer))
             }
-        }.onAppear { reload() }
+            LoadedAgentsSection()
+        }
+        .onChange(of: repository.revision) { _, _ in
+            if let toolsDraft, ToolSettingsInput.tools(toolsDraft) == repository.ownValue(key: "enabledTools", layer: layer) as? [String] {
+                self.toolsDraft = nil
+            }
+            if let outputStyleDraft, outputStyleDraft.trimmingCharacters(in: .whitespacesAndNewlines) ==
+                (repository.ownValue(key: "outputStyle", layer: layer) as? String ?? "") {
+                self.outputStyleDraft = nil
+            }
+            if overrides[overrideFrom.trimmingCharacters(in: .whitespacesAndNewlines)] == overrideTo.trimmingCharacters(in: .whitespacesAndNewlines) {
+                overrideFrom = ""; overrideTo = ""
+            }
+        }
         .onChange(of: layer) { _, _ in reload() }
         .onChange(of: repository.sourceGeneration) { _, _ in reload() }
     }
@@ -434,8 +533,8 @@ struct DesktopToolsAgentPage: View {
         }
     }
     private func reload() {
-        tools = (repository.ownValue(key: "enabledTools", layer: layer) as? [String] ?? []).joined(separator: ", ")
-        outputStyle = repository.ownValue(key: "outputStyle", layer: layer) as? String ?? ""
+        toolsDraft = nil
+        outputStyleDraft = nil
         overrideFrom = ""; overrideTo = ""
     }
 }
@@ -470,10 +569,16 @@ struct DesktopPermissionsPage: View {
             }
             Picker(String(localized: "settings_permission_rule_behavior"), selection: $behavior) { Text(String(localized: "permission_allow")).tag("allow"); Text(String(localized: "permission_deny")).tag("deny"); Text(String(localized: "settings_permission_ask")).tag("ask") }.pickerStyle(.segmented)
             TextField(String(localized: "settings_permission_rule_placeholder"), text: $rule).textFieldStyle(.roundedBorder)
-            Button(String(localized: "settings_permission_add_rule")) { let rules = own[behavior] as? [String] ?? []; if !rules.contains(rule) { update(behavior, rules + [rule]) } }
-                .disabled(!writable || rule.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            Picker("settings_parity_default_permission", selection: Binding(get: { own["defaultMode"] as? String ?? "default" }, set: { update("defaultMode", $0) })) {
-                ForEach(["default", "acceptEdits", "dontAsk", "bypassPermissions"], id: \.self) { Text(permissionModeLabel($0)).tag($0) }
+            let ruleText = rule.trimmingCharacters(in: .whitespacesAndNewlines)
+            let rules = own[behavior] as? [String] ?? []
+            Button(String(localized: "settings_permission_add_rule")) { update(behavior, rules + [ruleText]) }
+                .disabled(!writable || ruleText.isEmpty || rules.contains(ruleText))
+            let mode = own["defaultMode"] as? String ?? "default"
+            Picker("settings_parity_default_permission", selection: Binding(get: { mode }, set: { update("defaultMode", $0) })) {
+                if !DesktopSettingsRepository.defaultPermissionModes.contains(mode) {
+                    Text(mode).tag(mode).disabled(true)
+                }
+                ForEach(DesktopSettingsRepository.defaultPermissionModes, id: \.self) { Text(permissionModeLabel($0)).tag($0) }
             }.disabled(!writable)
             GroupBox(String(localized: "settings_workspace_additional_directories")) {
                 VStack(alignment: .leading) {
@@ -482,11 +587,15 @@ struct DesktopPermissionsPage: View {
                         HStack { Text(value); Spacer(); Button("settings_parity_remove", role: .destructive) { update("additionalDirectories", directories.filter { $0 != value }) } }
                     }
                     TextField(String(localized: "settings_absolute_path"), text: $directory).textFieldStyle(.roundedBorder)
-                    Button(String(localized: "workspace_add_directory")) { if !directories.contains(directory) { update("additionalDirectories", directories + [directory]) } }.disabled(!directory.hasPrefix("/"))
+                    let path = directory.trimmingCharacters(in: .whitespacesAndNewlines)
+                    Button(String(localized: "workspace_add_directory")) { update("additionalDirectories", directories + [path]) }
+                        .disabled(!path.hasPrefix("/") || directories.contains(path))
                 }.disabled(!writable)
             }
             Button(String(localized: "settings_permission_current_session")) { host.push(.permissionMode) }
-        }.onChange(of: repository.sourceGeneration) { _, _ in rule = ""; directory = "" }
+        }
+        .onChange(of: layer) { _, _ in rule = ""; directory = "" }
+        .onChange(of: repository.sourceGeneration) { _, _ in rule = ""; directory = "" }
     }
     private func ruleBehaviorLabel(_ behavior: String) -> String {
         switch behavior {
@@ -499,29 +608,18 @@ struct DesktopPermissionsPage: View {
         switch mode {
         case "acceptEdits": String(localized: "settings_permission_mode_accept_edits")
         case "dontAsk": String(localized: "settings_permission_mode_dont_ask")
-        case "bypassPermissions": String(localized: "settings_permission_mode_bypass")
+        case "auto": String(localized: "settings_permission_mode_auto")
         default: String(localized: "settings_permission_mode_default")
         }
     }
     private func update(_ field: String, _ value: Any) {
-        guard let destination = layer.destination else { return }
-        var next = own; next[field] = value
-        let command: ClientCommand
-        if field == "defaultMode", let mode = value as? String {
-            command = .setDefaultPermissionMode(destination: destination, mode: mode)
-        } else {
-            let old = own[field] as? [String] ?? []
-            let new = value as? [String] ?? []
-            let add = new.filter { !old.contains($0) }
-            let remove = old.filter { !new.contains($0) }
-            if field == "additionalDirectories" {
-                command = .updateWorkspaceDirectories(destination: destination, add: add, remove: remove)
-            } else {
-                let behavior: PermissionBehaviorDto = field == "deny" ? .deny : field == "ask" ? .ask : .allow
-                command = .updatePermissionRules(destination: destination, behavior: behavior, add: add, remove: remove)
-            }
+        let generation = repository.sourceGeneration
+        let destination = layer
+        let revision = repository.revision
+        Task {
+            guard generation == repository.sourceGeneration, revision == repository.revision else { return }
+            await repository.savePermission(field: field, value: value, layer: destination)
         }
-        Task { await repository.save(key: "permissions", json: DesktopSettingsRepository.json(next), layer: layer, command: command) }
     }
 }
 
@@ -579,6 +677,54 @@ extension ProviderConnectionRow: Equatable {
     }
 }
 
+struct ProviderRoutingRetry: Equatable {
+    var attempts: String
+    var backoff: String
+
+    init(routing: [String: Any]) {
+        let retry = routing["retry"] as? [String: Any]
+        attempts = (retry?["maxAttempts"] as? NSNumber)?.stringValue ?? ""
+        backoff = (retry?["backoffMs"] as? NSNumber)?.stringValue ?? ""
+    }
+
+    /// Empty fields inherit. Preserve the rest of this layer's routing,
+    /// including unknown fields written by a newer host.
+    func applying(to routing: [String: Any]) -> [String: Any]? {
+        var result = routing
+        var retry = routing["retry"] as? [String: Any] ?? [:]
+        let attempts = attempts.trimmingCharacters(in: .whitespacesAndNewlines)
+        let backoff = backoff.trimmingCharacters(in: .whitespacesAndNewlines)
+        if attempts.isEmpty { retry.removeValue(forKey: "maxAttempts") }
+        else if let number = UInt32(attempts), number > 0 { retry["maxAttempts"] = number }
+        else { return nil }
+        if backoff.isEmpty { retry.removeValue(forKey: "backoffMs") }
+        else if let number = UInt64(backoff), number <= 9_007_199_254_740_991 { retry["backoffMs"] = number }
+        else { return nil }
+        result["retry"] = retry.isEmpty ? nil : retry
+        return result
+    }
+}
+
+private struct ProviderRetryEditor: View {
+    let routing: [String: Any]
+    let save: ([String: Any]) -> Void
+    @State private var draft: ProviderRoutingRetry?
+    private var current: ProviderRoutingRetry { ProviderRoutingRetry(routing: routing) }
+
+    var body: some View {
+        let fields = Binding(get: { draft ?? current }, set: { draft = $0 })
+        let result = fields.wrappedValue.applying(to: routing)
+        TextField("settings_retry_max_attempts", text: fields.attempts).keyboardType(.numberPad)
+        TextField("settings_retry_backoff_ms", text: fields.backoff).keyboardType(.numberPad)
+        if result == nil { Text("settings_parity_provider_validation_invalid").foregroundStyle(.red) }
+        Button(String(localized: "settings_provider_save_retry")) {
+            if let result { save(result) }
+        }
+        .disabled(result == nil)
+        .onChange(of: current) { _, value in if value == draft { draft = nil } }
+    }
+}
+
 struct DesktopCustomProvidersPage: View {
     var initialProfileID: String? = nil
     var initialScope: String? = nil
@@ -599,8 +745,6 @@ struct DesktopCustomProvidersPage: View {
     @State private var aliasTarget = ""
     @State private var fallbackFrom = ""
     @State private var fallbackTo = ""
-    @State private var maxAttempts = 3
-    @State private var backoffMS = 1000
     private let types = ["openai", "openai-responses", "anthropic", "gemini", "azure-openai", "bedrock-claude", "vertex-claude", "vertex-gemini", "foundry-claude"]
     private var own: [String: [String: Any]] { repository.ownValue(key: "providers", layer: layer) as? [String: [String: Any]] ?? [:] }
     private var routing: [String: Any] { repository.ownValue(key: "routing", layer: layer) as? [String: Any] ?? [:] }
@@ -699,7 +843,10 @@ struct DesktopCustomProvidersPage: View {
                     }
                     TextField("settings_parity_alias", text: $alias)
                     TextField(String(localized: "settings_provider_route_target"), text: $aliasTarget)
-                    Button("settings_parity_add_alias") { var next = aliases; next[alias] = aliasTarget; saveRouting("aliases", next) }.disabled(alias.isEmpty || aliasTarget.isEmpty)
+                    let name = alias.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let target = aliasTarget.trimmingCharacters(in: .whitespacesAndNewlines)
+                    Button("settings_parity_add_alias") { var next = aliases; next[name] = target; saveRouting("aliases", next) }
+                        .disabled(name.isEmpty || target.isEmpty)
                 }.textFieldStyle(.roundedBorder).disabled(!repository.canEdit(key: "routing", layer: layer))
             }
             GroupBox(String(localized: "settings_provider_fallback_routes")) {
@@ -710,13 +857,8 @@ struct DesktopCustomProvidersPage: View {
                     TextField(String(localized: "settings_provider_primary_route"), text: $fallbackFrom)
                     TextField(String(localized: "settings_provider_fallback_routes_placeholder"), text: $fallbackTo)
                     Button(String(localized: "settings_provider_add_fallback")) { var next = fallbacks; next[fallbackFrom] = split(fallbackTo); saveRouting("fallback", next) }.disabled(fallbackFrom.isEmpty || fallbackTo.isEmpty)
-                    Stepper(String(localized: "settings_provider_max_attempts \(maxAttempts)"), value: $maxAttempts, in: 1...20)
-                    Stepper(String(localized: "settings_provider_backoff \(backoffMS)"), value: $backoffMS, in: 0...60000, step: 100)
-                    Button(String(localized: "settings_provider_save_retry")) {
-                        var retry = routing["retry"] as? [String: Any] ?? [:]
-                        retry["maxAttempts"] = maxAttempts; retry["backoffMs"] = backoffMS
-                        saveRouting("retry", retry)
-                    }
+                    ProviderRetryEditor(routing: routing) { save("routing", $0) }
+                        .id("\(repository.sourceGeneration)/\(layer.rawValue)")
                 }.textFieldStyle(.roundedBorder).disabled(!repository.canEdit(key: "routing", layer: layer))
             }
             DisclosureGroup(String(localized: "settings_provider_routing_json")) { SettingsValueEditor(key: "providers", layer: layer); SettingsValueEditor(key: "routing", layer: layer) }
@@ -820,7 +962,15 @@ struct DesktopCustomProvidersPage: View {
     }
 
     private func saveRouting(_ key: String, _ value: Any) { var next = routing; next[key] = value; save("routing", next) }
-    private func save(_ key: String, _ value: Any) { Task { await repository.save(key: key, json: DesktopSettingsRepository.json(value), layer: layer) } }
+    private func save(_ key: String, _ value: Any) {
+        let destination = layer
+        let generation = repository.sourceGeneration
+        let submitted = DesktopSettingsRepository.json(value)
+        Task {
+            guard generation == repository.sourceGeneration else { return }
+            await repository.save(key: key, json: submitted, layer: destination)
+        }
+    }
 }
 
 struct EngineProfileAccountsEditor: View {

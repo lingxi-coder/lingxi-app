@@ -18,7 +18,7 @@ class ConversationNotificationRouteTest {
         val generation = "19587a33-0725-48db-abca-8a2aed345f6b"
         val spec = ConversationRecoverySpec(null, null, SessionMode.Code,
             com.lingxi.code.settings.LinuxRuntimeMode.MobileLinux, workspaceKey = "global", runtimeGeneration = generation)
-        val url = ConversationNotificationRoute.canonicalUrl("sess:session-a", spec)
+        val url = ConversationNotificationRoute.canonicalUrl("session-a", spec)
         assertEquals(ConversationLaunchRequest("session-a", null, "global", SessionMode.Code,
             runtimeGeneration = generation), ConversationNotificationRoute.parse(url))
         assertNull(ConversationNotificationRoute.parse("https://lingxios.net/open/session/session-a"))

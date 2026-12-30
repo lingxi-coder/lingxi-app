@@ -221,9 +221,13 @@ internal fun mergeHeadlessSnapshotMessages(
     baseline: List<Message> = emptyList(),
 ): List<Message> {
     val baselineById = baseline.associateBy { it.id }
-    val oldTools = live.flatMap { it.blocks.filterIsInstance<MessageContent.Tool>() }
-        .associate { it.call.id to it.call }
+    // A provider may reuse a tool ID in another turn. Only a matching
+    // message (including its persisted aliases) owns this snapshot's tools.
+    val liveIndex = TranscriptIndex(live)
     val snapshot = base.map { message ->
+        if (message.blocks.none { it is MessageContent.Tool }) return@map message
+        val owner = liveIndex.first(message) ?: return@map message
+        val oldTools = owner.blocks.filterIsInstance<MessageContent.Tool>().associate { it.call.id to it.call }
         message.copy(blocks = message.blocks.map { block ->
             if (block !is MessageContent.Tool) block else oldTools[block.call.id]
                 ?.let { MessageContent.Tool(block.call.mergeSnapshotTool(it)) } ?: block
@@ -235,7 +239,6 @@ internal fun mergeHeadlessSnapshotMessages(
     val updates = live.filterNot { row ->
         baselineById[row.id] == row && snapshotIndex.first(row) != null
     }
-    val liveIndex = TranscriptIndex(live)
     val retainedIds = mutableSetOf<String>()
     return snapshotIndex.merge(updates).map { merged ->
         // A single aggregate live row may match several distinct snapshot rows.
@@ -316,7 +319,7 @@ private fun combineTranscriptRows(previous: List<Message>, incoming: Message): M
 }
 
 /** Earlier replay cannot turn an already persisted result back into a spinner. */
-private fun ToolCallUi.mergeSnapshotTool(previous: ToolCallUi): ToolCallUi = copy(
+internal fun ToolCallUi.mergeSnapshotTool(previous: ToolCallUi): ToolCallUi = copy(
     header = header ?: previous.header,
     display = display ?: previous.display,
     status = if (status in setOf(AgentToolStatus.Running, AgentToolStatus.Unknown) &&
@@ -326,7 +329,6 @@ private fun ToolCallUi.mergeSnapshotTool(previous: ToolCallUi): ToolCallUi = cop
     questionAnswers = questionAnswers ?: previous.questionAnswers,
     localApp = localApp ?: previous.localApp,
     images = images.ifEmpty { previous.images },
-    skillBody = skillBody ?: previous.skillBody,
     spawnedAgentId = spawnedAgentId ?: previous.spawnedAgentId,
 )
 
@@ -388,4 +390,25 @@ internal fun taskStatusLine(
     } ?: strings.resolve(R.string.chat_task_status_failed, "后台任务 %1\$s 已失败", taskId)
     TaskStatusDto.CANCELLED ->
         strings.resolve(R.string.chat_task_status_cancelled, "后台任务 %1\$s 已取消", taskId)
+}
+
+// A single projected row can carry several durable identities. Remove it only
+// after the last identity goes away, keeping independent tool results intact.
+internal fun ChatState.withoutSupersededRows(uuids: Set<String>): ChatState {
+    if (uuids.isEmpty()) return this
+    val removed = mutableSetOf<String>()
+    fun project(row: Message): Message? {
+        if (row.role != Role.Ai) return row
+        val identities = row.persistedIdentities()
+        if (identities.none { it in uuids }) return row
+        val kept = identities - uuids
+        if (kept.isNotEmpty()) return row.copy(transcriptUuid = kept.first(), transcriptAliases = kept)
+        val tools = row.blocks.filterIsInstance<MessageContent.Tool>()
+        if (tools.isNotEmpty()) return row.copy(text = "", blocks = tools, transcriptUuid = null, transcriptAliases = emptySet())
+        removed += row.id
+        return null
+    }
+    val rows = messages.mapNotNull(::project)
+    val live = streamingMessage?.let(::project)
+    return copy(messages = rows, streamingMessage = live, agentRunsByMessageId = agentRunsByMessageId - removed)
 }

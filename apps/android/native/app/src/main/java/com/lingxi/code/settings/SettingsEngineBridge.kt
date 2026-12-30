@@ -29,10 +29,21 @@ class SettingsEngineBridge {
         val notice: String? = null,
         val pending: ULong? = null,
         val models: List<ModelDetailsDto> = emptyList(),
+        // null means the current engine has not supplied a catalog yet.
+        val agents: List<AgentDto>? = null,
+        val status: StatusSnapshotDto? = null,
+        val doctor: DoctorReportDto? = null,
         val operation: ClientEvent.ConfigurationOperation? = null,
         val requiresReconnect: Boolean = false,
         val savingSettings: Boolean = false,
-    )
+    ) {
+        fun canEditMcpApproval(): Boolean {
+            val loaded = snapshot ?: return false
+            if (!connected || pending != null || savingSettings) return false
+            if (loaded.locked.orEmpty().any { it in setOf("enabledMcpjsonServers", "disabledMcpjsonServers", "enableAllProjectMcpServers") }) return false
+            return runCatching { validateSettingsPatch(loaded, "local", JSONObject().put("enableAllProjectMcpServers", false)) }.isSuccess
+        }
+    }
     private val mutable = MutableStateFlow(State())
     val state = mutable.asStateFlow()
     private var source: ConversationSource? = null
@@ -83,6 +94,11 @@ class SettingsEngineBridge {
                     requiresReconnect = mutable.value.requiresReconnect || (message?.startsWith("Saved to ") == true && event.activeJson == null))
             }
             is ClientEvent.ModelList -> mutable.value = mutable.value.copy(models = event.details)
+            is ClientEvent.Agents -> mutable.value = mutable.value.copy(
+                agents = event.agents.filter { com.lingxi.code.BuildConfig.FUSION_AVAILABLE || !it.name.equals("fusion", ignoreCase = true) },
+            )
+            is ClientEvent.StatusSnapshot -> mutable.value = mutable.value.copy(status = event.snapshot)
+            is ClientEvent.DoctorReport -> mutable.value = mutable.value.copy(doctor = event.report)
             is ClientEvent.Error -> {
                 pendingPatch = null
                 mutable.value = mutable.value.copy(pending = null, savingSettings = false, notice = event.message.displayText())
@@ -110,6 +126,10 @@ class SettingsEngineBridge {
             catalogUpdates = current.catalogUpdates + (domain to (current.catalogUpdates[domain] ?: 0) + 1),
         )
     }
+    suspend fun refreshAgents() = dispatch(ClientCommand.RefreshListings(listOf(ListingKindDto.AGENTS)))
+    suspend fun refreshDiagnostics() = dispatch(ClientCommand.RefreshListings(
+        listOf(ListingKindDto.STATUS, ListingKindDto.DOCTOR, ListingKindDto.SETTINGS),
+    ))
     suspend fun refresh() {
         dispatch(ClientCommand.RefreshProviderCatalog("settings"))
         dispatch(ClientCommand.RefreshListings(listOf(ListingKindDto.SETTINGS, ListingKindDto.MODELS)))
@@ -130,6 +150,15 @@ class SettingsEngineBridge {
         confirmationArmed = true
         dispatch(ClientCommand.RefreshListings(listOf(ListingKindDto.SETTINGS)), requestSource, requestGeneration)
     }
+    /** Disable project-wide approval without changing individual decisions. */
+    suspend fun disableAutomaticMcpApproval() {
+        val requestGeneration = generation
+        val key = "enableAllProjectMcpServers"
+        check(state.value.canEditMcpApproval())
+        update("local", JSONObject().put(key, false))
+        if (generation == requestGeneration) admin("mcp", "get_snapshot")
+    }
+
     suspend fun updatePermissions(layer: String, permissions: JSONObject) {
         val requestSource = source ?: error("Connect an engine to manage these settings")
         val requestGeneration = generation

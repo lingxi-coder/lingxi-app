@@ -447,6 +447,55 @@ final class RemoteControlManager {
         return session
     }
 
+    private func folderRequest<T>(_ target: BotFolderTarget, operation: (IosRemoteControlClient) async throws -> T) async throws -> T {
+        try Task.checkCancellation()
+        let result = try await withSessionClient(hostID: target.key.hostID, uid: target.uid, ticket: target.ticket, operation: operation)
+        try Task.checkCancellation()
+        guard connectionTicket(hostID: target.key.hostID, uid: target.uid) == target.ticket else { throw CancellationError() }
+        return result
+    }
+
+    func botWorkspaces(_ target: BotFolderTarget, current: RemoteBotWorkspacesFfi?, action: BotFolderAction) async throws -> RemoteBotWorkspacesFfi {
+        guard action.valid(for: current) else { throw RemoteFfiError.NotConnected }
+        let botID = target.key.botID
+        return try await folderRequest(target) { client in
+            switch action {
+            case .load: try await client.botWorkspaces(botId: botID)
+            case let .add(path, mode): try await client.addBotWorkspace(botId: botID, path: path, mode: mode)
+            case let .change(id, mode): try await client.setBotWorkspaceMode(botId: botID, workspaceId: id, mode: mode)
+            case let .remove(id): try await client.removeBotWorkspace(botId: botID, workspaceId: id)
+            case let .decide(id, decision): try await client.decideBotWorkspaceRequest(botId: botID, requestId: id, decision: decision)
+            }
+        }
+    }
+
+    func botRoutines(_ target: BotFolderTarget) async throws -> [RemoteBotRoutineFfi] {
+        try await folderRequest(target) { client in
+            try await client.botRoutines(botId: target.key.botID)
+        }
+    }
+
+    func setBotRoutineWorkspace(_ target: BotFolderTarget, current: RemoteBotWorkspacesFfi,
+                                routine: RemoteBotRoutineFfi, workspaceID: String?) async throws -> [RemoteBotRoutineFfi] {
+        guard !routine.routineId.isEmpty, workspaceID != routine.workspaceId else { throw RemoteFfiError.NotConnected }
+        if let workspaceID {
+            guard !workspaceID.isEmpty, current.workspaces.contains(where: { $0.workspaceId == workspaceID }) else {
+                throw RemoteFfiError.NotConnected
+            }
+        }
+        return try await folderRequest(target) { client in
+            try await client.setBotRoutineWorkspace(botId: target.key.botID, routineId: routine.routineId,
+                expectedWorkspaceId: routine.workspaceId, workspaceId: workspaceID)
+        }
+    }
+
+    func createBotThreadInFolder(_ target: BotFolderTarget, current: RemoteBotWorkspacesFfi, workspaceID: String) async throws -> String {
+        guard !workspaceID.isEmpty, current.workspaces.contains(where: { $0.workspaceId == workspaceID }) else { throw RemoteFfiError.NotConnected }
+        return try await folderRequest(target) { client in
+            try await client.createBotThreadInFolder(botId: target.key.botID, workspaceId: workspaceID)
+        }
+    }
+
     func waitForReady(_ hostID: String) async throws {
         let mine = generation
         let clock = ContinuousClock()

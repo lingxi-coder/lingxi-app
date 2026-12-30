@@ -67,7 +67,7 @@ internal fun ShellToolCard(
                     style = MaterialTheme.typography.labelMedium,
                 )
             }
-            Text(
+            if (state.command.isNotBlank()) Text(
                 text = "$ ${state.command}",
                 style = LocalCodeStyle.current,
                 maxLines = if (expanded) Int.MAX_VALUE else 2,
@@ -86,7 +86,7 @@ internal fun ShellToolCard(
                     if (state.truncated) {
                         Text(stringResource(R.string.chat_output_truncated), style = MaterialTheme.typography.labelSmall)
                     }
-                    TextButton(
+                    if (state.command.isNotBlank()) TextButton(
                         onClick = { onOpenTerminal(state.sessionId, state.command) },
                     ) {
                         Text(stringResource(R.string.chat_open_in_terminal_button))

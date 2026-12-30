@@ -116,8 +116,8 @@ struct NotificationReceipt: Codable, Sendable {
 struct NotificationAcknowledgement: Codable, Sendable {
     var through: Int64 = 0
     var seen: [String: Int64] = [:]
-    // Older checkpoints contain only through and seen. A later successful batch
-    // must never implicitly retire a damaged operation below its watermark.
+    // A later successful batch must never retire a damaged operation below
+    // its watermark. Only checkpoints with quarantined IDs need this set.
     var unresolved: Set<Int64>?
 
     func includes(_ id: Int64) -> Bool {
@@ -134,6 +134,12 @@ struct NotificationAcknowledgement: Codable, Sendable {
 }
 
 struct NotificationCache: Codable, Sendable {
+    // Notification entries are kept in the per-row store. Only metadata is
+    // encoded in the cache or the write journal.
+    private enum CodingKeys: String, CodingKey {
+        case next, count, countAt, optimisticReads, countIncludesOperationsThrough
+    }
+
     var local: [NotificationRow] = []
     var rows: [String: NotificationRow] = [:]
     var verified: [String: Int64] = [:]
@@ -236,10 +242,7 @@ struct NotificationDisk: Sendable {
     private func loadCache() -> NotificationCache {
         _ = try? replayWrite()
         var snapshot = (try? JSONDecoder().decode(NotificationCache.self, from: Data(contentsOf: cache))) ?? NotificationCache()
-        if !snapshot.rows.isEmpty || !snapshot.local.isEmpty {
-            // Split the current on-device cache once, including device-only history.
-            try? save(snapshot, previous: NotificationCache())
-        } else if let restored = try? readRows() {
+        if let restored = try? readRows() {
             for row in restored.rows.values {
                 if let verifiedAt = row.verifiedAt {
                     snapshot.rows[row.item.id] = row.item
@@ -260,15 +263,13 @@ struct NotificationDisk: Sendable {
         let recovered = try replayWrite()
         let previousRows = if let previous, !recovered { rows(in: previous) } else { try readRows().rows }
         let currentRows = rows(in: snapshot)
-        var metadata = snapshot
-        metadata.rows = [:]; metadata.verified = [:]; metadata.local = []
         let changed = currentRows.values.filter { previousRows[$0.item.id] != $0 }
         let removed = previousRows.keys.filter { currentRows[$0] == nil }
         if changed.isEmpty && removed.isEmpty {
-            try InboxFiles.write(JSONEncoder().encode(metadata), to: cache)
+            try InboxFiles.write(JSONEncoder().encode(snapshot), to: cache)
             return
         }
-        let change = Change(metadata: metadata, rows: changed, removed: removed)
+        let change = Change(metadata: snapshot, rows: changed, removed: removed)
         try InboxFiles.write(JSONEncoder().encode(change), to: journal)
         try apply(change)
     }
@@ -350,20 +351,6 @@ struct NotificationDisk: Sendable {
         try InboxFiles.write(JSONEncoder().encode(checkpoint), to: acknowledgement)
         for op in ops { try? FileManager.default.removeItem(at: file(op.id)) }
         return checkpoint
-    }
-
-    func removeLegacyPartitions() throws {
-        let fs = FileManager.default
-        let properties: Set<URLResourceKey> = [.isDirectoryKey, .isSymbolicLinkKey]
-        let entries: [URL]
-        do { entries = try fs.contentsOfDirectory(at: root, includingPropertiesForKeys: Array(properties)) }
-        catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile { return }
-        for entry in entries where NotificationRow.validID(entry.lastPathComponent) {
-            do {
-                let values = try entry.resourceValues(forKeys: properties)
-                if values.isDirectory == true && values.isSymbolicLink != true { try fs.removeItem(at: entry) }
-            } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile { continue }
-        }
     }
 
     func submit<T: Sendable>(_ work: @escaping @Sendable () throws -> T,
@@ -449,7 +436,6 @@ final class NotificationInboxStore {
     @ObservationIgnored private var revisionsByID: [String: Int] = [:]
     @ObservationIgnored private var acknowledgement = NotificationAcknowledgement()
     @ObservationIgnored private var lastAppBadge: Int?
-    @ObservationIgnored private var legacyCleanup: Task<Void, Never>?
     @ObservationIgnored private var exactSeenByID: [String: Int64] = [:]
     @ObservationIgnored private var deferredLocal: [LocalUpdate] = []
     private enum LocalUpdate {
@@ -522,23 +508,7 @@ final class NotificationInboxStore {
         let scope = uid.map { "account:" + $0 } ?? "guest"
         let storage = NotificationDisk(root: storageRoot, accountKey: InboxFiles.accountKey(scope), io: diskQueue)
         disk = storage
-        removeLegacyPartitions(storage)
         await restore(storage, life: account)
-    }
-
-    private func removeLegacyPartitions(_ storage: NotificationDisk) {
-        guard legacyCleanup == nil else { return }
-        legacyCleanup = Task { [weak self] in
-            while !Task.isCancelled {
-                do {
-                    try await storage.run { try storage.removeLegacyPartitions() }
-                    self?.legacyCleanup = nil
-                    return
-                } catch {
-                    do { try await Task.sleep(for: .seconds(5)) } catch { return }
-                }
-            }
-        }
     }
 
     private func restore(_ storage: NotificationDisk, life: Int, retrySeconds: Int = 5) async {

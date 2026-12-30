@@ -130,7 +130,10 @@ class AndroidCronRepository private constructor(
                 postPendingNotifications()
                 val scopes = scopeScanner.scan()
                 val scan = scanCronScopes(scopes) { scope ->
-                    gateway.list(scope).map { task -> ScopedCronTask(scope, task) }
+                    gateway.list(scope).map { task ->
+                        CronAutomation.from(task)
+                        ScopedCronTask(scope, task)
+                    }
                 }
                 val scopedTasks = scan.rows
                 historyStore.records().filterNot { it.status.isTerminal }.forEach { record ->
@@ -244,11 +247,12 @@ class AndroidCronRepository private constructor(
         prompt: String,
         recurring: Boolean,
         automation: CronAutomation,
+        expiresAtMs: Long?,
     ): com.lingxi.code.bindings.runtime.CronTaskDto = mutateAndReconcile(
         reason = "create",
         scopeId = scopeId,
     ) { scope ->
-        gateway.create(scope, cron.trim(), prompt.trim(), recurring, automation)
+        gateway.create(scope, cron.trim(), prompt.trim(), recurring, automation, expiresAtMs)
     }
 
     suspend fun update(
@@ -258,29 +262,43 @@ class AndroidCronRepository private constructor(
         prompt: String,
         recurring: Boolean,
         automation: CronAutomation,
+        expiresAtMs: Long?,
     ): com.lingxi.code.bindings.runtime.CronTaskDto = mutateAndReconcile(
         reason = "update",
         scopeId = scopeId,
     ) { scope ->
-        require(gateway.list(scope).any { it.id == taskId }) {
+        val previous = requireNotNull(gateway.listStrict(scope).singleOrNull { it.id == taskId }) {
             com.lingxi.code.theme.LocaleWrapper.getString(appContext, R.string.cron_task_not_in_project)
         }
-        gateway.update(scope, taskId, cron.trim(), prompt.trim(), recurring, automation).also {
-            if (!it.isActive()) historyStore.cancelQueued(scope.scopeId, taskId)
+        gateway.update(scope, taskId, cron.trim(), prompt.trim(), recurring, automation, expiresAtMs).also {
+            if (!it.isActive() || previous.isExpired()) historyStore.cancelQueued(scope.scopeId, taskId)
         }
     }
+
+    /** A status-only change must preserve the task's creation time and occurrence anchor.
+     * Read the latest settings under the mutation lock and never flip a completed task. */
+    suspend fun setPaused(scopeId: String, taskId: String, paused: Boolean, archivedSessionId: String? = null) =
+        mutateAndReconcile(reason = if (paused) "pause" else "resume", scopeId = scopeId) { scope ->
+            val task = gateway.listStrict(scope).singleOrNull { it.id == taskId }
+            require(task?.automationJson != null) {
+                com.lingxi.code.theme.LocaleWrapper.getString(appContext, R.string.cron_task_not_in_project)
+            }
+            val current = CronAutomation.from(task)
+            if (archivedSessionId != null && !current.usesSession(archivedSessionId)) return@mutateAndReconcile null
+            val next = current.withPauseState(paused, archivedSessionId?.let { "The associated chat was archived" })
+                ?: return@mutateAndReconcile null
+            gateway.updateAutomation(scope, taskId, next)
+            if (paused) historyStore.cancelQueued(scopeId, taskId)
+            next
+        }
 
     suspend fun pauseForArchivedSession(scopeId: String, sessionId: String) {
         val scope = requireScope(scopeId)
         gateway.list(scope).filter { task ->
             val config = CronAutomation.from(task)
-            config.status == "active" && (
-                (config.runMode == "selected_session" && config.targetSessionId.removePrefix("sess:") == sessionId.removePrefix("sess:")) ||
-                    (config.runMode == "task_session" && org.json.JSONObject(config.json).optString("ownedSessionId").removePrefix("sess:") == sessionId.removePrefix("sess:")))
+            config.status == "active" && config.usesSession(sessionId)
         }.forEach { task ->
-            val automation = CronAutomation.from(task)
-            update(scopeId, task.id, task.cron, task.prompt, task.recurring,
-                automation.change("status", "paused").change("statusReason", "The associated chat was archived"))
+            val automation = setPaused(scopeId, task.id, paused = true, archivedSessionId = sessionId) ?: return@forEach
             if (automation.notificationPolicy != "none") {
                 CronNotifications.postResult(appContext,
                     automation.name.ifBlank { "Scheduled task paused" },
@@ -314,6 +332,7 @@ class AndroidCronRepository private constructor(
                     ?: throw IllegalArgumentException(
                         com.lingxi.code.theme.LocaleWrapper.getString(appContext, R.string.cron_task_not_in_project),
                     )
+                require(!task.isExpired()) { com.lingxi.code.theme.LocaleWrapper.getString(appContext, R.string.cron_expired) }
                 require(task.isActive()) { com.lingxi.code.theme.LocaleWrapper.getString(appContext, R.string.cron_resume_before_running) }
                 val now = System.currentTimeMillis()
                 val record = historyStore.enqueue(
@@ -323,6 +342,7 @@ class AndroidCronRepository private constructor(
                     scheduledAtMs = now,
                     triggeredAtMs = now,
                     manual = true,
+                    notificationPolicy = CronAutomation.from(task).notificationPolicy,
                 ) ?: throw IllegalStateException(
                     com.lingxi.code.theme.LocaleWrapper.getString(appContext, R.string.cron_task_already_running),
                 )
@@ -360,6 +380,23 @@ class AndroidCronRepository private constructor(
         }
 
     internal fun scope(scopeId: String): CronScope? = scopeScanner.find(scopeId)
+
+    /** Both catalog and account eligibility come from this project's scheduler.
+     * The foreground conversation may use a different provider or model. */
+    internal suspend fun projectModels(scope: CronScope): com.lingxi.code.model.EngineModelState? = withContext(Dispatchers.IO) {
+        if (scopeScanner.find(scope.scopeId) != scope) return@withContext null
+        val handle = HeadlessEngineFactory.build(appContext, scope) ?: return@withContext null
+        try {
+            val snapshot = com.lingxi.code.settings.decodeProviderAccounts(handle.providerAccountsSnapshot())
+            val catalog = com.lingxi.code.conversation.reduceModelEvent(
+                com.lingxi.code.model.EngineModelState(), handle.scheduledModelCatalog(),
+            )
+            cronProjectCatalog(catalog, cronProjectModels(snapshot))
+                .takeIf { scopeScanner.find(scope.scopeId) == scope }
+        } finally {
+            handle.destroy()
+        }
+    }
 
     private fun requireScope(scopeId: String): CronScope =
         scope(scopeId) ?: throw IllegalArgumentException(

@@ -80,7 +80,7 @@ test('a new Bot sends the displayed approval mode and the trimmed fields the own
   assert.deepEqual(botCreateRequest({ ...emptyBotDraft(), name: '  Scribe  ' }), { name: 'Scribe', permissionMode: 'default' });
   assert.deepEqual(botCreateRequest({
     name: 'Scribe', description: ' notes ', persona: '# Scribe\n', model: 'builtin/small', permissionMode: 'auto',
-    workspaces: [{ path: '/work/a', mode: 'write' }], acceptFrom: [], remote: false, sandbox: { enabled: true, allowedDomains: [] }, scope: { localApps: [], datasets: [] }, autoReply: emptyBotDraft().autoReply,
+    workspaces: [{ path: '/work/a', mode: 'write' }], acceptFrom: [], remote: false, remoteRoutineFolders: false, sandbox: { enabled: true, allowedDomains: [] }, scope: { localApps: [], datasets: [] }, autoReply: emptyBotDraft().autoReply,
   }), { name: 'Scribe', description: 'notes', persona: '# Scribe\n', model: 'builtin/small', permissionMode: 'auto', workspaces: [{ path: '/work/a', mode: 'write' }] });
 });
 
@@ -151,6 +151,17 @@ test('the Remote Control switch is shown as the Bot has it, and only a change of
   const saved = await saveBot(api, off, '', { ...draftFromBot(off, ''), remote: true });
   assert.equal(saved.ok, true);
   assert.deepEqual(calls.update, [['b1', 3, { remote: true }]], 'with the revision it was read at, like every change');
+});
+
+test('remote task folder access is a distinct edit and cannot ride a disabled chat switch', () => {
+  const chat = bot({ remote: true });
+  const granted = bot({ remote: true, remoteRoutineFolders: true });
+  const plain = draftFromBot(chat, '');
+  assert.equal(plain.remoteRoutineFolders, false);
+  assert.deepEqual(botChanges(chat, '', { ...plain, remoteRoutineFolders: true }).patch, { remoteRoutineFolders: true });
+  assert.deepEqual(botChanges(chat, '', { ...plain, remoteRoutineFolders: true, remote: false }).patch, { remote: false });
+  assert.deepEqual(botChanges(granted, '', draftFromBot(granted, '')).patch, {});
+  assert.deepEqual(botChanges(granted, '', plain).patch, { remoteRoutineFolders: false });
 });
 
 test('the sandbox is shown as the Bot has it, and only a change of it is sent', async () => {

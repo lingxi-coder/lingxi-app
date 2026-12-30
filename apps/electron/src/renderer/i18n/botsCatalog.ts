@@ -2622,6 +2622,20 @@ export const botsCatalog: Record<string, Record<string, string>> = {
     "ja": "承認済みのデバイスから、この Bot のチャットの表示、新しいチャットの開始、質問への回答、実行中の応答の停止ができます。",
     "ko": "승인된 기기에서 이 Bot의 채팅을 보고, 새 채팅을 시작하고, 질문에 답하고, 진행 중인 응답을 중지할 수 있습니다."
   },
+  "bots_remote_routine_folders": {
+    "zh-Hans": "允许远程更改定时任务的运行目录",
+    "zh-Hant": "允許遠端變更排程任務的執行目錄",
+    "en": "Allow remote changes to scheduled task folders",
+    "ja": "スケジュールタスクの実行フォルダのリモート変更を許可",
+    "ko": "예약 작업 실행 폴더의 원격 변경 허용"
+  },
+  "bots_remote_routine_folders_hint": {
+    "zh-Hans": "已批准的设备可以查看此 Bot 可更换目录的任务名称和时间表，并在 Bot 已获授权的目录之间切换。关闭 Bot 远程访问会同时撤销此权限。",
+    "zh-Hant": "已核准的裝置可以查看此 Bot 可變更目錄的任務名稱和時間表，並在 Bot 已獲授權的目錄之間切換。關閉 Bot 遠端存取會一併撤銷此權限。",
+    "en": "Approved devices can see task names and schedules for tasks with a configurable folder and switch between folders this Bot can access. Turning off remote access for the Bot also revokes this permission.",
+    "ja": "承認済みのデバイスで、フォルダを変更できるタスクの名前とスケジュールを確認し、この Bot に許可されたフォルダを選べます。Bot のリモートアクセスをオフにすると、この権限も取り消されます。",
+    "ko": "승인된 기기에서 실행 폴더를 변경할 수 있는 작업의 이름과 일정을 확인하고 이 Bot에 허용된 폴더 중에서 선택할 수 있습니다. Bot 원격 액세스를 끄면 이 권한도 해제됩니다."
+  },
   "bots_remote_computer_off": {
     "zh-Hans": "这台电脑上的远程控制已关闭。请先在“设置”中开启。",
     "zh-Hant": "這台電腦上的遠端控制已關閉。請先在「設定」中開啟。",

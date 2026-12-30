@@ -5,7 +5,8 @@ struct TeamDirectoryReadState: Decodable, Equatable, Sendable {
     let id: String
     let shard: String
     let lastReadSeq: Int
-    let unreadCount: Int?
+    let unreadCount: Int
+    let personalMissing: Bool?
     let manualUnread: Bool?
     let manualUnreadRevision: Int?
     let unreadSourceCursor: Int?
@@ -15,11 +16,11 @@ struct TeamDirectoryReadState: Decodable, Equatable, Sendable {
     let failureRevision: Int?
 
     func inboxRow(for ref: InboxRef, title: String, lastSeq: Int) -> InboxRow {
-        let cursor = min(lastSeq, unreadSourceCursor ?? lastSeq)
+        let cursor = min(lastSeq, unreadSourceCursor ?? 0)
         let read = min(cursor, lastReadSeq)
         return InboxRow(key: ref.key, ref: ref, category: .team, title: title, sourceCursor: cursor,
                         sourceRevision: unreadSourceRevision ?? 0, readThrough: read,
-                        unreadCount: unreadCount ?? max(0, cursor - read),
+                        unreadCount: min(100, max(0, unreadCount)),
                         pendingActionRevision: pendingActionRevision, failureRevision: failureRevision,
                         manualUnread: manualUnread ?? false, manualUnreadRevision: manualUnreadRevision ?? 0,
                         stateRevision: unreadStateRevision ?? 0)
@@ -90,6 +91,8 @@ final class TeamDirectoryReadCache {
                 denied.insert(id)
                 continue
             }
+            // Absence is not a receipt. Access loss is represented by omission above.
+            if state.personalMissing == true, let old = next[id], old.personalMissing != true { continue }
             if let old = next[id], let source = state.unreadSourceRevision, let personal = state.unreadStateRevision,
                source < (old.unreadSourceRevision ?? 0) || personal < (old.unreadStateRevision ?? 0) { continue }
             next[id] = state

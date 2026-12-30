@@ -86,7 +86,7 @@ internal fun AgentRunTimeline(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(9.dp)) {
             LXIcon(
-                name = state.tools.lastOrNull()?.let { toolIconName(it.header?.verb, it.tool) }
+                name = state.tools.lastOrNull()?.let { toolIconName(it.header, it.tool) }
                     ?: LXIconName.Branch,
                 size = 18.dp, color = LingXiTheme.palette.text3)
             Text(activity, Modifier.weight(1f), color = LingXiTheme.palette.text3,

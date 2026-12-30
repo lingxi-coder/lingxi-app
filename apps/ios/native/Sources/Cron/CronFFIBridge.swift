@@ -53,14 +53,15 @@ final class FfiCronStoreClient: CronStoreClient, @unchecked Sendable {
     func saveConfigured(draft: CronTaskDraft) async throws -> CronTaskRecord {
         let json = String(decoding: try JSONEncoder().encode(draft.automation), as: UTF8.self)
         if let id = draft.taskID {
-            return Self.map(try await handle.updateConfigured(id: id, cronExpr: draft.cron, prompt: draft.prompt, recurring: draft.recurring, automationJson: json))
+            return try Self.map(await handle.updateConfigured(id: id, cronExpr: draft.cron, prompt: draft.prompt, recurring: draft.recurring, automationJson: json, expiresAtMs: draft.expiresAtMs))
         }
-        return Self.map(try await handle.createConfigured(cronExpr: draft.cron, prompt: draft.prompt, recurring: draft.recurring, automationJson: json))
+        return try Self.map(await handle.createConfigured(cronExpr: draft.cron, prompt: draft.prompt,
+            recurring: draft.recurring, automationJson: json, expiresAtMs: draft.expiresAtMs))
     }
 
     func updateAutomation(taskID: String, automation: CronAutomation) async throws -> CronTaskRecord {
         let json = String(decoding: try JSONEncoder().encode(automation), as: UTF8.self)
-        return Self.map(try await handle.updateAutomation(id: taskID, automationJson: json))
+        return try Self.map(await handle.updateAutomation(id: taskID, automationJson: json))
     }
 
     func delete(taskID: String) async throws -> Bool {
@@ -81,20 +82,10 @@ final class FfiCronStoreClient: CronStoreClient, @unchecked Sendable {
         await handle.acknowledgeOccurrence(taskId: taskID, scheduledAtMs: scheduledAtMs)
     }
 
-    private static func decodeAutomation(_ json: String?) -> CronAutomation? {
-        guard let json else { return nil }
-        if let configuration = try? JSONDecoder().decode(CronAutomation.self, from: Data(json.utf8)), configuration.version == 2 {
-            return configuration
-        }
-        var unsupported = CronAutomation()
-        unsupported.version = 0
-        unsupported.status = .paused
-        unsupported.statusReason = "This task uses settings this app cannot read. Update the app before editing it."
-        return unsupported
-    }
-
-    private static func map(_ dto: CronTaskDto) -> CronTaskRecord {
-        CronTaskRecord(
+    private static func map(_ dto: CronTaskDto) throws -> CronTaskRecord {
+        guard let json = dto.automationJson else { throw ProjectRepositoryError.unsupportedVersion }
+        let automation = try JSONDecoder().decode(CronAutomation.self, from: Data(json.utf8))
+        return CronTaskRecord(
             id: dto.id,
             cron: dto.cron,
             prompt: dto.prompt,
@@ -104,7 +95,8 @@ final class FfiCronStoreClient: CronStoreClient, @unchecked Sendable {
             nextFireMs: dto.nextFireMs,
             human: dto.human,
             unsupportedReason: dto.mobileSupported ? nil : dto.unsupportedReason,
-            automation: decodeAutomation(dto.automationJson)
+            automation: automation,
+            expiresAtMs: dto.expiresAtMs
         )
     }
 }
@@ -245,28 +237,6 @@ final class FfiCronExecutor: CronTaskExecuting, @unchecked Sendable {
         self.blockAdmission = blockAdmission
     }
 
-    func runTaskNow(scope: CronScope, task: CronTaskRecord) async throws -> CronExecutionOutcome {
-        let handle = try await makeHandle(scope: scope, task: task)
-        let callback = await makeAdmission(scope: scope, task: task)
-        let admission = MobileCronAdmission(owner: callback)
-        let result = await withTaskCancellationHandler {
-            await handle.runCronTaskNow(taskId: task.id, ownerAdmission: admission)
-        } onCancel: {
-            Task.detached { await admission.cancelAndWait() }
-        }
-        try await finishAdmission(callback, admission: admission, scope: scope)
-        guard let result else {
-            return CronExecutionOutcome(
-                status: .failed,
-                resultText: nil,
-                errorMessage: String(localized: "cron_task_unavailable"),
-                errorKind: .validation
-            )
-        }
-        withExtendedLifetime(handle) {}
-        return Self.map(result, scope: scope, task: task)
-    }
-
     func runTaskNow(scope: CronScope, task: CronTaskRecord, scheduledAtMs: UInt64) async throws -> CronExecutionOutcome {
         let handle = try await makeHandle(scope: scope, task: task)
         let callback = await makeAdmission(scope: scope, task: task)
@@ -342,10 +312,26 @@ final class FfiCronExecutor: CronTaskExecuting, @unchecked Sendable {
         }
     }
 
+    func projectModels(scope: CronScope) async throws -> CronProjectCatalog? {
+        guard scope.projectID != nil || scope.scopeID == globalCronScopeID else { return nil }
+        // The scheduler cannot submit interactive commands. Its account snapshot
+        // reflects the same project-bound execution profiles as a scheduled run.
+        let handle = try await makeHandle(scope: scope)
+        try Task.checkCancellation()
+        let json = try await handle.providerAccountsSnapshot()
+        let snapshot = try JSONDecoder().decode(ProviderAccountSnapshot.self, from: Data(json.utf8))
+        try Task.checkCancellation()
+        guard case let .modelList(models, current, _, details) = await handle.scheduledModelCatalog() else { return nil }
+        let projection = details.reduce(into: [String: ModelRuntimeDetails]()) { map, entry in
+            map[entry.reference] = ModelRuntimeDetails.from(entry)
+        }
+        return CronProjectCatalog(models: models, current: current, details: projection, eligible: cronProjectModels(snapshot))
+    }
+
     private func makeHandle(scope: CronScope, task: CronTaskRecord? = nil) async throws -> MobileEngineHandle {
         let (prepared, mediaHost, route) = try await MainActor.run {
             let snapshot = launchSnapshot()
-            let route = Self.route(snapshot, model: task?.configuration.model)
+            let route = Self.route(snapshot, model: task?.automation.model)
             guard SafetyConsent.shared.permits(route) else {
                 throw CronExecutionError(kind: .validation, message: SafetyText.value("scheduled"), statusOverride: .failed)
             }
@@ -373,20 +359,20 @@ final class FfiCronExecutor: CronTaskExecuting, @unchecked Sendable {
     private static func map(_ fired: FiredCronJobDto, scope: CronScope, task: CronTaskRecord) -> CronExecutionOutcome {
         let mode = fired.sessionMode.flatMap(SessionMode.init(rawValue:))
         let sessionScopeKey: String?
-        if task.configuration.runMode == .selectedSession {
+        if task.automation.runMode == .selectedSession {
             // SDK validates the path and mode; the opaque owner must also be
             // the one captured by the editor for this exact selected session.
-            if canonicalSessionID(fired.sessionId ?? "") == canonicalSessionID(task.configuration.targetSessionId ?? ""),
-               fired.sessionTranscriptPath == task.configuration.targetSessionTranscriptPath,
-               mode == task.configuration.targetSessionMode,
-               fired.sessionScopeKey == task.configuration.targetSessionScopeKey {
+            if canonicalSessionID(fired.sessionId ?? "") == canonicalSessionID(task.automation.targetSessionId ?? ""),
+               fired.sessionTranscriptPath == task.automation.targetSessionTranscriptPath,
+               mode == task.automation.targetSessionMode,
+               fired.sessionScopeKey == task.automation.targetSessionScopeKey {
                 sessionScopeKey = fired.sessionScopeKey
             } else {
                 sessionScopeKey = nil
             }
         } else {
-            sessionScopeKey = fired.sessionScopeKey == task.configuration.sessionScopeKey &&
-                mode == task.configuration.sessionMode ? fired.sessionScopeKey : nil
+            sessionScopeKey = fired.sessionScopeKey == task.automation.sessionScopeKey &&
+                mode == task.automation.sessionMode ? fired.sessionScopeKey : nil
         }
         switch fired.status {
         case .ok:

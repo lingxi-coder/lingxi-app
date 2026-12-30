@@ -190,10 +190,19 @@ class ConversationSourceRecoveryTest {
         val images = listOf(ImageRefDto(mediaType = "image/png", base64 = "cG5nLWltYWdl"))
         try {
             val commandSource: SlashCommandConversationSource = source
+            var admissions = 0
             assertEquals(
                 listOf(ReplyEvent.CommandOutput("done", false, 44uL)),
-                commandSource.submitSlashCommand(raw, images, 44L).toList(),
+                commandSource.submitSlashCommand(raw, images, 44L, { error("unexpected rejection") }) {
+                    admissions++
+                    true
+                }.toList(),
             )
+            assertEquals(1, admissions)
+            val cancelled = runCatching {
+                commandSource.submitSlashCommand(raw, images, 45L, {}) { false }.toList()
+            }
+            assertTrue(cancelled.exceptionOrNull() is kotlinx.coroutines.CancellationException)
             assertEquals(listOf(Triple(raw, images, 44L)), delegate.slashCommands)
             assertTrue(delegate.prompts.isEmpty())
         } finally {
@@ -210,7 +219,11 @@ class ConversationSourceRecoveryTest {
         )
         try {
             val prompt = source.submit("echo hi", emptyList(), 45L, null, PromptModeDto.BASH).toList()
-            val slash = source.submitSlashCommand("/help".toClientTextDto(), emptyList(), 46L).toList()
+            var rejected = 0
+            val slash = source.submitSlashCommand("/help".toClientTextDto(), emptyList(), 46L, { rejected++ }) {
+                error("a failed recovery cannot enter native submission")
+            }.toList()
+            assertEquals(1, rejected)
             for (replies in listOf(prompt, slash)) {
                 assertEquals(2, replies.size)
                 assertTrue(replies.first() is ReplyEvent.Error)
@@ -261,8 +274,8 @@ class ConversationSourceRecoveryTest {
         )
         val chat = code.copy(sessionMode = SessionMode.Chat)
         val sessionId = "19587a33-0725-48db-abca-8a2aed345f6b"
-        assertFalse(matchesRetainedConversationOwner(code, "sess:$sessionId", chat, sessionId))
-        assertTrue(matchesRetainedConversationOwner(code, "sess:$sessionId", code.copy(hostPath = "/other/path"), sessionId))
+        assertFalse(matchesRetainedConversationOwner(code, sessionId, chat, sessionId))
+        assertTrue(matchesRetainedConversationOwner(code, sessionId, code.copy(hostPath = "/other/path"), sessionId))
         assertFalse(matchesRetainedConversationOwner(code, sessionId, code, "another"))
         assertFalse(matchesRetainedConversationOwner(code, sessionId, code.copy(workspaceKey = "project.other"), sessionId))
         assertFalse(matchesRetainedConversationOwner(code.copy(transcriptPath = "/guest/one"), sessionId,
@@ -620,7 +633,7 @@ class ConversationSourceRecoveryTest {
             assertTrue(gate.shouldForward(ended))
             for (state in listOf(TurnRecoveryStateDto.RUNNING, TurnRecoveryStateDto.WAITING_FOR_USER, TurnRecoveryStateDto.PAUSED_RECOVERABLE)) {
                 assertFalse(gate.shouldForward(ClientEvent.TurnRecoveryState(snapshot(state, 88u, 3u).copy(
-                    sessionId = "sess:${session.uppercase()}",
+                    sessionId = session.uppercase(),
                 ))))
             }
             assertTrue(gate.shouldForward(ClientEvent.TurnRecoveryState(snapshot(TurnRecoveryStateDto.PAUSED_RECOVERABLE, 89u, 3u).copy(sessionId = session))))
@@ -753,7 +766,11 @@ private class RecordingRecoveredSource : ConversationSource, SlashCommandConvers
         return flowOf(ReplyEvent.End)
     }
 
-    override fun submitSlashCommand(raw: ClientTextDto, images: List<ImageRefDto>, turnId: Long): Flow<ReplyEvent> {
+    override fun submitSlashCommand(
+        raw: ClientTextDto, images: List<ImageRefDto>, turnId: Long,
+        onNotAdmitted: () -> Unit, tryBeginNative: () -> Boolean,
+    ): Flow<ReplyEvent> {
+        if (!tryBeginNative()) throw kotlinx.coroutines.CancellationException("Turn cancelled before submission")
         slashCommands += Triple(raw, images, turnId)
         return flowOf(ReplyEvent.CommandOutput("done", false, turnId.toULong()))
     }

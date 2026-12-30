@@ -2,6 +2,17 @@ import XCTest
 @testable import LingxiCode
 
 final class BotsLogicTests: XCTestCase {
+    func testBotSearchLooksBeyondFirstFiveAndPreservesExpansion() {
+        let chats = (1...7).map { BotsChat(id: "c\($0)", title: $0 == 7 ? "Weekly REVIEW" : "Chat \($0)") }
+        let bots = [BotsItem(id: "b", name: "Planner", chats: chats), BotsItem(id: "x")]
+        let hit = BotsLogic.searched(bots, query: "  review ", untitled: "Untitled") { $0 == "b" }
+        XCTAssertEqual(hit.map(\.id), ["b"])
+        XCTAssertEqual(hit.first?.chats?.map(\.id), ["c7"])
+        let byName = BotsLogic.searched(bots, query: "Plan", untitled: "Untitled") { $0 == "b" }
+        XCTAssertEqual(byName.first?.chats?.count, 7)
+        XCTAssertTrue(BotsLogic.searched(bots, query: "review", untitled: "Untitled") { _ in false }.isEmpty)
+        XCTAssertEqual(BotsLogic.searched(bots, query: "  ", untitled: "Untitled") { _ in false }, bots)
+    }
     func testChatWindowsMatchSharedVectors() throws {
         for row in try MobileVectors.rows("mobile", "chatWindow") {
             let actual = BotsLogic.chatWindow(total: row["total"] as! Int, expanded: row["expanded"] as! Bool)
@@ -32,7 +43,7 @@ final class BotsLogicTests: XCTestCase {
             let input = row["input"] as! [String: Any], expected = row["expect"] as! [String: Any]
             let live: BotsLogic.Live
             if let count = input["live"] as? Int { live = .bots(count) }
-            else { live = input["live"] as? String == "unsupported" ? .unsupported : .unknown }
+            else { live = input["live"] as? String == "unavailable" ? .unavailable : .unknown }
             let actual = BotsLogic.hostBody(connected: input["connected"] as! Bool, online: input["online"] as! Bool,
                 paired: input["paired"] as! Bool, live: live, snapshotBots: input["snapshot"] as? Int)
             XCTAssertEqual(actual.kind.rawValue, expected["kind"] as? String, row["name"] as! String)

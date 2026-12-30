@@ -94,6 +94,10 @@ interface ConversationSource {
         }
     }
 
+    /** Only a local live engine may restore committed writes. */
+    suspend fun turnFileSnapshots(sessionId: String): List<TurnFileEntry> = emptyList()
+    suspend fun applyTurnFileAction(sessionId: String, token: String, undo: Boolean): String = "unavailable"
+
     /** Submit a non-conversation protocol command through this source. */
     suspend fun submitClientCommand(command: ClientCommand) {}
 
@@ -102,6 +106,10 @@ interface ConversationSource {
                                   tryBeginNative: () -> Boolean, onNotAdmitted: () -> Unit) {
         if (tryBeginNative()) submitClientCommand(command) else onNotAdmitted()
     }
+
+    /** A late edit must never fall back to cancelling the active executor. */
+    val canWithdrawQueuedPrompt: Boolean get() = false
+    suspend fun withdrawQueuedPrompt(expectedSessionId: String, turnId: Long): Boolean = false
 
     /** Local host proof for a specific buffered executor event, never a raw ID guess. */
     fun queuedExecutorFor(event: ClientEvent): Long? = null
@@ -122,7 +130,7 @@ interface ConversationSource {
     suspend fun providerAccountCommand(requestJson: String, credential: String?): String = error("engine unavailable")
 
     /** Refresh task rows and the current session agent roster after a resume. */
-    suspend fun refreshExecutionStatus() {}
+    suspend fun refreshExecutionStatus(requestId: String) {}
 
     /** Attach the durable active turn when a new UI owner binds this source. */
     suspend fun attachDurableTurnForUi(afterSequence: Long = 0L) {}
@@ -325,11 +333,13 @@ interface ConversationSource {
  * slash text on the existing SendPrompt path.
  */
 interface SlashCommandConversationSource {
-    /** Submit the exact UTF-16 command line and ordered image attachments as one correlated turn. */
+    /** Check ownership at native dispatch and report failures before admission to the draft owner. */
     fun submitSlashCommand(
         raw: ClientTextDto,
         images: List<ImageRefDto>,
         turnId: Long,
+        onNotAdmitted: () -> Unit,
+        tryBeginNative: () -> Boolean,
     ): Flow<ReplyEvent>
 }
 

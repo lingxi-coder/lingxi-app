@@ -95,7 +95,6 @@ export function DatasetPageCard({ api, reference, locale }: { api: Pick<TeamsApi
   const inFlight = useRef(false);
   const scroll = useRef<(Point & { dy: number })>();
   const session = useRef<string>();
-  const legacyPage = useRef(false);
   const pointer = useRef<{ id: number; start: Point; clientX: number; clientY: number }>();
   const requestData = api.datasets;
   const { page, version } = reference;
@@ -119,7 +118,8 @@ export function DatasetPageCard({ api, reference, locale }: { api: Pick<TeamsApi
       if (checking || inFlight.current || document.hidden || session.current !== openSession) return;
       checking = true;
       try {
-        await requestData!({ action: 'page', request: { action: legacyPage.current ? 'describe' : 'verify', page, version } });
+        const access = await requestData!<{ verified: boolean }>({ action: 'page', request: { action: 'verify', page, version } });
+        if (access?.verified !== true) throw new Error('DATA_ACCESS_REQUIRED');
       } catch (failure) {
         if (cancelled || session.current !== openSession) return;
         active.current = false;
@@ -174,13 +174,11 @@ export function DatasetPageCard({ api, reference, locale }: { api: Pick<TeamsApi
       if (active.current) {
         const { selectedText, title, ...scene } = result;
         if (request.action === 'mount') {
-          legacyPage.current = typeof title !== 'string';
-          if (typeof title === 'string') setTitle(title);
-          else {
-            // Older renderers do not include the title and only accept describe for the access check.
-            void api.datasets!<{ title: string }>({ action: 'page', request: { action: 'describe', page, version } })
-              .then(value => { if (active.current && session.current === result.session) setTitle(value.title); }, () => {});
+          if (typeof title !== 'string' || !title.trim()) {
+            void closeSession();
+            throw new Error('INVALID_DATA');
           }
+          setTitle(title);
         }
         setFrame(scene);
         return result;

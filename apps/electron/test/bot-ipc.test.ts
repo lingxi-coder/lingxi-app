@@ -427,15 +427,20 @@ test('Bot skill settings use the isolated catalog, persist independently and nev
   assert.deepEqual(s.calls.find(row => row[0] === 'skillCatalog'), ['skillCatalog', s.store.homeDir(one.botId),
     s.store.workspaceDir(one.botId), []]);
   await assert.rejects(s.call(CH_BOTS_SKILLS_CATALOG, '../no'), /invalid Bot id/);
-  const profile = { mode: 'custom', enabled: ['simplify'] };
+  const profile = { mode: 'custom', enabled: ['bundled/simplify'] };
   await s.call(CH_BOTS_UPDATE, one.botId, 1, { skillProfile: profile });
   assert.deepEqual((await s.call(CH_BOTS_GET, one.botId)).skillProfile, profile);
   assert.equal((await s.call(CH_BOTS_GET, two.botId)).skillProfile, undefined);
   assert.deepEqual(await s.call(CH_BOTS_SKILLS_LIST, one.botId), []);
   for (const skillProfile of [{}, { mode: 'invalid' }, { mode: 'chat', enabled: [] }, { mode: 'custom' },
-    { mode: 'custom', enabled: ['duplicate', 'duplicate'] }, { mode: 'custom', enabled: ['\0'] }]) {
+    { mode: 'custom', enabled: ['bundled/duplicate', 'bundled/duplicate'] }, { mode: 'custom', enabled: ['simplify'] }, { mode: 'custom', enabled: ['\0'] }]) {
     await assert.rejects(s.call(CH_BOTS_UPDATE, one.botId, 2, { skillProfile }), /skill profile/);
   }
+  await assert.rejects(s.call(CH_BOTS_UPDATE, one.botId, 2, {
+    skillAdditions: [{ name: 'notes', description: 'Notes', instructions: 'Write notes' }],
+  }), /custom skill profile/);
+  assert.deepEqual(await s.call(CH_BOTS_SKILLS_LIST, one.botId), []);
+  assert.deepEqual(s.store.get(one.botId).skillProfile, profile);
   const off = await s.call(CH_BOTS_UPDATE, one.botId, 2, { skillProfile: { mode: 'custom', enabled: [] } });
   assert.deepEqual(off.skillProfile, { mode: 'custom', enabled: [] });
 });
@@ -480,6 +485,21 @@ test('a Bot is reachable from the owner\'s devices only when its switch is on, w
   assert.deepEqual((await s.call(CH_BOTS_LIST)).map((entry: any) => entry.name), ['Reachable too'], 'and the refused one was not made');
 });
 
+test('only a desktop update of a remotely reachable Bot can authorize its scheduled task folders', async (t) => {
+  const s = setup(t);
+  await assert.rejects(s.call(CH_BOTS_CREATE, { name: 'Eager', remoteRoutineFolders: true }), /unsupported fields/);
+  const bot = await s.call(CH_BOTS_CREATE, { name: 'Private schedules' });
+  await assert.rejects(s.call(CH_BOTS_UPDATE, bot.botId, 1, { remoteRoutineFolders: true }), /Remote Control is off/);
+  await assert.rejects(s.call(CH_BOTS_UPDATE, bot.botId, 1, { remoteRoutineFolders: 1 }), /remote routine folder setting/);
+  await s.call(CH_BOTS_UPDATE, bot.botId, 1, { remote: true });
+  const granted = await s.call(CH_BOTS_UPDATE, bot.botId, 2, { remoteRoutineFolders: true });
+  assert.equal(granted.remoteRoutineFolders, true);
+  assert.equal((await s.call(CH_BOTS_GET, bot.botId)).remoteRoutineFolders, true);
+  const revoked = await s.call(CH_BOTS_UPDATE, bot.botId, 3, { remoteRoutineFolders: false });
+  assert.equal(revoked.remote, true);
+  assert.ok(!('remoteRoutineFolders' in revoked));
+});
+
 test('the conflict a stale update causes is the one the window recognises by its text', async (t) => {
   const s = setup(t);
   const bot = await s.call(CH_BOTS_CREATE, { name: 'Raced' });
@@ -503,11 +523,13 @@ test('a Bot shows when it was last used, once it has been', async (t) => {
 test('the owner\'s skills can be listed, and one of them imported', async (t) => {
   const s = setup(t);
   const bot = await s.call(CH_BOTS_CREATE, { name: 'Learner' });
-  assert.deepEqual(await s.call(CH_BOTS_SKILLS_IMPORTABLE), []);
+  assert.deepEqual(await s.call(CH_BOTS_SKILLS_IMPORTABLE), { skills: [], pluginsUnavailable: false, reserved: [] });
   const skill = join(s.defaultConfigHome, 'skills', 'deploy');
   mkdirSync(skill, { recursive: true });
   writeFileSync(join(skill, 'SKILL.md'), '---\ndescription: Ships it\n---\nSteps.\n');
-  assert.deepEqual(await s.call(CH_BOTS_SKILLS_IMPORTABLE), [{ name: 'deploy', description: 'Ships it' }]);
+  assert.deepEqual(await s.call(CH_BOTS_SKILLS_IMPORTABLE), {
+    skills: [{ name: 'deploy', description: 'Ships it' }], pluginsUnavailable: false, reserved: [],
+  });
   assert.deepEqual(await s.call(CH_BOTS_SKILL_IMPORT, bot.botId, 'deploy'), { name: 'deploy', description: 'Ships it' });
   assert.deepEqual(await s.call(CH_BOTS_SKILLS_LIST, bot.botId), [{ name: 'deploy', description: 'Ships it' }]);
 });

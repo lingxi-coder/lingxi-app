@@ -48,17 +48,9 @@ fun sessionCatalogStrings(context: Context): SessionCatalogStrings =
 private val BARE_SESSION_UUID =
     Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 
-/**
- * Convert the legacy mobile `SessionId::Display` spelling (`sess:<uuid>`) to
- * the bare UUID used by JSONL filenames and `ResumeSession`.
- *
- * Invalid/non-UUID values are preserved so callers still receive the engine's
- * honest malformed-id error rather than silently targeting a different value.
- */
 fun canonicalSessionId(value: String): String {
     val trimmed = value.trim()
-    val candidate = trimmed.removePrefix("sess:")
-    return if (BARE_SESSION_UUID.matches(candidate)) candidate.lowercase() else trimmed
+    return if (BARE_SESSION_UUID.matches(trimmed)) trimmed.lowercase() else trimmed
 }
 
 data class EngineSessionState(

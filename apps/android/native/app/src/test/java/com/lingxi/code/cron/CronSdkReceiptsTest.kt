@@ -15,7 +15,7 @@ class CronSdkReceiptsTest {
     private val id = "19587a33-0725-48db-abca-8a2aed345f6b"
 
     @Test fun `committed SDK receipt is mirrored before another owner can claim its UUID`() = runTest {
-        val raw = """{"runs":[{"id":"pending","status":"running"},
+        val raw = """{"version":2,"runs":[{"id":"pending","status":"running"},
             {"id":"bound","scheduledAt":123,"status":"succeeded","sessionId":"$id",
             "sessionTranscriptPath":"/guest/exact.jsonl","sessionMode":"chat","sessionScopeKey":"scheduled"}]}"""
         val receipts = sdkCronReceipts(scope, "task", "prompt", raw)
@@ -42,15 +42,18 @@ class CronSdkReceiptsTest {
     }
 
     @Test fun `malformed or incomplete committed receipts fail closed`() {
-        assertTrue(runCatching { sdkCronReceipts(scope, "task", "prompt", """{"runs":"bad"}""") }.isFailure)
-        assertTrue(runCatching { sdkCronReceipts(scope, "task", "prompt", """{"runs":[{"id":"run","sessionId":"$id"}]}""") }.isFailure)
-        assertTrue(runCatching { sdkCronReceipts(scope, "task", "prompt", """{"runs":[{"id":"run",
+        assertTrue(runCatching { sdkCronReceipts(scope, "task", "prompt", """{"runs":[]}""") }.isFailure)
+        assertTrue(runCatching { sdkCronReceipts(scope, "task", "prompt", """{"version":1,"runs":[]}""") }.isFailure)
+        assertTrue(runCatching { sdkCronReceipts(scope, "task", "prompt", """{"version":2}""") }.isFailure)
+        assertTrue(runCatching { sdkCronReceipts(scope, "task", "prompt", """{"version":2,"runs":"bad"}""") }.isFailure)
+        assertTrue(runCatching { sdkCronReceipts(scope, "task", "prompt", """{"version":2,"runs":[{"id":"run","sessionId":"$id"}]}""") }.isFailure)
+        assertTrue(runCatching { sdkCronReceipts(scope, "task", "prompt", """{"version":2,"runs":[{"id":"run",
             "sessionTranscriptPath":"/guest/a","sessionMode":"chat","sessionScopeKey":"scheduled"}]}""") }.isFailure)
-        assertTrue(runCatching { sdkCronReceipts(scope, "task", "prompt", """{"runs":[{"id":"run","sessionId":"not-a-uuid",
+        assertTrue(runCatching { sdkCronReceipts(scope, "task", "prompt", """{"version":2,"runs":[{"id":"run","sessionId":"not-a-uuid",
             "sessionTranscriptPath":"/guest/a","sessionMode":"chat","sessionScopeKey":"scheduled"}]}""") }.isFailure)
-        assertTrue(runCatching { sdkCronReceipts(scope, "task", "prompt", """{"runs":[{"id":"run","sessionId":"$id",
+        assertTrue(runCatching { sdkCronReceipts(scope, "task", "prompt", """{"version":2,"runs":[{"id":"run","sessionId":"$id",
             "sessionTranscriptPath":"relative.jsonl","sessionMode":"chat","sessionScopeKey":"scheduled"}]}""") }.isFailure)
-        assertTrue(runCatching { sdkCronReceipts(scope, "task", "prompt", """{"runs":[{"id":"run","sessionId":"$id",
+        assertTrue(runCatching { sdkCronReceipts(scope, "task", "prompt", """{"version":2,"runs":[{"id":"run","sessionId":"$id",
             "sessionTranscriptPath":"/guest/a","sessionMode":"chat","sessionScopeKey":"project.other"}]}""") }.isFailure)
     }
 }

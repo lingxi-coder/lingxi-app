@@ -12,12 +12,13 @@ import type { BotSkillCatalog } from '../src/shared/bots.js';
 const entry = (name: string, loaded: boolean | null) => ({
   id: `bundled/${name}`, name, loaded, description: name, source: 'bundled', chat: false, code: true,
 });
+const projectId = (index: number, name: string) => `project/${index.toString(16).padStart(24, '0')}/${name}`;
 const read = (...rows: unknown[]) => async () => JSON.stringify({ botSkills: rows });
 
 test('nested rows with matching package paths retain their distinct bound workspace labels', async () => {
   const folders = ['Alpha', 'Beta'].map(label => ({ path: '/repo/' + label, label }));
   const rows = folders.map(({ path }, i) => read({
-    ...entry('daily', true), id: 'project/' + i + '/daily', source: 'project', workspace: 'web',
+    ...entry('daily', true), id: projectId(i, 'daily'), source: 'project', workspace: 'web',
     workspaceRootKey: createHash('sha256').update(path).digest('hex').slice(0, 24),
     workspaceRelative: 'packages/web',
   }));
@@ -25,9 +26,9 @@ test('nested rows with matching package paths retain their distinct bound worksp
   assert.deepEqual(result.entries.map(s => s.workspace).sort(), ['Alpha · packages/web', 'Beta · packages/web']);
 });
 
-test('same-name workspace switches survive session reordering, offline edits and legacy migration', async () => {
-  const first = { ...entry('notes', true), source: 'project', id: 'project/first/notes', previousId: 'project/notes', workspace: 'A', description: 'First' };
-  const second = { ...first, id: 'project/second/notes', workspace: 'B', description: 'Second', loaded: false };
+test('same-name workspace switches preserve only exact file grants across offline edits', async () => {
+  const first = { ...entry('notes', true), source: 'project', id: projectId(1, 'notes'), workspace: 'A', description: 'First' };
+  const second = { ...first, id: projectId(2, 'notes'), workspace: 'B', description: 'Second', loaded: false };
   const collect = (reverse: boolean) => collectBotSkills(read(first, second), reverse
     ? [read(second), read(first)] : [read(first), read(second)]);
   const { entries } = await collect(false);
@@ -35,12 +36,14 @@ test('same-name workspace switches survive session reordering, offline edits and
   assert.deepEqual(entries.map(row => [row.workspace, row.description, row.loaded]), [['A', 'First', 1], ['B', 'Second', 0]]);
   const base = selectedSkills({ mode: 'code' }, entries);
   assert.deepEqual(customSkills(base, first.id), { mode: 'custom', enabled: [second.id] });
-  for (const enabled of [['project/notes'], ['notes']]) {
-    const profile = { mode: 'custom' as const, enabled };
-    assert.deepEqual(selectedSkills(profile, entries), base);
-    const partial = selectedSkills(profile, [entries[0]!], true);
-    const changed = customSkills(partial, 'bundled/simplify');
-    assert.deepEqual(selectedSkills(changed, entries), new Set([...base, 'bundled/simplify']));
+  const partial = selectedSkills({ mode: 'custom', enabled: [second.id] }, [entries[0]!]);
+  const changed = customSkills(partial, 'bundled/simplify');
+  assert.deepEqual(selectedSkills(changed, entries), new Set([second.id, 'bundled/simplify']));
+  for (const id of ['project/notes', 'notes', 'project/first/notes', projectId(1, 'packages/web:notes'),
+    'account/lingxi-skills:notes', 'unknown/notes']) {
+    const profile = { mode: 'custom' as const, enabled: [id] };
+    assert.throws(() => parseSkillProfile(profile), /invalid skill profile/);
+    assert.deepEqual(selectedSkills(profile, entries), new Set());
   }
 });
 
@@ -49,7 +52,7 @@ test('settings observe completion from their Bot only and unsubscribe when close
   let reads = 0;
   const controller = new BotSkillsController({
     create: async (_, { name, description }) => ({ name, description }),
-    list: async () => [], listImportable: async () => [], delete: async () => {}, importFromUser: async (_, name) => ({ name }),
+    list: async () => [], inventory: async () => ({ skills: [], pluginsUnavailable: false }), delete: async () => {}, importFromUser: async (_, name) => ({ name }),
     catalog: async () => ({ sessions: ++reads, entries: [], incomplete: false }),
     onChanged: next => { publish = next; return () => { publish = undefined; }; },
   }, 'one');
@@ -76,8 +79,8 @@ test('template edits keep unavailable selections and exclude account and manual 
   assert.deepEqual(customSkills(chat, codeOnly.id), { mode: 'custom', enabled: [codeOnly.id, ordinary.id] });
   assert.deepEqual(customSkills(chat, account.id), { mode: 'custom', enabled: [account.id, ordinary.id] });
   assert.deepEqual(customSkills(chat, ordinary.id), { mode: 'custom', enabled: [] });
-  const saved = selectedSkills({ mode: 'custom', enabled: [manual.id, 'debug', 'daily', 'offline'] }, rows);
-  assert.deepEqual(customSkills(saved, ordinary.id), { mode: 'custom', enabled: ['offline'] });
+  const saved = selectedSkills({ mode: 'custom', enabled: [manual.id, ordinary.id, 'user/offline'] }, rows);
+  assert.deepEqual(customSkills(saved, ordinary.id), { mode: 'custom', enabled: ['user/offline'] });
 });
 
 test('live skill status counts each responding session once, including runtime-only and disabled entries', async () => {
@@ -109,7 +112,7 @@ test('a stale catalog cannot overwrite refresh and a failed catalog leaves the B
   let counter = 0;
   const controller = new BotSkillsController({
     create: async (_, { name, description }) => ({ name, description }),
-    list: async () => [{ name: 'file' }], listImportable: async () => [], delete: async () => {},
+    list: async () => [{ name: 'file' }], inventory: async () => ({ skills: [], pluginsUnavailable: false }), delete: async () => {},
     importFromUser: async (_, name) => ({ name }),
     catalog: async () => {
       if (++counter === 1) return old.promise;
@@ -129,7 +132,7 @@ test('a stale catalog cannot overwrite refresh and a failed catalog leaves the B
 
 test('skill profile byte limits agree in renderer and host, including multibyte IDs', () => {
   const profile = (count: number) => ({ mode: 'custom' as const,
-    enabled: Array.from({ length: count }, (_, i) => 'project/' + i + '/' + '测'.repeat(240)) });
+    enabled: Array.from({ length: count }, (_, i) => projectId(i, '测'.repeat(240))) });
   assert.equal(skillProfileTooLarge(profile(1300)), false);
   assert.doesNotThrow(() => parseSkillProfile(profile(1300)));
   assert.equal(skillProfileTooLarge(profile(1600)), true);
@@ -139,7 +142,7 @@ test('skill profile byte limits agree in renderer and host, including multibyte 
 test('same workspace basenames use short disambiguating suffixes until labeled', async () => {
   const workspaces = ['one', 'two'].map(prefix => ({ path: '/tmp/test/' + prefix + '/repo' }));
   const preview = read(...workspaces.map(({ path }, index) => ({
-    ...entry('notes', null), source: 'project', id: 'project/' + index + '/notes', workspace: 'repo',
+    ...entry('notes', null), source: 'project', id: projectId(index, 'notes'), workspace: 'repo',
     workspaceKey: createHash('sha256').update(path).digest('hex').slice(0, 24),
   })));
   const result = await collectBotSkills(preview, [], workspaces);
@@ -154,7 +157,7 @@ test('opening settings waits for a superseding session refresh and shares plugin
   let discoveries = 0;
   const panel = new BotSkillsController({
     create: async (_, { name }) => ({ name }), delete: async () => {}, list: async () => [],
-    listImportable: async () => { discoveries++; return [{ name: 'daily' }]; },
+    inventory: async () => { discoveries++; return { skills: [{ name: 'daily' }], pluginsUnavailable: false }; },
     importFromUser: async (_, name) => ({ name }),
     catalog: async () => ++reads === 1 ? { sessions: 0, incomplete: false, entries: [] } : next.promise,
     onChanged: callback => { publish = callback; return () => { publish = undefined; }; },
@@ -189,7 +192,7 @@ test('Bot-owned names and plugin identity remain distinct across draft and accou
   const plugin = { name: 'demo-weekly', originalName: 'demo:weekly', origin: 'plugin' as const, importKey: 'desktop:' + '1'.repeat(64) };
   const panel = new BotSkillsController({
     list: async () => { fileReads++; return [{ name: 'demo-weekly' }]; },
-    listImportable: async () => { scans++; return [plugin]; },
+    inventory: async () => { scans++; return { skills: [plugin], pluginsUnavailable: false }; },
     catalog: async (_, folders, accountOnly) => {
       assert.equal(folders?.[0]?.path, '/new');
       reads.push(!!accountOnly);
@@ -227,7 +230,7 @@ test('missing live listing stays unknown even when another session has a complet
 test('ancestor projects with identical names still have distinct short labels', async () => {
   const roots = ['alpha', 'beta'].map(name => join('/tmp', name, 'repo'));
   const preview = read(...roots.map((root, index) => ({
-    ...entry('notes', null), source: 'project', id: 'project/' + index + '/notes', workspace: 'repo',
+    ...entry('notes', null), source: 'project', id: projectId(index, 'notes'), workspace: 'repo',
     workspaceKey: createHash('sha256').update(root).digest('hex').slice(0, 24),
   })));
   const result = await collectBotSkills(preview, [], roots.map(root => ({ path: join(root, 'app') })));
@@ -235,15 +238,18 @@ test('ancestor projects with identical names still have distinct short labels', 
   assert.ok(!JSON.stringify(result).includes('tmp'));
 });
 
-test('the same file retains its historical qualified name regardless of session order', async () => {
-  const id = 'project/ref/daily';
-  const previousId = 'project/ref/web:daily';
+test('display qualification never transfers a custom grant to a different ID', async () => {
+  const id = projectId(1, 'daily');
+  const qualifiedId = projectId(1, 'web:daily');
   const plain = read({ ...entry('daily', true), source: 'project', id });
-  const qualified = read({ ...entry('web:daily', true), source: 'project', id, previousId });
+  const qualified = read({ ...entry('web:daily', true), source: 'project', id,
+    previousId: qualifiedId, legacyPathId: projectId(1, 'packages/web:daily') });
   for (const order of [[plain, qualified], [qualified, plain]]) {
     const result = await collectBotSkills(read(), order);
     assert.equal(result.entries[0]?.name, 'web:daily');
-    assert.deepEqual([...selectedSkills({ mode: 'custom', enabled: [previousId] }, result.entries)], [id]);
+    assert.ok(!JSON.stringify(result).includes(qualifiedId));
+    assert.ok(!JSON.stringify(result).includes('packages/web'));
+    assert.deepEqual([...selectedSkills({ mode: 'custom', enabled: [qualifiedId] }, result.entries)], [qualifiedId]);
   }
 });
 
@@ -253,7 +259,7 @@ test('account notifications share the in-flight file list after a Bot import', a
   let calls = 0;
   const controller = new BotSkillsController({
     create: async (_, { name }) => ({ name }), delete: async () => {}, importFromUser: async () => imported,
-    listImportable: async () => [imported], list: async () => ++calls === 1 ? [] : next.promise,
+    inventory: async () => ({ skills: [imported], pluginsUnavailable: false }), list: async () => ++calls === 1 ? [] : next.promise,
     catalog: async () => ({ entries: [], sessions: 0, incomplete: false }),
   }, 'bot');
   await controller.load();
@@ -282,7 +288,7 @@ test('an open chooser no longer offers a skill imported in a sibling editor', as
   let files: typeof item[] = [];
   const controller = new BotSkillsController({
     create: async () => item, delete: async () => {}, importFromUser: async () => item,
-    listImportable: async () => [item], list: async () => files,
+    inventory: async () => ({ skills: [item], pluginsUnavailable: false }), list: async () => files,
     catalog: async () => ({ entries: [], sessions: 0, incomplete: false }),
   }, 'bot');
   await controller.load();

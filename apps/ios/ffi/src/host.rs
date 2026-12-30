@@ -19,11 +19,7 @@ use super::configuration::{
 #[cfg(feature = "uniffi")]
 use super::configuration::{ios_project_cwd, IosEngineLaunchConfigFfi, IosMobileLinuxConfigFfi};
 #[cfg(all(feature = "uniffi", target_os = "ios"))]
-use super::linux_runtime::{
-    ios_mobile_linux_runtime, ios_mobile_linux_runtime_with_project_mounts,
-};
-#[cfg(all(feature = "uniffi", target_os = "ios"))]
-use super::linux_types::MobileLinuxRuntimeModeFfi;
+use super::linux_runtime::ios_mobile_linux_runtime;
 #[cfg(feature = "uniffi")]
 use client::protocol::text::ClientTextDto;
 #[cfg(feature = "uniffi")]
@@ -220,31 +216,6 @@ fn replace_attached_audio_session_binding(
             &previous.session_id,
             previous.generation,
         );
-    }
-}
-
-// Keep the unscoped helpers for legacy-only unit coverage. Engine production
-// routes use the attachment-aware helpers above.
-#[cfg(test)]
-fn replace_audio_session_binding(
-    registry: &AudioProviderCloudRegistry,
-    current: &std::sync::Mutex<Option<MediaAudioSessionBindingFfi>>,
-    binding: MediaAudioSessionBindingFfi,
-) {
-    let mut current = current.lock().unwrap_or_else(|error| error.into_inner());
-    if let Some(previous) = current.replace(binding) {
-        registry.unregister_session_if_generation(&previous.session_id, previous.generation);
-    }
-}
-
-#[cfg(test)]
-fn clear_audio_session_binding(
-    registry: &AudioProviderCloudRegistry,
-    current: &std::sync::Mutex<Option<MediaAudioSessionBindingFfi>>,
-) {
-    let mut current = current.lock().unwrap_or_else(|error| error.into_inner());
-    if let Some(previous) = current.take() {
-        registry.unregister_session_if_generation(&previous.session_id, previous.generation);
     }
 }
 
@@ -835,11 +806,6 @@ pub fn build_mobile_engine(
         let linux = impls.mobile_linux.as_ref().ok_or_else(|| {
             MobileEngineError::Internal("iOS requires its Linux runtime user storage".into())
         })?;
-        if !matches!(linux.mode, MobileLinuxRuntimeModeFfi::MobileLinux) {
-            return Err(MobileEngineError::Internal(
-                "iOS conversations require Mobile Linux".into(),
-            ));
-        }
         let directories =
             harness_runtime::mobile::mobile_user_directories(linux.managed_root.clone())?;
         let brand_profile = mobile_brand_profile_from_directories(
@@ -901,7 +867,10 @@ pub fn build_mobile_engine(
             secure_storage: impls.secure_storage,
             // This lower-level entry point takes no location impl.
             location: None,
-            mobile_linux: ios_mobile_linux_runtime(impls.mobile_linux.as_ref()),
+            mobile_linux: Some(
+                ios_mobile_linux_runtime(linux, Vec::new())
+                    .map_err(|error| MobileEngineError::Internal(error.to_string()))?,
+            ),
             workspace_host_path: Some(workspace_host_path),
             stable_workspace_id: Some(stable_workspace_id),
             additional_workspace_mounts: Vec::new(),
@@ -1093,10 +1062,14 @@ pub fn build_ios_engine_with_config(
                         Arc::new(IosLocationBridge { inner: l })
                             as Arc<dyn lingxi_core::host::LocationProvider>
                     }),
-                    mobile_linux: ios_mobile_linux_runtime_with_project_mounts(
-                        config.mobile_linux.as_ref(),
-                        additional_workspace_mounts.clone(),
-                    ),
+                    mobile_linux: config
+                        .mobile_linux
+                        .as_ref()
+                        .map(|linux| {
+                            ios_mobile_linux_runtime(linux, additional_workspace_mounts.clone())
+                        })
+                        .transpose()
+                        .map_err(|error| MobileEngineError::Internal(error.to_string()))?,
                     workspace_host_path,
                     stable_workspace_id,
                     additional_workspace_mounts,
@@ -1300,78 +1273,131 @@ fn account_audio_test_provider() -> (tempfile::TempDir, Arc<AudioProviderHost>) 
 
 #[cfg(all(test, feature = "uniffi"))]
 mod tests {
+    use super::mobile_media_scope_tests::{test_media_host, Audio};
     use super::*;
+    use media_api::MediaOwner;
+    use std::time::Duration;
 
-    #[test]
-    fn clearing_an_audio_binding_preserves_a_newer_engine_owner() {
-        let registry = Arc::new(AudioProviderCloudRegistry::new("audio/wav"));
-        let (_account_home, provider) = account_audio_test_provider();
-        let current = std::sync::Mutex::new(None);
-        let first = registry
-            .register_session("session", "first", "account:first", provider.clone())
+    fn bind(
+        guard: &MediaAudioSessionBindingGuard,
+        provider: &Arc<AudioProviderHost>,
+        profile: &str,
+    ) -> MediaAudioSessionBindingFfi {
+        let session_id = "session".to_string();
+        let owner = MediaOwner::Session {
+            session_id: session_id.clone(),
+        };
+        let permit = guard.attachment.authorize_owner(&owner).unwrap();
+        let account_scope = format!("account:{profile}");
+        let generation = guard
+            .registry
+            .register_attached_session(&permit, profile, &account_scope, provider.clone())
             .unwrap();
-        replace_audio_session_binding(
-            &registry,
-            &current,
-            MediaAudioSessionBindingFfi {
-                attachment_host_id: "00000000-0000-4000-8000-000000000001".into(),
-                attachment_generation: 1,
-                session_id: "session".into(),
-                generation: first,
-                profile_id: "first".into(),
-                account_scope: "profile:first".into(),
-                region: "international".into(),
-            },
-        );
-        clear_audio_session_binding(&registry, &current);
-        assert_eq!(registry.session_identity("session"), None);
-
-        let old = registry
-            .register_session("session", "old", "account:old", provider.clone())
-            .unwrap();
-        replace_audio_session_binding(
-            &registry,
-            &current,
-            MediaAudioSessionBindingFfi {
-                attachment_host_id: "00000000-0000-4000-8000-000000000001".into(),
-                attachment_generation: 1,
-                session_id: "session".into(),
-                generation: old,
-                profile_id: "old".into(),
-                account_scope: "profile:old".into(),
-                region: "international".into(),
-            },
-        );
-        registry
-            .register_session("session", "new", "account:new", provider)
-            .unwrap();
-        clear_audio_session_binding(&registry, &current);
-        assert_eq!(
-            registry.session_identity("session"),
-            Some(("new".into(), "account:new".into()))
-        );
+        let (attachment_host_id, attachment_generation) = guard.identity();
+        let binding = MediaAudioSessionBindingFfi {
+            attachment_host_id,
+            attachment_generation,
+            session_id,
+            generation,
+            profile_id: profile.into(),
+            account_scope,
+            region: "international".into(),
+        };
+        assert!(guard.update(binding.clone()));
+        binding
     }
 
-    #[test]
-    fn same_session_routes_are_isolated_by_engine_attachment_registry() {
-        let first_registry = AudioProviderCloudRegistry::new("audio/wav");
-        let second_registry = AudioProviderCloudRegistry::new("audio/wav");
+    #[tokio::test]
+    async fn clearing_an_audio_binding_preserves_a_newer_engine_owner() {
+        let host = test_media_host(Box::new(Audio));
+        let (guard, _) = host.create_engine_media_scope().unwrap();
         let (_account_home, provider) = account_audio_test_provider();
-        let first_generation = first_registry
-            .register_session("session", "first", "account:first", provider.clone())
-            .unwrap();
-        let second_generation = second_registry
-            .register_session("session", "second", "account:second", provider)
-            .unwrap();
+        let owner = MediaOwner::Session {
+            session_id: "session".into(),
+        };
+        let scoped = guard
+            .attachment
+            .authorize_owner(&owner)
+            .unwrap()
+            .owner()
+            .clone();
+        let identity = || guard.registry.session_identity_for_owner(&scoped);
 
-        first_registry.unregister_session_if_generation("session", first_generation);
+        bind(&guard, &provider, "first");
+        assert_eq!(identity(), Some(("first".into(), "account:first".into())));
+        guard.clear();
+        assert_eq!(identity(), None);
 
-        assert_eq!(first_registry.session_identity("session"), None);
+        let old = bind(&guard, &provider, "old");
+        // A second registration has won, but its owner has not yet published
+        // the new binding. The stale guard still holds the old generation.
+        let permit = guard.attachment.authorize_owner(&owner).unwrap();
+        let generation = guard
+            .registry
+            .register_attached_session(&permit, "new", "account:new", provider)
+            .unwrap();
+        assert_ne!(generation, old.generation);
+        guard.clear();
+        assert_eq!(identity(), Some(("new".into(), "account:new".into())));
+        let new = MediaAudioSessionBindingFfi {
+            generation,
+            profile_id: "new".into(),
+            account_scope: "account:new".into(),
+            ..old.clone()
+        };
+        assert!(guard.update(new.clone()));
+        drop(permit);
+        assert!(!guard.remove_session_context(&old));
+        assert_eq!(identity(), Some(("new".into(), "account:new".into())));
+        assert!(guard.remove_session_context(&new));
+        assert_eq!(identity(), None);
         assert_eq!(
-            second_registry.session_identity("session"),
-            Some(("second".into(), "account:second".into()))
+            guard.attachment.revoke(Duration::from_secs(2)).await,
+            MediaAttachmentRevocation::Confirmed
         );
-        assert_eq!(first_generation, second_generation);
+        host.attachment_confirmed_callback(&guard)();
+    }
+
+    #[tokio::test]
+    async fn same_session_routes_are_isolated_by_engine_attachment_registry() {
+        let first_host = test_media_host(Box::new(Audio));
+        let second_host = test_media_host(Box::new(Audio));
+        let (first, _) = first_host.create_engine_media_scope().unwrap();
+        let (second, _) = second_host.create_engine_media_scope().unwrap();
+        let (_account_home, provider) = account_audio_test_provider();
+        let old = bind(&first, &provider, "first");
+        let current = bind(&second, &provider, "second");
+        assert_eq!(old.generation, current.generation);
+        assert_ne!(first.identity(), second.identity());
+        let owner = MediaOwner::Session {
+            session_id: "session".into(),
+        };
+        {
+            let _permit = second.attachment.authorize_owner(&owner).unwrap();
+            assert!(!second.update(old.clone()));
+        }
+        assert!(!second.remove_session_context(&old));
+        first.clear();
+        for (host, guard, expected) in [
+            (&first_host, &first, None),
+            (
+                &second_host,
+                &second,
+                Some(("second".into(), "account:second".into())),
+            ),
+        ] {
+            let permit = guard.attachment.authorize_owner(&owner).unwrap();
+            assert_eq!(
+                guard.registry.session_identity_for_owner(permit.owner()),
+                expected
+            );
+            drop(permit);
+            assert_eq!(
+                guard.attachment.revoke(Duration::from_secs(2)).await,
+                MediaAttachmentRevocation::Confirmed
+            );
+            host.attachment_confirmed_callback(guard)();
+        }
     }
 }
 
@@ -1387,7 +1413,7 @@ mod mobile_media_scope_tests {
     };
     use std::time::Duration;
 
-    struct Audio;
+    pub(super) struct Audio;
     #[async_trait::async_trait]
     impl IosAudioService for Audio {
         fn capabilities(&self) -> audio_dto::AudioCapabilitySnapshotDto {
@@ -1464,7 +1490,7 @@ mod mobile_media_scope_tests {
         async fn attachment_drained(&self, _: String, _: u64) {}
     }
 
-    fn test_media_host(audio: Box<dyn IosAudioService>) -> Arc<IosNativeMediaHost> {
+    pub(super) fn test_media_host(audio: Box<dyn IosAudioService>) -> Arc<IosNativeMediaHost> {
         let config = r#"{"schemaVersion":4,"recognition":{"source":"automatic","cloud":{"binding":"follow_session"}},"speech":{"source":"automatic","cloud":{"binding":"follow_session"}},"language":"auto","rate":1.0}"#;
         IosNativeMediaHost::new(audio, Box::new(Camera), Box::new(Devices), config.into()).unwrap()
     }

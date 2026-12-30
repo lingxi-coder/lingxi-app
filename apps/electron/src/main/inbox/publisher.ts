@@ -72,16 +72,16 @@ export class SummaryPublisher {
         .digest('base64url'),
     );
   }
-  private async preferences(
+  private async syncInitialPreferences(
     uid: string,
     epoch: number,
     key: string,
     generation: number,
-    expectedPreferencesRevision: number,
     patch: Partial<InboxPreferences>,
     checkChat: () => void,
   ) {
     checkChat();
+    const expectedPreferencesRevision = 0;
     let result: { item?: InboxItem };
     try {
       result = await this.post(uid, epoch, {
@@ -95,7 +95,7 @@ export class SummaryPublisher {
     } catch (error) {
       if (!(error instanceof Error) || error.message !== 'PREFERENCE_REVISION_CONFLICT') throw error;
       checkChat();
-      // The newer profile is authoritative; replaying a migration against its new revision would clobber an owner's edit.
+      // A concurrent cloud edit wins. Read its receipt without retrying the local patch.
       result = await this.post(uid, epoch, { action: 'get', key, generation });
     }
     checkChat();
@@ -126,7 +126,7 @@ export class SummaryPublisher {
     if (updated.readThrough < through) throw new Error('ASSISTANT_READ_NOT_CONFIRMED');
   }
 
-  private *pendingEntries(uid: string, generation: number, entries: LocalEntry[], legacy: ReadonlyMap<string, boolean>, check: () => void) {
+  private *pendingEntries(uid: string, generation: number, entries: LocalEntry[], check: () => void) {
     // Finish comparing each batch synchronously. No snapshot crosses an await as permission to publish.
     const batchSize = 256;
     for (let offset = 0; offset < entries.length; offset += batchSize) {
@@ -136,7 +136,7 @@ export class SummaryPublisher {
       const pending = [];
       for (const entry of batch) {
         const signature = createHash('sha256').update(JSON.stringify(entry.summary)).digest('hex');
-        if (legacy.has(entry.item.key) || settled.get(entry.item.key) !== signature) pending.push({ entry, signature });
+        if (settled.get(entry.item.key) !== signature) pending.push({ entry, signature });
       }
       yield* pending;
     }
@@ -161,8 +161,6 @@ export class SummaryPublisher {
     const entries = enabled ? await this.catalog() : new Map<string, LocalEntry>();
     check();
     const scope = JSON.stringify(uid);
-    this.store.observeArchives(scope, entries.values());
-    const legacy = this.store.pendingArchives(scope);
     const sources = new Map<string, {
       entries: LocalEntry[];
       removals: { key: string; revision: number; conversationId: string }[];
@@ -232,7 +230,7 @@ export class SummaryPublisher {
         this.store.confirmChat(uid, key, generation, revision, true);
         this.changed();
       }
-      for (const { entry, signature } of this.pendingEntries(uid, generation, group.entries, legacy, check)) {
+      for (const { entry, signature } of this.pendingEntries(uid, generation, group.entries, check)) {
         check();
         const { key } = entry.item;
         const chat = this.store.chatConsent(uid, key);
@@ -243,12 +241,6 @@ export class SummaryPublisher {
           if (!current.enabled || current.revision !== chat.revision) throw new Error('STALE_CONSENT');
         };
         const prev = this.store.publication(uid, key);
-        if (prev?.generation === generation && legacy.has(key)) {
-          const archived = legacy.get(key)!;
-          await this.preferences(uid, epoch, key, generation, this.store.archiveExpected(scope, key), { archived }, checkChat);
-          checkChat();
-          this.store.archiveSynced(scope, key, archived);
-        }
         if (
           prev?.generation === generation &&
           prev.signature === signature &&
@@ -276,25 +268,25 @@ export class SummaryPublisher {
           prev?.generation !== generation ||
           (chat.revision > 1 && !this.store.confirmedChat(uid, key, generation, chat.revision))
         ) {
-          const personal = this.store.row(JSON.stringify(uid), entry);
+          const personal = this.store.row(scope, entry);
           if (personal.readThrough > entry.summary.baseline)
             await this.syncLocalRead(uid, epoch, key, generation, personal.readThrough, checkChat);
           if (personal.manualUnread) {
             checkChat();
             const { item: cloud } = await this.post<{ item: InboxItem }>(uid, epoch, { action: 'get', key, generation });
             checkChat();
-            // A migration must not recreate a reminder already handled on another client.
+            // Do not recreate a reminder already handled on another client.
             if (cloud.manualUnreadRevision === 0 && !cloud.manualUnread)
               await this.post(uid, epoch, {
                 action: 'markUnread',
                 key,
                 generation,
                 expectedManualUnreadRevision: cloud.manualUnreadRevision,
-                operationId: 'migration-' + generation + '-' + personal.manualUnreadRevision,
+                operationId: createHash('sha256').update(JSON.stringify(['markUnread', key, generation, personal.manualUnreadRevision])).digest('hex'),
               });
           }
           if (personal.archived || personal.pinOrder !== null || personal.notificationMode !== 'mentions') {
-            await this.preferences(uid, epoch, key, generation, 0, {
+            await this.syncInitialPreferences(uid, epoch, key, generation, {
               archived: personal.archived,
               pinOrder: personal.pinOrder,
               notificationMode: personal.notificationMode,
@@ -306,7 +298,6 @@ export class SummaryPublisher {
         this.store.confirmChat(uid, key, generation, chat.revision, false);
         await this.syncPromotedRead(uid, epoch, key, generation, entry.item.sourceCursor, checkChat);
         checkChat();
-        if (legacy.has(key)) this.store.archiveSynced(scope, key, legacy.get(key)!);
         this.changed();
       }
     }

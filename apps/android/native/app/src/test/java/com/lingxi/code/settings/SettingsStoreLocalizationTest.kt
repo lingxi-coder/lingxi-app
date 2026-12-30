@@ -1,27 +1,25 @@
 package com.lingxi.code.settings
 
+import com.lingxi.code.model.ConnStatus
+import com.lingxi.code.model.MCPServer
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/**
- * Everything [SettingsStore] seeds into [SettingsUiState] is user-facing prose,
- * so every seeded string has to leave through the injected resolver — the one
- * hook that turns a resource id into the DEVICE's language.
- */
 class SettingsStoreLocalizationTest {
-
-    @Test
-    fun seededMcpServersStayResolvedToo() {
-        // The same resolver, still wired.
-        val store = SettingsStore(resolveString = { id -> "localized-$id" })
-        assertTrue(store.state.value.mcpServers.any { it.name.startsWith("localized-") })
+    @Test fun anEmptyDirectoryDoesNotCreateServers() {
+        assertTrue(SettingsStore().state.value.mcpServers.isEmpty())
     }
 
-    @Test
-    fun anAbsentResolverFallsBackToTheSeedCopyInsteadOfEmptyText() {
-        // Every JVM test constructs the store with no Context at all; a blank
-        // name would be a worse failure than the untranslated seed.
+    @Test fun refreshNeverReusesStaleToolsCredentialsOrEndpoints() {
         val store = SettingsStore()
-        assertTrue(store.state.value.mcpServers.all { it.name.isNotBlank() })
+        val server = MCPServer("mcp", "Team", "https://example.test", 2, ConnStatus.Connected,
+            enabled = true, transport = "sse", auth = "oauth")
+        store.setMcpServers(listOf(server))
+        val empty = server.copy(tools = 0, auth = null, url = "")
+        store.setMcpServers(listOf(empty))
+        assertEquals(listOf(empty), store.state.value.mcpServers)
+        store.setMcpServers(emptyList())
+        assertTrue(store.state.value.mcpServers.isEmpty())
     }
 }

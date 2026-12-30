@@ -175,18 +175,20 @@ final class TerminalSessionModel {
         lastError = nil
         lastExitStatus = nil
 
-        let capability = await client.probe(config: descriptor.config)
-        let status = await client.status(config: descriptor.config)
-        self.capability = capability
-        self.status = status
-
-        guard case .ready = validateAvailability(capability: capability, status: status) else {
-            availability = validateAvailability(capability: capability, status: status)
-            tasks = (try? await client.listTasks(config: descriptor.config)) ?? []
-            return
-        }
-
+        capability = nil
+        status = nil
+        tasks = []
         do {
+            let capability = try await client.probe(config: descriptor.config)
+            let status = try await client.status(config: descriptor.config)
+            guard !isTornDown else { availability = .closed; return }
+            self.capability = capability
+            self.status = status
+            let state = validateAvailability(capability: capability, status: status)
+            guard case .ready = state else {
+                availability = state
+                return
+            }
             tasks = try await client.listTasks(config: descriptor.config)
             if let requested = descriptor.requestedSessionID {
                 var cursor: UInt64?
@@ -255,8 +257,14 @@ final class TerminalSessionModel {
                 return
             }
             let runtimeError = TerminalRuntimeError(error)
-            availability = .failed(runtimeError.errorDescription ?? String(localized: "terminal_launch_failed"))
-            lastError = runtimeError.errorDescription
+            let message = runtimeError.errorDescription ?? String(localized: "terminal_launch_failed")
+            switch runtimeError {
+            case .unsupported, .unavailable: availability = .unavailable(message)
+            case .integrityFailure: availability = .integrityFailure(message)
+            case .invalidRequest: availability = .invalidRequest(message)
+            case .io, .timeout: availability = .failed(message)
+            }
+            lastError = message
         }
     }
 
@@ -574,20 +582,24 @@ final class TerminalSessionModel {
         if descriptor.workspace.guestPath.isEmpty {
             return .workspaceUnavailable(String(localized: "terminal_guest_workspace_unavailable"))
         }
-        if !capability.available {
+        switch status.state {
+        case .ready: break
+        case .missing:
+            return .unavailable(status.lastError ?? String(localized: "settings_linux_not_installed"))
+        case .corrupt:
+            return .integrityFailure(status.lastError ?? String(localized: "terminal_integrity_check_failed"))
+        case .blockedByLicense:
+            return .unavailable(status.lastError ?? String(localized: "terminal_authorization_failed"))
+        case .unsupported:
+            return .unavailable(status.lastError ?? String(localized: "terminal_mobile_linux_not_connected"))
+        case .installing, .repairing, .resetting:
+            return .unavailable(status.lastError ?? String(localized: "terminal_runtime_environment_unavailable"))
+        }
+        guard capability.available else {
             return .unavailable(capability.reason ?? String(localized: "terminal_runtime_environment_unavailable"))
         }
-        if !capability.pty {
+        guard capability.pty else {
             return .unavailable(String(localized: "terminal_pty_not_supported"))
-        }
-        if status.state == .corrupt {
-            return .integrityFailure(status.lastError ?? String(localized: "terminal_integrity_check_failed"))
-        }
-        if status.state == .blockedByLicense {
-            return .unavailable(status.lastError ?? String(localized: "terminal_authorization_failed"))
-        }
-        if status.state == .unsupported {
-            return .unavailable(status.lastError ?? String(localized: "terminal_mobile_linux_not_connected"))
         }
         let workspacePath = descriptor.launchCwd ?? descriptor.workspace.guestPath
         let matches = status.writableGuestPaths.contains { candidate in

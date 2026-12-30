@@ -36,6 +36,17 @@ class TeamsStreamLogicTest {
         assertEquals(stream.getLong("groupWindowMs"), TeamsStreamLogic.GROUP_WINDOW_MS)
     }
 
+    @Test fun scheduledMessagesGroupByTaskEvenWhenNamesMatchAndRunsChange() {
+        val messages = listOf("taskA", "taskB", "taskB").mapIndexed { index, id ->
+            val json = JSONObject("""{"id":"m$index","seq":$index,"changeSeq":$index,"changeId":"c$index",
+                "kind":"text","text":"summary","createdAt":"2026-11-01T12:00:00Z",
+                "author":{"kind":"task","taskId":"$id","displayName":"Report","logicalRun":"run$index"}}""")
+            StreamMessage.of(TeamMessage.parse(json))
+        }
+        val rows = TeamsStreamLogic.buildStreamRows(messages, 3, uid, now, utc)
+        assertEquals(listOf(false, false, true), rows.filterIsInstance<StreamRow.Message>().map { it.grouped })
+    }
+
     @Test fun rowsForTheMainConversationMatchTheDesktopWithAndWithoutAnUnreadWatermark() {
         val list = messages(stream.getJSONArray("messages"))
         assertEquals(10, list.size)

@@ -10,6 +10,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.lingxi.code.R
 import com.lingxi.code.theme.LingXiTheme
@@ -110,6 +111,16 @@ class InboxScreenUiTest {
         more.performClick()
         compose.onNodeWithText(activity.getString(R.string.inbox_all)).performClick()
         alpha.assertIsDisplayed()
+        beta.assertIsDisplayed()
+
+        more.performClick()
+        compose.onNodeWithText(activity.getString(R.string.inbox_search)).performClick()
+        compose.onNodeWithTag("inbox.search").performTextInput("ALP")
+        alpha.assertIsDisplayed()
+        beta.assertDoesNotExist()
+        compose.onNodeWithText("Alpha channel").assertDoesNotExist()
+        compose.onNodeWithContentDescription(activity.getString(R.string.common_close)).performClick()
+        compose.onNodeWithTag("inbox.search").assertDoesNotExist()
         beta.assertIsDisplayed()
     }
 }

@@ -152,7 +152,6 @@ final class LocalAppAgentAcceptanceTests: XCTestCase {
             print("IOS_AGENT_WAKE_CHECKPOINT \(stage)")
             try FileManager.default.createDirectory(at: engineRoot, withIntermediateDirectories: true)
             let runtime = TerminalRuntimeDescriptor.make(
-                appSandboxRoot: ConversationSourceFactory.appSandboxRoot(),
                 project: project,
                 linuxRuntime: LinuxRuntimeState()
             )

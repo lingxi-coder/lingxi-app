@@ -7,6 +7,11 @@ import com.lingxi.code.bindings.android.AndroidRemoteListener
 import com.lingxi.code.bindings.android.RemoteBotStatusFfi
 import com.lingxi.code.bindings.android.RemoteBotSummaryFfi
 import com.lingxi.code.bindings.android.RemoteBotThreadsStateFfi
+import com.lingxi.code.bindings.android.RemoteBotWorkspaceFfi
+import com.lingxi.code.bindings.android.RemoteBotWorkspaceModeFfi
+import com.lingxi.code.bindings.android.RemoteBotWorkspacesFfi
+import com.lingxi.code.bindings.android.RemoteBotRoutineFfi
+import com.lingxi.code.bindings.android.RemoteBotProjectFfi
 import com.lingxi.code.bindings.android.RemoteBotsStateFfi
 import com.lingxi.code.bindings.android.RemoteConnectionPhaseFfi
 import com.lingxi.code.bindings.android.RemoteConnectionStateFfi
@@ -146,6 +151,22 @@ class RemoteControlManagerTest {
             calls += "createdBot:$botId:$id"
             return id
         }
+        override suspend fun createBotThreadInFolder(botId: String, workspaceId: String): String {
+            calls += "folderChat:$botId:$workspaceId"
+            return createGate?.await() ?: "folder-chat"
+        }
+        override suspend fun botRoutines(botId: String) = listOf(RemoteBotRoutineFfi("r1", "Report", "0 9 * * *", null))
+        override suspend fun setBotRoutineWorkspace(botId: String, routine: RemoteBotRoutineFfi, workspaceId: String?): List<RemoteBotRoutineFfi> {
+            calls += "routine:$botId:${routine.routineId}:$workspaceId"
+            return listOf(routine.copy(workspaceId = workspaceId))
+        }
+        override suspend fun botWorkspaces(botId: String, action: BotFolderAction): RemoteBotWorkspacesFfi {
+            calls += "folders:$botId"
+            return RemoteBotWorkspacesFfi(
+                listOf(RemoteBotWorkspaceFfi("w1", "Project", "/host/current", RemoteBotWorkspaceModeFfi.READ)),
+                listOf(RemoteBotProjectFfi("/host/other", "Other")), emptyList(),
+            )
+        }
         override fun botOfThread(sessionId: String): String? = botOf[sessionId]
         override fun promptOriginBotName(sessionId: String, turnId: ULong): String? = botNames[sessionId to turnId]
 
@@ -173,7 +194,7 @@ class RemoteControlManagerTest {
         override fun onBots(uid: String, hostId: String, state: RemoteBotsStateFfi) {
             events += "bots:$uid:$hostId:" + when (state) {
                 is RemoteBotsStateFfi.Bots -> state.bots.size.toString()
-                RemoteBotsStateFfi.Unsupported -> "unsupported"
+                RemoteBotsStateFfi.Unavailable -> "unavailable"
                 RemoteBotsStateFfi.Unknown -> "unknown"
             }
         }
@@ -1026,8 +1047,8 @@ class RemoteControlManagerTest {
         stale.onBotThreads("h", "b1", RemoteBotThreadsStateFfi(emptyList(), null))
         assertEquals(RemoteBotsState(), harness.manager.bots.value)
         assertEquals(RemoteBotChatsState(), harness.manager.botChats.value)
-        harness.clients.last().boundBotsListener!!.onBots("h", RemoteBotsStateFfi.Unsupported)
-        assertEquals(RemoteBotsState("h", RemoteBotsStateFfi.Unsupported), harness.manager.bots.value)
+        harness.clients.last().boundBotsListener!!.onBots("h", RemoteBotsStateFfi.Unavailable)
+        assertEquals(RemoteBotsState("h", RemoteBotsStateFfi.Unavailable), harness.manager.bots.value)
     }
 
     @Test fun showingABotDialsActivatesItsChatsAndEndsTheCountWhenLeft() = runTest(UnconfinedTestDispatcher()) {
@@ -1092,6 +1113,32 @@ class RemoteControlManagerTest {
         client.listener.onConnectionState(connectionState("h", RemoteConnectionPhaseFfi.READY))
         harness.manager.retryBotChats("h", "b1")
         assertEquals(listOf("deactivateBot:b1", "activateBot:b1"), client.calls)
+    }
+
+    @Test fun botFoldersRestrictProjectsAndRejectReplacedConnections() = runTest(UnconfinedTestDispatcher()) {
+        val harness = Harness(this, "u1")
+        runCurrent()
+        val client = harness.clients.single()
+        val ready = connectionState("h", RemoteConnectionPhaseFfi.READY)
+        client.state = ready
+        client.listener.onConnectionState(ready)
+        val target = harness.manager.botFolderTarget("u1", "h", "b1")
+        val snapshot = harness.manager.botWorkspaces(target, null, BotFolderAction.Load)
+        assertTrue(BotFolderAction.Add("/host/other", RemoteBotWorkspaceModeFfi.READ).validFor(snapshot))
+        assertFalse(BotFolderAction.Add("/other", RemoteBotWorkspaceModeFfi.WRITE).validFor(snapshot))
+        assertTrue(BotFolderAction.Change("w1", RemoteBotWorkspaceModeFfi.WRITE).validFor(snapshot))
+        assertFalse(BotFolderAction.Remove("not-listed").validFor(snapshot))
+        assertTrue(runCatching { harness.manager.createBotThreadInFolder(target, snapshot, "w2") }.isFailure)
+        assertEquals("folder-chat", harness.manager.createBotThreadInFolder(target, snapshot, "w1"))
+        val routine = harness.manager.botRoutines(target).single()
+        assertTrue(runCatching { harness.manager.setBotRoutineWorkspace(target, snapshot, routine, "/host/other") }.isFailure)
+        assertEquals("w1", harness.manager.setBotRoutineWorkspace(target, snapshot, routine, "w1").single().workspaceId)
+        assertEquals(listOf("folders:b1", "folderChat:b1:w1", "routine:b1:r1:w1"), client.calls)
+        client.listener.onConnectionState(connectionState("h", RemoteConnectionPhaseFfi.RECONNECTING))
+        client.listener.onConnectionState(ready)
+        assertTrue(runCatching { harness.manager.botWorkspaces(target, snapshot, BotFolderAction.Remove("w1")) }.isFailure)
+        assertTrue(runCatching { harness.manager.setBotRoutineWorkspace(target, snapshot, routine, "w1") }.isFailure)
+        assertEquals(3, client.calls.size)
     }
 
     @Test fun aChatIsStartedAndItsSessionIdReturned() = runTest(UnconfinedTestDispatcher()) {
@@ -1253,11 +1300,11 @@ class RemoteControlManagerTest {
         runCurrent()
         val listener = harness.clients.single().boundBotsListener!!
         listener.onBots("h", RemoteBotsStateFfi.Bots(listOf(bot("b1"), bot("b2"))))
-        listener.onBots("h", RemoteBotsStateFfi.Unsupported)
+        listener.onBots("h", RemoteBotsStateFfi.Unavailable)
         listener.onBotThreads("h", "b1", RemoteBotThreadsStateFfi(listOf(chat("s1")), null))
         listener.onBotThreads("h", "b1", RemoteBotThreadsStateFfi(null, RemoteSessionErrorFfi("timeout", "slow")))
         assertEquals(
-            listOf("bots:u1:h:2", "bots:u1:h:unsupported", "threads:u1:h:b1:1", "threads:u1:h:b1:failed"),
+            listOf("bots:u1:h:2", "bots:u1:h:unavailable", "threads:u1:h:b1:1", "threads:u1:h:b1:failed"),
             observer.events.filter { it.startsWith("bots:") || it.startsWith("threads:") },
         )
     }
@@ -1471,7 +1518,7 @@ class RemoteControlManagerTest {
         client.boundBotsListener!!.onBots("other", RemoteBotsStateFfi.Bots(listOf(bot("b1", 4u))))
         runCurrent()
         assertEquals(0, harness.manager.waitingChats.value)
-        client.boundBotsListener!!.onBots("h", RemoteBotsStateFfi.Unsupported)
+        client.boundBotsListener!!.onBots("h", RemoteBotsStateFfi.Unavailable)
         runCurrent()
         assertEquals(0, harness.manager.waitingChats.value)
     }

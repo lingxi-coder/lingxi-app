@@ -71,7 +71,7 @@ data class CronRunRecord(
     val sessionMode: String? = null,
     val sessionScopeKey: String? = null,
     val model: String? = null,
-    val notificationPolicy: String = "all",
+    val notificationPolicy: String = "none",
     val notificationDelivered: Boolean = false,
 )
 

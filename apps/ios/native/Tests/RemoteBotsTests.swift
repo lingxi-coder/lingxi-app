@@ -17,6 +17,21 @@ final class RemoteBotsTests: XCTestCase {
         RemoteBotScreen(bot: bot.botId, bots: bots, chats: chats)
     }
 
+    func testWorkspaceActionsUseOnlyThisBotsFoldersProjectsAndRequests() {
+        let snapshot = RemoteBotWorkspacesFfi(
+            workspaces: [.init(workspaceId: "w1", label: "Project", path: "/host/current", mode: .read)],
+            projects: [.init(path: "/host/other", label: "Other")],
+            requests: [.init(requestId: "r1", path: "/host/requested", mode: .write, reason: "Edit", createdAtMs: 1)])
+        XCTAssertTrue(BotFolderAction.load.valid(for: nil))
+        XCTAssertTrue(BotFolderAction.add("/host/other", .read).valid(for: snapshot))
+        XCTAssertFalse(BotFolderAction.add("/other", .write).valid(for: snapshot))
+        XCTAssertTrue(BotFolderAction.change("w1", .write).valid(for: snapshot))
+        XCTAssertFalse(BotFolderAction.change("w1", .read).valid(for: snapshot))
+        XCTAssertFalse(BotFolderAction.remove("unknown").valid(for: snapshot))
+        XCTAssertTrue(BotFolderAction.decide("r1", .deny).valid(for: snapshot))
+        XCTAssertFalse(BotFolderAction.decide("unknown", .approve).valid(for: snapshot))
+    }
+
     // MARK: Bots and their chats, per computer
 
     func testDirectoryKeepsEachComputersBotsAndEachBotsChatsApart() {
@@ -25,12 +40,12 @@ final class RemoteBotsTests: XCTestCase {
         XCTAssertEqual(directory.chats(host: host, bot: bot.botId), RemoteBotThreadsStateFfi(threads: nil, error: nil))
 
         directory.set(.bots(bots: [bot]), host: host)
-        directory.set(.unsupported, host: otherHost)
+        directory.set(.unavailable, host: otherHost)
         directory.set(RemoteBotThreadsStateFfi(threads: [chat("a")], error: nil), host: host, bot: bot.botId)
         directory.set(RemoteBotThreadsStateFfi(threads: [], error: nil), host: otherHost, bot: bot.botId)
 
         XCTAssertEqual(directory.bots(host: host), .bots(bots: [bot]))
-        XCTAssertEqual(directory.bots(host: otherHost), .unsupported)
+        XCTAssertEqual(directory.bots(host: otherHost), .unavailable)
         XCTAssertEqual(directory.chats(host: host, bot: bot.botId).threads?.map(\.sessionId), ["a"])
         XCTAssertEqual(directory.chats(host: otherHost, bot: bot.botId).threads?.count, 0)
         XCTAssertEqual(directory.chats(host: host, bot: "bot-2"), RemoteBotThreadsStateFfi(threads: nil, error: nil))
@@ -52,8 +67,8 @@ final class RemoteBotsTests: XCTestCase {
     }
 
     func testScreenIsGoneWhereTheBotCannotBeReached() {
-        // A computer from before Bots, and one whose list lacks this Bot (its switch is off, or it was deleted).
-        XCTAssertEqual(screen(.unsupported).phase, .gone)
+        // Both an unavailable directory and a missing Bot prevent access.
+        XCTAssertEqual(screen(.unavailable).phase, .gone)
         XCTAssertEqual(screen(.bots(bots: [])).phase, .gone)
         let other = RemoteBotSummaryFfi(botId: "bot-2", name: "Other", description: "", status: .running, waitingThreads: 2, lastActivityAtMs: 5)
         XCTAssertEqual(screen(.bots(bots: [other])).phase, .gone)

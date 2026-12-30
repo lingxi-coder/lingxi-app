@@ -1034,9 +1034,6 @@ export interface BotWorkspacesState {
   busy: boolean;
 }
 
-/** What a Bot has when the desktop does not know folders: none of any kind. */
-const NO_FOLDERS: BotWorkspacesResult = { workspaces: [], projects: [], requests: [] };
-
 interface BotWorkspacesIo {
   request: Request;
   /** Whether a request can go out now: the connection is ready and the desktop knows Bots. */
@@ -1056,8 +1053,6 @@ export class BotWorkspaces {
   private fetching = false;
   /** A change came in while a listing was on its way: that listing may be out of date. */
   private stale = false;
-  /** The desktop answered that it does not know folders (a version from before them): it is asked again after the next reconnect. */
-  private unsupported = false;
 
   constructor(
     readonly botId: string,
@@ -1086,15 +1081,14 @@ export class BotWorkspaces {
     this.shown = Math.max(0, this.shown - 1);
   }
 
-  /** The connection became ready again, to a desktop that may be of another version. */
+  /** Reload the directory after reconnecting. */
   connectionReady(): void {
-    this.unsupported = false;
     this.refresh();
   }
 
   /** List the folders again, if a page is showing them. */
   refresh(): void {
-    if (this.shown === 0 || this.unsupported || !this.io.canRequest()) return;
+    if (this.shown === 0 || !this.io.canRequest()) return;
     if (this.fetching || this.current.busy) {
       this.stale = true;
       return;
@@ -1109,13 +1103,8 @@ export class BotWorkspaces {
       // A change made meanwhile has its own, newer answer.
       if (!this.current.busy) this.commit({ folders: cleanFolders(result), error: undefined });
     } catch (error) {
-      if (isUnknownMethod(error)) {
-        // A desktop with Bots but not folders has none to show, and is not asked again on this connection.
-        this.unsupported = true;
-        this.commit({ folders: NO_FOLDERS, error: undefined });
-      } else if (!(error instanceof RemoteRpcError && error.code === 'closed')) {
-        // (A dropped link is not a failure: the next `connectionReady` asks again.)
-        this.commit({ error: errorMessage(error) });
+      if (!this.current.busy && !(error instanceof RemoteRpcError && error.code === 'closed')) {
+        this.commit({ folders: undefined, error: errorMessage(error) });
       }
     } finally {
       this.fetching = false;
@@ -1175,16 +1164,14 @@ export interface RemoteClientState {
   sessions: readonly RemoteSessionSummary[] | undefined;
   /**
    * The Bots whose Remote Control switch is on, as the desktop sent them last.
-   * `undefined` until it has answered; `'unsupported'` when it answered that it
-   * does not know Bots (a version from before them), which is asked again after
-   * every reconnect.
+   * `undefined` until it has answered, `unavailable` after a failed directory request.
    */
-  bots: readonly RemoteBotSummary[] | undefined | 'unsupported';
+  bots: readonly RemoteBotSummary[] | undefined | 'unavailable';
 }
 
 /** The Bots of a client state, none while they are not known or the desktop has none to give. */
 export function knownBots(state: RemoteClientState): readonly RemoteBotSummary[] {
-  return state.bots === undefined || state.bots === 'unsupported' ? [] : state.bots;
+  return state.bots === undefined || state.bots === 'unavailable' ? [] : state.bots;
 }
 
 function cleanSummary(summary: RemoteSessionSummary): RemoteSessionSummary {
@@ -1220,11 +1207,6 @@ function cleanFolders(result: BotWorkspacesResult): BotWorkspacesResult {
     projects: result.projects.map((project) => ({ ...project, label: displayText(project.label, 60) })),
     requests: result.requests.map((request) => ({ ...request, reason: displayText(request.reason, 300) })),
   };
-}
-
-/** What a desktop that has never heard of a method answers: `invalid_params`, "unknown method <name>". */
-function isUnknownMethod(error: unknown): boolean {
-  return error instanceof RemoteRpcError && error.code === 'invalid_params' && error.message.startsWith('unknown method');
 }
 
 /** Whether `bots.changed` shows something in the Bot's chats that its last summary did not. */
@@ -1342,7 +1324,7 @@ export class RemoteClient {
     if (store === undefined) {
       store = new BotThreads(botId, {
         request: (method, params, options) => this.connection.request(method, params, options),
-        canRequest: () => this.connection.state.phase === 'ready' && this.current.bots !== 'unsupported',
+        canRequest: () => this.connection.state.phase === 'ready' && this.current.bots !== 'unavailable',
         listed: (sessionIds) => {
           for (const sessionId of sessionIds) this.threadBots.set(sessionId, botId);
         },
@@ -1358,7 +1340,7 @@ export class RemoteClient {
     if (store === undefined) {
       store = new BotWorkspaces(botId, {
         request: (method, params, options) => this.connection.request(method, params, options),
-        canRequest: () => this.connection.state.phase === 'ready' && this.current.bots !== 'unsupported',
+        canRequest: () => this.connection.state.phase === 'ready' && this.current.bots !== 'unavailable',
       });
       this.workspaceStores.set(botId, store);
     }
@@ -1377,7 +1359,7 @@ export class RemoteClient {
    * which the desktop answers with the first chat instead of a second.
    */
   async createBotThread(botId: string, workspaceId?: string): Promise<string> {
-    if (this.current.bots === 'unsupported') throw new RemoteRpcError('unknown_session', 'this computer does not know Bots');
+    if (this.current.bots === 'unavailable') throw new RemoteRpcError('unknown_session', 'Bot access unavailable');
     const params = { bot_id: botId, client_request_id: randomId(), ...(workspaceId !== undefined ? { workspace_id: workspaceId } : {}) };
     let created: BotThreadCreateResult;
     try {
@@ -1454,27 +1436,16 @@ export class RemoteClient {
     for (const controller of this.controllers.values()) controller.connectionReady();
   }
 
-  /**
-   * Ask for the Bots and to be told when they change. A desktop built before
-   * Bots answers with the unknown-method error: it has none, and nothing more
-   * about Bots is asked of it until the next connection. Any other failure
-   * leaves the list as it was.
-   */
+  /** A failed watch must not leave previous Bot grants active. */
   private watchBots(): void {
-    this.connection
-      .request('bots.watch', {})
-      .then(
-        (result) => this.setBots(result.bots),
-        (error: unknown) => {
-          if (isUnknownMethod(error)) this.commit({ bots: 'unsupported' });
-        },
-      )
-      .catch(() => undefined);
+    this.connection.request('bots.watch', {})
+      .then((result) => this.setBots(result.bots))
+      .catch(() => this.commit({ bots: 'unavailable' }));
   }
 
   /** Replace the list of Bots; a Bot whose chats a page is showing has them listed again if its activity changed. */
   private setBots(value: unknown): void {
-    if (!Array.isArray(value)) return;
+    if (!Array.isArray(value)) { this.commit({ bots: 'unavailable' }); return; }
     const bots = (value as RemoteBotSummary[]).filter((bot) => typeof bot?.bot_id === 'string').map(cleanBot);
     const before = knownBots(this.current);
     this.commit({ bots });

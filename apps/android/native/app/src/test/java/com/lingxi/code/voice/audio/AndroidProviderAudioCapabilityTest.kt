@@ -5,6 +5,10 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class AndroidProviderAudioCapabilityTest {
+    @Test fun arbitraryErrorTextNeverDeterminesAccountStatus() {
+        assertEquals(null, AudioAccountIssue.fromError(JSONObject().put("message", "quota exhausted HTTP 429")))
+    }
+
     @Test fun sessionPreviewUsesOnlyNativeHomeAndLeavesDispatchRequestUntouched() {
         val request = """{"previewAccountHome":"/not-trusted","kind":"speech"}"""
         val preview = JSONObject(sessionPreviewRequest(request, "/native/config"))

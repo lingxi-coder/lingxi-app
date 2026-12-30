@@ -23,6 +23,7 @@ struct ConversationTimelineView: View {
     var onSelectAgent: (String) -> Void = { _ in }
     var streaming = false
     var showThinking = true
+    var showFileChanges = true
     /// Session whose store owns the inline widgets of this transcript.
     var visualizationSessionId: String = ""
     var highlightedRowID: String? = nil
@@ -93,7 +94,8 @@ struct ConversationTimelineView: View {
             liveToolIDs: liveToolIDs,
             hasLiveOwner: hasLiveOwner,
             streaming: streaming,
-            showThinking: showThinking
+            showThinking: showThinking,
+            showFileChanges: showFileChanges
         )
     }
 
@@ -146,6 +148,10 @@ struct ConversationTimelineView: View {
     @ViewBuilder
     private func segmentView(_ segment: Segment, streamingTail: Bool) -> some View {
         switch segment {
+        case let .fileChanges(id, files):
+            ConversationTurnFileSummary(files: files, isExpanded: expandedToolCalls.contains(id),
+                onToggle: { onToggleToolCall(id) })
+                .id(id)
         case let .skillInstructions(rowID, message, name):
             ConversationSkillInstructionsRow(name: name, text: message.text,
                 isExpanded: expandedToolCalls.contains("skill:\(rowID)"),
@@ -263,7 +269,8 @@ struct ConversationTimelineView: View {
         liveToolIDs: Set<String>?,
         hasLiveOwner: Bool,
         streaming: Bool,
-        showThinking: Bool
+        showThinking: Bool,
+        showFileChanges: Bool = true
     ) -> [Segment] {
         let projectedGroups = ConversationDesktopTimeline.groups(
             groups,
@@ -361,20 +368,10 @@ struct ConversationTimelineView: View {
             }
         }
         flushAgents()
-        var previousTool: ConversationToolTrace?
         for index in result.indices {
-            switch result[index] {
-            case let .toolBatch(_, tools):
-                previousTool = tools.last
-            case .reasoning:
-                continue
-            case let .message(id, message):
-                if let name = ConversationSkillInstructions.name(message, previousTool: previousTool) {
-                    result[index] = .skillInstructions(id: id, message: message, name: name)
-                }
-                previousTool = nil
-            default:
-                previousTool = nil
+            if case let .message(id, message) = result[index],
+               let name = ConversationSkillInstructions.name(message) {
+                result[index] = .skillInstructions(id: id, message: message, name: name)
             }
         }
         // Reasoning and ordinary calls are states of one activity, keyed by
@@ -383,6 +380,14 @@ struct ConversationTimelineView: View {
         var calls: [ConversationToolTrace] = []
         var reasoning: [String] = []
         var active = false
+        var edited: [ConversationToolTrace] = []
+        var turnAnchor = "start"
+        func flushChanges() {
+            guard !edited.isEmpty else { return }
+            let files = ConversationTurnFileChange.collect(edited)
+            edited.removeAll(keepingCapacity: true)
+            if !files.isEmpty { activities.append(.fileChanges(id: "changes:\(turnAnchor)", files: files)) }
+        }
         func flushActivity() {
             guard !calls.isEmpty || !reasoning.isEmpty || active else { return }
             let id = "activity:after:\(activities.last?.id ?? "start")"
@@ -390,6 +395,15 @@ struct ConversationTimelineView: View {
             calls = []; reasoning = []; active = false
         }
         for segment in result {
+            if showFileChanges {
+                if case let .message(id, message) = segment, message.startsFileChangeTurn {
+                    flushActivity()
+                    flushChanges()
+                    turnAnchor = id
+                } else if case let .toolBatch(_, tools) = segment {
+                    edited.append(contentsOf: tools.lazy.filter { $0.display?.diff != nil })
+                }
+            }
             switch segment {
             case let .reasoning(_, text, isRunning):
                 if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { reasoning.append(text) }
@@ -406,12 +420,14 @@ struct ConversationTimelineView: View {
             if !calls.isEmpty || !reasoning.isEmpty || activities.last?.isUser == true || activities.isEmpty { active = true }
         }
         flushActivity()
+        if !streaming { flushChanges() }
         result = activities
         return result
     }
 
     private enum Segment: Identifiable {
         case message(id: String, message: Message)
+        case fileChanges(id: String, files: [ConversationTurnFileChange])
         case skillInstructions(id: String, message: Message, name: String)
         case commandOutput(id: String, output: ConversationCommandOutput)
         case reasoning(id: String, text: String, isRunning: Bool)
@@ -432,14 +448,14 @@ struct ConversationTimelineView: View {
 
         var isActivity: Bool {
             switch self {
-            case .toolBatch, .skillInstructions, .reasoning, .activity, .agents: return true
+            case .toolBatch, .skillInstructions, .reasoning, .activity, .agents, .fileChanges: return true
             default: return false
             }
         }
 
         var id: String {
             switch self {
-            case let .message(id, _), let .skillInstructions(id, _, _), let .commandOutput(id, _), let .reasoning(id, _, _),
+            case let .message(id, _), let .fileChanges(id, _), let .skillInstructions(id, _, _), let .commandOutput(id, _), let .reasoning(id, _, _),
                  let .toolBatch(id, _), let .activity(id, _, _, _), let .notice(id, _), let .agents(id, _):
                 return id
             }
@@ -507,6 +523,38 @@ struct ConversationTimelineView: View {
         return result
     }
 
+}
+
+private struct ConversationTurnFileSummary: View {
+    @Environment(\.theme) private var t
+    let files: [ConversationTurnFileChange]
+    let isExpanded: Bool
+    let onToggle: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Button(action: onToggle) {
+                HStack(spacing: 8) {
+                    Image(systemName: "pencil")
+                    Text("chat_tool_group_update_done")
+                    Text("· \(files.count)")
+                    Spacer(minLength: 0)
+                    Text("+\(files.reduce(UInt64(0)) { $0 + $1.additions })  −\(files.reduce(UInt64(0)) { $0 + $1.removals })")
+                        .monospacedDigit()
+                    Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                }
+                .font(.footnote)
+                .foregroundStyle(t.text2)
+                .frame(minHeight: 44)
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .accessibilityValue(isExpanded ? String(localized: "chat_run_collapse") : String(localized: "chat_run_expand"))
+            if isExpanded {
+                ForEach(files) { file in ConversationFileChangeReview(change: file) }
+            }
+        }
+    }
 }
 
 struct ConversationSkillInstructionsRow: View {
@@ -805,8 +853,8 @@ enum ConversationDesktopTimeline {
     }
 
     static func isImageInspectionTool(_ name: String) -> Bool {
-        let tool = name.lowercased()
-        return ["view_image", "viewimage", "read_image", "readimage"].contains(tool.components(separatedBy: "__").last ?? tool)
+        name.range(of: "(?:^|[_./:])(?:view_?image|read_?image)(?:$|[_./:])",
+                   options: [.regularExpression, .caseInsensitive]) != nil
     }
 
     private static func summaryAction(_ trace: ConversationToolTrace) -> String {

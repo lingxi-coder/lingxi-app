@@ -78,16 +78,14 @@ pub trait AndroidRemoteListener: Send + Sync {
     async fn on_session_update(&self, update: RemoteSessionUpdateFfi);
 }
 
-/// Hears about the computer's Bots and the chats of the Bots the app shows; set
-/// with `set_bots_listener`. A callback interface of its own, so that an app
-/// written before Bots keeps implementing [`AndroidRemoteListener`] as it is.
+/// Dedicated listener for Bot directory and thread changes.
 /// Implementations enqueue onto the UI's state and return promptly; calls arrive
 /// one at a time, in the order things happened, in step with those of
 /// [`AndroidRemoteListener`].
 #[uniffi::export(callback_interface)]
 #[async_trait::async_trait]
 pub trait AndroidRemoteBotsListener: Send + Sync {
-    /// The current computer's Bots changed, or it turned out not to know Bots.
+    /// The current computer's Bot directory changed or became unavailable.
     async fn on_bots(&self, host_id: String, state: RemoteBotsStateFfi);
     /// The chats of a Bot that `activate_bot_threads` keeps current changed.
     async fn on_bot_threads(
@@ -544,6 +542,25 @@ impl AndroidRemoteControlClient {
         bot_id: String,
     ) -> Result<RemoteBotWorkspacesFfi, RemoteFfiError> {
         self.inner.bot_workspaces(bot_id).await
+    }
+    /// List only schedules whose folder the desktop allows this device to change.
+    pub async fn bot_routines(
+        &self,
+        bot_id: String,
+    ) -> Result<Vec<RemoteBotRoutineFfi>, RemoteFfiError> {
+        self.inner.bot_routines(bot_id).await
+    }
+    /// Compare the last observed folder before applying the new one.
+    pub async fn set_bot_routine_workspace(
+        &self,
+        bot_id: String,
+        routine_id: String,
+        expected_workspace_id: Option<String>,
+        workspace_id: Option<String>,
+    ) -> Result<Vec<RemoteBotRoutineFfi>, RemoteFfiError> {
+        self.inner
+            .set_bot_routine_workspace(bot_id, routine_id, expected_workspace_id, workspace_id)
+            .await
     }
     /// Give a Bot one of the computer's projects.
     pub async fn add_bot_workspace(

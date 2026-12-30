@@ -73,7 +73,7 @@ test('key deduplicates a Friends pair, rejects ambiguous segments, and routes by
   );
   assert.throws(() => inboxKey({ ...ref, sourceId: 'bad:pair' }));
   assert.equal(
-    unreadCount({ lastSeq: 100, lastReadSeq: 1, unreadCount: 0 }),
+    unreadCount({ unreadCount: 0 }),
     0,
     'own messages and edits leave count unchanged',
   );

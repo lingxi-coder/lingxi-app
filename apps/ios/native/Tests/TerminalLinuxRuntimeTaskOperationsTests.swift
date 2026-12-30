@@ -13,7 +13,7 @@ final class TerminalLinuxRuntimeTaskOperationsTests: XCTestCase {
             )
         )
 
-        let result = await model.refreshTasks(mode: .mobileLinux)
+        let result = await model.refreshTasks()
 
         XCTAssertEqual(result?.tasks.count, 1)
         XCTAssertEqual(result?.message, "已刷新 1 个 guest 任务")
@@ -28,7 +28,7 @@ final class TerminalLinuxRuntimeTaskOperationsTests: XCTestCase {
             )
         )
 
-        let result = await model.stopTask(mode: .mobileLinux, taskID: "task-1")
+        let result = await model.stopTask(taskID: "task-1")
 
         XCTAssertNil(result)
         XCTAssertEqual(model.errorMessage, "停止失败")
@@ -42,12 +42,12 @@ private struct FakeLinuxRuntimeTaskOperator: LinuxRuntimeTaskOperating {
     var stopResult: LinuxRuntimeTaskOperationResult = .init(tasks: [], message: "已停止任务")
     var stopError: LinuxRuntimeTaskOperationFailure?
 
-    func refreshTasks(mode: LinuxRuntimeMode) async throws -> LinuxRuntimeTaskOperationResult {
+    func refreshTasks() async throws -> LinuxRuntimeTaskOperationResult {
         if let refreshError { throw refreshError }
         return refreshResult
     }
 
-    func stopTask(mode: LinuxRuntimeMode, taskID: String) async throws -> LinuxRuntimeTaskOperationResult {
+    func stopTask(taskID: String) async throws -> LinuxRuntimeTaskOperationResult {
         if let stopError { throw stopError }
         return stopResult
     }

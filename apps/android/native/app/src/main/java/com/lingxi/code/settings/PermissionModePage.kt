@@ -14,6 +14,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import com.lingxi.code.R
 import com.lingxi.code.bindings.client.ClientCommand
+import com.lingxi.code.bindings.client.NativeProactivityControlStateDto
 import com.lingxi.code.components.LXToggle
 import com.lingxi.code.conversation.ConversationSource
 import kotlinx.coroutines.CancellationException
@@ -106,5 +107,72 @@ fun PermissionModePage(
                 }
             },
         )
+    }
+}
+
+internal fun NativeProactivityControlStateDto.commandForSelection(selection: String): ClientCommand? =
+    when (selection) {
+        "enable" -> if (!optedIn && optInAvailable) ClientCommand.InitializeProactivity(true, null) else null
+        "disable" -> if (optedIn) ClientCommand.InitializeProactivity(false, null) else null
+        "ask", "default", "proactive" -> if (optedIn && selectorGate && level != selection)
+            ClientCommand.SetProactivityLevel(selection, offerBypass = false) else null
+        else -> null
+    }
+
+@Composable
+internal fun SessionProactivityControl(
+    source: ConversationSource,
+    control: NativeProactivityControlStateDto,
+    enabled: Boolean,
+) {
+    val scope = rememberCoroutineScope()
+    var pending by remember(source) { mutableStateOf(false) }
+    var failure by remember(source, control) { mutableStateOf<String?>(null) }
+    fun submit(selection: String) {
+        if (pending || !enabled) return
+        val session = source.activeSessionState.value?.sessionId
+        val command = control.commandForSelection(selection) ?: return
+        pending = true
+        failure = null
+        scope.launch {
+            try {
+                if (session == source.activeSessionState.value?.sessionId &&
+                    source.modelState.value.proactivity == control && source.turnAdmissionReady) {
+                    source.submitClientCommand(command)
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                failure = error.message ?: error.toString()
+            } finally {
+                pending = false
+            }
+        }
+    }
+    SettingsSection(label = stringResource(R.string.chat_proactivity), footer = failure) {
+        SettingsRow(
+            label = stringResource(if (control.optedIn) R.string.chat_proactivity_off else R.string.chat_proactivity_enable),
+            isLast = !control.optedIn,
+            trailing = {
+                LXToggle(
+                    checked = control.optedIn, enabled = enabled && !pending,
+                    modifier = Modifier.testTag("chat.proactivity"),
+                    onCheckedChange = { submit(if (it) "enable" else "disable") },
+                )
+            },
+        )
+        if (control.optedIn && control.selectorGate) {
+            RadioList(
+                options = listOf(
+                    RadioOption("ask", stringResource(R.string.chat_permission_ask_short), ""),
+                    RadioOption("default", stringResource(R.string.settings_badge_default), ""),
+                    RadioOption("proactive", stringResource(R.string.chat_proactive), ""),
+                ),
+                selected = control.level,
+                onSelect = ::submit,
+            )
+        } else if (control.optedIn) {
+            Text(stringResource(R.string.chat_proactivity_unavailable))
+        }
     }
 }

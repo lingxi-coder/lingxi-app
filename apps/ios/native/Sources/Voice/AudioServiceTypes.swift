@@ -30,7 +30,8 @@ enum AudioServiceFailure: Error, LocalizedError {
         case .voiceMissing: "The selected voice is unavailable."
         case .invalidRequest: "The audio request is invalid."
         case let .synthesisFailed(message, _): "Speech synthesis failed: \(message)"
-        case let .nativeFailure(message): "Native audio operation failed: \(message)"
+        case let .nativeFailure(message):
+            AudioAccountIssue.displayedIssue(message) == nil ? "Native audio operation failed: \(message)" : message
         case .mediaTooLarge: "The audio payload exceeds the supported size."
         }
     }

@@ -88,6 +88,8 @@ actor CronRunHistoryStore {
         }
     }
 
+    /// Execution passes the task's policy explicitly. A history write alone
+    /// must never authorize an alert on the next recovery pass.
     func claim(
         scope: CronScope,
         taskID: String,
@@ -95,7 +97,7 @@ actor CronRunHistoryStore {
         scheduledAtMs: UInt64,
         triggeredAtMs: UInt64? = nil,
         manual: Bool = false,
-        notificationPolicy: CronNotificationPolicy? = nil
+        notificationPolicy: CronNotificationPolicy = .none
     ) async throws -> CronRunRecord? {
         return try await withHistoryLock {
             var (current, expected) = try readRecordsWithExpectation()
@@ -153,17 +155,6 @@ actor CronRunHistoryStore {
         }
     }
 
-    /// Capture policy for pre-snapshot queued/running rows before they finish.
-    /// Existing terminal history remains untouched to avoid retroactive alerts.
-    func snapshotNotificationPolicy(runID: String, policy: CronNotificationPolicy) async throws {
-        _ = try await update(runID: runID) { run in
-            guard !run.status.isTerminal, run.notificationPolicy == nil else { return run }
-            var updated = run
-            updated.notificationPolicy = policy
-            return updated
-        }
-    }
-
     @discardableResult
     func markRunning(runID: String, attempt: Int) async throws -> CronRunRecord? {
         try await update(runID: runID) { run in
@@ -189,6 +180,21 @@ actor CronRunHistoryStore {
             updated.status = .queued
             updated.attempt = attempt
             updated.errorMessage = truncateUtf8(message, maxBytes: maxCronResultBytes)
+            return updated
+        }
+    }
+
+    /// No engine result was found. Persist the interruption and silence its
+    /// alert in one transaction so a later wake cannot announce a result.
+    func markInterruptedWithoutReceipt(runID: String) async throws {
+        _ = try await update(runID: runID) { run in
+            guard !run.status.isTerminal else { return run }
+            var updated = run
+            updated.status = .interrupted
+            updated.finishedAtMs = now()
+            updated.errorMessage = "The app stopped before this run’s outcome could be confirmed. It was not replayed."
+            updated.errorKind = .system
+            updated.notificationPolicy = .none
             return updated
         }
     }
@@ -232,7 +238,7 @@ actor CronRunHistoryStore {
             let current = try readRecords()
             let claimed = pruneNotificationClaims(retaining: current)
             return current.filter {
-                $0.status.isTerminal && $0.notificationPolicy?.shouldNotify($0.status) == true &&
+                $0.status.isTerminal && $0.notificationPolicy.shouldNotify($0.status) &&
                     !claimed.contains($0.runID)
             }.sorted(by: Self.newestFirst)
         }

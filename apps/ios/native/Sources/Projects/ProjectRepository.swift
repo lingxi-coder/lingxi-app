@@ -13,6 +13,26 @@ private let localAppSelectionFileName = ".local-app-selection.json"
 private let localAppCreatePrefix = ".local-app-create-"
 private let localAppImportsDirectoryName = "local-app-imports"
 
+/// Collapse whitespace before the desktop catalog's 120 UTF-16 unit limit, without splitting a surrogate pair.
+func firstSubmittedSessionTitle(_ prompt: String) -> String {
+    var result = ""
+    var units = 0
+    var space = false
+    for scalar in prompt.unicodeScalars {
+        if scalar.properties.isWhitespace || scalar.value == 0xFEFF {
+            space = !result.isEmpty
+            continue
+        }
+        units += (space ? 1 : 0) + (scalar.value > 0xFFFF ? 2 : 1)
+        guard units <= 120 else { break }
+        if space { result.append(" ") }
+        space = false
+        result.unicodeScalars.append(scalar)
+        if units == 120 { break }
+    }
+    return result
+}
+
 protocol ProjectAtomicWriting: Sendable {
     func write<T: Codable>(_ value: T, to url: URL, encoder: JSONEncoder, decoder: JSONDecoder) throws
     func writeData(_ data: Data, to url: URL, validate: (Data) throws -> Void) throws
@@ -871,12 +891,14 @@ final class ProjectRepository: @unchecked Sendable {
         if let old = existing?.transcriptPath, !old.isEmpty, old != authoritativeTranscriptPath {
             throw ProjectRepositoryError.invalidSessionOwnership("\(canonicalID): the started session conflicts with its saved transcript path.")
         }
+        // A late start callback must not overwrite a catalog title or reorder an existing conversation.
+        let established = existing.flatMap { $0.messageCount > 0 && $0.messageCount >= initialMessageCount ? $0 : nil }
         let started = ProjectSessionSummary(
             sessionId: canonicalID,
-            title: title.isEmpty ? (existing?.title ?? String(localized: "chat_new_conversation")) : title,
+            title: established?.title ?? (title.isEmpty ? (existing?.title ?? String(localized: "chat_new_conversation")) : title),
             messageCount: max(existing?.messageCount ?? 0, initialMessageCount),
-            relativeTime: String(localized: "project_relative_time_just_now"),
-            updatedAt: timestamp,
+            relativeTime: established?.relativeTime ?? String(localized: "project_relative_time_just_now"),
+            updatedAt: established?.updatedAt ?? timestamp,
             mode: existing?.mode ?? mode,
             isArchived: existing?.isArchived ?? false,
             pendingCatalogConfirmation: (existing?.pendingCatalogConfirmation ?? true) ||
@@ -885,10 +907,12 @@ final class ProjectRepository: @unchecked Sendable {
             originalProjectDirectory: existing?.originalProjectDirectory ?? snapshot?.record.activeDirectory,
             transcriptPath: existing?.transcriptPath?.isEmpty == false ? existing?.transcriptPath : authoritativeTranscriptPath
         )
-        let updated = ([started] + sessions.filter { $0.sessionId != canonicalID })
+        let updated = established != nil
+            ? sessions.map { $0.sessionId == canonicalID ? started : $0 }
+            : [started] + sessions.filter { $0.sessionId != canonicalID }
         if let projectId {
             try writeSessions(projectId: projectId, sessions: updated, expected: expected)
-            if let snapshot {
+            if let snapshot, established == nil {
                 try writeProject(snapshot.record.with(updatedAt: timestamp), expected: manifestExpected!)
             }
         } else {
@@ -906,30 +930,48 @@ final class ProjectRepository: @unchecked Sendable {
         }
     }
 
-    func setSessionArchived(projectId: String?, sessionId: String, archived: Bool) throws -> ProjectRepositoryState {
+    func setSessionArchived(projectId: String?, sessionId: String, archived: Bool,
+                            expected: SessionOwnerEvidence? = nil) throws -> ProjectRepositoryState {
+        try editSession(projectId: projectId, sessionId: sessionId, expected: expected) { row in
+            row.pendingCatalogConfirmation = row.pendingCatalogConfirmation || (row.isArchived && !archived)
+            row.isArchived = archived
+        }
+    }
+
+    func cacheSessionTitle(projectId: String?, sessionId: String, title: String,
+                           expected: SessionOwnerEvidence) throws -> ProjectRepositoryState {
+        try editSession(projectId: projectId, sessionId: sessionId, expected: expected) { $0.title = title }
+    }
+
+    private func editSession(projectId: String?, sessionId: String, expected: SessionOwnerEvidence?,
+                             edit: (inout ProjectSessionSummary) -> Void) throws -> ProjectRepositoryState {
         if let projectId { try validateProjectID(projectId) }
         let sessionURL = projectId.map { projectDirectory($0).appendingPathComponent(projectSessionIndexFileName) }
             ?? projectsRoot.appendingPathComponent(globalSessionIndexFileName)
-        let expected = try ownerCatalogExpectation(sessionURL)
+        let indexExpectation = try ownerCatalogExpectation(sessionURL)
         _ = try healthyState()
         let canonicalID = canonicalSessionID(sessionId)
         let sessions = try projectId.map { try loadProject(id: $0).sessions }
             ?? readSessions(at: projectsRoot.appendingPathComponent(globalSessionIndexFileName), required: false)
-        guard sessions.contains(where: { $0.sessionId == canonicalID }) else {
+        guard let target = sessions.first(where: { $0.sessionId == canonicalID }) else {
             throw ProjectRepositoryError.sessionNotIndexed
+        }
+        if let expected {
+            guard expected.scope == (projectId.map { .project($0) } ?? .global),
+                  expected.mode == target.mode, !expected.transcriptPath.isEmpty,
+                  expected.transcriptPath == target.transcriptPath else {
+                throw ProjectRepositoryError.conflictingSessionScope
+            }
         }
         let updated = sessions.map { row in
             var row = row
-            if row.sessionId == canonicalID {
-                row.pendingCatalogConfirmation = row.pendingCatalogConfirmation || (row.isArchived && !archived)
-                row.isArchived = archived
-            }
+            if row.sessionId == canonicalID { edit(&row) }
             return row
         }
         if let projectId {
-            try writeSessions(projectId: projectId, sessions: updated, expected: expected)
+            try writeSessions(projectId: projectId, sessions: updated, expected: indexExpectation)
         } else {
-            try writeSessionIndex(updated, to: sessionURL, expected: expected)
+            try writeSessionIndex(updated, to: sessionURL, expected: indexExpectation)
         }
         return load()
     }
@@ -1641,9 +1683,8 @@ func isSafeRelativePath(_ value: String) -> Bool {
 
 func canonicalSessionID(_ value: String) -> String {
     let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-    let candidate = trimmed.hasPrefix("sess:") ? String(trimmed.dropFirst("sess:".count)) : trimmed
-    if let uuid = UUID(uuidString: candidate) { return uuid.uuidString.lowercased() }
-    return candidate
+    if let uuid = UUID(uuidString: trimmed) { return uuid.uuidString.lowercased() }
+    return trimmed
 }
 
 func requireCanonicalDirectory(_ url: URL) throws -> URL {

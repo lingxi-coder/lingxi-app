@@ -25,6 +25,13 @@ struct LingxiAccountProfile: Equatable {
 @Observable
 final class FirebaseAccount {
     static let shared = FirebaseAccount()
+    private static var databaseCache: AccountFirestoreCache?
+
+    /// Only Firestore readers wait here. Navigation, local chats and push
+    /// registration remain usable while the old disk cache is being cleared.
+    static func waitForInitialCache() async {
+        await databaseCache?.startup.wait()
+    }
     private var loginGeneration = UUID()
     private(set) var user: LingxiAccountProfile? {
         didSet {
@@ -47,7 +54,7 @@ final class FirebaseAccount {
         let settings = database.settings
         settings.cacheSettings = PersistentCacheSettings(sizeBytes: NSNumber(value: 28 * 1024 * 1024))
         database.settings = settings
-        _ = AccountFirestoreCache.install(database, auth: Auth.auth())
+        databaseCache = AccountFirestoreCache.install(database, auth: Auth.auth())
         CrashReporting.configure()
     }
     private init() {
@@ -232,29 +239,57 @@ final class FirestoreRecovery<Reader: AnyObject> {
     }
 }
 
+/// A cold store has no Firestore client yet. Calling terminate() at this point
+/// starts one just to tear it down. Its initial token callback can then outlive
+/// the auth listener. Clear the unopened store directly, before any collection
+/// reference is constructed, and let all readers await the same operation.
+@MainActor
+final class FirestoreCacheStartup {
+    private var cleanup: Task<Void, Never>?
+    var preparing: Bool { cleanup != nil }
+
+    func prepare(
+        ownerMatches: Bool,
+        deletionPending: Bool,
+        writeFence: () -> Void,
+        clear: @escaping @MainActor () async throws -> Void,
+        persistOwner: @escaping @MainActor () -> Bool,
+        finish: @escaping @MainActor (Bool) -> Void
+    ) {
+        guard !preparing, !ownerMatches || deletionPending else { return }
+        writeFence()
+        cleanup = Task {
+            defer { self.cleanup = nil }
+            do {
+                try await clear()
+                finish(persistOwner())
+            } catch {
+                finish(false)
+            }
+        }
+    }
+
+    func wait() async {
+        await cleanup?.value
+    }
+}
+
 /// The default Firestore cache is a shared read projection, not the HTTP outbox.
 /// Rotate on the main actor so no new listener can open the retiring disk store.
 @MainActor
 final class AccountFirestoreCache {
     private static var clients: [ObjectIdentifier: AccountFirestoreCache] = [:]
     private let auth: Auth
-    private let key: String
     private let settings: FirestoreSettings
-    // UserDefaults alone can lose the pending transition on abrupt termination.
-    private var pendingURL: URL {
-        let digest = SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined()
-        return URL.applicationSupportDirectory.appendingPathComponent("firestore-cleanup-" + digest)
-    }
+    private let pendingURL: URL
     private var ownerURL: URL { pendingURL.appendingPathExtension("owner") }
     private var ownerDigest: Data { Data(SHA256.hash(data: Data(owner.utf8))) }
 
-    // The process can exit before preferences are flushed, even after an
-    // acknowledged server read. Publish ownership before removing the fence.
+    // Publish ownership atomically before removing the cleanup fence.
     private func persistOwner() -> Bool {
         do {
             try FileManager.default.createDirectory(at: ownerURL.deletingLastPathComponent(), withIntermediateDirectories: true)
             try ownerDigest.write(to: ownerURL, options: .atomic)
-            UserDefaults.standard.removeObject(forKey: key)
             return true
         } catch {
             NSLog("Could not persist Firestore cache ownership")
@@ -264,7 +299,9 @@ final class AccountFirestoreCache {
     private var owner: String
     private var token: AuthStateDidChangeListenerHandle?
     private(set) var current: Firestore
-    private(set) var clearing = false
+    fileprivate let startup = FirestoreCacheStartup()
+    private var rotating = false
+    var clearing: Bool { startup.preparing || rotating }
     private var retiring: Firestore?
     private var needsRetry = false
     private var deletionRequired = false
@@ -302,17 +339,36 @@ final class AccountFirestoreCache {
         self.auth = auth
         current = db
         settings = db.settings
-        key = "firestore-owner." + db.app.name + "." + (db.app.options.projectID ?? "")
+        let scope = "firestore-owner." + db.app.name + "." + (db.app.options.projectID ?? "")
+        let digest = SHA256.hash(data: Data(scope.utf8)).map { String(format: "%02x", $0) }.joined()
+        pendingURL = URL.applicationSupportDirectory.appendingPathComponent("firestore-cleanup-" + digest)
         owner = auth.currentUser?.uid ?? ""
     }
 
     private func start() {
-        let matches = FileManager.default.fileExists(atPath: ownerURL.path)
-            ? (try? Data(contentsOf: ownerURL)) == ownerDigest
-            : UserDefaults.standard.string(forKey: key) == owner
-        if !matches || FileManager.default.fileExists(atPath: pendingURL.path) {
-            purge()
-        }
+        startup.prepare(
+            ownerMatches: (try? Data(contentsOf: ownerURL)) == ownerDigest,
+            deletionPending: FileManager.default.fileExists(atPath: pendingURL.path),
+            writeFence: writeCleanupFence,
+            clear: { try await self.current.clearPersistence() },
+            persistOwner: {
+                // Auth can finish restoring the user while disk I/O is pending.
+                // No reader has opened this store yet, so a single clear suffices.
+                self.owner = self.auth.currentUser?.uid ?? ""
+                return self.persistOwner()
+            },
+            finish: { safe in
+                self.needsRetry = !safe
+                if safe {
+                    try? FileManager.default.removeItem(at: self.pendingURL)
+                } else {
+                    // The original database has never opened a collection. Set
+                    // its cache policy before letting the first reader through.
+                    self.configureMemoryCache()
+                    NSLog("Firestore startup cleanup failed; using memory-only cache")
+                }
+            }
+        )
         token = auth.addStateDidChangeListener { [weak self] _, _ in
             Task { @MainActor in self?.accountChanged() }
         }
@@ -323,7 +379,8 @@ final class AccountFirestoreCache {
         guard next != owner else { return }
         let previous = owner
         owner = next
-        if !previous.isEmpty || clearing || needsRetry { purge() }
+        guard !startup.preparing else { return }
+        if !previous.isEmpty || rotating || needsRetry { purge() }
         else if !persistOwner() { purge() }
     }
 
@@ -400,21 +457,25 @@ final class AccountFirestoreCache {
 
     private func purge() { retire(delete: true) }
 
+    private func writeCleanupFence() {
+        do {
+            try FileManager.default.createDirectory(at: pendingURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data([1]).write(to: pendingURL, options: .atomic)
+        } catch {
+            // Deleting the prior authorization needs no new data blocks.
+            try? FileManager.default.removeItem(at: ownerURL)
+            NSLog("Could not persist Firestore cleanup marker")
+        }
+    }
+
     private func retire(delete: Bool) {
+        guard !startup.preparing else { return }
         recovery.cancel()
         if delete {
             deletionRequired = true
-            UserDefaults.standard.removeObject(forKey: key)
-            do {
-                try FileManager.default.createDirectory(at: pendingURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-                try Data([1]).write(to: pendingURL, options: .atomic)
-            } catch {
-                // Deleting the prior authorization needs no new data blocks.
-                try? FileManager.default.removeItem(at: ownerURL)
-                NSLog("Could not persist Firestore cleanup marker")
-            }
+            writeCleanupFence()
         }
-        if clearing {
+        if rotating {
             // A second account change during disk deletion must not inherit
             // the first replacement's in-memory documents.
             let app = current.app
@@ -422,7 +483,7 @@ final class AccountFirestoreCache {
             useMemory(app)
             return
         }
-        clearing = true
+        rotating = true
         let retired = current
         retiring = retired
         let app = retired.app
@@ -444,6 +505,10 @@ final class AccountFirestoreCache {
     private func useMemory(_ app: FirebaseApp) {
         // Firebase unregisters the instance synchronously on terminate.
         current = Firestore.firestore(app: app)
+        configureMemoryCache()
+    }
+
+    private func configureMemoryCache() {
         let temporary = current.settings
         temporary.host = settings.host
         temporary.isSSLEnabled = settings.isSSLEnabled
@@ -466,7 +531,7 @@ final class AccountFirestoreCache {
         } else {
             NSLog("Firestore cache purge failed; retaining memory-only mode until retry")
         }
-        clearing = false
+        rotating = false
         for reader in Array(readers.values) { reader.refresh() }
     }
 }

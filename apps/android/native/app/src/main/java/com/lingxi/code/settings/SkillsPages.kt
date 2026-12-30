@@ -1,239 +1,112 @@
 package com.lingxi.code.settings
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.ui.Alignment
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.lingxi.code.R
-import com.lingxi.code.components.LXIcon
-import com.lingxi.code.components.LXIconName
-import com.lingxi.code.components.LXToggle
-import com.lingxi.code.components.mix
-import com.lingxi.code.components.tint
-import com.lingxi.code.theme.LingXiTheme
-
-/**
- * Skills surface, ported 1:1 from the iOS `SkillsPages.swift`. A list grouped by
- * author (官方 / 我 / 社区 …) — each row shows the skill's description + trigger
- * summary and an enable toggle, tapping pushes a detail page (triggers, required
- * permissions, custom prompt, enable / auto-suggest, delete). A dashed "browse"
- * button and a "create" button sit in the footer.
- *
- * The enable toggle mutates the hoisted [SettingsStore]. Browse opens shared
- * upstream skill recommendations; create / edit-prompt remain prototype seams.
- */
-
-// Sky (official) vs amber (community/me) icon tint — oklch values from iOS.
-private val SkillSky = Color(red = 0f, green = 0.7601f, blue = 0.7664f)   // oklch(72% 0.16 195)
-private val SkillAmber = Color(red = 0.896f, green = 0.6013f, blue = 0f)  // oklch(75% 0.17 75)
-
-// The order authors appear in (matches the iOS `authorOrder`). These are raw
-// data constants; UI rendering maps them through [authorLabel]. They stay
-// Chinese literals on purpose: they're match-keys compared by `==` against
-// [com.lingxi.code.model.Skill.author] (itself a match-key for the same
-// reason — see SettingsModels.kt/SettingsMock.skills), not display text —
-// localizing one side would break the comparison. The i18n extraction pass
-// confirmed this is the ONLY consumer of these 4 literals; nothing here is
-// an unextracted gap.
-private val AuthorOrder = listOf("官方", "我", "社区 · @arxiv-fan", "社区 · @lin")
-
-private const val CommunityAuthorPrefix = "社区 · "
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
+import org.json.JSONObject
+import com.lingxi.code.theme.lingxiOutlinedColors
 
 @Composable
-private fun authorLabel(author: String): String = when (author) {
-    "官方" -> stringResource(R.string.skills_author_official)
-    "我" -> stringResource(R.string.skills_author_mine)
-    else -> stringResource(
-        R.string.skills_author_community_fmt,
-        author.removePrefix(CommunityAuthorPrefix),
+internal fun SkillManager(
+    bridge: SettingsEngineBridge, initialId: String? = null, initialScope: String? = null,
+    onBrowseSkills: (() -> Unit)? = null,
+) {
+    val state by bridge.state.collectAsState()
+    val coroutine = rememberCoroutineScope()
+    var selected by remember(state.generation, initialId, initialScope) { mutableStateOf<String?>(null) }
+    var openedLink by remember(state.generation, initialId, initialScope) { mutableStateOf(false) }
+    var name by remember(state.generation) { mutableStateOf("") }
+    var markdown by remember(state.generation) { mutableStateOf("") }
+    var scope by remember(state.generation) { mutableStateOf("user") }
+    var error by remember(state.generation) { mutableStateOf<String?>(null) }
+    val catalog = remember(state.catalogs["skills"]) { SkillAdminCatalog.parse(state.catalogs["skills"]) }
+    val matches = if (initialId == null) emptyList() else catalog?.matching(initialId, initialScope).orEmpty()
+    val document = runCatching { JSONObject(state.catalogs["document"] ?: "{}") }.getOrDefault(JSONObject())
+    val loaded = selected != null && document.optString("id") == selected
+    LaunchedEffect(state.connected, state.generation) {
+        if (state.connected) runCatching { bridge.admin("skills", "get_catalog") }.onFailure { error = it.message }
+    }
+    LaunchedEffect(state.connected, state.generation, matches) {
+        if (!state.connected || openedLink) return@LaunchedEffect
+        val entry = matches.singleOrNull() ?: return@LaunchedEffect
+        openedLink = true
+        selected = entry.id
+        runCatching { bridge.admin("skills", "get_document", target = entry.id) }.onFailure { error = it.message }
+    }
+    var loadedDocumentId by remember(state.generation) { mutableStateOf<String?>(null) }
+    var documentRevision by remember(state.generation) { mutableStateOf<String?>(null) }
+    var baselineMarkdown by remember(state.generation) { mutableStateOf("") }
+    var confirmBrowse by remember(state.generation) { mutableStateOf(false) }
+    LaunchedEffect(state.catalogs["document"], selected) {
+        if (loaded && (loadedDocumentId != selected || markdown == baselineMarkdown || markdown == document.optString("markdown"))) {
+            name = document.optString("name"); markdown = document.optString("markdown")
+            baselineMarkdown = markdown; loadedDocumentId = selected; documentRevision = document.optString("revision")
+        }
+    }
+    val hasSkillChanges = if (selected == null) name.isNotBlank() || markdown.isNotBlank() else loaded && (markdown != baselineMarkdown || name != document.optString("name"))
+    ReportSettingsDraft("skill-document", hasSkillChanges)
+    fun discardAndBrowse() {
+        name = if (loaded) document.optString("name") else ""
+        markdown = if (loaded) baselineMarkdown else ""
+        confirmBrowse = false
+        onBrowseSkills?.invoke()
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(settingsLabel("Skill documents"))
+        if (onBrowseSkills != null) TextButton(onClick = { if (hasSkillChanges) confirmBrowse = true else onBrowseSkills() }) { Text(stringResource(R.string.skills_browse_store)) }
+        TextButton(onClick = { coroutine.launch { runCatching { bridge.admin("skills", "get_catalog") } } }) { Text(settingsLabel("Refresh catalog")) }
+        if (initialId != null && catalog != null && !openedLink && matches.size != 1) {
+            Text(stringResource(if (matches.isEmpty()) R.string.skills_local_missing else R.string.skills_link_ambiguous),
+                color = MaterialTheme.colorScheme.error)
+        }
+        catalog?.entries.orEmpty().forEach { entry ->
+            TextButton(onClick = {
+                selected = entry.id
+                coroutine.launch { runCatching { bridge.admin("skills", "get_document", target = entry.id) }.onFailure { error = it.message } }
+            }) {
+                Text(entry.name + " · " + settingsLabel(entry.source))
+            }
+        }
+        TextButton(onClick = { selected = null; name = ""; markdown = "" }) { Text(settingsLabel("Create skill")) }
+        if (selected == null) SingleChoiceRow(listOf("user", "project"), scope, { scope = it })
+        val writable = selected == null || (loaded && document.optBoolean("writable"))
+        if (loaded && !writable) Text(document.optString("readonlyReason").ifBlank { stringResource(R.string.chat_agent_read_only) })
+        OutlinedTextField(name, { name = it }, label = { Text(settingsLabel("Skill name")) }, readOnly = !writable, modifier = Modifier.fillMaxWidth(), colors = lingxiOutlinedColors())
+        OutlinedTextField(markdown, { markdown = it }, label = { Text(settingsLabel("SKILL.md")) }, readOnly = !writable, modifier = Modifier.fillMaxWidth(), colors = lingxiOutlinedColors())
+        Button(enabled = writable && name.isNotBlank() && state.pending == null, onClick = {
+            coroutine.launch { runCatching {
+                bridge.admin("skills", if (selected == null) "create_skill" else "save_document", target = selected,
+                    scope = if (selected == null) scope else document.optString("source"),
+                    revision = if (selected == null) "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" else documentRevision,
+                    payload = JSONObject().put("name",name.trim()).put("markdown",markdown).toString())
+            }.onFailure { error = it.message } }
+        }) { Text(settingsLabel("Save skill")) }
+        if (loaded && writable) {
+            TextButton(enabled = state.pending == null, onClick = { coroutine.launch {
+                runCatching { bridge.admin("skills", "trash_skill", target = selected, revision = documentRevision) }.onFailure { error = it.message }
+            } }) { Text(settingsLabel("Move skill to trash")) }
+            TextButton(enabled = state.pending == null, onClick = { coroutine.launch {
+                runCatching { bridge.admin("skills", "move_skill", target = selected, scope = if (document.optString("source") == "user") "project" else "user",
+                    revision = documentRevision, payload = JSONObject().put("name",name).toString()) }.onFailure { error = it.message }
+            } }) { Text(stringResource(R.string.settings_skill_move_fmt, settingsLabel(if (document.optString("source") == "user") "project" else "user"))) }
+        }
+        catalog?.trash.orEmpty().forEach { entry ->
+            TextButton(enabled = state.pending == null, onClick = { coroutine.launch {
+                runCatching { bridge.admin("skills", "restore_skill", target = entry.optString("trashId"), scope = scope,
+                    revision = entry.optString("revision"), payload = JSONObject().put("name",entry.optString("name")).toString()) }.onFailure { error = it.message }
+            } }) { Text(stringResource(R.string.settings_skill_restore_fmt, entry.optString("name"), settingsLabel(scope))) }
+        }
+        error?.let { Text(settingsLabel(it), color = MaterialTheme.colorScheme.error) }
+    }
+    if (confirmBrowse) AlertDialog(
+        onDismissRequest = { confirmBrowse = false },
+        title = { Text(stringResource(R.string.cron_discard_title)) },
+        confirmButton = { TextButton(onClick = ::discardAndBrowse) { Text(stringResource(R.string.cron_discard)) } },
+        dismissButton = { TextButton(onClick = { confirmBrowse = false }) { Text(stringResource(R.string.common_cancel)) } },
     )
-}
-
-@Composable
-fun SkillsPage(
-    state: SettingsUiState,
-    store: SettingsStore,
-    onDetail: (id: String) -> Unit,
-    onBrowse: () -> Unit = {},
-) {
-    val t = LingXiTheme.palette
-
-    Column(Modifier.fillMaxWidth()) {
-        Blurb(stringResource(R.string.skills_description_blurb))
-
-        AuthorOrder.forEach { author ->
-            val arr = state.skills.filter { it.author == author && com.lingxi.code.distribution.allowsExtension(it.name) }
-            if (arr.isNotEmpty()) {
-                SettingsSection(label = authorLabel(author)) {
-                    arr.forEachIndexed { i, s ->
-                        SettingsRow(
-                            icon = LXIconName.Skill,
-                            iconColor = if (s.builtin) SkillSky else SkillAmber,
-                            label = s.name,
-                            sub = s.desc + " · " + s.triggers.joinToString(" / "),
-                            chevron = false,
-                            isLast = i == arr.size - 1,
-                            onTap = { onDetail(s.id) },
-                            trailing = {
-                                LXToggle(
-                                    checked = s.enabled,
-                                    onCheckedChange = { store.setSkillEnabled(s.id, it) },
-                                )
-                            },
-                        )
-                    }
-                }
-            }
-        }
-
-        DashedAddButton(title = stringResource(R.string.skills_browse_store), modifier = Modifier.padding(bottom = 8.dp), onClick = onBrowse)
-
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
-                .background(t.surface)
-                .border(0.5.dp, t.border, RoundedCornerShape(12.dp))
-                .clickable {}
-                .padding(13.dp),
-        ) {
-            LXIcon(name = LXIconName.Edit, size = 14.dp, color = t.text2, stroke = 1.8f)
-            Text(stringResource(R.string.skills_create_custom), color = t.text2, style = androidx.compose.material3.MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
-        }
-    }
-}
-
-/**
- * Skill detail — a brand icon tile + name + author header, the description card,
- * the triggers list (each checked), required permissions, then a control section
- * (enable toggle, auto-suggest, edit-prompt, delete / "officially maintained").
- * If the skill id is unknown the page pops via [onPop].
- */
-@Composable
-fun SkillDetailPage(
-    skillId: String,
-    state: SettingsUiState,
-    store: SettingsStore,
-    onPop: () -> Unit,
-) {
-    val t = LingXiTheme.palette
-    val s = state.skills.firstOrNull { it.id == skillId && com.lingxi.code.distribution.allowsExtension(it.name) }
-    if (s == null) {
-        LaunchedEffect(skillId) { onPop() }
-        return
-    }
-
-    Column(Modifier.fillMaxWidth()) {
-        // Header --------------------------------------------------------------
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            modifier = Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 18.dp),
-        ) {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .size(64.dp)
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(SkillSky.mix(t.surface, 0.20f))
-                    .border(0.5.dp, SkillSky.tint(0.35f), RoundedCornerShape(16.dp)),
-            ) {
-                LXIcon(name = LXIconName.Skill, size = 28.dp, color = SkillSky, stroke = 1.7f)
-            }
-            Text(
-                s.name,
-                color = t.text,
-                style = androidx.compose.material3.MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(top = 12.dp),
-            )
-            Text(
-                "${authorLabel(s.author)} · v1.2.0",
-                color = t.text4,
-                style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
-                modifier = Modifier.padding(top = 4.dp),
-            )
-        }
-
-        // Description card ----------------------------------------------------
-        Text(
-            s.desc,
-            color = t.text2,
-            style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
-            lineHeight = 18.sp,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(bottom = 14.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(t.surface)
-                .border(0.5.dp, t.border, RoundedCornerShape(12.dp))
-                .padding(16.dp),
-        )
-
-        // Triggers ------------------------------------------------------------
-        SettingsSection(label = stringResource(R.string.skills_section_triggers)) {
-            s.triggers.forEachIndexed { i, tr ->
-                SettingsRow(
-                    label = tr,
-                    chevron = false,
-                    isLast = i == s.triggers.size - 1,
-                    trailing = { LXIcon(name = LXIconName.Check, size = 15.dp, color = t.ok, stroke = 2.4f) },
-                )
-            }
-        }
-
-        // Required permissions ------------------------------------------------
-        SettingsSection(label = stringResource(R.string.skills_section_required_permissions)) {
-            SettingsRow(label = stringResource(R.string.skills_perm_call_llm), chevron = false)
-            SettingsRow(label = stringResource(R.string.skills_perm_access_mcp_github), chevron = false, isLast = true)
-        }
-
-        // Controls ------------------------------------------------------------
-        SettingsSection {
-            SettingsRow(
-                label = stringResource(R.string.skills_enable_this),
-                chevron = false,
-                trailing = {
-                    LXToggle(
-                        checked = s.enabled,
-                        onCheckedChange = { store.setSkillEnabled(s.id, it) },
-                    )
-                },
-            )
-            SettingsRow(
-                label = stringResource(R.string.skills_auto_suggest),
-                sub = stringResource(R.string.skills_auto_suggest_sub),
-                chevron = false,
-                trailing = { LocalToggle(seed = true) },
-            )
-            SettingsRow(label = stringResource(R.string.skills_edit_prompt), onTap = {})
-            SettingsRow(
-                icon = LXIconName.X,
-                iconColor = if (s.builtin) t.text3 else t.danger,
-                label = if (s.builtin) stringResource(R.string.skills_official_maintained) else stringResource(R.string.skills_delete),
-                chevron = false,
-                danger = !s.builtin,
-                isLast = true,
-            )
-        }
-    }
 }

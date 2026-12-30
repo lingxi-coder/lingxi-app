@@ -92,22 +92,12 @@ async function readStates(tx, db, team, uid, generation, ids, pair) {
       && row.ref.generation === generation && Number.isSafeInteger(row.unreadCount) && row.unreadCount >= 0
       && Number.isSafeInteger(row.readThrough) && row.readThrough >= 0 ? row : undefined;
   });
-  const missing = visible.filter((_doc, i) => !rows[i]);
-  const marks = new Map();
-  if (missing.length) {
-    const reads = await tx.getAll(...missing.map(doc => doc.ref.collection('reads').doc(uid)));
-    for (const read of reads) {
-      const mark = read.data();
-      if (mark?.generation === generation && Number.isSafeInteger(mark.lastReadSeq) && mark.lastReadSeq >= 0)
-        marks.set(read.ref.parent.parent.id, mark.lastReadSeq);
-    }
-  }
+  // Missing personal counters convey no evidence of a read. Keep newly
+  // admitted conversations visible without claiming a cursor for the viewer.
   return { states: visible.map((doc, i) => {
     const row = rows[i];
     const key = { id: doc.id, shard: shard(keys[i]) };
-    if (!row) return {
-      ...key, personalMissing: true, lastReadSeq: marks.get(doc.id) ?? 0, ...(marks.has(doc.id) ? {} : { unreadCount: 0 }),
-    };
+    if (!row) return { ...key, personalMissing: true, lastReadSeq: 0, unreadCount: 0 };
     return { ...key, lastReadSeq: row.readThrough, unreadCount: row.unreadCount, manualUnread: row.manualUnread === true,
       manualUnreadRevision: row.manualUnreadRevision ?? 0, unreadSourceRevision: row.sourceRevision ?? 0,
       unreadStateRevision: row.stateRevision ?? 0,

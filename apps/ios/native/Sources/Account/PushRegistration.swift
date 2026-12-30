@@ -134,7 +134,7 @@ final class PushRegistration: NSObject, MessagingDelegate {
                 "notificationsEnabled": allowed.contains(settings.authorizationStatus) && preferences.enabled,
                 "disabledNotificationKinds": preferences.disabledCloudNotificationKinds,
             ]) { _, new in new }
-            try await PushBinding.run(initialized: self.identity?.canBindDirectly == true, current: current,
+            try await PushBinding.run(initialized: self.identity?.initialized == true, current: current,
                                       token: { try await user.getIDToken(forcingRefresh: $0) },
                                       markBound: { try self.persistBinding(true) }) { initialize, bearer in
                 if initialize {
@@ -165,7 +165,7 @@ final class PushRegistration: NSObject, MessagingDelegate {
 
     private func persistBinding(_ bound: Bool) throws {
         guard let previous = identity else { throw SyncError.storage }
-        identity?.initialized = previous.canBindDirectly || bound
+        identity?.initialized = previous.initialized || bound
         identity?.mayBeBound = bound
         guard identity != previous else { return }
         do { try persist() }

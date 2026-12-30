@@ -180,6 +180,10 @@ struct ChatView: View {
     /// Root-owned state machine shared by ordinary dictation and Flow Mode.
     let voiceInteraction: VoiceInteractionController
     private let voiceEventsManagedByHost: Bool
+    private let interactiveSurfaceVisible: Bool
+    #if canImport(harness_runtimeFFI)
+    @State private var mobileSurface = MobileUISurface()
+    #endif
     var onOpenVoiceSettings: () -> Void = {}
     var onOpenCommandSettings: ((SettingsPage) -> Void)?
     private let cameraCapture = CameraCapture()
@@ -203,6 +207,7 @@ struct ChatView: View {
          workspaceName: String = "",
          workspaceKey: String = "global",
          voiceEventsManagedByHost: Bool = false,
+         interactiveSurfaceVisible: Bool = false,
          onDraftMediaChanged: @escaping (Bool) -> Void = { _ in },
          isPinned: Bool = false,
          canArchive: Bool = false,
@@ -250,6 +255,7 @@ struct ChatView: View {
         self.draftRevision = draftRevision
         self.voiceInteraction = voiceInteraction
         self.voiceEventsManagedByHost = voiceEventsManagedByHost
+        self.interactiveSurfaceVisible = interactiveSurfaceVisible
         self.source = source
         self.attachmentBinding = attachmentBinding
         self.onOpenVoiceSettings = onOpenVoiceSettings
@@ -292,6 +298,18 @@ struct ChatView: View {
                 messageList(showsSelectedAgent: false)
                     .simultaneousGesture(TapGesture().onEnded { convo.commandResult = nil })
                 runtimeFooter
+                if !convo.sessionTransitionPending && (convo.pluginToast != nil || !convo.pluginStatuses.isEmpty) {
+                    pluginNotices
+                }
+                if convo.creditsExhausted && !convo.streaming && !convo.sessionTransitionPending && !source.isTemporaryConversation {
+                    Text("provider_account_unavailable_quota").font(.footnote).foregroundStyle(t.danger)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 16).padding(.vertical, 4)
+                        .accessibilityIdentifier("conversation.model-quota")
+                }
+                if convo.storagePaused && !source.isTemporaryConversation {
+                    storagePausedNotice
+                }
                 if convo.authoringBindingPending && convo.authoringBindingRetryAvailable {
                     Button("common_retry", action: onRetryAuthoringBinding)
                         .padding(.horizontal, 14).padding(.vertical, 6)
@@ -317,6 +335,7 @@ struct ChatView: View {
                     .accessibilityIdentifier("voice.retained-turn")
                 }
                 if let engine = source as? EngineConversationSource {
+                    queuedEditors(using: engine)
                     ForEach(convo.unsentPrompts.filter { engine.ownsUnsentPrompt($0) }) { prompt in
                         HStack {
                             if !prompt.images.isEmpty { Image(systemName: "photo") }
@@ -346,10 +365,7 @@ struct ChatView: View {
                     )
                 }
                 Group {
-                    Composer(model: $convo.model,
-                         // SHIP-BLOCKER #2: drive the picker off the engine's real
-                         // model catalog + active id (out-of-band model state). On
-                         // pick, the source submits `SetModel(id)` with a real id.
+                    Composer(
                          availableModels: convo.availableModels,
                          availableModelDetails: convo.availableModelDetails,
                          usesLocalAccountCatalog: usesLocalAccountCatalog,
@@ -376,6 +392,8 @@ struct ChatView: View {
                          permissionMode: convo.requestedPermissionMode,
                          effectivePermissionMode: convo.effectivePermissionMode,
                          permissionOptions: convo.permissionOptions,
+                         proactivity: convo.proactivity,
+                         onChangeProactivity: { source.changeProactivity($0) },
                          planMode: planModeBinding,
                          fastModeEnabled: convo.fastMode,
                          fastModePending: convo.fastModePending || convo.sessionTransitionPending,
@@ -405,6 +423,8 @@ struct ChatView: View {
                                  source.promptSuggestionFeedback(sessionId: convo.activeSessionId, uuid: uuid, action: action)
                              }
                          },
+                         onLocalCommandSubmission: { source.recordLocalCommandSubmission($0) },
+                         onRunUtility: source.isTemporaryConversation ? nil : runComposerUtility,
                          slashCommands: convo.slashCommands,
                          slashCommandsLoaded: convo.slashCommandsLoaded,
                          slashCommandPending: convo.slashCommandPending,
@@ -458,10 +478,29 @@ struct ChatView: View {
         .onChange(of: convo.pendingQuestions.map(\.requestId)) { _, _ in reportSuggestionContext() }
     }
 
+    #if canImport(harness_runtimeFFI)
+    private var interactiveRenderer: Bool {
+        guard let engine = source as? EngineConversationSource else { return false }
+        return interactiveSurfaceVisible && scenePhase == .active && engine.acceptsForegroundSurface
+            && !sessionPanelOpen && !sideChatSheetOpen && !modelPickerOpen && !permissionSheetOpen
+            && summaryCategory == nil && convo.pendingQuestions.isEmpty && convo.pendingPermissions.isEmpty
+    }
+    #endif
+
     var body: some View {
         let visibleAvailableModels = usesLocalAccountCatalog
             ? providerRepository.visibleModelReferences(convo.availableModels) : convo.availableModels
         conversationContent
+        #if canImport(harness_runtimeFFI)
+        .onChange(of: interactiveRenderer, initial: true) { _, active in
+            if active, let engine = source as? EngineConversationSource {
+                engine.attachForegroundSurface(mobileSurface)
+            } else {
+                mobileSurface.detach()
+            }
+        }
+        .onDisappear { mobileSurface.detach() }
+        #endif
         .overlay(alignment: .top) {
             VStack(spacing: 6) {
                 if let message = runtimeErrorMessage {
@@ -1097,6 +1136,44 @@ struct ChatView: View {
         }
     }
 
+    private var pluginNotices: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 4) {
+                if let toast = convo.pluginToast { Text(verbatim: toast) }
+                ForEach(convo.pluginStatuses) { status in Text(verbatim: status.text) }
+            }
+            .font(.footnote)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 4)
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .frame(maxHeight: 100)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var storagePausedNotice: some View {
+        let canRetry = source.isAvailableForPrompts && !source.hasActiveRealtimeAudio && !convo.streaming
+            && !convo.sessionTransitionPending && !convo.isCancelling && !convo.hasInactiveDurableRecovery
+            && !convo.planModePending && !convo.slashCommandPending && convo.pendingQuestions.isEmpty
+            && !pendingSubmissionOwners.contains(ObjectIdentifier(source)) && voiceInteraction.mode != .flow
+            && draft.isEmpty && attachment == nil && convo.visualizationChip == nil
+        return VStack(alignment: .leading, spacing: 4) {
+            Text("chat_storage_full").font(.subheadline.bold()).foregroundStyle(t.danger)
+            Text("chat_storage_hint").font(.caption).foregroundStyle(t.text2)
+            Button("chat_storage_retry") {
+                send(String(localized: "chat_storage_resume_prompt"))
+            }
+            .disabled(!canRetry)
+            .accessibilityIdentifier("conversation.storage-retry")
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 6)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("conversation.storage-paused")
+    }
+
     private var runtimeErrorMessage: String? {
         if let captureStatus, !captureStatus.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return captureStatus
@@ -1131,6 +1208,21 @@ struct ChatView: View {
     }
 
     // MARK: actions
+
+    private func runComposerUtility(_ command: SlashCommandMatcher.ControlCommand, raw: String) -> Bool {
+        guard scenePhase == .active, !convo.streaming, !convo.sessionTransitionPending,
+              !source.isTemporaryConversation, let onOpenCommandSettings else { return false }
+        return SlashCommandMatcher.runUtility(
+            command, raw: raw, messages: convo.messages, catalog: convo.slashCommands,
+            copy: { UIPasteboard.general.string = $0 },
+            openSettings: { page in
+                composerFocused = false
+                onOpenCommandSettings(page)
+            },
+            setTheme: { app.setTheme($0) },
+            showResult: { convo.commandResult = $0 }
+        )
+    }
 
     /// Flip a tool row's expanded state. The set lives in the MODEL, not in the
     /// row: this list recycles its rows, so row-local state is lost on scroll
@@ -1214,6 +1306,37 @@ struct ChatView: View {
         // The asynchronous admission owns the captured bindings; Composer
         // must not clear them before its checkpoint has been committed.
         return false
+    }
+
+    @ViewBuilder
+    private func queuedEditors(using engine: EngineConversationSource) -> some View {
+        let prompts = convo.editableQueuedPrompts.filter { engine.ownsUnsentPrompt($0) }
+        if !prompts.isEmpty, !convo.sessionTransitionPending, !convo.isSelectedAgentReadOnly {
+            ScrollView {
+                VStack(spacing: 0) {
+                    ForEach(prompts) { prompt in
+                        HStack {
+                            if !prompt.images.isEmpty { Image(systemName: "photo") }
+                            Text(verbatim: prompt.text).lineLimit(1)
+                            Spacer()
+                            Button("chat_queued_edit") {
+                                let revision = draftRevision()
+                                let chipRevision = convo.visualizationChipRevision
+                                Task { @MainActor in
+                                    guard await engine.withdrawQueuedPrompt(prompt),
+                                          draftRevision() == revision,
+                                          convo.visualizationChipRevision == chipRevision else { return }
+                                    restoreUnsent(prompt, using: engine)
+                                }
+                            }
+                            .disabled(convo.isCancelling || convo.withdrawingQueuedPrompt != nil)
+                        }
+                        .font(.caption).padding(.horizontal, 14).frame(minHeight: 44)
+                    }
+                }
+            }
+            .frame(height: 44 * CGFloat(min(prompts.count, 3)))
+        }
     }
 
     private func restoreUnsent(_ prompt: ConversationUnsentPrompt, using engine: EngineConversationSource) {

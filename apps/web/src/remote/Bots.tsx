@@ -22,7 +22,7 @@ interface BotListProps {
   onOpen(botId: string): void;
 }
 
-/** The Bots of the computer, above its sessions; nothing at all where the computer has none to show or does not know Bots. */
+/** The Bots of the computer, above its sessions; nothing at all where the computer has none to show or the directory is unavailable. */
 export function BotList({ locale, client, onOpen }: BotListProps) {
   const bots = knownBots(useStore(client)!);
   if (bots.length === 0) return null;
@@ -81,7 +81,7 @@ export function BotPage({ locale, client, hostName, botId, connection, onBack, o
   );
 }
 
-/** The Bot is not in the computer's list (its switch went off, it was deleted, or the computer does not know Bots). */
+/** The Bot is not in the computer's list (its switch went off, it was deleted, or the directory is unavailable). */
 function BotGone({ locale }: { locale: Locale }) {
   return (
     <section className="rc-panel">

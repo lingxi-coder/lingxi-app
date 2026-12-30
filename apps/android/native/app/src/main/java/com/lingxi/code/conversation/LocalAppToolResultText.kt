@@ -7,5 +7,6 @@ import com.lingxi.code.apps.APP_DEVELOPMENT_REQUIRES_CODE
 private val codeRequiredReason = Regex("^\\s*(?:Error:\\s*)?${Regex.escape(APP_DEVELOPMENT_REQUIRES_CODE)}(?=$|[:\\s])")
 
 internal fun isLocalAppCodeRequired(tool: String, status: AgentToolStatus, headline: String?, body: String?): Boolean =
-    tool.equals("LocalApp", ignoreCase = true) && status == AgentToolStatus.Failed &&
+    status == AgentToolStatus.Failed &&
+        (tool.equals("LocalApp", ignoreCase = true) || tool.equals("local_app", ignoreCase = true)) &&
         listOfNotNull(headline, body).any(codeRequiredReason::containsMatchIn)

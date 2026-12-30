@@ -34,7 +34,7 @@ class RemoteBotsTest {
     @Test fun aComputerListsBotsOnlyWhenItHasSomeToShow() {
         assertTrue(RemoteBotsState().listFor("h").isEmpty())
         assertTrue(RemoteBotsState("h", RemoteBotsStateFfi.Unknown).listFor("h").isEmpty())
-        assertTrue(RemoteBotsState("h", RemoteBotsStateFfi.Unsupported).listFor("h").isEmpty())
+        assertTrue(RemoteBotsState("h", RemoteBotsStateFfi.Unavailable).listFor("h").isEmpty())
         assertTrue(bots("h").listFor("h").isEmpty())
         assertEquals(listOf("b1", "b2"), bots("h", bot("b1"), bot("b2")).listFor("h").map { it.botId })
     }
@@ -78,7 +78,7 @@ class RemoteBotsTest {
     }
 
     @Test fun anOpenBotIsGoneWhenTheComputerDoesNotKnowBots() {
-        assertEquals(RemoteBotPageUi.Gone, page(RemoteBotsState("h", RemoteBotsStateFfi.Unsupported)))
+        assertEquals(RemoteBotPageUi.Gone, page(RemoteBotsState("h", RemoteBotsStateFfi.Unavailable)))
     }
 
     @Test fun anOpenBotIsGoneWhenItIsNotInTheList() {

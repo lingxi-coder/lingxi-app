@@ -362,6 +362,12 @@ fun SettingsHost(
                         if (engineSource != null && engineSource !is RemoteConversationSource) {
                             activeModelState?.planActive?.let { active ->
                                 SessionPlanControl(engineSource, active, enabled = !conversationBusy && engineSource.turnAdmissionReady)
+                                if (!active && engineSource is com.lingxi.code.conversation.EngineConversationSource) {
+                                    activeModelState.proactivity?.let { control ->
+                                        SessionProactivityControl(engineSource, control,
+                                            enabled = !conversationBusy && engineSource.turnAdmissionReady)
+                                    }
+                                }
                             }
                         }
                         PermissionModePage(
@@ -463,19 +469,12 @@ fun SettingsHost(
                     )
                 }
                 // Mobile capability routes
-                page(SettingsRoutes.SKILLS, topPadding = 8.dp) {
-                    SkillsPage(
-                        state = state,
-                        store = resolvedStore,
-                        onDetail = { id -> navController.navigate(SettingsRoutes.skillDetail(id)) },
-                        onBrowse = { navController.navigate(SettingsRoutes.SKILL_DIRECTORY) },
+                page(SettingsRoutes.SKILL_DETAIL, topPadding = 8.dp) {
+                    SkillManager(
+                        engineBridge, initialId = it.arguments?.getString("id"), initialScope = it.arguments?.getString("scope"),
+                        onBrowseSkills = { navController.navigate(SettingsRoutes.SKILL_DIRECTORY) },
                     )
                 }
-                page(SettingsRoutes.SKILL_DETAIL, topPadding = 8.dp) {
-                    SkillManager(engineBridge, initialId = it.arguments?.getString("id"))
-                }
-                // Preserve the legacy route while directing it to authoritative configuration.
-                page(SettingsRoutes.MCP_LIST, topPadding = 8.dp) { McpDirectoryPage(engineBridge, runtimeMcpServers) }
                 page(SettingsRoutes.LINUX_RUNTIME) {
                     LinuxRuntimePage(
                         state = state,
@@ -562,11 +561,9 @@ private fun titleFor(entry: androidx.navigation.NavBackStackEntry?, state: Setti
         SettingsRoutes.PERMISSION_MODE -> stringResource(SettingsTitles.PERMISSION_MODE)
         SettingsRoutes.TYPESCRIPT_LSP -> stringResource(SettingsTitles.TYPESCRIPT_LSP)
         SettingsRoutes.OPEN_SOURCE -> stringResource(SettingsTitles.OPEN_SOURCE)
-        SettingsRoutes.SKILLS -> stringResource(SettingsTitles.SKILLS)
         SettingsRoutes.SKILL_DIRECTORY -> stringResource(R.string.skills_browse_store)
         SettingsRoutes.PLUGIN_DETAIL -> stringResource(R.string.plugins_detail_title)
         SettingsRoutes.PLUGINS_ADVANCED -> stringResource(R.string.plugins_advanced)
-        SettingsRoutes.MCP_LIST -> stringResource(SettingsTitles.MCP)
         SettingsRoutes.LINUX_RUNTIME -> stringResource(SettingsTitles.LINUX_RUNTIME)
         SettingsRoutes.COMPUTER_USE -> stringResource(SettingsTitles.COMPUTER_USE)
         SettingsRoutes.BROWSER -> stringResource(SettingsTitles.BROWSER)
@@ -585,10 +582,7 @@ private fun titleFor(entry: androidx.navigation.NavBackStackEntry?, state: Setti
             val id = entry.arguments?.getString("id")
             state.providers(kind).firstOrNull { it.id == id }?.name ?: stringResource(kind.titleRes)
         }
-        SettingsRoutes.SKILL_DETAIL -> {
-            val id = entry.arguments?.getString("id")
-            state.skills.firstOrNull { it.id == id }?.name ?: stringResource(SettingsTitles.SKILLS)
-        }
+        SettingsRoutes.SKILL_DETAIL -> stringResource(SettingsTitles.SKILLS)
         SettingsRoutes.MCP_EDIT -> {
             val id = entry.arguments?.getString("id")
             state.mcpServers.firstOrNull { it.id == id }?.name ?: stringResource(SettingsTitles.MCP)

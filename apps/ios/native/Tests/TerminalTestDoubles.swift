@@ -25,7 +25,6 @@ actor FakeTerminalRuntimeClient: TerminalRuntimeClient {
         capability: TerminalCapabilitySnapshot = TerminalCapabilitySnapshot(
             available: false,
             backend: "stub",
-            mode: .mobileLinux,
             reason: "unavailable",
             streamingOutput: false,
             backgroundProcesses: false,
@@ -36,7 +35,6 @@ actor FakeTerminalRuntimeClient: TerminalRuntimeClient {
         status: TerminalStatusSnapshot = TerminalStatusSnapshot(
             state: .unsupported,
             backend: "stub",
-            mode: .mobileLinux,
             platform: "ios",
             abi: "arm64",
             version: nil,

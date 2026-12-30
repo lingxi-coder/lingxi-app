@@ -403,11 +403,30 @@ class ProjectStore private constructor(
             }
     }
 
-    suspend fun setSessionArchived(projectId: String?, sessionId: String, archived: Boolean) {
+    /** Called only after the transcript writer commits the custom title. */
+    suspend fun cacheSessionTitle(
+        projectId: String?, sessionId: String, title: String,
+        mode: com.lingxi.code.model.SessionMode, transcriptPath: String,
+    ) {
         withRepository {
-            publishRepositoryState(repository.setSessionArchived(projectId, sessionId, archived))
+            val id = canonicalSessionId(sessionId)
+            requireMatchingRuntimeSource(id, projectId?.let(::projectWorkspaceKey) ?: "global", mode, transcriptPath)
+            publishRepositoryState(repository.cacheSessionTitle(projectId, id, title, mode, transcriptPath))
+        }
+    }
+
+    suspend fun setSessionArchived(
+        projectId: String?, sessionId: String, archived: Boolean,
+        expectedMode: com.lingxi.code.model.SessionMode? = null, expectedTranscriptPath: String? = null,
+    ) {
+        withRepository {
+            val id = canonicalSessionId(sessionId)
+            if (expectedMode != null) {
+                requireMatchingRuntimeSource(id, projectId?.let(::projectWorkspaceKey) ?: "global", expectedMode, expectedTranscriptPath)
+            }
+            publishRepositoryState(repository.setSessionArchived(projectId, id, archived, expectedMode, expectedTranscriptPath))
             if (archived) com.lingxi.code.cron.AndroidCronRepository.get(appContext)
-                .pauseForArchivedSession(projectId ?: com.lingxi.code.cron.GLOBAL_CRON_SCOPE_ID, sessionId)
+                .pauseForArchivedSession(projectId ?: com.lingxi.code.cron.GLOBAL_CRON_SCOPE_ID, id)
         }
     }
 

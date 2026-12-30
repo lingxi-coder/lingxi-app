@@ -27,8 +27,20 @@ internal enum class InboxFilter(val wire: String) { All("all"), Unread("unread")
 internal fun inboxTitleSort(text: String): String =
     Normalizer.normalize(text.trim(), Normalizer.Form.NFKC).lowercase(Locale.ROOT)
 
-internal data class InboxQuery(val filter: InboxFilter = InboxFilter.All, val category: String? = null, val search: String = "") {
-    val searchPrefix: String get() = inboxTitleSort(search).take(120)
+internal data class InboxQuery(
+    val filter: InboxFilter = InboxFilter.All, val category: String? = null, val search: String = "",
+    val archivedOnly: Boolean = false,
+) {
+    val searchPrefix = inboxTitleSort(search).take(120).let { prefix ->
+        if (prefix.lastOrNull()?.isHighSurrogate() == true) prefix.dropLast(1) else prefix
+    }
+    val archived get() = archivedOnly || filter == InboxFilter.Archived
+
+    fun listed(rows: List<InboxItem>): List<InboxItem> {
+        val matching = rows.filter { it.matches(this) }
+        if (searchPrefix.isEmpty()) return matching
+        return matching.sortedWith(compareBy<InboxItem> { inboxTitleSort(it.title) }.thenBy { it.key })
+    }
 }
 internal data class InboxCursor(val lastActivityAt: Long, val key: String, val pinOrder: Long? = null, val titleSort: String? = null) {
     fun json() = JSONObject().put("lastActivityAt", lastActivityAt).put("key", key).put("pinOrder", pinOrder ?: JSONObject.NULL)
@@ -99,9 +111,9 @@ internal data class InboxItem(
         if (query.category == "messages" && (category != "friend" || ref.kind != "team" || ref.conversationId != "friend_chat" ||
                 conversationKind != null && conversationKind != "dm")) return false
         if (query.category != null && query.category != "messages" && query.category != category) return false
+        if (query.archived && !archived) return false
         val matchesFilter = when (query.filter) {
-            InboxFilter.All -> !archived
-            InboxFilter.Archived -> archived
+            InboxFilter.All, InboxFilter.Archived -> archived == query.archived
             InboxFilter.Unread -> unread
             InboxFilter.Attention -> attention
         }

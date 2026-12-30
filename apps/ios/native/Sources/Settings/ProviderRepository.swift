@@ -699,6 +699,17 @@ final class ProviderRepository {
         profiles.first(where: { $0.id == id })
     }
 
+    func sessionAccounts(model: String, snapshot: ProviderAccountSnapshot,
+                         selection: SessionAccountSelection?) -> SessionAccountDirectory {
+        let references = snapshot.modelAvailability.map { "\($0.executionBindingId)/\($0.modelId)" }
+        var defaults = ProviderRepositoryDefaults.preferredDefaultModelByPreset
+        for state in profiles where !state.profile.modelID.isEmpty {
+            defaults[engineProfileID(for: state.profile)] = state.profile.modelID
+        }
+        return SessionAccountDirectory(current: model, snapshot: snapshot, selection: selection,
+                                       visible: Set(visibleModelReferences(references)), defaults: defaults)
+    }
+
     func visibleModelReferences(_ references: [String]) -> [String] {
         pickerModels(references).visible
     }
@@ -732,12 +743,9 @@ final class ProviderRepository {
         }
         var eligible = Set<String>()
         let visible = references.filter { reference in
-            let parts = reference.split(separator: "/", maxSplits: 1).map(String.init)
-            guard parts.count == 2 else {
-                if snapshot.storeScope.isEmpty { eligible.insert(reference); return true }
-                return false
-            }
-            let binding = parts[0], model = parts[1]
+            let parts = reference.split(separator: "/", maxSplits: 1, omittingEmptySubsequences: false)
+            guard parts.count == 2, !parts[0].isEmpty, !parts[1].isEmpty else { return false }
+            let binding = String(parts[0]), model = String(parts[1])
             let direct = availability[binding]?[model]
             if let authoritative, direct == nil, !authoritative.contains(reference) { return false }
             if let preference = exact[binding] ?? logical[binding == "openai-chatgpt" ? "openai" : binding] {

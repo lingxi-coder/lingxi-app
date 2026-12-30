@@ -150,7 +150,7 @@ class BotsLogicTest {
             val input = case.getJSONObject("input")
             val live = when (val raw = input.get("live")) {
                 "unknown" -> LiveBots.Unknown
-                "unsupported" -> LiveBots.Unsupported
+                "unavailable" -> LiveBots.Unavailable
                 is Int -> LiveBots.Count(raw)
                 else -> error("unknown live value $raw")
             }
@@ -214,6 +214,30 @@ class BotsLogicTest {
                 assertTrue(label, result.bots.all { it.chats == null })
             }
         }
+    }
+
+    @Test fun botSnapshotDoesNotReuseChatsAcrossUsersOrHosts() {
+        val old = saved("h", savedBot("b", listOf(savedChat("private"))))
+        for ((uid, hostId) in listOf("other" to "h", "u1" to "elsewhere")) {
+            val next = BotsLogic.applyBots(old, uid, hostId, listOf(savedBot("b")), 2)
+            assertEquals(uid, next.uid)
+            assertNull(next.bots.single().chats)
+        }
+    }
+
+    @Test fun botSearchLooksBeyondFirstFiveAndPreservesExpansion() {
+        val chats = (1..7).map { liveChat("c$it", if (it == 7) "Weekly REVIEW" else "Chat $it") }
+        val input = TreeInput(listOf(host("h")), ready("h"), liveBots("h", liveBot("b", name = "Planner"), liveBot("x")),
+            heldChats("h", "b", chats), emptyMap(), emptySet(), setOf("h/b"), emptySet())
+        val hit = buildTree(input, "  review ")
+        assertEquals(listOf("b"), hit.filterIsInstance<TreeRow.Bot>().map { it.bot.botId })
+        assertEquals(listOf("c7"), hit.filterIsInstance<TreeRow.Chat>().map { it.chat.sessionId })
+        val byName = buildTree(input, "Plan")
+        assertEquals(7, byName.filterIsInstance<TreeRow.Chat>().size)
+        assertFalse(byName.any { it is TreeRow.ShowLess || it is TreeRow.ShowMore })
+        val collapsed = buildTree(input.copy(expandedBots = emptySet()), "review")
+        assertEquals(BodyKind.NoMatches, collapsed.filterIsInstance<TreeRow.State>().single().kind)
+        assertEquals(5, buildTree(input).filterIsInstance<TreeRow.Chat>().size)
     }
 
     @Test fun applyChatsMatchesTheSharedVectors() {
@@ -335,7 +359,7 @@ class BotsLogicTest {
         assertEquals(0, BotsLogic.waitingChats(connection("h1", RemoteConnectionPhaseFfi.FAILED), bots))
         assertEquals(0, BotsLogic.waitingChats(ready("h2"), bots))
         assertEquals(0, BotsLogic.waitingChats(ready("h1"), RemoteBotsState()))
-        assertEquals(0, BotsLogic.waitingChats(ready("h1"), RemoteBotsState("h1", RemoteBotsStateFfi.Unsupported)))
+        assertEquals(0, BotsLogic.waitingChats(ready("h1"), RemoteBotsState("h1", RemoteBotsStateFfi.Unavailable)))
     }
 
     @Test fun theLiveBotsOfAComputerAreOnlyThatComputers() {
@@ -343,7 +367,7 @@ class BotsLogicTest {
         assertEquals(LiveBots.Count(2), held.liveFor("h1"))
         assertEquals(LiveBots.Unknown, held.liveFor("h2"))
         assertEquals(LiveBots.Unknown, RemoteBotsState().liveFor("h1"))
-        assertEquals(LiveBots.Unsupported, RemoteBotsState("h1", RemoteBotsStateFfi.Unsupported).liveFor("h1"))
+        assertEquals(LiveBots.Unavailable, RemoteBotsState("h1", RemoteBotsStateFfi.Unavailable).liveFor("h1"))
         assertTrue(held.itemsFor("h2").isEmpty())
         val a = held.itemsFor("h1").first()
         assertEquals(BotItem("a", "Bot a", "does a", RemoteBotStatusFfi.RUNNING, waitingThreads = 3, lastActivityAtMs = 77L), a)
@@ -459,9 +483,9 @@ class BotsLogicTest {
         )
     }
 
-    @Test fun connectedToAnOldDesktopShowsUnsupported() {
-        val rows = tree(listOf(host("h1")), ready("h1"), bots = RemoteBotsState("h1", RemoteBotsStateFfi.Unsupported))
-        assertEquals(listOf("host h1 connected", "state h1 unsupported"), lines(rows))
+    @Test fun failedDirectoryShowsUnavailable() {
+        val rows = tree(listOf(host("h1")), ready("h1"), bots = RemoteBotsState("h1", RemoteBotsStateFfi.Unavailable))
+        assertEquals(listOf("host h1 connected", "state h1 unavailable"), lines(rows))
     }
 
     @Test fun connectedWithNoBotsShowsNone() {

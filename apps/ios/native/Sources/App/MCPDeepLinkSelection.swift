@@ -13,7 +13,7 @@ enum MCPDeepLinkSelection: Equatable {
             guard let scope = row["scope"] as? String,
                   let raw = row["raw_json"] as? String, let data = raw.data(using: .utf8),
                   let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-                  (root["mcpServers"] as? [String: Any] ?? root)[name] != nil else { return nil }
+                  (root["mcpServers"] as? [String: Any])?[name] != nil else { return nil }
             return scope
         }
         if let requestedScope { return matches.contains(requestedScope) ? .selected(scope: requestedScope) : .missing }

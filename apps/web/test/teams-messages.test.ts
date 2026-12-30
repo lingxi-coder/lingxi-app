@@ -235,11 +235,11 @@ test('directory, read document and personal Inbox snapshots keep the newest reci
   source.emit(latest);
   assert.equal(model.state.conversations[0]?.unreadCount, 0);
   assert.equal(model.state.conversations[0]?.manualUnread, false);
-  source.emit({ ...receipt, lastReadSeq: 8, personalMissing: true });
-  assert.equal(model.state.conversations[0]?.unreadCount, undefined);
-  assert.equal(model.state.conversations[0]?.manualUnreadRevision, undefined);
+  source.emit({ ...receipt, lastReadSeq: 0, personalMissing: true, unreadCount: 0 });
+  assert.equal(model.state.conversations[0]?.manualUnreadRevision, 3);
   directory({ ...conversation, lastSeq: 9, lastReadSeq: 8, unreadCount: 0 });
-  assert.equal(model.state.conversations[0]?.unreadCount, undefined, 'legacy read mark survives another unverified directory');
+  assert.equal(model.state.conversations[0]?.lastReadSeq, 8);
+  assert.equal(model.state.conversations[0]?.manualUnreadRevision, 3);
 });
 
 test('switching channels overlaps listener handoff and ignores delayed callbacks from the old watch', async context => {

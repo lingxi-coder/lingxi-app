@@ -267,10 +267,6 @@ final class ProjectWorkspaceSynchronizer: @unchecked Sendable {
         try synchronize(projectId: projectId, direction: .internalToExternal, resolution: nil)
     }
 
-    func reviewConflicts(projectId: String) throws -> [ProjectSyncConflict] {
-        try synchronize(projectId: projectId, direction: .externalToInternal, resolution: nil, inspectOnly: true).conflicts
-    }
-
     func resolve(projectId: String, resolution: ProjectConflictResolution,
                  reviewed: [ProjectSyncConflict] = []) throws -> ProjectSyncResult {
         try synchronize(
@@ -285,18 +281,18 @@ final class ProjectWorkspaceSynchronizer: @unchecked Sendable {
         direction: ProjectSyncDirection,
         resolution: ProjectConflictResolution?,
         renewal: URL? = nil,
-        reviewed: [ProjectSyncConflict] = [],
-        inspectOnly: Bool = false
+        reviewed: [ProjectSyncConflict] = []
     ) throws -> ProjectSyncResult {
         let snapshot = try repository.project(projectId: projectId)
         var confirmed: [String: ProjectSyncConflict] = [:]
         if resolution != nil, snapshot.record.syncState == .conflict {
-            // A replacement review invalidates even a matching path. A legacy
-            // review has no saved generation and still requires all three hashes.
-            let saved = snapshot.record.syncConflicts ?? []
+            guard let saved = snapshot.record.syncConflicts, let reviewID = saved.first?.reviewID,
+                  saved.allSatisfy({ $0.projectId == projectId && $0.reviewID == reviewID }) else {
+                throw ProjectSynchronizerError.incompleteReimport
+            }
             let previous = Dictionary(saved.map { ($0.relativePath, $0) }, uniquingKeysWith: { first, _ in first })
             for entry in reviewed where entry.projectId == projectId {
-                if saved.isEmpty ? entry.reviewID == nil : previous[entry.relativePath] == entry {
+                if previous[entry.relativePath] == entry {
                     confirmed[entry.relativePath] = entry
                 }
             }
@@ -312,6 +308,13 @@ final class ProjectWorkspaceSynchronizer: @unchecked Sendable {
             throw ProjectSynchronizerError.incompleteReimport
         }
         var baseline = try repository.readBaseline(projectId: projectId)
+        // Only a fresh mirror can have no directory identities. Never infer
+        // permission to apply deletions from files or path hints alone.
+        if !baseline.files.isEmpty || baseline.pendingPaths != nil || baseline.directoryIdentity != nil || baseline.workspaceIdentity != nil {
+            guard baseline.workspaceIdentity != nil, baseline.directoryIdentity != nil else {
+                throw ProjectSynchronizerError.incompleteReimport
+            }
+        }
         let internalRoot = snapshot.sourceWorkspace.hostURL
         let workspaceIdentity = try directoryIdentity(internalRoot)
         if let previous = baseline.workspaceIdentity, previous != workspaceIdentity {
@@ -327,20 +330,9 @@ final class ProjectWorkspaceSynchronizer: @unchecked Sendable {
         let longNames = recoveryNames(baseline.files.keys)
         let resolved: ResolvedProjectBookmark
         var syncing = snapshot.record
-        var verifyLegacyContents = false
         if let renewal {
             let selected = try directoryIdentity(renewal)
-            if let expected = baseline.directoryIdentity {
-                guard selected == expected else { throw ProjectSynchronizerError.wrongDirectory }
-            } else {
-                // Older baselines have no directory ID. A path hint alone
-                // cannot distinguish a replacement directory at the same path.
-                guard let hint = bookmark.pathHint,
-                      URL(fileURLWithPath: hint).standardizedFileURL.path == renewal.standardizedFileURL.path else {
-                    throw ProjectSynchronizerError.wrongDirectory
-                }
-                verifyLegacyContents = true
-            }
+            guard selected == baseline.directoryIdentity else { throw ProjectSynchronizerError.wrongDirectory }
             let replacement = try bookmarkResolver.makeBookmark(for: renewal)
             resolved = try bookmarkResolver.resolve(replacement)
             guard try directoryIdentity(resolved.url) == selected else { throw ProjectSynchronizerError.wrongDirectory }
@@ -349,7 +341,6 @@ final class ProjectWorkspaceSynchronizer: @unchecked Sendable {
             do {
                 resolved = try bookmarkResolver.resolve(bookmark)
             } catch {
-                if inspectOnly { throw error }
                 let lost = try repository.updateProject(snapshot.record.with(syncState: .authorizationLost))
                 return ProjectSyncResult(project: lost, conflicts: [], copiedFiles: 0, skippedFiles: 0)
             }
@@ -360,7 +351,7 @@ final class ProjectWorkspaceSynchronizer: @unchecked Sendable {
         if let expected = baseline.directoryIdentity, expected != identity {
             throw ProjectSynchronizerError.wrongDirectory
         }
-        if resolved.isStale && !inspectOnly {
+        if resolved.isStale {
             var refreshed = try bookmarkResolver.refreshBookmark(for: resolved)
             refreshed.isStale = false
             syncing.sourceBookmark = refreshed
@@ -368,7 +359,7 @@ final class ProjectWorkspaceSynchronizer: @unchecked Sendable {
         syncing.syncState = .syncing
         syncing.sourceBookmark?.isStale = false
         syncing.sourceBookmark?.pendingReimport = bookmark.pendingReimport
-        if renewal == nil && !inspectOnly { _ = try repository.updateProject(syncing) }
+        if renewal == nil { _ = try repository.updateProject(syncing) }
         var nextBaseline = baseline.files
         var pending = baseline.pendingPaths ?? []
         var uncertainPublication: String?
@@ -394,7 +385,7 @@ final class ProjectWorkspaceSynchronizer: @unchecked Sendable {
                 // Take the snapshot inside coordination. A non-cooperating
                 // editor can still save later, so commit checks the claimed file.
                 var externalScan = try scanDirectory(root: root, enforceWorkspaceSafety: false, longNames: longNames)
-                let canRecover = !inspectOnly && resolution == nil
+                let canRecover = resolution == nil
                 try reconcileBackups(in: &internalScan, counterpart: externalScan, root: internalRoot,
                                      identity: workspaceIdentity, projectId: projectId, baseline: baseline,
                                      external: false, canRecover: canRecover)
@@ -404,9 +395,6 @@ final class ProjectWorkspaceSynchronizer: @unchecked Sendable {
                 let internalFiles = internalScan.files
                 let externalFiles = externalScan.files
                 if renewal != nil {
-                    if verifyLegacyContents && !baseline.files.allSatisfy({ externalFiles[$0.key]?.sha256 == $0.value.sha256 }) {
-                        throw ProjectSynchronizerError.wrongDirectory
-                    }
                     syncing.sourceBookmark?.pendingReimport = true
                     _ = try repository.updateProject(syncing)
                     beganRenewal = true
@@ -430,19 +418,11 @@ final class ProjectWorkspaceSynchronizer: @unchecked Sendable {
                     let old = aliases.previousName[path] ?? path
                     let externalFile = externalFiles[exporting ? old : path]
                     let internalFile = internalFiles[exporting ? path : old]
-                    // Older mirrors have no internal directory identity. On
-                    // reimport, restore a missing file instead of implicitly
-                    // confirming that its disappearance was a local deletion.
-                    let unverifiedAbsence = !exporting && baseline.workspaceIdentity == nil && internalFile == nil
-                    let baselineHash = unverifiedAbsence ? nil : baseline.files[old]?.sha256
+                    let baselineHash = baseline.files[old]?.sha256
                     if exporting && externalScan.hasOmittedAncestor(path) {
                         throw ProjectSynchronizerError.copyEscapedWorkspace
                     }
-                    // Never propagate a possible loss from an interrupted legacy renewal.
-                    let uncertainDeletion = exporting && (baseline.directoryIdentity == nil || baseline.workspaceIdentity == nil)
-                        && baselineHash != nil
-                        && internalFile == nil && externalFile != nil
-                    let excluded = uncertainDeletion || unclaimed.contains(path) || aliases.excludes(path)
+                    let excluded = unclaimed.contains(path) || aliases.excludes(path)
                         || internalScan.excludes(path) || externalScan.excludes(path)
                     let reviewed = confirmed[path]
                     let matches = reviewed != nil && old == path && reviewed?.baselineSha256 == baselineHash
@@ -488,7 +468,6 @@ final class ProjectWorkspaceSynchronizer: @unchecked Sendable {
                             conflict(internalFile?.sha256, externalFile?.sha256)
                             continue
                         }
-                        if inspectOnly { continue }
                         do {
                             if exporting {
                                 try assertSafeExternalMutationPath(root: root, relativePath: path)
@@ -500,6 +479,8 @@ final class ProjectWorkspaceSynchronizer: @unchecked Sendable {
                             // checkpoint fails, a reopen must review divergent versions.
                             if !journaled {
                                 var journal = baseline
+                                journal.directoryIdentity = identity
+                                journal.workspaceIdentity = workspaceIdentity
                                 journal.pendingPaths = pending.union(paths.filter {
                                     internalFiles[$0]?.sha256 != externalFiles[$0]?.sha256
                                 })
@@ -552,13 +533,13 @@ final class ProjectWorkspaceSynchronizer: @unchecked Sendable {
                 }
                 // Keep the common baseline we actually published. A subsequent
                 // edit must be merged against it, never silently adopted as synced.
-                if !inspectOnly && skipped == 0 && conflicts.isEmpty {
+                if skipped == 0 && conflicts.isEmpty {
                     changedDuringBatch = reconciled.contains { pair in
                         !matchesVersion(pair.local, at: internalRoot.appendingPathComponent(pair.path)) ||
                         !matchesVersion(pair.external, at: root.appendingPathComponent(pair.path))
                     }
                 }
-                if !inspectOnly && !changedDuringBatch && skipped == 0 && conflicts.isEmpty {
+                if !changedDuringBatch && skipped == 0 && conflicts.isEmpty {
                     // Re-enumerate names only. Version checks above cover existing files.
                     let expected = Set(nextBaseline.keys)
                     for (directory, local) in [(internalRoot, true), (root, false)] {
@@ -576,17 +557,9 @@ final class ProjectWorkspaceSynchronizer: @unchecked Sendable {
             else { try coordinator.coordinateRead(at: externalRoot, reconcile) }
 
             conflicts.sort { $0.relativePath < $1.relativePath }
-            if inspectOnly {
-                return ProjectSyncResult(project: snapshot, conflicts: conflicts, copiedFiles: 0, skippedFiles: skipped)
-            }
-            // Preserve the legacy export guard on a conflicted export.
-            // A first import with only conflicts has established no baseline.
-            let canBind = baseline.directoryIdentity != nil || conflicts.isEmpty
-                || (direction == .externalToInternal && !nextBaseline.isEmpty)
             guard try directoryIdentity(internalRoot) == workspaceIdentity else { throw ProjectSynchronizerError.incompleteReimport }
-            let canBindWorkspace = canBind && (baseline.workspaceIdentity != nil || conflicts.isEmpty || !exporting)
-            let updatedBaseline = ProjectSyncBaseline(files: nextBaseline, directoryIdentity: canBind ? identity : nil,
-                                                      workspaceIdentity: canBindWorkspace ? workspaceIdentity : nil,
+            let updatedBaseline = ProjectSyncBaseline(files: nextBaseline, directoryIdentity: identity,
+                                                      workspaceIdentity: workspaceIdentity,
                                                       pendingPaths: pending.isEmpty ? nil : pending)
             if journaled || updatedBaseline != baseline {
                 try repository.writeBaseline(projectId: projectId, baseline: updatedBaseline)
@@ -610,9 +583,11 @@ final class ProjectWorkspaceSynchronizer: @unchecked Sendable {
             let updated = try repository.updateProject(current)
             return ProjectSyncResult(project: updated, conflicts: conflicts, copiedFiles: copied, skippedFiles: skipped)
         } catch {
-            if inspectOnly || (renewal != nil && !beganRenewal) { throw error }
+            if renewal != nil && !beganRenewal { throw error }
             if journaled {
                 var checkpoint = baseline
+                checkpoint.directoryIdentity = identity
+                checkpoint.workspaceIdentity = workspaceIdentity
                 if let uncertainPublication { pending.insert(uncertainPublication) }
                 checkpoint.files = nextBaseline
                 checkpoint.pendingPaths = pending.isEmpty ? nil : pending
@@ -973,7 +948,7 @@ final class ProjectWorkspaceSynchronizer: @unchecked Sendable {
                   claim.external == external, claim.rootIdentity == identity, claim.originalPath == path,
                   claim.baselineSha256 == baseline.files[path]?.sha256,
                   let sourceHash = claim.sourceSha256, counterpart.files[claim.sourcePath]?.sha256 == sourceHash else {
-                // Legacy/user archives and interrupted deletions stay at their
+                // User archives and interrupted deletions stay at their
                 // current names. Protect both names on every retry, including
                 // when a previously staged source has since disappeared.
                 scan.omitted.insert(path)

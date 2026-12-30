@@ -502,7 +502,11 @@ class SessionStateTest {
             submittedPrompts += text
             return replies
         }
-        override fun submitSlashCommand(raw: ClientTextDto, images: List<ImageRefDto>, turnId: Long): Flow<ReplyEvent> {
+        override fun submitSlashCommand(
+            raw: ClientTextDto, images: List<ImageRefDto>, turnId: Long,
+            onNotAdmitted: () -> Unit, tryBeginNative: () -> Boolean,
+        ): Flow<ReplyEvent> {
+            if (!tryBeginNative()) throw kotlinx.coroutines.CancellationException("Turn cancelled before submission")
             submittedSlashes += raw
             return replies
         }
@@ -551,26 +555,6 @@ class SessionStateTest {
         assertEquals(listOf("uuid-42"), source.resumeCalls)
     }
 
-    @Test
-    fun legacyPrefixedSessionId_isCanonicalBeforeResume() = runTest(dispatcher) {
-        val source = FakeSessionSource(MutableStateFlow(EngineSessionState.loading()))
-        val vm = ChatViewModel(source)
-        val uuid = "19587a33-0725-48db-abca-8a2aed345f6b"
-
-        vm.resumeSession(
-            SessionRow(
-                uuid = "sess:$uuid",
-                title = "旧版会话",
-                messageCount = 1,
-                relativeTime = "刚刚",
-                mode = com.lingxi.code.model.SessionMode.Code,
-            ),
-        )
-
-        assertEquals(uuid, vm.state.value.session.id)
-        assertEquals(listOf(uuid), source.resumeCalls)
-    }
-
     // --- sessionActivationFrom: the out-of-band session activation path -------
 
     private fun userDto(text: String) =
@@ -605,25 +589,6 @@ class SessionStateTest {
         // Settled reasoning is presentation-only and must not enter scrollback.
         assertFalse(restored.transcript[1].text.contains("推理…"))
         assertTrue(restored.transcript[1].text.contains("第一条回答"))
-    }
-
-    @Test
-    fun sessionActivationFrom_canonicalizesLegacyDisplayPrefix() {
-        val uuid = "19587a33-0725-48db-abca-8a2aed345f6b"
-
-        val started = sessionActivationFrom(
-            ClientEvent.SessionStarted(sessionId = "sess:$uuid", mode = SessionModeDto.CODE),
-        )
-        val resumed = sessionActivationFrom(
-            ClientEvent.SessionResumed(
-                sessionId = "sess:$uuid",
-                mode = SessionModeDto.CODE,
-                messages = emptyList(),
-            ),
-        )
-
-        assertEquals(uuid, started?.sessionId)
-        assertEquals(uuid, resumed?.sessionId)
     }
 
     @Test

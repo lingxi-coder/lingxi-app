@@ -21,15 +21,22 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
-import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.SemanticsNodeInteraction
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.text.AnnotatedString
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.lingxi.code.R
@@ -64,6 +71,25 @@ class ModelPickerUiTest {
 
     private fun setIsolatedContent(content: @Composable () -> Unit) {
         rule.setContent { CompositionLocalProvider(LocalContext provides fixtureContext, content = content) }
+    }
+
+    // The sheet composes only the visible provider groups. Scroll the actual row
+    // fully into the viewport before injecting a touch, including nested effort rows.
+    private fun pickerRow(matcher: SemanticsMatcher): SemanticsNodeInteraction {
+        rule.onNode(hasScrollToIndexAction()).performScrollToNode(matcher)
+        return rule.onNode(matcher).performScrollTo().assertIsDisplayed()
+    }
+
+    private fun currentSonnetRow() = pickerRow(
+        hasText("Claude Sonnet 5", substring = true) and
+            hasContentDescription(fixtureContext.getString(R.string.composer_current_model)),
+    )
+
+    private fun search(query: String) {
+        // Set the real search field without opening a device-specific fullscreen IME.
+        val field = rule.onNodeWithTag(UiTags.MODEL_PICKER_SEARCH).assertIsDisplayed()
+        field.performSemanticsAction(SemanticsActions.SetText) { set -> check(set(AnnotatedString(query))) }
+        field.assertTextContains(query)
     }
 
     @After fun removeOnlyFixturePreferences() {
@@ -127,18 +153,15 @@ class ModelPickerUiTest {
 
         rule.onNodeWithTag(UiTags.MODEL_PICKER_CHIP).performClick()
         rule.onNodeWithTag(UiTags.MODEL_PICKER_SEARCH).assertIsDisplayed()
-        rule.onNodeWithText("DeepSeek Flash").assertIsDisplayed()
+        pickerRow(hasText("DeepSeek Flash"))
         rule.onNodeWithText("连接失败").assertDoesNotExist()
         rule.onNodeWithText(fixtureContext.getString(R.string.settings_provider_status_configured)).assertDoesNotExist()
         rule.onNodeWithText(fixtureContext.getString(R.string.provider_account_model_no_eligible)).assertDoesNotExist()
         rule.onNodeWithText(fixtureContext.getString(R.string.composer_configure_button)).assertDoesNotExist()
         rule.onNodeWithText("Thinking · Tools · 1M context").assertDoesNotExist()
 
-        rule.onNodeWithTag(UiTags.MODEL_PICKER_SEARCH).performTextInput("sonnet")
-        rule.onAllNodes(
-            hasText("Claude Sonnet 5", substring = true) and
-                hasContentDescription(InstrumentationRegistry.getInstrumentation().targetContext.getString(R.string.composer_current_model)),
-        ).onFirst().assertIsDisplayed()
+        search("sonnet")
+        currentSonnetRow()
         rule.onNodeWithText("DeepSeek Flash").assertDoesNotExist()
         capture("picker-dark")
     }
@@ -164,7 +187,7 @@ class ModelPickerUiTest {
         rule.onNodeWithTag(UiTags.COMPOSER_EFFORT).assertDoesNotExist()
         rule.onNodeWithTag("composer.model.options").performClick()
         rule.onNodeWithTag(UiTags.COMPOSER_EFFORT).assertIsDisplayed()
-        rule.onNodeWithText(InstrumentationRegistry.getInstrumentation().targetContext.getString(R.string.composer_effort_high)).performClick()
+        pickerRow(hasText(fixtureContext.getString(R.string.composer_effort_high))).assertIsEnabled().performClick()
         rule.runOnIdle { assertEquals("high", selected.get()) }
         capture("reasoning-light")
     }
@@ -190,15 +213,12 @@ class ModelPickerUiTest {
         }
 
         rule.onNodeWithTag(UiTags.MODEL_PICKER_CHIP).performClick()
-        rule.onNodeWithText("DeepSeek Flash").performClick()
+        pickerRow(hasText("DeepSeek Flash")).performClick()
         assertEquals("p_dsk", openedProvider.get())
         assertEquals(null, selectedModel.get())
 
         rule.onNodeWithTag(UiTags.MODEL_PICKER_CHIP).performClick()
-        rule.onAllNodes(
-            hasText("Claude Sonnet 5", substring = true) and
-                hasContentDescription(InstrumentationRegistry.getInstrumentation().targetContext.getString(R.string.composer_current_model)),
-        ).onFirst().performClick()
+        currentSonnetRow().assertIsEnabled().performClick()
         assertEquals("anthropic/claude-sonnet-5", selectedModel.get())
     }
 
@@ -216,8 +236,8 @@ class ModelPickerUiTest {
             }
         }
         rule.onNodeWithTag(UiTags.MODEL_PICKER_CHIP).performClick()
-        rule.onNodeWithText("DeepSeek Flash").assertIsNotEnabled()
-        rule.onNodeWithText("Claude Sonnet 5").assertIsEnabled().performClick()
+        pickerRow(hasText("DeepSeek Flash")).assertIsNotEnabled()
+        pickerRow(hasText("Claude Sonnet 5")).assertIsEnabled().performClick()
         rule.runOnIdle { assertEquals("anthropic/claude-sonnet-5", selected.get()) }
     }
 
@@ -237,8 +257,8 @@ class ModelPickerUiTest {
             }
         }
         rule.onNodeWithTag(UiTags.MODEL_PICKER_CHIP).performClick()
-        rule.onNodeWithTag(UiTags.MODEL_PICKER_SEARCH).performTextInput("subscription-only")
-        rule.onNode(hasText("subscription-only") and !hasSetTextAction()).assertIsDisplayed().performClick()
+        search("subscription-only")
+        pickerRow(hasText("subscription-only") and !hasSetTextAction()).assertIsEnabled().performClick()
         assertEquals("openai-chatgpt/subscription-only", selected.get())
         capture("subscription-model-selected")
     }
@@ -265,13 +285,14 @@ class ModelPickerUiTest {
         }
         rule.onNodeWithTag(UiTags.MODEL_PICKER_CHIP).performClick()
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        rule.onNodeWithText("Claude Sonnet 5").assertIsDisplayed()
-        rule.onNodeWithText("DeepSeek Flash").assertIsDisplayed()
+        pickerRow(hasText("Claude Sonnet 5"))
         rule.onNodeWithText(context.getString(R.string.provider_account_model_confirmed)).assertDoesNotExist()
+        pickerRow(hasText("DeepSeek Flash"))
         rule.onNodeWithText(context.getString(R.string.provider_account_model_forbidden)).assertDoesNotExist()
-        rule.onNodeWithTag(UiTags.MODEL_PICKER_SEARCH).performTextInput("account-exclusive")
+        search("account-exclusive")
+        val accountOnly = pickerRow(hasText("Account Exclusive Model")).assertIsEnabled()
         rule.onNodeWithText(context.getString(R.string.provider_account_model_unverified)).assertDoesNotExist()
-        rule.onNodeWithText("Account Exclusive Model").performClick()
+        accountOnly.performClick()
         assertEquals("anthropic/account-exclusive-model", selectedModel.get())
     }
 

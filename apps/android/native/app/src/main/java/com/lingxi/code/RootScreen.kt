@@ -351,6 +351,7 @@ internal fun RootScreen(
     )
     val projectState by projectStore.state.collectAsState()
     val appContext = context.applicationContext
+    val appearanceStore = remember(appContext) { com.lingxi.code.theme.AppearanceStore(appContext) }
     val scopeStore = remember(appContext) { ScopeStateStore(appContext) }
     var scopeStateValid by remember(scopeStore) { mutableStateOf<Boolean?>(null) }
     var scopeStateValidationRetry by remember(scopeStore) { mutableIntStateOf(0) }
@@ -876,6 +877,7 @@ internal fun RootScreen(
                 val restoredMode = scopeStore.readActiveMode() ?: SessionMode.Code
                 activeSessionMode = restoredMode
                 sessionList.pinnedSessions = scopeStore.readPinnedSessions()
+                sessionList.sessionOrders = scopeStore.readSessionOrders()
                 // Results that already exist when this first runs are not "new".
                 cronResultsSeenAt = scopeStore.readCronResultsSeenAt().takeIf { it > 0L }
                     ?: System.currentTimeMillis().also { scopeStore.persistCronResultsSeenAt(it) }
@@ -2022,7 +2024,8 @@ internal fun RootScreen(
                 projectStore.recordStartedSession(
                     projectId = sourceProjectId,
                     sessionId = state.session.id,
-                    title = state.messages.firstOrNull { it.role == com.lingxi.code.model.Role.User }?.text?.take(120) ?: state.session.title,
+                    title = state.messages.firstOrNull { it.role == com.lingxi.code.model.Role.User }
+                        ?.let { com.lingxi.code.project.firstSubmittedSessionTitle(it.text) } ?: state.session.title,
                     mode = activeSessionMode,
                     initialMessageCount = if (state.messages.any { it.role == com.lingxi.code.model.Role.User }) 1 else 0,
                     transcriptPath = currentWorkspace?.transcriptPath,
@@ -2077,6 +2080,39 @@ internal fun RootScreen(
                 ?.any { it.sessionId == state.session.id } == true
         ) {
             runCatching { projectStore.markActiveSession(projectId, state.session.id) }
+        }
+    }
+
+    // A nil title updates only the modification time after a manual reorder.
+    suspend fun prepareSessionMetadata(row: com.lingxi.code.drawer.RecentSession): suspend (String?) -> Unit {
+        val path = checkNotNull(row.transcriptPath)
+        val projectId = (row.scope as? ConversationScope.Project)?.projectId
+        val retained = sessionHost.find(row.scope, row.uuid)
+        val owner = retained ?: chatViewModel
+        val engine = owner.engineSource.value as EngineConversationSource
+        suspend fun verifySelection() {
+            projectStore.validateOwnerIndexes()
+            check(scopeStore.matchesSessionOwner(row.uuid, row.scope.persistenceKey(), row.mode))
+            check(sessionHost.find(row.scope, row.uuid) === retained && owner.engineSource.value === engine)
+            check(com.lingxi.code.conversation.sessionTranscriptPath(row.scope, row.uuid, row.mode,
+                projectStore.state.value, cronRepository.state.value.generatedSessions) == path)
+        }
+        verifySelection()
+        val commit = engine.prepareSessionMetadata(row.uuid, path, row.mode)
+        return { title ->
+            verifySelection()
+            commit(title)
+            try {
+                if (title != null) projectStore.cacheSessionTitle(projectId, row.uuid, title, row.mode, path)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Toast.makeText(context, resources.getString(R.string.session_index_save_failed_fmt,
+                    error.message.orEmpty()), Toast.LENGTH_LONG).show()
+            } finally {
+                owner.refreshSessions()
+                if (owner !== chatViewModel) chatViewModel.refreshSessions()
+            }
         }
     }
 
@@ -2273,7 +2309,7 @@ internal fun RootScreen(
     var routingDeepLink by remember { mutableStateOf(false) }
     val latestRequestedDeepLink by rememberUpdatedState(requestedDeepLink)
     val latestScopeModeKey by rememberUpdatedState(sourceScope.persistenceKey())
-    val latestSessionId by rememberUpdatedState(state.session.id.removePrefix("sess:"))
+    val latestSessionId by rememberUpdatedState(state.session.id)
     androidx.compose.runtime.SideEffect {
         onDeepLinkBlockingChanged(linkedTargetError != null || linkedMessageUuid != null || draftLinkReview != null || routingDeepLink)
     }
@@ -2326,9 +2362,9 @@ internal fun RootScreen(
                     if (key != null) return resolveLinkedScope(key)
                     if (parts.first() == "new") return sourceScope
                     val matches = buildList {
-                        if (projectState.globalSessions.any { it.sessionId.removePrefix("sess:") == id.removePrefix("sess:") }) add(ConversationScope.Global)
+                        if (projectState.globalSessions.any { it.sessionId == id }) add(ConversationScope.Global)
                         if (cronState.generatedSessions.any { it.sessionScopeKey == "scheduled" && it.sessionId?.let(::canonicalSessionId) == canonicalSessionId(id) }) add(ConversationScope.Scheduled)
-                        projectState.projects.filter { project -> project.sessions.any { it.sessionId.removePrefix("sess:") == id.removePrefix("sess:") } }.forEach { add(ConversationScope.Project(it.record.id)) }
+                        projectState.projects.filter { project -> project.sessions.any { it.sessionId == id } }.forEach { add(ConversationScope.Project(it.record.id)) }
                     }
                     return matches.singleOrNull()
                 }
@@ -2390,7 +2426,7 @@ internal fun RootScreen(
                                     sessionModeOverride = mode, expectedRuntimeGeneration = generation)) { resources.getString(R.string.deep_link_busy) }
                                 setConversationMode(mode)
                             }
-                            linkedSessionId = id.removePrefix("sess:")
+                            linkedSessionId = id
                             linkedScopeModeKey = targetScope.persistenceKey()
                             linkedMessageSource = sessionHost.selected.value.engineSource.value
                             linkedMessageRequest += 1
@@ -2445,7 +2481,7 @@ internal fun RootScreen(
                         }
                         "runtime" -> {
                             when (parts[1]) {
-                                "activity" -> { check(id.removePrefix("sess:") == state.session.id.removePrefix("sess:")) { resources.getString(R.string.deep_link_runtime_missing) }; sessionPanelOpen = true }
+                                "activity" -> { check(id == state.session.id) { resources.getString(R.string.deep_link_runtime_missing) }; sessionPanelOpen = true }
                                 "agent" -> { check(state.sessionAgents.any { it.agentId == id }) { resources.getString(R.string.deep_link_runtime_missing) }; linkedDetailKey = "agent:$id" }
                                 "task" -> { check(state.backgroundTasks.containsKey(id)) { resources.getString(R.string.deep_link_runtime_missing) }; linkedDetailKey = "task:$id" }
                                 "plan", "review" -> {
@@ -3061,6 +3097,18 @@ internal fun RootScreen(
         !voiceActive && requestedDeepLink == null && linkedMessageUuid == null &&
         !filesBrowserOpen && !workspacePickerOpen && !sessionPanelOpen && !showCreateProject && !sideChatVisible &&
         pendingPermission == null && state.pendingQuestions.isEmpty() && draftLinkReview == null && inboxSurfaceVisible
+    // The durable turn can outlive the visible, focused conversation. Only
+    // that conversation advertises an interactive renderer to the runtime.
+    val surfaceEngine = currentEngineSource as? EngineConversationSource
+    if (surfaceEngine != null && inboxForeground && state.sessionReady && !state.sessionTransitioning) {
+        val activated by surfaceEngine.activeSessionState.collectAsStateWithLifecycle()
+        val mode = state.sessionMode
+        if (mode != null && activated?.transcriptComplete == true && surfaceEngine.turnAdmissionReady) {
+            LaunchedEffect(surfaceEngine, state.session.id, mode, activated?.sessionId) {
+                surfaceEngine.observeForegroundSurface(state.session.id, mode)
+            }
+        }
+    }
     com.lingxi.code.inbox.InboxPresence(inbox, currentInboxRef.takeIf { inboxForeground })
     val inlineAlert = inbox?.alert?.collectAsState()?.value?.takeIf {
         it.disposition == com.lingxi.code.inbox.InboxAlertDisposition.Inline && it.alert.ref == currentInboxRef
@@ -3080,9 +3128,12 @@ internal fun RootScreen(
                     .windowInsetsPadding(WindowInsets.systemBars)
                     .imePadding(),
             ) {
-                val requestedMessageUuid = linkedMessageUuid.takeIf { linkedSessionId == state.session.id.removePrefix("sess:") }
+                val requestedMessageUuid = linkedMessageUuid.takeIf { linkedSessionId == state.session.id }
                 val messageRequest = linkedMessageRequest
                 ChatScreen(
+                    mentionContext = if (workspaceStorageHealthy) com.lingxi.code.conversation.rememberComposerMentionContext(
+                        chatViewModel, currentEngineSource, liveWorkspace, state, state.canChangePlan(pendingPermission != null),
+                    ) else null,
                     onBack = tabState::leaveConversation,
                     onOpenSettings = onOpenSettings,
                     onInboxVisibleMessages = if (inboxForeground && inboxRow != null && !state.streaming) { visible ->
@@ -3117,6 +3168,35 @@ internal fun RootScreen(
                     },
                     onSuggestionContext = chatViewModel::updatePromptSuggestionContext,
                     onSuggestionFeedback = chatViewModel::promptSuggestionFeedback,
+                    onLocalCommandSubmission = chatViewModel::recordLocalCommandSubmission,
+                    onRunUtility = { command, raw ->
+                        val current = chatViewModel.state.value
+                        current.session.id == state.session.id && !covered &&
+                            com.lingxi.code.conversation.executeComposerUtility(
+                                command, raw, current, string = { resources.getString(it) },
+                                copy = { reply ->
+                                    context.getSystemService(android.content.ClipboardManager::class.java)
+                                        .setPrimaryClip(android.content.ClipData.newPlainText(resources.getString(R.string.app_name), reply))
+                                },
+                                openSettings = { route ->
+                                    if (route == com.lingxi.code.settings.SettingsRoutes.MAIN) onOpenSettings()
+                                    else tabState.openSettings(route, tabState.sessionTab)
+                                },
+                                setTheme = { mode ->
+                                    scope.launch {
+                                        try {
+                                            appearanceStore.setThemeMode(mode)
+                                        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                                            throw cancelled
+                                        } catch (failure: Exception) {
+                                            chatViewModel.reportHostError(resources.getString(R.string.settings_provider_save_failed_fmt,
+                                                failure.message.orEmpty()))
+                                        }
+                                    }
+                                },
+                                showResult = chatViewModel::showLocalCommandResult,
+                            )
+                    },
                     pendingPermission = pendingPermission != null,
                     effectivePermissionMode = ownerControls.effectivePermissionMode.orEmpty(),
                     onOpenPermissionSettings = onOpenPermissionSettings,
@@ -3139,7 +3219,13 @@ internal fun RootScreen(
                         startNewSessionIn(targetScope, targetMode)
                     },
                     onSelectModel = chatViewModel::selectModel,
+                    sessionAccounts = if (flowActive || voiceActive || captureState.phase in setOf(
+                            com.lingxi.code.voice.VoiceCapturePhase.Starting,
+                            com.lingxi.code.voice.VoiceCapturePhase.Listening,
+                            com.lingxi.code.voice.VoiceCapturePhase.Stopping,
+                        )) null else chatViewModel.sessionAccountPicker(state) { !flowActive && !voiceActive },
                     onSelectReasoning = chatViewModel::selectReasoning,
+                    onSetFastMode = chatViewModel::setFastMode,
                     isDark = isDark,
                     sessionMode = activeSessionMode,
                     workspaceName = currentWorkspaceName,
@@ -3287,6 +3373,7 @@ internal fun RootScreen(
                     onCameraClick = onCameraClick,
                     attachment = attachment,
                     hasUnsentDraft = draftOwnership.rejected.isNotEmpty(),
+                    onWithdrawQueuedPrompt = chatViewModel::withdrawQueuedPrompt,
                     canRestoreUnsentDraft = draft.isEmpty() && attachment == null && state.visualizationChip == null &&
                         draftOwnership.rejected.firstOrNull()?.let { failed ->
                             failed.scope == sourceScope && canonicalSessionId(failed.sessionId.orEmpty()) == canonicalSessionId(state.session.id)
@@ -3352,6 +3439,11 @@ internal fun RootScreen(
                     },
                     onAnswerQuestion = chatViewModel::answerQuestion,
                     onCancelQuestion = chatViewModel::cancelQuestion,
+                    turnFileRecovery = chatViewModel.turnFileRecovery,
+                    readTaskOutput = chatViewModel::readTaskOutput,
+                    onLoadAgentTranscript = chatViewModel::loadAgentTranscript,
+                    onStopBackgroundTask = chatViewModel::stopBackgroundTask,
+                    sendTaskMessage = chatViewModel::sendTaskMessage,
                     visualizationHost = visualizationHost,
                     localAppCardLinks = localAppCardLinks,
                     onVisualizationFollowup = chatViewModel::offerVisualizationFollowup,
@@ -3420,6 +3512,40 @@ internal fun RootScreen(
                             startNewSessionIn(ConversationScope.Global, mode)
                         },
                         onOpenSession = { openSession(it.scope, SessionRef(it.uuid, it.title), it.mode, it.transcriptPath) },
+                        readStatus = com.lingxi.code.drawer.rememberSessionReadLookup(inbox, inboxLocalEntries, inboxState?.value),
+                        onSetOrder = if (!drawerBootstrapComplete) null else { group, ids ->
+                            sessionList.sessionOrders = sessionList.sessionOrders + (group to ids)
+                            queueScopeStateWrite { scopeStore.persistSessionOrder(group, ids) }
+                        },
+                        onMoved = { row ->
+                            // The order is a durable preference even when the optional timestamp update is unavailable.
+                            if (!row.transcriptPath.isNullOrBlank()) scope.launch {
+                                try {
+                                    prepareSessionMetadata(row).invoke(null)
+                                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                                    throw cancelled
+                                } catch (_: Exception) {
+                                    // A concurrently replaced transcript must not be touched.
+                                }
+                            }
+                        },
+                        onPrepareRename = if (currentEngineSource !is EngineConversationSource) null else { row ->
+                            val commit = prepareSessionMetadata(row)
+                            com.lingxi.code.drawer.SessionTitleEdit { title -> commit(title) }
+                        },
+                        onArchive = { row ->
+                            val projectId = (row.scope as? ConversationScope.Project)?.projectId
+                            scope.launch {
+                                try {
+                                    projectStore.setSessionArchived(projectId, row.uuid, true, row.mode, row.transcriptPath)
+                                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                                    throw cancelled
+                                } catch (error: Exception) {
+                                    Toast.makeText(context, resources.getString(R.string.session_index_save_failed_fmt,
+                                        error.message.orEmpty()), Toast.LENGTH_LONG).show()
+                                }
+                            }
+                        },
                         onOpenProject = tabState::pushProject,
                         onToggleSessionPinned = { id ->
                             sessionList.toggleSessionPinned(id)
@@ -4040,6 +4166,7 @@ private fun rememberRootProviderStatuses(
                 },
                 showInModelPicker = provider.showInModelPicker,
                 visibleModelIds = provider.visibleModelIds,
+                preferredModel = provider.model,
             )
         }
     }
@@ -4120,7 +4247,7 @@ private fun rememberRootInboxEntries(
                 com.lingxi.code.inbox.assistantEntry(
                     com.lingxi.code.inbox.InboxAssistantRoute(hostId = host.hostId, sessionId = row.sessionId),
                     row.title, listOf(row.projectLabel, host.name).filter(String::isNotBlank).joinToString(" · "),
-                    host.hostId, 0, com.lingxi.code.inbox.AssistantActivityBinding.activity(row), offline = !host.online,
+                    host.hostId, 0, row.activityJson, offline = !host.online,
                 )
             }
             inbox?.assistantCatalog(inboxLocalEntries, remoteUid, remoteEntries)

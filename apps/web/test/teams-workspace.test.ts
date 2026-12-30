@@ -15,10 +15,10 @@ import './support/teamsTestLocales';
 const at = (minute: number) => `2026-11-02T10:${String(minute).padStart(2, '0')}:00.000Z`;
 const last = (minute: number, more: Partial<NonNullable<TeamConversation['lastMessage']>> = {}) => ({ id: `m-${minute}`, seq: minute, at: at(minute), preview: 'Hi', author: { kind: 'user' as const, uid: 'bob' }, ...more });
 
-test('unreadCount is max(0, lastSeq - lastReadSeq)', () => {
-  assert.equal(unreadCount({ lastSeq: 7, lastReadSeq: 4 }), 3);
-  assert.equal(unreadCount({ lastSeq: 4, lastReadSeq: 4 }), 0);
-  assert.equal(unreadCount({ lastSeq: 2, lastReadSeq: 9 }), 0);
+test('unreadCount uses the recipient projection without inferring counts from message sequence numbers', () => {
+  const row = conversation('chat', { lastSeq: 7, lastReadSeq: 4 });
+  assert.equal(unreadCount(row), 0);
+  assert.equal(unreadCount({ ...row, unreadCount: 1 }), 1);
 });
 
 test('groupConversations: kinds map to sections and each section is newest first', () => {
@@ -165,8 +165,8 @@ test('only a shared Bot message preview is flattened; a person\'s and a recalled
 function workspaceFixture(setup: (fake: FakeTeams) => void = () => {}, options: ConstructorParameters<typeof TeamsWorkspace>[2] = {}) {
   const fake = new FakeTeams();
   fake.teams = [team('team-aaaa'), team('team-bbbb', { generation: 2 })];
-  fake.conversations.set('team-aaaa', [conversation('chan-a', { lastSeq: 5, lastReadSeq: 2, lastMessage: last(5) }), conversation('dm-a', { kind: 'dm', lastSeq: 1, lastReadSeq: 1 })]);
-  fake.conversations.set('team-bbbb', [conversation('chan-b', { lastSeq: 4, lastReadSeq: 2, lastMessage: last(4) })]);
+  fake.conversations.set('team-aaaa', [conversation('chan-a', { lastSeq: 5, lastReadSeq: 2, unreadCount: 3, lastMessage: last(5) }), conversation('dm-a', { kind: 'dm', lastSeq: 1, lastReadSeq: 1 })]);
+  fake.conversations.set('team-bbbb', [conversation('chan-b', { lastSeq: 4, lastReadSeq: 2, unreadCount: 2, lastMessage: last(4) })]);
   fake.threads.set('chan-a', [message(1), message(2), message(3), message(4), message(5)]);
   fake.bots = [botCard()];
   setup(fake);
@@ -451,18 +451,25 @@ test('a roster refresh cannot apply a different membership generation before the
   assert.equal(snapshot().team?.role, 'member');
 });
 
-test('legacy explicit directory watching respects monotonic reads and membership fencing', async context => {
+test('explicit directory watching respects projected counters and membership fencing', async context => {
   const { fake, workspace, snapshot } = workspaceFixture(()=>{}, {maxWatchedTeams:1}); context.after(() => workspace.close());
   await until(() => snapshot().unreadByTeam['team-aaaa'] === 3 && snapshot().unreadByTeam['team-bbbb'] === 2, 'both counts');
   assert.equal(snapshot().totalUnread, 5);
   const [light] = fake.open('team-bbbb');
   assert.equal(light!.conversationId, '', 'no message query for a team that is not open');
   fake.emit(light!, { kind: 'read', conversationId: 'chan-b', lastReadSeq: 4 });
+  assert.equal(snapshot().unreadByTeam['team-bbbb'], 2, 'a cursor alone does not clear a recipient count');
+  fake.emit(light!, { kind: 'read', conversationId: 'chan-b', lastReadSeq: 4,
+    unreadCount: 0, unreadSourceCursor: 4, unreadSourceRevision: 4, unreadStateRevision: 2 });
   assert.equal(snapshot().unreadByTeam['team-bbbb'], 0); assert.equal(snapshot().totalUnread, 3);
   fake.emit(light!, { kind: 'read', conversationId: 'chan-b', lastReadSeq: 1, fromCache: true });
   assert.equal(snapshot().unreadByTeam['team-bbbb'], 0, 'read marks never step back');
   fake.emit(light!, { kind: 'read', conversationId: 'unknown', lastReadSeq: 9 });
-  fake.conversations.set('team-bbbb', [conversation('chan-b', { lastSeq: 9, lastReadSeq: 2 }), conversation('other', { lastSeq: 3, lastReadSeq: 0 })]);
+  fake.conversations.set('team-bbbb', [
+    conversation('chan-b', { lastSeq: 9, lastReadSeq: 4, unreadCount: 5, unreadSourceCursor: 9,
+      unreadSourceRevision: 9, unreadStateRevision: 2 }),
+    conversation('other', { lastSeq: 3, lastReadSeq: 0, unreadCount: 3 }),
+  ]);
   fake.deliver(light!);
   assert.equal(snapshot().unreadByTeam['team-bbbb'], 8, 'a directory refresh keeps the higher read cursor');
   // Snapshots of another account or generation are ignored.

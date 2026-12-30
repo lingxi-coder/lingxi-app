@@ -33,6 +33,9 @@ struct SkillAdminCatalogEntry: Equatable, Identifiable {
     let name: SkillAdminSourceText
     let source: String
     let writable: Bool
+    let modelDirectory: String?
+    let description: String?
+    let whenToUse: String?
     let revision: String?
     let readonlyReason: String?
 
@@ -51,6 +54,14 @@ struct SkillAdminTrashEntry: Equatable, Identifiable {
 struct SkillAdminCatalog: Equatable {
     let entries: [SkillAdminCatalogEntry]
     let trash: [SkillAdminTrashEntry]
+
+    func matching(link: String, scope: String?) -> [SkillAdminCatalogEntry] {
+        let units = Array(link.utf16)
+        return entries.filter { entry in
+            (scope == nil || entry.source == scope)
+                && (entry.identity.codeUnits == units || entry.name.codeUnits == units)
+        }
+    }
 
     static func parse(_ json: String) -> Self? {
         guard
@@ -189,6 +200,9 @@ private extension SkillAdminCatalogEntry {
             name: name,
             source: source,
             writable: writable,
+            modelDirectory: value["modelDirectory"]?.displayString,
+            description: value["description"]?.displayString,
+            whenToUse: value["whenToUse"]?.displayString,
             revision: revision,
             readonlyReason: readonlyReason
         )

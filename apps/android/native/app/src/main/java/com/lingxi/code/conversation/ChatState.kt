@@ -2,12 +2,52 @@ package com.lingxi.code.conversation
 
 import com.lingxi.code.bindings.client.AskUserQuestionRequestDto
 import com.lingxi.code.bindings.client.ClientEvent
+import com.lingxi.code.bindings.client.SessionAgentMessageRowDto
 import com.lingxi.code.bindings.client.ClientTextDto
 import com.lingxi.code.computeruse.ComputerUseTier
 import com.lingxi.code.model.Message
 import com.lingxi.code.model.ModelOption
 import com.lingxi.code.model.SessionRef
 import com.lingxi.code.model.SessionMode
+
+/** Host row UUIDs are independent of a tool's ID and the inner MessageDto.
+ * Tombstones survive delayed live events and replacement snapshots. */
+data class SessionAgentTranscriptState(
+    val rows: Map<ULong, SessionAgentMessageRowDto> = emptyMap(),
+    val tombstones: Set<String> = emptySet(),
+    val revision: ULong? = null,
+    val nextMessageIndex: ULong = 0uL,
+    val loading: Boolean = false,
+    val failed: Boolean = false,
+) {
+    fun append(row: SessionAgentMessageRowDto): SessionAgentTranscriptState {
+        if (row.messageUuid.isBlank() || row.messageIndex == ULong.MAX_VALUE ||
+            row.messageUuid in tombstones || row.messageIndex in rows ||
+            (revision != null && row.messageIndex < nextMessageIndex) ||
+            rows.values.any { it.messageUuid == row.messageUuid }) return this
+        return copy(rows = rows + (row.messageIndex to row), nextMessageIndex = maxOf(nextMessageIndex, row.messageIndex + 1uL))
+    }
+
+    fun snapshot(event: ClientEvent.SessionAgentTranscript): SessionAgentTranscriptState {
+        if (revision != null && (event.revision < revision || event.nextMessageIndex < nextMessageIndex)) return this
+        val incoming = mutableMapOf<ULong, SessionAgentMessageRowDto>()
+        val seen = mutableSetOf<String>()
+        for (row in event.messages) {
+            if (row.messageUuid.isBlank() || row.messageIndex >= event.nextMessageIndex ||
+                !seen.add(row.messageUuid) || incoming.put(row.messageIndex, row) != null) {
+                return copy(loading = false, failed = true)
+            }
+        }
+        incoming.values.removeAll { it.messageUuid in tombstones }
+        rows.forEach { (index, row) ->
+            if (index >= event.nextMessageIndex && seen.add(row.messageUuid)) incoming[index] = row
+        }
+        val next = maxOf(event.nextMessageIndex, incoming.keys.maxOrNull()?.let { it + 1uL } ?: 0uL)
+        return copy(rows = incoming, nextMessageIndex = next, revision = event.revision, loading = false, failed = false)
+    }
+
+    fun retract(uuid: String) = copy(rows = rows.filterValues { it.messageUuid != uuid }, tombstones = tombstones + uuid)
+}
 
 /**
  * Immutable UI state for the conversation surface. Hoisted out of the
@@ -28,6 +68,9 @@ data class ChatState(
     val isNew: Boolean = false,
     /** True while the assistant reply streams — keeps the run trace live. */
     val streaming: Boolean = false,
+    /** Only locally owned, acknowledged prompts still awaiting delivery. */
+    val editableQueuedPrompts: Map<Long, String> = emptyMap(),
+    val withdrawingQueuedPrompt: Long? = null,
     /** Keep the source code units until the user accepts/edits the suggestion. */
     val promptSuggestion: ClientTextDto? = null,
     val promptSuggestionUuid: String? = null,
@@ -54,6 +97,16 @@ data class ChatState(
     val availableModels: List<ModelOption> = emptyList(),
     /** The active model's effort control; null until the engine reports it. */
     val reasoning: com.lingxi.code.model.ReasoningControl? = null,
+    /** Only the runtime's acknowledgement changes the selected value. */
+    val fastMode: Boolean? = null,
+    val pendingFastMode: Boolean? = null,
+    /** Session storage remains paused until the runtime confirms recovery. */
+    val storagePaused: Boolean = false,
+    val creditsExhausted: Boolean = false,
+    /** Keep the newest delta out of speech until it is known not to be a provider diagnostic. */
+    val confirmedSpeechPrefix: String = "",
+    val pluginStatuses: Map<String, String> = emptyMap(),
+    val pluginToast: String? = null,
     /** Engine-owned slash metadata, including argument hints for the draft. */
     val slashCommands: List<ConversationSlashCommand> = emptyList(),
     /** Utility output belongs to the composer, never the persisted transcript. */
@@ -86,6 +139,10 @@ data class ChatState(
     val backgroundTasks: Map<String, BackgroundTaskUi> = emptyMap(),
     /** Session agent roster shown alongside tasks. */
     val sessionAgents: List<SessionAgentUi> = emptyList(),
+    val agentTranscripts: Map<String, SessionAgentTranscriptState> = emptyMap(),
+    val coordinatorWorkers: Map<String, com.lingxi.code.bindings.client.CoordinatorWorkerDto> = emptyMap(),
+    /** Engine-reported display paths only. These do not grant file access. */
+    val workspaceAttachments: Set<String> = emptySet(),
     /**
      * A persistent, dismissible turn error. Unlike [statusLine] (which the next
      * tool-activity event overwrites and a turn clears), this survives until the
@@ -184,6 +241,15 @@ enum class ConversationTurnOrigin {
     Ordinary,
     Flow,
 }
+
+private val providerCreditDiagnostic = Regex(
+    """^(?:\d{3} )?(?:You have no credits remaining\b|Credit balance is too low\b|You exceeded your current quota\b)|\b(?:insufficient_quota|quota_exhausted|insufficient_balance|billing_hard_limit_reached)\b|余额不足|可用额度不足|额度已(?:用尽|耗尽|用完)""",
+    RegexOption.IGNORE_CASE,
+)
+
+/** Inspect provider text only after TerminalApiError has identified the row as a diagnostic. */
+internal fun isCreditExhaustion(status: Int?, diagnostic: String): Boolean =
+    status == 402 || providerCreditDiagnostic.containsMatchIn(diagnostic.trim().take(2048))
 
 enum class ConversationTurnOutcome {
     Completed,

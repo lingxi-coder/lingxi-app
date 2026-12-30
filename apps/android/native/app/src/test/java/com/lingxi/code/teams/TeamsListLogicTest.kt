@@ -23,15 +23,6 @@ class TeamsListLogicTest {
     private val uid = TeamsVectors.UID
     private fun ids(list: List<TeamMessageConversation>) = list.map { it.id }
 
-    @Test fun unreadCountIsTheDistanceToTheWatermarkAndNeverNegative() {
-        val rows = root.getJSONArray("unreadCount").objects()
-        assertEquals(3, rows.size)
-        rows.forEach { row ->
-            val c = TeamsVectors.conversation(JSONObject().put("id", "u").put("kind", "dm").put("title", "").put("lastSeq", row.getLong("lastSeq")).put("lastReadSeq", row.getLong("lastReadSeq")))
-            assertEquals(row.getInt("expect"), TeamsListLogic.unreadCount(c))
-        }
-    }
-
     @Test fun compareConversationsSortsNewestFirstThenRowsWithoutATimeBySeqThenNumericTitle() {
         val byId = TeamsVectors.conversations().associateBy { it.id }
         val sort = root.getJSONObject("sort")

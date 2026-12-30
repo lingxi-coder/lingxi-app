@@ -35,10 +35,10 @@ use remote_control_client::media::{
     RemoteMediaIntent, RemoteMediaMode, RemoteMediaOffer,
 };
 use remote_control_client::messages::{
-    BotWorkspacesResult, PermissionModeId, RemoteBotStatus, RemoteBotSummary,
-    RemoteBotWorkspaceDecision, RemoteBotWorkspaceMode, RemoteImageRef, RemotePending,
-    RemotePendingAction, RemotePromptOrigin, RemoteRecord, RemoteSeqRecord, RemoteSessionStatus,
-    RemoteSessionSummary, RemoteTurnState,
+    BotRoutineSetWorkspaceParams, BotWorkspacesResult, PermissionModeId, RemoteBotRoutine,
+    RemoteBotStatus, RemoteBotSummary, RemoteBotWorkspaceDecision, RemoteBotWorkspaceMode,
+    RemoteImageRef, RemotePending, RemotePendingAction, RemotePromptOrigin, RemoteRecord,
+    RemoteSeqRecord, RemoteSessionStatus, RemoteSessionSummary, RemoteTurnState,
 };
 use remote_control_client::native_media::NativeMediaOfferHandler;
 use remote_control_client::peer::PeerConnector;
@@ -1101,9 +1101,8 @@ pub struct RemoteBotSummaryFfi {
 pub enum RemoteBotsStateFfi {
     /// The computer has not answered yet (or none is connected).
     Unknown,
-    /// The computer is a version from before Bots, so there is none to show. It is
-    /// asked again after every reconnect.
-    Unsupported,
+    /// The remote Bot directory could not be loaded.
+    Unavailable,
     /// The Bots whose Remote Control switch is on, as the computer sent them last.
     Bots {
         /// In the computer's order.
@@ -1120,6 +1119,30 @@ pub struct RemoteBotThreadsStateFfi {
     /// Why the last listing failed; the next one that works clears it. The codes
     /// `unknown_session` and `not_remote_enabled` say that the Bot cannot be reached.
     pub error: Option<RemoteSessionErrorFfi>,
+}
+
+/// A desktop-owned scheduled task whose execution folder can be changed.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct RemoteBotRoutineFfi {
+    /// The task, scoped to this Bot.
+    pub routine_id: String,
+    /// Sanitized task name. The prompt is never sent.
+    pub name: String,
+    /// Schedule in the desktop's time zone.
+    pub cron: String,
+    /// An existing or revoked grant id, or None for the Bot's own folder.
+    pub workspace_id: Option<String>,
+}
+
+impl From<RemoteBotRoutine> for RemoteBotRoutineFfi {
+    fn from(row: RemoteBotRoutine) -> Self {
+        Self {
+            routine_id: row.routine_id,
+            name: row.name,
+            cron: row.cron,
+            workspace_id: row.workspace_id,
+        }
+    }
 }
 
 /// How far a Bot may go in a folder.
@@ -1339,7 +1362,7 @@ fn bot_workspaces_to_ffi(folders: &BotWorkspacesResult) -> RemoteBotWorkspacesFf
 fn bots_state_to_ffi(state: &BotsState) -> RemoteBotsStateFfi {
     match state {
         BotsState::Unknown => RemoteBotsStateFfi::Unknown,
-        BotsState::Unsupported => RemoteBotsStateFfi::Unsupported,
+        BotsState::Unavailable => RemoteBotsStateFfi::Unavailable,
         BotsState::Bots(bots) => RemoteBotsStateFfi::Bots {
             bots: bots.iter().map(bot_summary_to_ffi).collect(),
         },
@@ -3132,7 +3155,7 @@ impl RemoteControlCore {
 
     /// Start a new chat with a Bot and return its session id, to follow with
     /// `attach_session`. A link that drops with the request on it is waited for, up to
-    /// 30 s, and the request repeated once. Fails at once on a computer from before Bots.
+    /// 30 s, and the request repeated once.
     pub async fn create_bot_thread(&self, bot_id: String) -> Result<String, RemoteFfiError> {
         non_empty("bot_id", &bot_id)?;
         self.client()?
@@ -3158,8 +3181,7 @@ impl RemoteControlCore {
     }
 
     /// The folders a Bot works in besides its own workspace, the computer's
-    /// projects it could be given, and what it asked for that nobody answered. Fails
-    /// at once on a computer from before Bots.
+    /// projects it could be given, and what it asked for that nobody answered.
     pub async fn bot_workspaces(
         &self,
         bot_id: String,
@@ -3171,6 +3193,49 @@ impl RemoteControlCore {
             .await
             .map_err(rpc_error)?;
         Ok(bot_workspaces_to_ffi(&folders))
+    }
+
+    /// Load a Bot's scheduled tasks that support a folder change.
+    pub async fn bot_routines(
+        &self,
+        bot_id: String,
+    ) -> Result<Vec<RemoteBotRoutineFfi>, RemoteFfiError> {
+        non_empty("bot_id", &bot_id)?;
+        let rows = self
+            .client()?
+            .bot_routines(&bot_id)
+            .await
+            .map_err(rpc_error)?;
+        Ok(rows.into_iter().map(Into::into).collect())
+    }
+
+    /// Change only the execution folder. No grant or schedule is created by this method.
+    pub async fn set_bot_routine_workspace(
+        &self,
+        bot_id: String,
+        routine_id: String,
+        expected_workspace_id: Option<String>,
+        workspace_id: Option<String>,
+    ) -> Result<Vec<RemoteBotRoutineFfi>, RemoteFfiError> {
+        non_empty("bot_id", &bot_id)?;
+        non_empty("routine_id", &routine_id)?;
+        if let Some(id) = &expected_workspace_id {
+            non_empty("expected_workspace_id", id)?;
+        }
+        if let Some(id) = &workspace_id {
+            non_empty("workspace_id", id)?;
+        }
+        let rows = self
+            .client()?
+            .set_bot_routine_workspace(BotRoutineSetWorkspaceParams {
+                bot_id,
+                routine_id,
+                expected_workspace_id,
+                workspace_id,
+            })
+            .await
+            .map_err(rpc_error)?;
+        Ok(rows.into_iter().map(Into::into).collect())
     }
 
     /// Give a Bot one of the computer's projects: `path` is the `path` of one of the

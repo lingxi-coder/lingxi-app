@@ -110,17 +110,6 @@ final class TeamsListLogicTests: XCTestCase {
         XCTAssertFalse(TeamsListStrings.isChinese(languageTag: "ja"))
     }
 
-    func testUnreadCount() throws {
-        let rows = try MobileVectors.rows("unreadCount")
-        XCTAssertEqual(rows.count, 3)
-        for row in rows {
-            let value = TeamMessageConversation(id: "x", kind: "channel", title: "", participants: [], lastSeq: try XCTUnwrap(row["lastSeq"] as? Int),
-                                                lastChangeSeq: 0, lastReadSeq: try XCTUnwrap(row["lastReadSeq"] as? Int))
-            XCTAssertEqual(TeamsListLogic.unreadCount(value), row["expect"] as? Int)
-            XCTAssertEqual(value.unread, row["expect"] as? Int)
-        }
-    }
-
     func testSort() throws {
         let all = try fixture()
         let sort = try XCTUnwrap(MobileVectors.section("sort") as? [String: Any])

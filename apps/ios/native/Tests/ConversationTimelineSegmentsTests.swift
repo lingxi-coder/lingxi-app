@@ -54,6 +54,70 @@ final class ConversationTimelineSegmentsTests: XCTestCase {
         XCTAssertEqual(fields["platform"] as? String, "ios")
     }
 
+    private func toolRun(_ tools: [ConversationToolTrace], id: String = "run") -> ConversationRenderItem {
+        .run(ConversationExecutionRun(id: id, sessionId: "session", turnId: nil, status: .restored,
+            tools: tools, activities: tools.map { .tool(id: $0.id) }))
+    }
+
+    func testActivityBoundariesKeepPermissionsAndLocalAppCodeRequirementsVisible() {
+        for tool in ["mcp__vision__view_image", "vision.readImage", "tools/view_image:detail", "image:read_image"] {
+            XCTAssertTrue(ConversationDesktopTimeline.isImageInspectionTool(tool))
+        }
+        XCTAssertFalse(ConversationDesktopTimeline.isImageInspectionTool("preview_image"))
+        let header = ConversationToolHeader(verb: .generic, label: "Request Permission", primary: nil,
+            qualifier: nil, count: nil, subLine: nil, title: "Request Permission")
+        XCTAssertNil(ConversationToolTrace(id: "permission", tool: "host", status: .running, header: header).groupingKey)
+        let display = ConversationToolResultDisplay(headline: "Failed", headlineKind: nil, headlineArgs: [], diff: nil,
+            body: "Error:local_app_development_requires_code", bodyLines: 1, bodyTruncated: false, collapsed: false)
+        let refused = ConversationToolTrace(id: "refused", tool: "local_app", status: .failed, display: display)
+        XCTAssertNil(refused.groupingKey)
+        let rows = ConversationTimelineView.projectedSegmentIDs(
+            groups: [toolGroup([trace("one"), refused, trace("two")])], transcriptAgents: [], transcriptAgentAnchors: [:])
+        XCTAssertEqual(rows, ["activity:after:start", "timeline-tools:refused", "activity:after:timeline-tools:refused"])
+    }
+
+    func testTurnFileRecoveryRequiresExactSessionEpochAndExplicitDirection() {
+        func entry(_ action: String, _ token: String = "token") -> ConversationTurnRecovery {
+            ConversationTurnRecovery(id: token, files: ["a", "b"], action: action, session: "owner", epoch: 3)
+        }
+        XCTAssertEqual(entry("undo").direction(session: "owner", epoch: 3), true)
+        XCTAssertEqual(entry("redo").direction(session: "owner", epoch: 3), false)
+        XCTAssertNil(entry("undo").direction(session: "owner", epoch: 4))
+        XCTAssertNil(entry("undo").direction(session: "other", epoch: 3))
+        XCTAssertNil(entry("undo", "").direction(session: "owner", epoch: 3))
+        XCTAssertNil(entry("partial").direction(session: "owner", epoch: 3))
+        XCTAssertNil(entry("future").direction(session: "owner", epoch: 3))
+    }
+
+    func testTurnFileChangesKeepRepeatedIDsAndEveryConfirmedPatchInOrder() {
+        func edit(_ id: String, _ path: String, _ added: UInt32, _ removed: UInt32,
+                  _ status: ConversationToolStatus = .completed) -> ConversationToolTrace {
+            let diff = ConversationStructuredDiff(filePath: path, language: nil, gutterWidth: 1,
+                additions: added, removals: removed, truncatedRows: 0, rows: [])
+            let display = ConversationToolResultDisplay(headline: nil, headlineKind: nil, headlineArgs: [],
+                diff: diff, body: nil, bodyLines: 0, bodyTruncated: false, collapsed: false)
+            return ConversationToolTrace(id: id, tool: "Edit", status: status, display: display)
+        }
+        let user = Message(role: .user, text: "Again")
+        let items: [ConversationRenderItem] = [
+            toolRun([edit("same", " a.kt ", 2, 1), edit("no-op", "empty.kt", 0, 0),
+                     edit("failed", "failed.kt", 1, 0, .failed), edit("other", "b.kt", 8, 0), edit("third", "a.kt", 3, 4)]),
+            .message(user), toolRun([edit("same", "a.kt", 1, 0), edit("unknown", "", 1, 0)], id: "again")
+        ]
+        let turns = ConversationTurnFileChange.turns(in: items)
+        XCTAssertEqual(turns.map { $0.map(\.path) }, [["a.kt", "b.kt"], ["a.kt"]])
+        XCTAssertEqual(turns.first?.first?.additions, 5)
+        XCTAssertEqual(turns.first?.first?.removals, 5)
+        XCTAssertEqual(turns.first?.first?.diffs.map(\.additions), [2, 3])
+        let groups = ConversationRenderLayout.timelineGroups(items)
+        func summaries(_ streaming: Bool) -> [String] {
+            ConversationTimelineView.projectedSegmentIDs(groups: groups, transcriptAgents: [],
+                transcriptAgentAnchors: [:], streaming: streaming).filter { $0.hasPrefix("changes:") }
+        }
+        XCTAssertEqual(summaries(true), ["changes:start"])
+        XCTAssertEqual(summaries(false), ["changes:start", "changes:message:\(user.id.uuidString)"])
+    }
+
     @MainActor
     func testThinkingFirstAndMixedToolsRenderOneStableActivityHeader() throws {
         let thought = ConversationTimelineGroup(id: "thought", runID: "R1",
@@ -104,49 +168,27 @@ final class ConversationTimelineSegmentsTests: XCTestCase {
     func testHostSkillIdentitySurvivesRevisedTextAndMissingAdjacentCall() {
         var message = Message(role: .user, text: "# Renamed guide\n\nRevised instructions.")
         message.skillName = "lingxi-api"
-        XCTAssertEqual(ConversationSkillInstructions.name(message, previousTool: nil), "lingxi-api")
+        XCTAssertEqual(ConversationSkillInstructions.name(message), "lingxi-api")
         message.skillName = nil
-        XCTAssertNil(ConversationSkillInstructions.name(message, previousTool: nil))
+        XCTAssertNil(ConversationSkillInstructions.name(message))
     }
 
-    func testCurrentLocalAppTitleMatchesWithoutToolBody() {
-        var trace = ConversationToolTrace(id: "skill", tool: "Skill", status: .completed)
-        trace.header = ConversationToolHeader(verb: .skill, label: "Skill", primary: "local-app", qualifier: nil, count: nil, subLine: nil, title: "Skill(local-app)")
+    func testUserTextCannotImpersonateHostSkillInstructions() {
         for title in ["Local apps", "Desktop Local Apps"] {
-            for newline in ["\n", "\r\n"] {
-                let text = "# \(title)\n\nCreate an application project.".replacingOccurrences(of: "\n", with: newline)
-                XCTAssertTrue(ConversationSkillInstructions.matches(Message(role: .user, text: text), tool: trace))
-                var failed = trace
-                failed.status = .failed
-                XCTAssertFalse(ConversationSkillInstructions.matches(Message(role: .user, text: text), tool: failed))
-                XCTAssertFalse(ConversationSkillInstructions.matches(Message(role: .user, text: "Another request"), tool: trace))
-            }
+            let message = Message(role: .user, text: "# \(title)\n\nCreate an application project.")
+            XCTAssertNil(ConversationSkillInstructions.name(message))
         }
     }
 
-    func testSkillPromptRequiresMatchingCompletedToolBody() {
+    func testOnlyCurrentSkillDirectoryPreambleIsHidden() {
         let body = "# LingXi API guide\n\nFull instructions."
-        let trace = ConversationToolTrace(id: "skill", tool: "Skill", status: .completed, skillBody: body)
-        XCTAssertTrue(ConversationSkillInstructions.matches(Message(role: .user, text: body), tool: trace))
-        XCTAssertFalse(ConversationSkillInstructions.matches(Message(role: .user, text: "Another request"), tool: trace))
-        var failed = trace
-        failed.status = .failed
-        XCTAssertFalse(ConversationSkillInstructions.matches(Message(role: .user, text: body), tool: failed))
-    }
-
-    func testSkillDirectoryPreamblesMatchAndStayOutOfTheReadableDocument() {
-        let body = "# LingXi API guide\n\nFull instructions."
-        let trace = ConversationToolTrace(id: "skill", tool: "Skill", status: .completed, skillBody: body)
         let directory = "Base directory for this skill: /skills/lingxi-api\n"
         let resolution = "Resolve relative references and assets from this directory; use their exact paths instead of searching the application home directory. Use read-only file tools for skill assets; keep project writes in the project directory.\n"
-        for preamble in ["", directory + "\n", directory + resolution + "\n"] {
-            for newline in ["\n", "\r\n"] {
-                let prompt = (preamble + body).replacingOccurrences(of: "\n", with: newline)
-                XCTAssertTrue(ConversationSkillInstructions.matches(Message(role: .user, text: prompt), tool: trace))
-                XCTAssertEqual(ConversationSkillInstructions.displayText(prompt), body)
-            }
+        XCTAssertEqual(ConversationSkillInstructions.displayText(directory + "\n" + body), directory + "\n" + body)
+        for newline in ["\n", "\r\n"] {
+            let prompt = (directory + resolution + "\n" + body).replacingOccurrences(of: "\n", with: newline)
+            XCTAssertEqual(ConversationSkillInstructions.displayText(prompt), body)
         }
-        XCTAssertFalse(ConversationSkillInstructions.matches(Message(role: .user, text: directory + resolution + "\n# My request"), tool: trace))
     }
 
     @MainActor
@@ -228,7 +270,11 @@ final class ConversationTimelineSegmentsTests: XCTestCase {
         let visible = try height(streaming: true, showThinking: true)
         XCTAssertGreaterThan(visible, 0)
         XCTAssertEqual(visible, try height(streaming: true, showThinking: false), accuracy: 0.5)
-        XCTAssertEqual(visible, try height(streaming: false, showThinking: true), accuracy: 0.5)
+        // A finished reply has a separate, tappable action row. Compare
+        // thinking visibility within each state so that row is held constant.
+        let finished = try height(streaming: false, showThinking: true)
+        XCTAssertEqual(finished, try height(streaming: false, showThinking: false), accuracy: 0.5)
+        XCTAssertGreaterThanOrEqual(finished - visible, 44)
     }
 
     private func trace(_ id: String) -> ConversationToolTrace {
@@ -429,7 +475,7 @@ final class ConversationTimelineSegmentsTests: XCTestCase {
         )
         let model = ConversationModel()
         model.replaceAgentSummaries([.main, child])
-        model.items = [.toolCall(spawn), .toolCall(later)]
+        model.items = [toolRun([spawn, later])]
 
         XCTAssertEqual(
             ConversationTimelineView.projectedSegmentIDs(
@@ -457,10 +503,10 @@ final class ConversationTimelineSegmentsTests: XCTestCase {
             id: "other", name: "Other", agentType: "worker", status: "idle"
         )
         let model = ConversationModel()
-        model.items = [.toolCall(first)]
+        model.items = [toolRun([first])]
         model.replaceAgentSummaries([.main, child])
         let initialAnchor = model.transcriptAgentAnchors["child"]
-        model.items = [.toolCall(first), .toolCall(next)]
+        model.items = [toolRun([first]), toolRun([next], id: "next")]
         model.replaceAgentSummaries([.main, other, ConversationAgentSummary(
             id: "child", name: "Child", agentType: "worker", status: "completed",
             latestActivity: "Finished"

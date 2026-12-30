@@ -189,8 +189,6 @@ final class CronRepository {
     var state: CronRepositoryState
     var draft: CronTaskDraft
     var routePath: [CronRoute]
-    var modelChoices: [String] = []
-    var modelDetails: [String: ModelRuntimeDetails] = [:]
     var editorMode: SessionMode = .code
     @ObservationIgnored var sessionChoiceProvider: ((SessionMode) -> [CronSessionChoice])?
     @ObservationIgnored var sessionChoiceFailure: String?
@@ -209,8 +207,6 @@ final class CronRepository {
         return Set(scopes) == admittedOwnerScopes
     }
     var sessionChoices: [CronSessionChoice] { sessionChoiceProvider?(editorMode) ?? [] }
-    var defaultModel: String?
-    var defaultReasoning = CronReasoning()
     var onOpenSession: ((CronRunRecord) -> Void)?
     private(set) var savedDraft = CronTaskDraft.create()
     var hasUnsavedChanges: Bool { draft != savedDraft }
@@ -422,12 +418,14 @@ final class CronRepository {
     /// - Parameter prompt: instructions to start the form with ("make this a
     ///   scheduled task"). Part of the saved baseline, so an untouched form
     ///   does not ask to discard changes.
-    func beginCreate(scopeID: String? = nil, prompt: String = "") {
+    func beginCreate(scopeID: String? = nil, prompt: String = "", template: CronTemplate? = nil) {
         let target = scopeID ?? globalCronScopeID
         draft = .create(scopeID: target)
-        draft.prompt = prompt
-        draft.automation.model = defaultModel
-        draft.automation.reasoning = defaultReasoning
+        draft.prompt = template?.instructions ?? prompt
+        if let template {
+            draft.automation.name = template.title
+            draft.cron = template.cron
+        }
         savedDraft = draft
         routePath.append(.task(scopeID: target, taskID: nil))
     }
@@ -459,6 +457,37 @@ final class CronRepository {
         routePath.removeAll()
     }
 
+    func projectModels(for scope: CronScope, requestingAuthorization: Bool = false) async -> CronProjectCatalog? {
+        guard !Task.isCancelled, scope.projectID != nil || scope.scopeID == globalCronScopeID,
+              draft.scopeID == scope.scopeID, state.scopes.contains(scope) else { return nil }
+        if requestingAuthorization {
+            // FfiCronExecutor reads with makeHandle(scope:task: nil), which uses
+            // the scheduled launch's default model, independent of this draft.
+            do { try await executor.requestSharing(model: nil) } catch { return nil }
+            guard !Task.isCancelled, draft.scopeID == scope.scopeID, state.scopes.contains(scope) else { return nil }
+        }
+        let references = try? await executor.projectModels(scope: scope)
+        guard !Task.isCancelled, draft.scopeID == scope.scopeID, state.scopes.contains(scope) else { return nil }
+        return references
+    }
+
+    func selectProject(_ scopeID: String) {
+        guard !draft.isEditing, draft.scopeID != scopeID else { return }
+        draft.scopeID = scopeID
+        draft.automation.model = nil
+        draft.automation.reasoning = CronReasoning()
+    }
+
+    func applyProjectDefault(_ catalog: CronProjectCatalog, for scope: CronScope) {
+        guard !draft.isEditing, draft.scopeID == scope.scopeID, state.scopes.contains(scope),
+              draft.automation.model == nil else { return }
+        let pristine = draft == savedDraft
+        draft.automation.model = catalog.current
+        let selection = catalog.current.flatMap { catalog.details[$0]?.reasoning.providerDefault } ?? .automatic
+        draft.automation.reasoning = CronReasoning(selection)
+        if pristine { savedDraft = draft }
+    }
+
     func selectTarget(_ id: String) {
         let matches = sessionChoices.filter { canonicalSessionID($0.id) == canonicalSessionID(id) }
         guard !id.isEmpty, matches.count == 1, let choice = matches.first else {
@@ -468,7 +497,7 @@ final class CronRepository {
             draft.automation.targetSessionScopeKey = nil
             return
         }
-        draft.scopeID = choice.scopeID
+        selectProject(choice.scopeID)
         draft.automation.targetSessionId = choice.id
         draft.automation.targetSessionTranscriptPath = choice.transcriptPath
         draft.automation.targetSessionMode = choice.mode
@@ -479,6 +508,8 @@ final class CronRepository {
         do {
             state.errorMessage = nil
             let requestedDraft = draft
+            try requestedDraft.validateTimeZone()
+            try requestedDraft.validateExpiry(now: now())
             let requestedMode = editorMode
             let scope = try requireScope(requestedDraft.scopeID)
             if requestedDraft.automation.status == .active {
@@ -542,7 +573,13 @@ final class CronRepository {
                 draft.automation.targetSessionScopeKey = nil
             }
             if draft.automation.status == .active { draft.automation.statusReason = nil }
+            try draft.validateTimeZone()
+            try draft.validateExpiry(now: now())
+            let previousEnd = savedDraft.expiresAtMs
             _ = try await store.saveConfigured(draft: draft)
+            if let taskID = requestedDraft.taskID, requestedDraft.automation.status != .active || previousEnd.map({ $0 <= now() }) == true {
+                _ = try await historyStore.cancelQueued(scopeID: scope.scopeID, taskID: taskID)
+            }
             state.lastActionMessage = String(localized: "cron_task_updated")
             draft = .create(scopeID: scope.scopeID)
             savedDraft = draft
@@ -558,10 +595,16 @@ final class CronRepository {
         guard let scope = scopes.first(where: { $0.projectID == projectID }) else { return }
         let store = try await storeProvider.store(for: scope, appSandboxRoot: appSandboxRoot)
         for task in try await store.list() {
-            var configuration = task.configuration
-            guard configuration.version == 2,
-                  configuration.status != .completed,
-                  configuration.targetSessionId == sessionID || configuration.ownedSessionId == sessionID else { continue }
+            var configuration = task.automation
+            let linked: String?
+            switch configuration.runMode {
+            case .selectedSession: linked = configuration.targetSessionId
+            case .taskSession: linked = configuration.ownedSessionId
+            case .newSession: linked = nil
+            }
+            guard configuration.version == 2, configuration.status != .completed,
+                  let linked, !canonicalSessionID(linked).isEmpty,
+                  canonicalSessionID(linked) == canonicalSessionID(sessionID) else { continue }
             configuration.status = .paused
             configuration.statusReason = "The selected chat was archived. Choose another chat to resume."
             _ = try await store.updateAutomation(taskID: task.id, automation: configuration)
@@ -574,15 +617,12 @@ final class CronRepository {
         do {
             let scope = try requireScope(scopeID)
             let task = try await requireTask(scopeID: scopeID, taskID: taskID)
-            // A record this build cannot decode is surfaced as a synthetic
-            // version-0 stub (paused, no model, no runs). Writing that stub back
-            // would permanently destroy the real configuration, so refuse it
-            // here the way `saveDraft` already does.
-            guard task.configuration.version == 2 else {
+            guard task.automation.version == 2 else {
                 throw CronExecutionError(kind: .validation, message: "Update the app before changing this task’s status.", statusOverride: .failed)
             }
-            var config = task.configuration
+            var config = task.automation
             if status == .active {
+                try validateCronExpiry(task.expiresAtMs, status: .active, now: now())
                 try await executor.requestSharing(model: config.model)
                 guard try await requireTask(scopeID: scopeID, taskID: taskID) == task else { throw CancellationError() }
             }
@@ -656,16 +696,18 @@ final class CronRepository {
             guard task.status == .active else {
                 throw CronExecutionError(kind: .validation, message: "Resume this task before running it.", statusOverride: .failed)
             }
-            try await executor.requestSharing(model: task.configuration.model)
+            try validateCronExpiry(task.expiresAtMs, status: .active, now: now())
+            try await executor.requestSharing(model: task.automation.model)
             guard try await requireTask(scopeID: scopeID, taskID: taskID) == task else { throw CancellationError() }
             try Task.checkCancellation()
+            try validateCronExpiry(task.expiresAtMs, status: .active, now: now())
             guard let claimed = try await historyStore.claim(
                 scope: scope,
                 taskID: taskID,
                 prompt: task.prompt,
                 scheduledAtMs: now(),
                 manual: true,
-                notificationPolicy: task.configuration.notificationPolicy
+                notificationPolicy: task.automation.notificationPolicy
             ) else {
                 state.errorMessage = String(localized: "cron_task_already_running")
                 return
@@ -700,10 +742,10 @@ final class CronRepository {
                 errorKind: outcome.errorKind,
                 sessionID: outcome.sessionID, sessionTranscriptPath: outcome.sessionTranscriptPath,
                 sessionMode: outcome.sessionMode, sessionScopeKey: outcome.sessionScopeKey,
-                actualModel: outcome.actualModel ?? task.configuration.model
+                actualModel: outcome.actualModel ?? task.automation.model
             )
             if let record {
-                try await notifyTerminalRun(record, fallbackPolicy: task.configuration.notificationPolicy)
+                try await notifyTerminalRun(record)
             }
             state.lastActionMessage = String(localized: "cron_run_triggered")
             await loadState(lastReconciledAtMs: state.scheduling.lastReconciledAtMs)
@@ -803,7 +845,7 @@ final class CronRepository {
             // `dueOccurrences` filters unsupported tasks out, so waking for them
             // would burn a background slot and run nothing.
             let nextTaskFire = tasks
-                .filter(\.task.mobileSupported)
+                .filter { $0.task.mobileSupported && !$0.task.isExpired(at: now()) }
                 .compactMap(\.task.nextFireMs)
                 .min()
             let queuedWake = history.contains { $0.status == .queued } ? now() + 15 * 60 * 1_000 : nil
@@ -876,7 +918,7 @@ final class CronRepository {
         var notifications: [CronNotificationPayload] = []
         for item in tasks {
             let key = item.id
-            let config = item.task.configuration
+            let config = item.task.automation
             guard config.status == .paused, let reason = config.statusReason else {
                 delivered.removeValue(forKey: key)
                 continue
@@ -997,8 +1039,8 @@ final class CronRepository {
         }
     }
 
-    private func notifyTerminalRun(_ run: CronRunRecord, fallbackPolicy: CronNotificationPolicy?) async throws {
-        guard let policy = run.notificationPolicy ?? fallbackPolicy, policy.shouldNotify(run.status),
+    private func notifyTerminalRun(_ run: CronRunRecord) async throws {
+        guard run.notificationPolicy.shouldNotify(run.status),
               let claimed = try await historyStore.claimTerminalNotification(runID: run.runID) else { return }
         // 🚨 The claim is taken BEFORE delivery so a crash between the two cannot
         // double-notify — which means a refused delivery has to give the key
@@ -1013,13 +1055,10 @@ final class CronRepository {
     }
 
     private func recoverTerminalNotifications() async throws {
-        // Terminal rows written before policy snapshots cannot tell us whether
-        // an alert was already delivered. Do not replay those historic alerts.
-        // Legacy unfinished rows capture their policy before transitioning.
         for run in try await historyStore.notificationCandidates() {
             try Task.checkCancellation()
             guard !ownsRun(run) else { continue }
-            try await notifyTerminalRun(run, fallbackPolicy: nil)
+            try await notifyTerminalRun(run)
         }
     }
 
@@ -1038,12 +1077,8 @@ final class CronRepository {
             let tasks = try await store.list()
             let byTask = Dictionary(tasks.lazy.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             for run in candidates {
-                guard !ownsRun(run), let task = byTask[run.taskID], task.automation != nil else { continue }
-                try await historyStore.snapshotNotificationPolicy(runID: run.runID, policy: task.configuration.notificationPolicy)
-                guard !ownsRun(run) else { continue }
-                let nativeRun = task.configuration.runs.last {
-                    run.manual ? $0.manualOccurrenceAt == run.scheduledAtMs : $0.scheduledAt == run.scheduledAtMs
-                }
+                guard !ownsRun(run), let task = byTask[run.taskID] else { continue }
+                let nativeRun = task.automation.runs.last { $0.matches(run) }
                 if let nativeRun, nativeRun.status.isTerminal {
                     if let recovered = try await historyStore.markTerminal(runID: run.runID, status: nativeRun.status,
                         resultText: nativeRun.summary, errorMessage: nativeRun.error,
@@ -1051,15 +1086,12 @@ final class CronRepository {
                         sessionID: nativeRun.sessionId, sessionTranscriptPath: nativeRun.sessionTranscriptPath,
                         sessionMode: nativeRun.sessionMode, sessionScopeKey: nativeRun.sessionScopeKey,
                         actualModel: nativeRun.model) {
-                        try await notifyTerminalRun(recovered, fallbackPolicy: task.configuration.notificationPolicy)
+                        try await notifyTerminalRun(recovered)
                     }
-                } else if run.status == .queued && task.status != .active {
+                } else if run.status == .queued && (task.status != .active || task.isExpired(at: now())) {
                     _ = try await historyStore.cancelQueued(scopeID: scope.scopeID, taskID: task.id)
                 } else if run.status == .running || nativeRun?.status == .running {
-                    if let interrupted = try await historyStore.markTerminal(runID: run.runID, status: .interrupted,
-                        errorMessage: "The app stopped before this run’s outcome could be confirmed. It was not replayed.", errorKind: .system) {
-                        try await notifyTerminalRun(interrupted, fallbackPolicy: task.configuration.notificationPolicy)
-                    }
+                    try await historyStore.markInterruptedWithoutReceipt(runID: run.runID)
                     if !run.manual { _ = try await store.acknowledgeOccurrence(taskID: run.taskID, scheduledAtMs: run.scheduledAtMs) }
                 }
             }
@@ -1073,11 +1105,10 @@ final class CronRepository {
                   activeManualRetries.insert(run.runID).inserted else { continue }
             defer { activeManualRetries.remove(run.runID) }
             let store = try await storeProvider.store(for: scope, appSandboxRoot: appSandboxRoot)
-            guard let task = try await store.list().first(where: { $0.id == run.taskID }), task.status == .active else {
+            guard let task = try await store.list().first(where: { $0.id == run.taskID }), task.status == .active, !task.isExpired(at: now()) else {
                 _ = try await historyStore.cancelQueued(scopeID: run.scopeID, taskID: run.taskID)
                 continue
             }
-            try await historyStore.snapshotNotificationPolicy(runID: run.runID, policy: task.configuration.notificationPolicy)
             let outcome = try await executeWithRetry(runID: run.runID, attemptCap: 1) {
                 try await self.executor.runTaskNow(scope: scope, task: task, scheduledAtMs: run.scheduledAtMs)
             }.outcome
@@ -1089,8 +1120,8 @@ final class CronRepository {
                 resultText: outcome.resultText, errorMessage: outcome.errorMessage, errorKind: outcome.errorKind,
                 sessionID: outcome.sessionID, sessionTranscriptPath: outcome.sessionTranscriptPath,
                 sessionMode: outcome.sessionMode, sessionScopeKey: outcome.sessionScopeKey,
-                actualModel: outcome.actualModel ?? task.configuration.model) {
-                try await notifyTerminalRun(finished, fallbackPolicy: task.configuration.notificationPolicy)
+                actualModel: outcome.actualModel ?? task.automation.model) {
+                try await notifyTerminalRun(finished)
             }
         }
     }
@@ -1126,7 +1157,7 @@ final class CronRepository {
         task: CronTaskRecord,
         scheduledAtMs: UInt64
     ) async throws {
-        guard task.status == .active else { return }
+        guard task.status == .active, !task.isExpired(at: now()) else { return }
         let occurrenceKey = ActiveCronOccurrenceKey(
             scopeID: scope.scopeID,
             taskID: task.id,
@@ -1166,13 +1197,7 @@ final class CronRepository {
                 )
             } else {
                 try Task.checkCancellation()
-                _ = try await historyStore.markTerminal(
-                    runID: existing.runID,
-                    status: .interrupted,
-                    resultText: nil,
-                    errorMessage: "The app stopped before this run’s outcome could be confirmed. It was not replayed.",
-                    errorKind: .system
-                )
+                try await historyStore.markInterruptedWithoutReceipt(runID: existing.runID)
                 try Task.checkCancellation()
                 _ = try await store.acknowledgeOccurrence(taskID: task.id, scheduledAtMs: scheduledAtMs)
             }
@@ -1186,7 +1211,7 @@ final class CronRepository {
             scheduledAtMs: scheduledAtMs,
             triggeredAtMs: now(),
             manual: false,
-            notificationPolicy: task.configuration.notificationPolicy
+            notificationPolicy: task.automation.notificationPolicy
         ) else {
             return
         }
@@ -1218,7 +1243,6 @@ final class CronRepository {
         startAttempt: Int
     ) async throws {
         try Task.checkCancellation()
-        try await historyStore.snapshotNotificationPolicy(runID: runID, policy: task.configuration.notificationPolicy)
         // Configured automations use the same five-attempt execution budget.
         let attempted = try await executeWithRetry(
             runID: runID,
@@ -1258,13 +1282,13 @@ final class CronRepository {
             errorKind: attempted.outcome.errorKind,
             sessionID: attempted.outcome.sessionID, sessionTranscriptPath: attempted.outcome.sessionTranscriptPath,
             sessionMode: attempted.outcome.sessionMode, sessionScopeKey: attempted.outcome.sessionScopeKey,
-            actualModel: attempted.outcome.actualModel ?? task.configuration.model
+            actualModel: attempted.outcome.actualModel ?? task.automation.model
         )
         try Task.checkCancellation()
         _ = try await store.acknowledgeOccurrence(taskID: task.id, scheduledAtMs: scheduledAtMs)
         try Task.checkCancellation()
         if let record {
-            try await notifyTerminalRun(record, fallbackPolicy: task.configuration.notificationPolicy)
+            try await notifyTerminalRun(record)
         }
         try Task.checkCancellation()
     }

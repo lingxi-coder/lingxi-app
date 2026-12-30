@@ -18,7 +18,7 @@ import { windowsPrivateStorage } from './windowsIsolation.js';
 
 import { createHash, randomBytes } from 'node:crypto';
 import type { BotMarketOrigin } from '../../shared/botMarket.js';
-import { BOT_SKILL_PROFILE_MAX_BYTES, skillProfileTooLarge, type BotSkillProfile } from '../../shared/bots.js';
+import { BOT_SKILL_PROFILE_MAX_BYTES, isBotSkillSelectionId, skillProfileTooLarge, type BotSkillProfile } from '../../shared/bots.js';
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync } from 'node:fs';
 import { readdir } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, parse, resolve } from 'node:path';
@@ -137,6 +137,8 @@ export interface BotRecord {
   accept_from?: string[];
   /** Whether the owner's approved devices may reach this Bot's chats through Remote Control. Absent: they may not. */
   remote?: boolean;
+  /** Desktop-only opt-in for viewing and changing routine folder assignments. */
+  remote_routine_folders?: boolean;
   marketOrigin?: BotMarketOrigin;
   skillProfile?: BotSkillProfile;
   /** The folders added to the Bot's own one, `<bot>/workspace`, which is not listed. */
@@ -187,6 +189,7 @@ export interface BotPatch {
   acceptFrom?: ReadonlyArray<string>;
   /** Whether Remote Control reaches this Bot. */
   remote?: boolean;
+  remoteRoutineFolders?: boolean;
   /** Replaces the whole list. A folder that is bound already keeps its id and the time it was added; one that is left out is unbound. */
   workspaces?: ReadonlyArray<BotWorkspaceInput>;
   /** Each replaces the whole of what it names. */
@@ -366,7 +369,7 @@ export function parseSkillProfile(value: unknown): BotSkillProfile {
   const names = input['enabled'];
   if (mode !== 'custom' || !Array.isArray(names)
     || !names.every(name => typeof name === 'string' && name.length > 0 && name.length <= 512
-      && name === name.trim() && !CONTROL.test(name)) || new Set(names).size !== names.length) {
+      && name === name.trim() && !CONTROL.test(name) && isBotSkillSelectionId(name)) || new Set(names).size !== names.length) {
     throw new Error('invalid skill profile');
   }
   const profile = { mode, enabled: [...names].sort() } as const;
@@ -468,6 +471,7 @@ function parseCommon(input: Record<string, unknown>, expectedId: string): Omit<B
   if (description !== input['description']) throw new Error('invalid description');
   const acceptFrom = input['accept_from'] === undefined ? [] : acceptFromList(input['accept_from'], expectedId);
   const remote = input['remote'] === undefined ? false : botRemote(input['remote']);
+  const routineFolders = input['remote_routine_folders'] === undefined ? false : botRemote(input['remote_routine_folders']);
   return {
     bot_id: expectedId,
     name,
@@ -479,13 +483,14 @@ function parseCommon(input: Record<string, unknown>, expectedId: string): Omit<B
     ...(input['permission_mode'] !== undefined ? { permission_mode: botPermissionMode(input['permission_mode']) } : {}),
     ...(acceptFrom.length > 0 ? { accept_from: acceptFrom } : {}),
     ...(remote ? { remote } : {}),
+    ...(remote && routineFolders ? { remote_routine_folders: true } : {}),
     ...(input['marketOrigin'] !== undefined ? { marketOrigin: parseMarketOrigin(input['marketOrigin']) } : {}),
     ...(input['skillProfile'] !== undefined ? { skillProfile: parseSkillProfile(input['skillProfile']) } : {}),
   };
 }
 
 const COMMON_REQUIRED = ['v', 'bot_id', 'name', 'description', 'created_at', 'updated_at', 'revision', 'workspaces', 'audiences'] as const;
-const COMMON_OPTIONAL = ['model', 'permission_mode', 'accept_from', 'remote', 'marketOrigin', 'skillProfile', 'voice'] as const;
+const COMMON_OPTIONAL = ['model', 'permission_mode', 'accept_from', 'remote', 'remote_routine_folders', 'marketOrigin', 'skillProfile', 'voice'] as const;
 
 /** Read `bot.json` strictly: the one version, the exact fields, nothing else. */
 export function parseRecord(text: string, expectedId: string): BotRecord {
@@ -998,7 +1003,6 @@ export class BotStore {
       for (const file of files) {
         const name = /^home\/skills\/([^/]+)\/SKILL\.md$/.exec(file.path)?.[1]?.toLowerCase();
         if (!name || (file.after !== null && file.before !== null)) continue;
-        removed.add(name);
         removed.add('user/' + name);
       }
       next.skillProfile = { mode: 'custom', enabled: current.skillProfile.enabled.filter(id => !removed.has(id.toLowerCase())) };
@@ -1049,7 +1053,15 @@ export class BotStore {
       if (botRemote(patch.remote)) next.remote = true;
       else delete next.remote;
     }
-    const unchanged = (['name', 'description', 'model', 'permission_mode', 'remote'] as const).every((key) => next[key] === current[key])
+    if (patch.remoteRoutineFolders !== undefined) {
+      if (botRemote(patch.remoteRoutineFolders)) {
+        if (!next.remote) throw new Error('Remote Control is off for this Bot');
+        next.remote_routine_folders = true;
+      } else delete next.remote_routine_folders;
+    }
+    // Turning chat access back on cannot restore an old authorization.
+    if (!next.remote) delete next.remote_routine_folders;
+    const unchanged = (['name', 'description', 'model', 'permission_mode', 'remote', 'remote_routine_folders'] as const).every((key) => next[key] === current[key])
       && sameBotIds(next.accept_from, current.accept_from)
       && (['workspaces', 'sandbox', 'scope', 'autoReply', 'skillProfile', 'voice'] as const).every((key) => JSON.stringify(next[key]) === JSON.stringify(current[key]));
     if (unchanged && !publishSkills) return current;

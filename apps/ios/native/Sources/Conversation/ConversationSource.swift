@@ -38,6 +38,7 @@ protocol ConversationSource: AnyObject {
     func startNewConversation()
     func updatePromptSuggestionContext(sessionId: String, focus: String, inputEmpty: Bool, pendingPermission: Bool)
     func promptSuggestionFeedback(sessionId: String, uuid: String, action: String)
+    func recordLocalCommandSubmission(_ raw: String)
     /// Submit a user prompt. Appends the user message, flips `streaming`, and
     /// produces the assistant reply (canned for the mock, streamed for the engine).
     /// MUST be a no-op while a turn is in flight (`model.streaming`) so rapid taps
@@ -141,6 +142,7 @@ protocol ConversationSource: AnyObject {
     /// Refresh the current session's agent roster.  The command is out of band
     /// from the active turn and is safe to call whenever the agent picker opens.
     func listSessionAgents()
+    func changeProactivity(_ action: ConversationProactivity.Action)
     /// Select one agent for the message list.  Child agents are read-only on
     /// iOS; selecting the main agent restores the composer.
     func selectAgent(_ id: String)
@@ -178,6 +180,7 @@ extension ConversationSource {
 
     func updatePromptSuggestionContext(sessionId: String, focus: String, inputEmpty: Bool, pendingPermission: Bool) {}
     func promptSuggestionFeedback(sessionId: String, uuid: String, action: String) {}
+    func recordLocalCommandSubmission(_ raw: String) {}
     var isTemporaryConversation: Bool { false }
     var hasLiveSideChats: Bool { false }
     var hasActiveRealtimeAudio: Bool { false }
@@ -202,6 +205,7 @@ extension ConversationSource {
     func resumeSession(_ uuid: String) {}
     func refreshMcpServers() {}
     func listSessionAgents() {}
+    func changeProactivity(_ action: ConversationProactivity.Action) {}
     func selectAgent(_ id: String) {
         guard model.agentSummaries.contains(where: { $0.id == id }) else { return }
         model.markAgentTranscriptLoading(id)

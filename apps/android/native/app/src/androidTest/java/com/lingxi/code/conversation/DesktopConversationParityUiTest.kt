@@ -1,6 +1,11 @@
 package com.lingxi.code.conversation
 
+import android.content.pm.ActivityInfo
+import android.content.res.Configuration
 import android.graphics.Bitmap
+import android.os.SystemClock
+import android.view.InputDevice
+import android.view.MotionEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.enableEdgeToEdge
 import android.view.WindowManager
@@ -13,6 +18,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
@@ -84,7 +90,7 @@ class DesktopConversationParityUiTest {
             val current = state.value.expandedToolCalls
             state.value = state.value.copy(expandedToolCalls = if (id in current) current - id else current + id)
         } }
-        assertEquals(LXIconName.Edit, toolIconName(last.header?.verb))
+        assertEquals(LXIconName.Edit, toolIconName(last.header, last.tool))
         rule.onNodeWithText("ReadFile(README.md)").assertDoesNotExist()
         rule.onNodeWithText("WriteFile(result.kt)").assertExists()
         rule.onNodeWithText("val answer = 42").assertExists()
@@ -94,15 +100,14 @@ class DesktopConversationParityUiTest {
         rule.onNodeWithTag("conversation.summary.close").performClick()
         for (mode in listOf(false, true)) {
             rule.runOnIdle { dark.value = mode }
-            rule.onNode(hasScrollToIndexAction()).performScrollToIndex(0)
-            rule.onNodeWithText("Show the implementation.").assertIsDisplayed()
+            revealFirstMessage("Show the implementation.")
             capture("android-conversation-${if (mode) "dark" else "light"}")
         }
         rule.onNode(hasScrollToIndexAction()).performScrollToNode(hasTestTag("conversation.tool.group"))
         rule.onNodeWithTag("conversation.tool.group").performClick()
         rule.onNodeWithText("ReadFile(README.md)").assertExists()
-        rule.onAllNodesWithText("WriteFile(result.kt)").onLast().performClick()
-        rule.onNodeWithText("Verified tool output").assertIsDisplayed()
+        rule.onAllNodesWithText("WriteFile(result.kt)").onLast().performScrollTo().assertIsDisplayed().performClick()
+        rule.onNodeWithText("Verified tool output").performScrollTo().assertIsDisplayed()
         rule.onAllNodes(isDialog()).assertCountEquals(0)
         capture("android-conversation-inline-tool-detail")
         rule.onAllNodesWithText("WriteFile(result.kt)").onLast().performClick()
@@ -151,6 +156,13 @@ class DesktopConversationParityUiTest {
     }
 
     @Test fun keyboardDraftAndHistoryAnchorSurviveIncomingMessages() {
+        // Match MainActivity's portrait window. The generic test Activity
+        // otherwise inherits the previous app's orientation, and a landscape
+        // phone IME can occupy the entire area below the title bar.
+        rule.runOnUiThread { rule.activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT }
+        rule.waitUntil(timeoutMillis = 10_000) {
+            rule.activity.resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT
+        }
         rule.runOnUiThread {
             rule.activity.enableEdgeToEdge()
             rule.activity.window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
@@ -173,12 +185,14 @@ class DesktopConversationParityUiTest {
         }
         rule.onNode(hasSetTextAction()).performClick().performTextInput("Draft survives history")
         rule.waitUntil(timeoutMillis = 10_000) { imeVisible.get() }
-        scrollToHistoryStart()
-        rule.onNodeWithText("History 0").assertIsDisplayed()
+        val history = scrollToHistoryStart(keyboardOpen = true)
+        val before = history.getBoundsInRoot().top
         rule.runOnIdle {
             state.value = state.value.copy(messages = state.value.messages + Message(Role.Ai, "New reply", id = "incoming"))
         }
-        rule.onNodeWithText("History 0").assertIsDisplayed()
+        assertEquals(before, history.assertIsDisplayed().getBoundsInRoot().top)
+        rule.onNodeWithText("New reply").assertIsNotDisplayed()
+        rule.onNodeWithTag(UiTags.CHAT_JUMP_TO_LATEST).assertIsDisplayed()
         rule.onNode(hasSetTextAction()).assertTextContains("Draft survives history").assertIsFocused()
         capture("android-conversation-keyboard-history")
         rule.onNode(hasSetTextAction()).performImeAction()
@@ -204,8 +218,6 @@ class DesktopConversationParityUiTest {
         // Park at the top: the reader is detached, so the newest output is off
         // screen and the control is the way back.
         scrollToHistoryStart()
-        rule.onNodeWithText("History 0").assertIsDisplayed()
-        rule.onNodeWithTag(UiTags.CHAT_JUMP_TO_LATEST).assertIsDisplayed()
         capture("android-conversation-jump-control")
         rule.onNodeWithTag(UiTags.CHAT_JUMP_TO_LATEST).performClick()
         // It re-armed the follow and caught up, and then retired itself.
@@ -213,10 +225,69 @@ class DesktopConversationParityUiTest {
         rule.onNodeWithTag(UiTags.CHAT_JUMP_TO_LATEST).assertDoesNotExist()
     }
 
-    private fun scrollToHistoryStart() {
-        // A semantic scrollToIndex is programmatic navigation; exercise real
-        // reader intent so the transcript's gesture/follow contract is covered.
-        repeat(8) { rule.onNode(hasScrollToIndexAction()).performTouchInput { swipeDown() } }
+    private fun scrollToHistoryStart(keyboardOpen: Boolean = false): SemanticsNodeInteraction {
+        val latest = rule.onNodeWithText("History 34")
+        // The first nonzero IME inset starts a resize. Wait for the reader's
+        // bottom anchor to catch up before starting a gesture in the list.
+        rule.waitUntil(timeoutMillis = 10_000) { latest.isDisplayed() }
+        latest.assertIsDisplayed()
+        val first = revealFirstMessage("History 0", keyboardOpen)
+        latest.assertIsNotDisplayed()
+        rule.onNodeWithTag(UiTags.CHAT_JUMP_TO_LATEST).assertIsDisplayed()
+        return first
+    }
+
+    private fun revealFirstMessage(text: String, keyboardOpen: Boolean = false): SemanticsNodeInteraction {
+        val transcript = rule.onNode(hasScrollToIndexAction())
+        val target = rule.onNodeWithText(text)
+        // Use the interior of the transcript. A full-height swipe can start
+        // under a floating window or cross the IME gesture boundary.
+        repeat(35) {
+            if (target.isDisplayed()) return target.assertIsDisplayed()
+            if (keyboardOpen) {
+                dragTranscriptWithIme(transcript)
+            } else transcript.performTouchInput {
+                swipe(
+                    start = Offset(width * 0.16f, height * 0.28f),
+                    end = Offset(width * 0.16f, height * 0.88f),
+                    durationMillis = 240,
+                )
+            }
+            rule.waitForIdle()
+        }
+        return target.assertIsDisplayed()
+    }
+
+    // The keyboard and the transcript share the system inset animation.
+    // Deliver a real-time gesture through Android's input dispatcher so it
+    // observes the same frames as the IME, outside Compose's virtual clock.
+    private fun dragTranscriptWithIme(transcript: SemanticsNodeInteraction) {
+        val bounds = transcript.fetchSemanticsNode().boundsInWindow
+        check(!bounds.isEmpty)
+        val origin = IntArray(2)
+        rule.runOnUiThread {
+            check(rule.activity.hasWindowFocus())
+            rule.activity.window.decorView.getLocationOnScreen(origin)
+        }
+        val ui = InstrumentationRegistry.getInstrumentation().uiAutomation
+        val x = origin[0] + bounds.left + bounds.width * 0.16f
+        val down = SystemClock.uptimeMillis()
+        for (step in 0..12) {
+            val action = when (step) {
+                0 -> MotionEvent.ACTION_DOWN
+                12 -> MotionEvent.ACTION_UP
+                else -> MotionEvent.ACTION_MOVE
+            }
+            val y = origin[1] + bounds.top + bounds.height * (0.28f + 0.05f * step)
+            val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, x, y, 0)
+            event.source = InputDevice.SOURCE_TOUCHSCREEN
+            try {
+                check(ui.injectInputEvent(event, step == 12))
+            } finally {
+                event.recycle()
+            }
+            if (step < 12) SystemClock.sleep(14)
+        }
     }
 
     private fun capture(name: String, dialog: Boolean = false) {

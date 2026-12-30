@@ -137,16 +137,10 @@ struct HostedServiceHistory: Decodable, Sendable {
     let next: Int?
     let lastChangeSeq: Int
 }
-struct HostedServiceTasks: Decodable, Sendable { let tasks: [TeamTask] }
 struct HostedSessionUpdate: Decodable, Sendable {
     let sync: HostedServiceSync
     let tasks: [TeamTask]
     let service: HostedServiceLookup
-
-    static func unsupported(_ failure: TeamMessageFailure) -> Bool {
-        (failure.statusCode == 400 && failure.code == "INVALID_INPUT")
-            || (failure.statusCode == 403 && failure.code == "SERVICE_SCOPE_UNSUPPORTED")
-    }
 }
 struct HostedServiceAck: Decodable, Sendable {}
 
@@ -308,9 +302,9 @@ enum HostedServiceCommands {
         guard HostedService.isServiceId(serviceId), generation >= 1 else { throw TeamMessageFailure(code: "INVALID_INPUT") }
         return ["action": "list", "serviceId": serviceId, "generation": generation]
     }
-    static func sync(serviceId: String, generation: Int, sessionId: String, after: Int, combined: Bool = false) throws -> [String: Any] {
+    static func sync(serviceId: String, generation: Int, sessionId: String, after: Int) throws -> [String: Any] {
         guard HostedService.isServiceId(serviceId), generation >= 1, after >= 0 else { throw TeamMessageFailure(code: "INVALID_INPUT") }
-        return ["action": combined ? "syncServiceSession" : "sync", "serviceId": serviceId, "generation": generation, "conversationId": sessionId, "after": after, "limit": 50]
+        return ["action": "syncServiceSession", "serviceId": serviceId, "generation": generation, "conversationId": sessionId, "after": after, "limit": 50]
     }
     static func newSession(serviceId: String, generation: Int, sharedBotId: String, sessionId: String, title: String, uid: String, commandId: String = UUID().uuidString) throws -> [String: Any] {
         try task(serviceId: serviceId, generation: generation, action: "createConversation",

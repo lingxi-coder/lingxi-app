@@ -17,8 +17,8 @@ import { teamsText } from './i18n.js';
 /** A person or Bot, in the shape avatars take. */
 export interface Identity { kind: 'user' | 'bot' | 'task'; id: string; name: string }
 
-/** Prefer the projected incoming count. Older conversation rows fall back to their stored read mark. */
-export const unreadCount = (conversation: Pick<TeamConversation, 'lastSeq' | 'lastReadSeq' | 'unreadCount'>): number => conversation.unreadCount ?? Math.max(0, conversation.lastSeq - conversation.lastReadSeq);
+/** Only the recipient projection knows which messages count for this viewer. */
+export const unreadCount = (conversation: Pick<TeamConversation, 'unreadCount'>): number => conversation.unreadCount ?? 0;
 function totalUnreadOf(conversations: Iterable<TeamConversation>): number {
   let total = 0;
   for (const conversation of conversations) total += unreadCount(conversation);

@@ -42,17 +42,12 @@ class InboxOutboxAccountingTest {
         }
     }
 
-    @Test fun v4MigrationIndexesAndAccountsForFailuresAndDependentWrites() = withStore { context ->
+    @Test fun accountsForFailuresAndDependentWrites() = withStore { context ->
         val edit = InboxOperation.preferences(row, JSONObject().put("archived", true))
         InboxStorage(context).use { store ->
             val db = store.writableDatabase
-            for (trigger in listOf("outbox_added", "outbox_deleted", "outbox_status")) db.execSQL("DROP TRIGGER $trigger")
-            db.execSQL("DROP INDEX inbox_outbox_admission")
-            db.execSQL("DROP INDEX inbox_outbox_slot")
-            db.execSQL("DROP TABLE outbox_usage")
             db.execSQL("INSERT INTO outbox(owner,slot,admission,value,bytes,failure) VALUES('a','failed','bad','{}',?,'failure')",
                 arrayOf(InboxStorage.OUTBOX_BYTES))
-            db.version = 4
         }
         InboxStorage(context).use { store ->
             val db = store.writableDatabase
@@ -88,7 +83,7 @@ class InboxOutboxAccountingTest {
         }
     }
 
-    @Test fun deliveryExpiryUsesIndexOnNewAndUpgradedStoresWithoutChangingOwnerDeduplication() = withStore { context ->
+    @Test fun deliveryExpiryUsesIndexWithoutChangingOwnerDeduplication() = withStore { context ->
         val week = 7L * 24 * 60 * 60 * 1_000
         fun assertIndex(store: InboxStorage) {
             store.readableDatabase.rawQuery(
@@ -102,10 +97,6 @@ class InboxOutboxAccountingTest {
             assertIndex(store)
             store.recordDelivery("A", "shared", 1)
             store.recordDelivery("B", "shared", 2)
-            store.writableDatabase.apply {
-                execSQL("DROP INDEX notification_delivery_expiry")
-                version = 5
-            }
         }
         InboxStorage(context).use { store ->
             assertIndex(store)

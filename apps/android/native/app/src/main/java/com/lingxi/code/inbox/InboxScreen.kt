@@ -1,5 +1,6 @@
 package com.lingxi.code.inbox
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -21,6 +22,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.outlined.Contacts
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.DropdownMenu
@@ -30,6 +32,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Snackbar
 import androidx.compose.material3.Switch
@@ -45,6 +48,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.testTag
@@ -54,6 +59,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.lingxi.code.R
+import com.lingxi.code.theme.lingxiOutlinedColors
 import com.lingxi.code.components.UiTags
 import com.lingxi.code.tabs.AppTab
 import com.lingxi.code.tabs.MainDrawerTitle
@@ -103,14 +109,22 @@ internal fun InboxScreenContent(
     modifier: Modifier = Modifier,
 ) {
     var filter by rememberSaveable(state.uid) { mutableStateOf(InboxFilter.All) }
-    var menu by remember { mutableStateOf(false) }
-    val query = InboxQuery(filter, category = "messages")
-    val listState = key(filter) { rememberLazyListState() }
-    LaunchedEffect(controller, query) { controller.show(query) }
+    var archived by rememberSaveable(state.uid) { mutableStateOf(false) }
+    var search by rememberSaveable(state.uid) { mutableStateOf("") }
+    var searching by rememberSaveable(state.uid) { mutableStateOf(false) }
+    var menu by remember(state.uid) { mutableStateOf(false) }
+    fun closeSearch() { search = ""; searching = false }
+    BackHandler(enabled = searching, onBack = ::closeSearch)
+    val query = InboxQuery(filter, category = "messages", search = search, archivedOnly = archived)
+    val listState = key(filter, archived, query.searchPrefix) { rememberLazyListState() }
+    LaunchedEffect(controller, state.uid, filter, archived, query.searchPrefix) {
+        if (query.searchPrefix.isNotEmpty()) kotlinx.coroutines.delay(200)
+        if (controller.state.value.uid == state.uid) controller.show(query)
+    }
     val reduceMotion = rememberReduceMotion()
     val shownScrollTop = remember { scrollTop }
     LaunchedEffect(scrollTop) { if (scrollTop != shownScrollTop) { if (reduceMotion) listState.scrollToItem(0) else listState.animateScrollToItem(0) } }
-    val rows = remember(state.rows, query) { state.rows.filter { it.matches(query) } }
+    val rows = remember(state.rows, query) { query.listed(state.rows) }
 
     Surface(modifier.fillMaxSize().testTag("inbox.root")) {
         Column(Modifier.windowInsetsPadding(WindowInsets.statusBars)) {
@@ -137,6 +151,10 @@ internal fun InboxScreenContent(
                             )
                         }
                         HorizontalDivider()
+                        DropdownMenuItem(text = { Text(stringResource(R.string.inbox_search)) }, onClick = {
+                            menu = false
+                            searching = true
+                        })
                         DropdownMenuItem(text = { Text(stringResource(R.string.friends_add)) }, onClick = {
                             menu = false
                             onAddFriend()
@@ -146,13 +164,13 @@ internal fun InboxScreenContent(
                             enabled = state.uid != null && state.online && state.readBatchReady && !state.readBatchBusy,
                             onClick = { menu = false; controller.markAllRead() },
                         )
-                        DropdownMenuItem(text = { Text(stringResource(R.string.inbox_mark_shown_read)) }, onClick = {
+                        DropdownMenuItem(text = { Text(stringResource(R.string.inbox_mark_shown_read)) }, enabled = rows.any { it.unread }, onClick = {
                             menu = false
                             val snapshot = rows.filter { it.unread }.map { it to InboxOperation.read(it) }
                             snapshot.forEach { (row, operation) -> controller.mutate(operation, row) }
                         })
-                        DropdownMenuItem(text = { Text(stringResource(if (filter == InboxFilter.Archived) R.string.inbox_all else R.string.inbox_archived)) }, onClick = {
-                            filter = if (filter == InboxFilter.Archived) InboxFilter.All else InboxFilter.Archived
+                        DropdownMenuItem(text = { Text(stringResource(if (archived) R.string.inbox_show_inbox else R.string.inbox_archived)) }, onClick = {
+                            archived = !archived
                             menu = false
                         })
                         if (state.uid != null) {
@@ -170,7 +188,19 @@ internal fun InboxScreenContent(
                     }
                 }
             }
-            if (filter == InboxFilter.Archived) Text(stringResource(R.string.inbox_archived), Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.labelLarge)
+            if (searching) {
+                val focus = remember { FocusRequester() }
+                OutlinedTextField(
+                    value = search, onValueChange = { search = it }, singleLine = true,
+                    placeholder = { Text(stringResource(R.string.inbox_search)) },
+                    trailingIcon = { IconButton(onClick = ::closeSearch) { Icon(Icons.Outlined.Close, stringResource(R.string.common_close)) } },
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)
+                        .focusRequester(focus).testTag("inbox.search"),
+                    colors = lingxiOutlinedColors(),
+                )
+                LaunchedEffect(focus) { focus.requestFocus() }
+            }
+            if (archived) Text(stringResource(R.string.inbox_archived), Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.labelLarge)
             if (state.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
             if (state.readBatchBusy) Text(
                 stringResource(R.string.inbox_read_batch_running), Modifier.padding(horizontal = 16.dp, vertical = 4.dp),

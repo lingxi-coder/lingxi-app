@@ -204,7 +204,7 @@ class AppFlowUiTest {
             com.lingxi.code.settings.LinuxRuntimeBridge.managedRoot(context), null)
         val task = store.createConfigured("0 9 * * *", "Drawer regression", true,
             com.lingxi.code.cron.CronAutomation.defaults("provider/model").change("name", "Drawer task").change("status", "paused")
-                .change("sessionMode", "code").change("sessionScopeKey", "scheduled").json)
+                .change("sessionMode", "code").change("sessionScopeKey", "scheduled").json, null)
         try {
             com.lingxi.code.cron.AndroidCronRepository.get(context).refresh()
             val url = com.lingxi.code.navigation.DeepLink.build("cron/job/" + task.id, mapOf("scope" to com.lingxi.code.cron.GLOBAL_CRON_SCOPE_ID))

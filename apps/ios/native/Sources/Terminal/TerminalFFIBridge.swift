@@ -1,7 +1,7 @@
 import Foundation
 
 protocol TerminalRuntimeHandle: Sendable {
-    func capability() async -> MobileLinuxCapabilityFfi
+    func capability() async throws -> MobileLinuxCapabilityFfi
     func status() async throws -> MobileLinuxStatusFfi
     func listTasks() async throws -> [MobileLinuxTaskFfi]
     func openPty(request: MobileLinuxPtyOpenRequestFfi) async throws -> MobileLinuxPtySessionFfi
@@ -23,8 +23,8 @@ private final class LiveTerminalRuntimeHandle: @unchecked Sendable, TerminalRunt
         self.base = base
     }
 
-    func capability() async -> MobileLinuxCapabilityFfi {
-        await base.capability()
+    func capability() async throws -> MobileLinuxCapabilityFfi {
+        try await base.capability()
     }
 
     func status() async throws -> MobileLinuxStatusFfi {
@@ -58,55 +58,13 @@ private final class LiveTerminalRuntimeHandle: @unchecked Sendable, TerminalRunt
 
 protocol TerminalRuntimeFFIBridge: Sendable {
     func createRuntime(config: TerminalRuntimeConfig) throws -> any TerminalRuntimeHandle
-    func probe(config: TerminalRuntimeConfig?) -> MobileLinuxCapabilityFfi
-    func status(config: TerminalRuntimeConfig?) -> MobileLinuxStatusFfi
 }
 
 private struct LiveTerminalRuntimeFFIBridge: TerminalRuntimeFFIBridge {
     func createRuntime(config: TerminalRuntimeConfig) throws -> any TerminalRuntimeHandle {
-        LiveTerminalRuntimeHandle(base: try createIosMobileLinuxRuntime(config: map(config)))
-    }
-
-    func probe(config: TerminalRuntimeConfig?) -> MobileLinuxCapabilityFfi {
-        probeIosMobileLinux(config: map(config))
-    }
-
-    func status(config: TerminalRuntimeConfig?) -> MobileLinuxStatusFfi {
-        iosMobileLinuxStatus(config: map(config))
-    }
-
-    private func map(_ config: TerminalRuntimeConfig?) -> IosMobileLinuxConfigFfi? {
-        config.map(map)
-    }
-
-    private func map(_ config: TerminalRuntimeConfig) -> IosMobileLinuxConfigFfi {
-        LXISHRuntimeResourceBootstrap.prepare()
-        let directories = MobileUserStorage.directories()
-        return IosMobileLinuxConfigFfi(
-            mode: map(config.mode),
-            brandId: directories.brandId,
-            linuxUser: directories.linuxUser,
-            configDirName: directories.configDirName,
-            managedRoot: config.managedRoot,
-            workspaceHostPath: config.workspaceHostPath,
-            stableWorkspaceId: config.stableWorkspaceId,
-            abi: config.abi,
-            rootfsVersion: config.rootfsVersion,
-            archiveSha256: config.archiveSha256,
-            authorizationFile: config.authorizationFile,
-            // Same authority as the engine launch config; see
-            // `NativeEngineFactory.mobileLinuxConfiguration`. `TerminalRuntimeConfig` deliberately
-            // does not carry it — it is an `Equatable` handle-cache key, and
-            // the root is a process constant, not part of a runtime's identity.
-            appSandboxRoot: ConversationSourceFactory.appSandboxRoot()
-        )
-    }
-
-    private func map(_ value: TerminalRuntimeMode) -> MobileLinuxRuntimeModeFfi {
-        switch value {
-        case .legacy: return .legacy
-        case .mobileLinux: return .mobileLinux
-        }
+        let native = NativeEngineFactory.mobileLinuxConfiguration(
+            config, appSandboxRoot: ConversationSourceFactory.appSandboxRoot())
+        return LiveTerminalRuntimeHandle(base: try createIosMobileLinuxRuntime(config: native))
     }
 }
 
@@ -120,28 +78,22 @@ final class FfiTerminalRuntimeClient: TerminalRuntimeClient {
         self.bridge = bridge
     }
 
-    func probe(config: TerminalRuntimeConfig?) async -> TerminalCapabilitySnapshot {
-        if let config, config.mode == .mobileLinux {
-            do {
-                let handle = try runtimeHandle(for: config)
-                return map(await handle.capability())
-            } catch {
-                return map(bridge.probe(config: config))
-            }
+    func probe(config: TerminalRuntimeConfig?) async throws -> TerminalCapabilitySnapshot {
+        do {
+            let handle = try runtimeHandle(for: config)
+            return map(try await handle.capability())
+        } catch {
+            throw mapRuntimeError(error)
         }
-        return map(bridge.probe(config: config))
     }
 
-    func status(config: TerminalRuntimeConfig?) async -> TerminalStatusSnapshot {
-        if let config, config.mode == .mobileLinux {
-            do {
-                let handle = try runtimeHandle(for: config)
-                return map(try await handle.status())
-            } catch {
-                return map(bridge.status(config: config))
-            }
+    func status(config: TerminalRuntimeConfig?) async throws -> TerminalStatusSnapshot {
+        do {
+            let handle = try runtimeHandle(for: config)
+            return map(try await handle.status())
+        } catch {
+            throw mapRuntimeError(error)
         }
-        return map(bridge.status(config: config))
     }
 
     func listTasks(config: TerminalRuntimeConfig?) async throws -> [TerminalTaskSnapshot] {
@@ -202,12 +154,7 @@ final class FfiTerminalRuntimeClient: TerminalRuntimeClient {
         guard let config else {
             cachedConfig = nil
             cachedHandle = nil
-            throw TerminalRuntimeError.unavailable("legacy unavailable backend selected")
-        }
-        guard config.mode == .mobileLinux else {
-            cachedConfig = nil
-            cachedHandle = nil
-            throw TerminalRuntimeError.unavailable("legacy unavailable backend selected")
+            throw TerminalRuntimeError.unavailable(String(localized: "terminal_runtime_environment_unavailable"))
         }
         if let cachedHandle, cachedConfig == config {
             return cachedHandle
@@ -268,18 +215,10 @@ final class FfiTerminalRuntimeClient: TerminalRuntimeClient {
         }
     }
 
-    private func map(_ value: TerminalRuntimeMode) -> MobileLinuxRuntimeModeFfi {
-        switch value {
-        case .legacy: return .legacy
-        case .mobileLinux: return .mobileLinux
-        }
-    }
-
     private func map(_ capability: MobileLinuxCapabilityFfi) -> TerminalCapabilitySnapshot {
         TerminalCapabilitySnapshot(
             available: capability.available,
             backend: capability.backend,
-            mode: map(capability.mode),
             reason: capability.reason,
             streamingOutput: capability.streamingOutput,
             backgroundProcesses: capability.backgroundProcesses,
@@ -293,7 +232,6 @@ final class FfiTerminalRuntimeClient: TerminalRuntimeClient {
         TerminalStatusSnapshot(
             state: map(status.state),
             backend: status.backend,
-            mode: map(status.mode),
             platform: status.platform,
             abi: status.abi,
             version: status.version,
@@ -332,13 +270,6 @@ final class FfiTerminalRuntimeClient: TerminalRuntimeClient {
             exitCode: event.exitCode,
             timedOut: event.timedOut
         )
-    }
-
-    private func map(_ value: MobileLinuxRuntimeModeFfi) -> TerminalRuntimeMode {
-        switch value {
-        case .legacy: return .legacy
-        case .mobileLinux: return .mobileLinux
-        }
     }
 
     private func map(_ value: MobileLinuxRootfsStateFfi) -> TerminalRootfsState {

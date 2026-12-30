@@ -53,7 +53,7 @@ function teamReads(uid: string, scope: MessageScope, load: Load) {
         // while its next refresh is pending; an unversioned absence must wait for a stable response.
         if (invalidated && (!row || row.personalMissing)) continue;
         entry.dirty = invalidated;
-        if (row && !row.personalMissing && !currentPersonal(entry.value, row)) continue;
+        if (row && !currentPersonal(entry.value, row)) continue;
         if (!row) {
           // This conversation was removed between the directory query and the authorized batch.
           changed ||= !entry.denied;

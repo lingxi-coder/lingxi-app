@@ -90,6 +90,10 @@ pub mod methods {
     /// Viewer request (Bot-aware viewers only): the folders a Bot works in, the
     /// desktop's projects it can be given, and what it asked for.
     pub const BOT_WORKSPACES_LIST: &str = "bot.workspaces.list";
+    /// The folders of a remote-enabled Bot's configurable scheduled tasks.
+    pub const BOT_ROUTINES_LIST: &str = "bot.routines.list";
+    /// Bind a scheduled task to a folder the Bot has already been granted.
+    pub const BOT_ROUTINE_SET_WORKSPACE: &str = "bot.routine.set_workspace";
     /// Viewer request (Bot-aware viewers only): give a Bot one of the desktop's projects.
     pub const BOT_WORKSPACE_ADD: &str = "bot.workspace.add";
     /// Viewer request (Bot-aware viewers only): change how far a Bot may go in a folder.
@@ -1285,6 +1289,32 @@ pub struct BotWorkspacesResult {
     pub projects: Vec<RemoteBotProject>,
     /// What the Bot asked for and nobody answered, oldest first.
     pub requests: Vec<RemoteBotWorkspaceRequest>,
+}
+
+/// A Bot's scheduled task with an editable folder. No paths, prompts or session data.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteBotRoutine {
+    /// Stable task id within the Bot.
+    pub routine_id: String,
+    /// User-supplied name, or an empty string for an unnamed task.
+    pub name: String,
+    /// Schedule in the desktop's time zone.
+    pub cron: String,
+    /// None denotes the Bot's own folder. An absent grant may be replaced.
+    pub workspace_id: Option<String>,
+}
+
+/// `bot.routine.set_workspace`. Both workspace ids are opaque, never paths.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BotRoutineSetWorkspaceParams {
+    /// Remote-enabled Bot.
+    pub bot_id: String,
+    /// The task to change.
+    pub routine_id: String,
+    /// Reject changes based on an obsolete folder assignment.
+    pub expected_workspace_id: Option<String>,
+    /// The chosen grant, or null for the Bot's own folder.
+    pub workspace_id: Option<String>,
 }
 
 /// `bot.workspace.add` (request): give the Bot one of the desktop's projects.

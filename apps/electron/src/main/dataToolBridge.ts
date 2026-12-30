@@ -35,14 +35,13 @@ export class DataToolBridge {
   handle(event: Extract<ClientEvent, { type: 'data_request' | 'data_cancel' }>): void {
     if (this.closed) return;
     const id = event.request_id;
-    if (!/^[a-f0-9-]{36}$/u.test(id)) return;
+    // Cancellation targets an exact, already admitted ID. A later request
+    // may have advanced the sequence while this one is still running.
     if (event.type === 'data_cancel') {
       this.pending.get(id)?.abort();
       return;
     }
-    const admitted = this.seen.accept(id);
-    if (admitted === 'duplicate') return;
-    if (admitted === 'full') { this.respond(id, { error: { code: 'DATA_BUSY' } }); return; }
+    if (!this.seen.accept(id)) return;
     if (this.pending.size >= MAX_PENDING) { this.respond(id, { error: { code: 'DATA_BUSY' } }); return; }
     const abort = new AbortController();
     this.pending.set(id, abort);
@@ -84,6 +83,5 @@ export class DataToolBridge {
     this.closed = true;
     for (const abort of this.pending.values()) abort.abort();
     this.pending.clear();
-    this.seen.clear();
   }
 }

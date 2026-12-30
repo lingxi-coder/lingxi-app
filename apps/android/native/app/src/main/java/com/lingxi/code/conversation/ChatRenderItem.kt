@@ -1,6 +1,8 @@
 package com.lingxi.code.conversation
 
 import androidx.compose.runtime.Immutable
+import com.lingxi.code.model.Message
+import com.lingxi.code.model.Role
 
 /**
  * One row of the conversation transcript, in render order. The LazyColumn in
@@ -71,7 +73,7 @@ sealed interface ChatRenderItem {
 
     /** A terminal Agent result anchored after the assistant message it produced. */
     @Immutable
-    data class AgentRun(val run: AgentRunState) : ChatRenderItem {
+    data class AgentRun(val run: AgentRunState, val changes: List<TurnFileChange> = emptyList()) : ChatRenderItem {
         override val key: String get() = "agent-run-${run.turnId}"
         override val contentType: String get() = "agent_run"
     }
@@ -127,6 +129,53 @@ internal fun buildChatHistory(state: ChatState, anchoredMessageUuid: String?): C
     return ChatHistory(if (hidden.isEmpty()) rows else rows.filterNot { it.key in hidden }, hidden)
 }
 
+internal fun Message.beginsTurn(): Boolean = loopWakeupStreak != null ||
+    (role == Role.User && (skillName.isNullOrBlank() || images.isNotEmpty() || remoteImages.isNotEmpty()))
+
+/** Historical runs are bound to their own envelope. For an unanchored live
+ * trace only the latest invocation in the current turn can own its result. */
+internal class TranscriptToolProjection(private val state: ChatState) {
+    private val current = state.agentRun?.takeUnless { run ->
+        state.agentRunsByMessageId.values.any { it.turnId == run.turnId }
+    }
+    private val live = current?.tools.orEmpty().associateBy { it.id }
+    private val positions = mutableMapOf<String, Pair<String, Int>>()
+
+    init {
+        if (live.isNotEmpty()) {
+            for (message in state.messages.asReversed()) {
+                if (message.beginsTurn()) break
+                for (index in message.blocks.indices.reversed()) {
+                    val call = (message.blocks[index] as? MessageContent.Tool)?.call ?: continue
+                    if (call.id in live) positions.putIfAbsent(call.id, message.id to index)
+                }
+                if (positions.size == live.size) break
+            }
+        }
+    }
+
+    fun blocks(message: Message): List<MessageContent> {
+        val anchored = state.agentRunsByMessageId[message.id]
+        val owned = anchored?.tools.orEmpty().associateBy { it.id }
+        return message.blocks.mapIndexed { index, block ->
+            if (block !is MessageContent.Tool) return@mapIndexed block
+            val call = block.call
+            val run = if (positions[call.id]?.let { it.first == message.id && it.second == index } == true) current else anchored
+            val tool = if (run === current && current != null) live[call.id] else owned[call.id]
+            val authoritative = tool?.takeIf {
+                it.tool == call.tool && (it.status != AgentToolStatus.Running || run?.active == true || (run?.activeWorkers ?: 0) > 0)
+            }
+            MessageContent.Tool(when {
+                authoritative != null -> authoritative.toToolCall().mergeSnapshotTool(call)
+                call.status == AgentToolStatus.Running -> call.copy(status = AgentToolStatus.Unknown)
+                else -> call
+            })
+        }
+    }
+
+    fun unplacedTools(): List<AgentToolRunState> = current?.tools.orEmpty().filterNot { it.id in positions }
+}
+
 private fun buildSettledRows(
     state: ChatState, anchoredMessageUuid: String?, hidden: MutableSet<String>,
 ): List<ChatRenderItem> = buildList {
@@ -136,16 +185,8 @@ private fun buildSettledRows(
     }
     // A persisted ToolUse is not proof of current execution. Live/recovery
     // trace events are authoritative; incomplete historical records stay neutral.
-    val authoritativeTools = buildMap<String, ToolCallUi> {
-        val runs = state.agentRunsByMessageId.values + listOfNotNull(state.agentRun)
-        runs.forEach { run ->
-            run.tools.forEach { tool ->
-                if (tool.status != AgentToolStatus.Running || run.active || run.activeWorkers > 0) {
-                    put(tool.id, tool.toToolCall())
-                }
-            }
-        }
-    }
+    val projection = TranscriptToolProjection(state)
+    val turnEdits = mutableListOf<ToolCallUi>()
     var canMergeTools = true
     fun appendTools(calls: List<ToolCallUi>, anchor: String) {
         val previous = if (canMergeTools) lastOrNull() as? ChatRenderItem.Tools else null
@@ -154,26 +195,16 @@ private fun buildSettledRows(
         canMergeTools = true
     }
     state.messages.forEachIndexed { messageIndex, message ->
+        if (message.beginsTurn()) turnEdits.clear()
         val isLinkAnchor = anchoredMessageUuid?.let(message::matchesTranscriptUuid) == true
         if (isLinkAnchor) hidden.remove(message.id)
         if (message.id in hidden) return@forEachIndexed
         if (isLinkAnchor) canMergeTools = false
         if (message.loopWakeupStreak != null) canMergeTools = false
         if (message.role == com.lingxi.code.model.Role.Ai && message.blocks.isNotEmpty()) {
-            val projectedBlocks = message.blocks.map { block ->
-                if (block !is MessageContent.Tool) block else {
-                    val call = block.call
-                    val live = authoritativeTools[call.id]
-                    MessageContent.Tool(when {
-                        live != null -> call.copy(status = live.status, header = live.header ?: call.header,
-                            images = live.images.ifEmpty { call.images },
-                            display = live.display ?: call.display, questionAnswers = live.questionAnswers ?: call.questionAnswers,
-                            localApp = live.localApp ?: call.localApp, skillBody = live.skillBody ?: call.skillBody,
-                            spawnedAgentId = live.spawnedAgentId ?: call.spawnedAgentId)
-                        call.status == AgentToolStatus.Running -> call.copy(status = AgentToolStatus.Unknown)
-                        else -> call
-                    })
-                }
+            val projectedBlocks = projection.blocks(message)
+            projectedBlocks.forEach { block ->
+                if (block is MessageContent.Tool && block.call.display?.diff != null) turnEdits.add(block.call)
             }
             transcriptBlocks(projectedBlocks).forEachIndexed { index, block ->
                 when (block) {
@@ -196,11 +227,9 @@ private fun buildSettledRows(
                     }
                 }
             }
-        } else if (message.text.isNotBlank() || message.images.isNotEmpty() || message.blocks.isNotEmpty()) {
-            val previousTool = (lastOrNull() as? ChatRenderItem.Tools)?.calls?.lastOrNull()
+        } else if (message.text.isNotBlank() || message.images.isNotEmpty() || message.remoteImages.isNotEmpty() || message.blocks.isNotEmpty()) {
             val skillName = message.skillName?.takeIf { it.isNotBlank() }
-                ?: previousTool?.takeIf { matchesSkillInstructions(it, message.text) }?.let { it.header?.primary ?: it.tool }
-            if (message.role == com.lingxi.code.model.Role.User && message.images.isEmpty() && skillName != null) {
+            if (message.role == Role.User && message.images.isEmpty() && message.remoteImages.isEmpty() && skillName != null) {
                 add(ChatRenderItem.SkillInstructions(message, skillName))
             } else add(ChatRenderItem.Message(message))
         }
@@ -209,20 +238,22 @@ private fun buildSettledRows(
         // envelope. Only the final assistant envelope owns that synthetic footer.
         val syntheticInterior = run?.outcome == AgentRunOutcome.Finished &&
             state.messages.getOrNull(messageIndex + 1)?.role == com.lingxi.code.model.Role.Ai
-        if (!syntheticInterior) {
-            run?.takeUnless { it.turnId == pinnedTurnId }?.let { add(ChatRenderItem.AgentRun(it)) }
+        if (!syntheticInterior && run != null) {
+            if (run.turnId != pinnedTurnId) add(ChatRenderItem.AgentRun(run, collectTurnFileChanges(turnEdits)))
+            turnEdits.clear()
         }
         if (isLinkAnchor || message.role == com.lingxi.code.model.Role.User || (run != null && !syntheticInterior)) {
             canMergeTools = false
         }
     }
     // The active run is pinned outside the transcript until settlement.
-    // Keep its captures visible without duplicating a replayed tool row.
-    state.agentRun?.takeIf { it.active }?.tools?.filter { it.images.isNotEmpty() }?.let { captures ->
-        if (captures.isNotEmpty()) {
-            val shown = filterIsInstance<ChatRenderItem.Tools>().flatMap { it.calls }.mapTo(mutableSetOf()) { it.id }
-            for (capture in captures) if (shown.add(capture.id)) {
-                appendTools(listOf(capture.toToolCall()), "capture:${capture.id}")
+    // Captures, published apps and Code-required failures cannot disappear
+    // into an activity disclosure while a later tool is still running.
+    if (state.agentRun?.active == true) {
+        for (tool in projection.unplacedTools()) {
+            if (tool.images.isNotEmpty() || (tool.status == AgentToolStatus.Completed && tool.localApp != null) ||
+                isLocalAppCodeRequired(tool.tool, tool.status, tool.display?.headline, tool.display?.body)) {
+                appendTools(listOf(tool.toToolCall()), "capture:${tool.id}")
             }
         }
     }
@@ -262,7 +293,7 @@ internal fun ChatHistory.withTail(state: ChatState): List<ChatRenderItem> = buil
         }
     }
     state.shellTools.forEach { add(ChatRenderItem.Shell(it)) }
-    if (state.streaming && state.agentRun == null) {
+    if (state.streaming && state.agentRun == null && state.streamingMessage == null) {
         add(ChatRenderItem.StreamingIndicator)
     }
 }.let { tail ->

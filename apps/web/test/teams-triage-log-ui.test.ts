@@ -192,32 +192,6 @@ test('a read that was overtaken, or answers after the list was closed, changes n
   assert.equal(asked, 3, 'the second "more" did nothing while the first was being read');
 });
 
-test('the reason a Bot stayed silent is looked for from the newest verdict down, only as far as it must be', async () => {
-  const service = serve(rows(120)), read = async (cursor: string | undefined, limit: number) => service.answer({ payload: { sharedBotId: BOT, conversationId: CHAT, ...(cursor ? { cursor } : {}), limit } } as Listed);
-  const near = await log.findTriage(read, ['task-0120', 'task-0101']);
-  assert.deepEqual([...near.keys()].sort(), ['task-0101', 'task-0120']); assert.equal(service.calls.length, 1, 'both are on the first page: one read of 50');
-  assert.equal(service.calls[0]!.payload.limit, 50);
-  service.calls.length = 0;
-  const far = await log.findTriage(read, ['task-0120', 'task-0045']);
-  assert.deepEqual([...far.keys()].sort(), ['task-0045', 'task-0120']); assert.equal(service.calls.length, 2);
-  service.calls.length = 0;
-  service.calls.length = 0;
-  const long = serve(rows(260)), readLong = async (cursor: string | undefined, limit: number) => long.answer({ payload: { sharedBotId: BOT, conversationId: CHAT, ...(cursor ? { cursor } : {}), limit } } as Listed);
-  const lost = await log.findTriage(readLong, ['task-0150', 'task-9999']);
-  assert.deepEqual([...lost.keys()], ['task-0150'], 'a task with no row is not in the answer'); assert.equal(long.calls.length, log.TRIAGE_FIND_PAGES, 'and the search is not endless');
-  assert.equal(log.TRIAGE_FIND_PAGES, 4);
-  long.calls.length = 0;
-  assert.equal((await log.findTriage(readLong, ['task-0001'], 2)).size, 0); assert.equal(long.calls.length, 2, 'the cap of pages is a parameter');
-  assert.equal((await log.findTriage(read, ['task-9999'])).size, 0, 'a short log is read to its end and no further');
-  service.calls.length = 0;
-  assert.equal((await log.findTriage(read, [])).size, 0); assert.equal(service.calls.length, 0, 'nothing wanted, nothing read');
-  // A cursor that does not move ends the search; a read that fails ends it with what it has.
-  let repeats = 0;
-  assert.equal((await log.findTriage(async () => { repeats++; return { items: [], nextCursor: 'task-0001' }; }, ['x'])).size, 0); assert.equal(repeats, 2);
-  const partial = await log.findTriage(async cursor => { if (cursor) throw new Error('SERVICE_UNAVAILABLE'); return { items: [row(2)], nextCursor: 'task-0002' }; }, ['task-0002', 'task-0001']);
-  assert.deepEqual([...partial.keys()], ['task-0002']);
-});
-
 test('the Bots of a Chat whose log a person reads there are the ones they maintain that answer on their own in it', () => {
   const chat = (more: Partial<TeamConversation> = {}) => conversation(CHAT, { kind: 'group', participants: ['user:bob', 'shared_bot:mine-on-0001', 'shared_bot:mine-off-0001', 'shared_bot:mine-set-0001', 'shared_bot:theirs-0001', 'shared_bot:older-0001'], ...more });
   const bots: SharedBotCard[] = [
@@ -517,18 +491,18 @@ test('silence reasons select unique tasks, including old ones, without paging th
   assert.equal(sample.calls.length, 1);
 });
 
-test('only a pre-batch server rejection falls back to the bounded log', async () => {
+test('a failed verdict batch keeps earlier results and never expands the query', async () => {
   const request = { sharedBotId: BOT, conversationId: CHAT };
   for (const code of ['INVALID_INPUT', 'MAINTAINER_REQUIRED']) {
-    const sample = serve(rows(10));
-    let reads = 0;
+    const sample = serve(rows(110));
+    const calls: Listed[] = [];
     const api = { messages: async <T>(command: MessageCommand) => {
-      reads++;
-      if ((command as Listed).payload.taskIds) throw Error(code);
+      calls.push(command as Listed);
+      if (calls.length === 2) throw Error(code);
       return sample.answer(command as Listed) as T;
     } };
-    const result = await log.findTaskTriage(api, SCOPE, request, ['task-0001']);
-    assert.equal(result.size, code === 'INVALID_INPUT' ? 1 : 0);
-    assert.equal(reads, code === 'INVALID_INPUT' ? 2 : 1);
+    const result = await log.findTaskTriage(api, SCOPE, request, rows(110).map(r => r.taskId));
+    assert.equal(result.size, 50);
+    assert.deepEqual(calls.map(call => call.payload.taskIds?.length), [50, 50]);
   }
 });

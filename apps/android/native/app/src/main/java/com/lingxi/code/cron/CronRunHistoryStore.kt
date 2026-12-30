@@ -147,7 +147,10 @@ internal class CronRunHistoryStore(
         scheduledAtMs: Long,
         triggeredAtMs: Long = now(),
         manual: Boolean = false,
+        notificationPolicy: String = "none",
     ): CronRunRecord? = synchronized(lock) {
+        // Only a task with an explicit policy can authorize delivery after a restart.
+        require(notificationPolicy in setOf("all", "failed", "none"))
         val current = readLocked()
         if (current.any {
                 it.scopeId == scope.scopeId && it.taskId == taskId &&
@@ -165,6 +168,7 @@ internal class CronRunHistoryStore(
             scheduledAtMs = scheduledAtMs,
             triggeredAtMs = triggeredAtMs,
             manual = manual,
+            notificationPolicy = notificationPolicy,
         )
         writeLocked(current + record)
         record
@@ -203,6 +207,18 @@ internal class CronRunHistoryStore(
         })
         queued
     }
+
+    /** Close only a started run that has no native result. A confirmed terminal
+     * result or an independently parked retry may already have won the race. */
+    fun markInterruptedWithoutReceipt(runId: String): CronRunRecord? =
+        update(runId) {
+            if (it.status != CronRunStatus.Running) it else it.copy(
+                status = CronRunStatus.Interrupted,
+                finishedAtMs = now(),
+                errorMessage = "Execution was interrupted; it will not be replayed",
+                notificationPolicy = "none",
+            )
+        }
 
     fun markTerminal(
         runId: String,
@@ -250,7 +266,7 @@ internal class CronRunHistoryStore(
             cancelled
         }
 
-    fun attachExecution(runId: String, sessionId: String? = null, model: String? = null, notificationPolicy: String? = null,
+    fun attachExecution(runId: String, sessionId: String? = null, model: String? = null,
         sessionTranscriptPath: String? = null, sessionMode: String? = null, sessionScopeKey: String? = null): CronRunRecord? = update(runId) {
         if (it.sessionId != null) {
             require(sessionId == null || com.lingxi.code.model.canonicalSessionId(sessionId) == com.lingxi.code.model.canonicalSessionId(it.sessionId))
@@ -258,7 +274,7 @@ internal class CronRunHistoryStore(
             require(sessionMode == null || sessionMode == it.sessionMode)
             require(sessionScopeKey == null || sessionScopeKey == it.sessionScopeKey)
         }
-        val next = it.copy(sessionId = sessionId ?: it.sessionId, model = model ?: it.model, notificationPolicy = notificationPolicy ?: it.notificationPolicy,
+        val next = it.copy(sessionId = sessionId ?: it.sessionId, model = model ?: it.model,
             sessionTranscriptPath = sessionTranscriptPath ?: it.sessionTranscriptPath,
             sessionMode = sessionMode ?: it.sessionMode, sessionScopeKey = sessionScopeKey ?: it.sessionScopeKey)
         validateReceipts(listOf(next))
@@ -268,7 +284,7 @@ internal class CronRunHistoryStore(
     /** Reserve delivery durably before posting; process recovery never repeats a notification. */
     fun claimNotification(runId: String): Boolean = synchronized(lock) {
         val record = readLocked().firstOrNull { it.runId == runId } ?: return@synchronized false
-        if (!record.status.isTerminal || record.notificationDelivered) return@synchronized false
+        if (record.notificationDelivered || !shouldNotifyCronRun(record.notificationPolicy, record.status)) return@synchronized false
         update(runId) { it.copy(notificationDelivered = true) }
         true
     }
@@ -416,17 +432,10 @@ internal class CronRunHistoryStore(
 
     private fun decode(text: String): List<CronRunRecord> {
         val envelope = JSONObject(text)
-        val root = if (envelope.optInt("version") == 2) {
-            val payload = envelope.getString("payload")
-            require(envelope.getString("sha256") == sha256(payload)) {
-                "cron history checksum mismatch"
-            }
-            JSONObject(payload)
-        } else {
-            // One-time migration for development builds that wrote the original
-            // atomic-but-unchecksummed v1 format.
-            envelope
-        }
+        require(envelope.getInt("version") == 2) { "unsupported cron history format" }
+        val payload = envelope.getString("payload")
+        require(envelope.getString("sha256") == sha256(payload)) { "cron history checksum mismatch" }
+        val root = JSONObject(payload)
         require(root.getInt("version") == 1)
         val array = root.getJSONArray("runs")
         return (0 until array.length()).map { index ->
@@ -446,19 +455,14 @@ internal class CronRunHistoryStore(
                 attempt = run.getInt("attempt"),
                 resultText = run.nullableString("resultText"),
                 errorMessage = run.nullableString("errorMessage"),
-                manual = run.optBoolean("manual", false),
+                manual = run.getBoolean("manual"),
                 sessionId = run.nullableString("sessionId"),
                 sessionTranscriptPath = run.nullableString("sessionTranscriptPath"),
                 sessionMode = run.nullableString("sessionMode"),
                 sessionScopeKey = run.nullableString("sessionScopeKey"),
                 model = run.nullableString("model"),
-                notificationPolicy = run.optString("notificationPolicy", "all"),
-                // A record written before this field existed has already been
-                // notified (or deliberately not). Defaulting it to `false` would
-                // replay the entire retained history as fresh notifications on
-                // the first launch after upgrading — and the tag is now per-run,
-                // so they no longer collapse into one.
-                notificationDelivered = run.optBoolean("notificationDelivered", !run.has("notificationPolicy")),
+                notificationPolicy = run.getString("notificationPolicy").also { require(it in setOf("all", "failed", "none")) },
+                notificationDelivered = run.getBoolean("notificationDelivered"),
             )
         }.distinctBy(CronRunRecord::runId)
     }

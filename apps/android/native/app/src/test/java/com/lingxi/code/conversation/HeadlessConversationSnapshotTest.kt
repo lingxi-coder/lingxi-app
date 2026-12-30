@@ -70,7 +70,7 @@ class HeadlessConversationSnapshotTest {
             submitted += command
             events.emit(response.copy(sessionId = "another-session"))
             events.emit(response.copy(agentId = "child"))
-            events.emit(response.copy(sessionId = "sess:${sessionId.uppercase()}"))
+            events.emit(response.copy(sessionId = sessionId.uppercase()))
         })
 
         assertEquals(listOf(ClientCommand.LoadSessionAgentTranscript("main")), submitted)

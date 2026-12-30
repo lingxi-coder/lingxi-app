@@ -49,10 +49,6 @@ function prepareSkills(catalog: BotSkillCatalog, profile: BotSkillProfile, pendi
     id: 'user/' + skill.name, source: 'user', loaded: 0, chat: skill.chat ?? true, code: skill.code ?? true,
   })), ...catalog.entries.filter(row => !queued.has(row.id) && !moving.has(row.id))];
   const selected = selectedSkills(profile, entries);
-  const stored = catalog.incomplete ? selectedSkills(profile, entries, true) : selected;
-  const grouped = (entry: BotSkillEntry) => catalog.incomplete && profile.mode === 'custom'
-    && (!!entry.previousId && stored.has(entry.previousId) || !!entry.previousIds?.some(id => stored.has(id))
-      || entry.source !== 'account' && !entry.name.includes('/') && stored.has(entry.name));
   const known = new Set(entries.map(entry => entry.id));
   const managed = (entry: BotSkillEntry) => catalog.managedOnly && ['user', 'account', 'local', 'project'].includes(entry.source);
   const selectable = entries.filter(entry => !entry.manualOnly && !managed(entry));
@@ -78,7 +74,7 @@ function prepareSkills(catalog: BotSkillCatalog, profile: BotSkillProfile, pendi
     available: indexed.slice(entries.length).filter(row => !row.entry.requiresPlugin),
   };
   const allSelected = selectable.every(row => selected.has(row.id));
-  return { all, byView, catalog, editable, grouped, known, managed, missing, queued, selectable, selected, stored, allSelected, tr };
+  return { all, byView, catalog, editable, known, managed, missing, queued, selectable, selected, allSelected, tr };
 }
 
 type SkillSelection = ReturnType<typeof prepareSkills>;
@@ -90,7 +86,7 @@ type SkillRowProps = Pick<SelectionProps, 'disabled' | 'onAdd' | 'onRemove' | 'o
 };
 
 const SkillRow = memo(function SkillRow({ row, selection, disabled, lockSelection, reserved, onAdd, onRemove, onEdit, onChange }: SkillRowProps) {
-  const { all, catalog, editable, grouped, known, managed, queued, selected, stored, tr } = selection;
+  const { all, catalog, editable, known, managed, queued, selected, tr } = selection;
   const { sessions } = catalog;
   const { entry } = row;
   const rename = (row: BotSkillEntry) => {
@@ -135,8 +131,8 @@ const SkillRow = memo(function SkillRow({ row, selection, disabled, lockSelectio
       aria-label={`${tr('bots_skills_add')} ${entry.originalName ?? entry.name}`} onClick={() => onAdd?.(entry)}>
       {tr('bots_skills_add')}
     </button> : !entry.manualOnly ?
-      <Toggle label={entry.workspace ? `${entry.name} · ${entry.workspace}` : entry.name} value={selected.has(entry.id)} disabled={lockSelection || grouped(entry) || (managed(entry) && !selected.has(entry.id))}
-        onChange={() => onChange(customSkills(stored, entry.id))} /> : null}
+      <Toggle label={entry.workspace ? `${entry.name} · ${entry.workspace}` : entry.name} value={selected.has(entry.id)} disabled={lockSelection || (managed(entry) && !selected.has(entry.id))}
+        onChange={() => onChange(customSkills(selected, entry.id))} /> : null}
   </li>;
 });
 
@@ -151,7 +147,7 @@ export function BotSkillSelection({ catalog, profile, disabled, onChange, refres
   const { sessions } = catalog;
   const selection = useMemo(() => prepareSkills(catalog, profile, pending, available, tr),
     [catalog, profile, pending, available, tr]);
-  const { byView, selected, stored, selectable, missing, allSelected } = selection;
+  const { byView, selected, selectable, missing, allSelected } = selection;
   // A partial template cannot be safely converted into an explicit list.
   const lockSelection = disabled || (catalog.incomplete && profile.mode !== 'custom') || catalog.pending === 'applying';
   const needle = query.trim().toLowerCase();
@@ -172,7 +168,7 @@ export function BotSkillSelection({ catalog, profile, disabled, onChange, refres
       <div className="bots-skills-modes" role="group" aria-label={tr('bots_skills_mode')}>
         {(['chat', 'code', 'custom'] as const).map(mode =>
           <button key={mode} type="button" data-variant="quiet" aria-pressed={profile.mode === mode} disabled={mode === 'custom' ? lockSelection : disabled}
-            onClick={() => onChange(mode === 'custom' ? customSkills(stored) : { mode })}>
+            onClick={() => onChange(mode === 'custom' ? customSkills(selected) : { mode })}>
             {mode === 'chat' ? 'Chat' : mode === 'code' ? 'Code' : tr('bots_skills_custom')}
           </button>)}
       </div>

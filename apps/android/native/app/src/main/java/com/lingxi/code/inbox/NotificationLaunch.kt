@@ -1,6 +1,5 @@
 package com.lingxi.code.inbox
 
-import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -33,15 +32,14 @@ internal object NotificationLaunch {
             .setData(Uri.fromParts("lingxi-notification", id, null))
             .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP).putExtra(extra, id).putExtra(recipient, recipientUid.orEmpty())
 
-    fun request(context: Context, intent: Intent): Request? {
+    fun request(intent: Intent): Request? {
         val id = intent.getStringExtra(extra)?.takeIf(NotificationEntry.idPattern::matches) ?: return null
-        val owner = intent.getStringExtra(recipient)
-            ?: context.getSharedPreferences(preferencesName, Context.MODE_PRIVATE).getString(ownerPreference, null)
-        return Request(id, owner?.takeIf(String::isNotEmpty))
+        val owner = intent.getStringExtra(recipient) ?: return null
+        return Request(id, owner.takeIf(String::isNotEmpty))
     }
 
     fun restore(saved: Bundle): Request? = saved.getString(extra)?.takeIf(NotificationEntry.idPattern::matches)?.let {
-        Request(it, saved.getString(recipient)?.takeIf(String::isNotEmpty))
+        Request(it, (saved.getString(recipient) ?: return null).takeIf(String::isNotEmpty))
     }
 
     fun changeDeliveryOwner(context: Context, owner: String?): Boolean {
@@ -50,24 +48,5 @@ internal object NotificationLaunch {
         val previous = prefs.getString(ownerPreference, null)
         if (previous != uid) prefs.edit().putString(ownerPreference, uid).commit()
         return previous != null && previous != uid
-    }
-
-    @Synchronized
-    fun cleanLegacyData(context: Context) {
-        val state = context.getSharedPreferences(preferencesName, Context.MODE_PRIVATE)
-        val manager = context.getSystemService(NotificationManager::class.java)
-        if (!state.getBoolean("legacyConversationResultsRemoved", false)) {
-            manager.activeNotifications.filter { it.notification.channelId == "conversation_result" }
-                .forEach { manager.cancel(it.tag, it.id) }
-            manager.deleteNotificationChannel("conversation_result")
-            state.edit().putBoolean("legacyConversationResultsRemoved", true).commit()
-        }
-        if (state.getBoolean("legacyRemoved", false)) return
-        if (!context.deleteSharedPreferences("notification_center") ||
-            !context.deleteSharedPreferences("notification_settings")) return
-        manager.activeNotifications.filter { it.notification.channelId == "lingxi_inbox" }
-            .forEach { manager.cancel(it.tag, it.id) }
-        manager.deleteNotificationChannel("lingxi_inbox")
-        state.edit().putBoolean("legacyRemoved", true).commit()
     }
 }

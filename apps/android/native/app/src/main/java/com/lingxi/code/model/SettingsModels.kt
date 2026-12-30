@@ -3,7 +3,6 @@ package com.lingxi.code.model
 import androidx.compose.ui.graphics.Color
 import com.lingxi.code.R
 import com.lingxi.code.theme.Palette
-import java.util.UUID
 
 /**
  * Settings domain models + mock data, ported 1:1 from the iOS
@@ -13,8 +12,6 @@ import java.util.UUID
  *
  * Provider/preset accent colors reuse the exact `Color(srgb: r, g, b)` values
  * from the iOS sources, mapped to Compose `Color(red = r, green = g, blue = b)`.
- * A6 consumes the counts on the main list; A7/A8 build the provider / skill /
- * MCP / Dream editors on top of this same data.
  */
 
 /**
@@ -114,16 +111,6 @@ data class GenericProvider(
     val visionModels: Set<String> = emptySet(),
 )
 
-data class Skill(
-    val id: String,
-    val name: String,
-    val author: String,
-    val desc: String,
-    val triggers: List<String>,
-    val enabled: Boolean,
-    val builtin: Boolean,
-)
-
 data class MCPServer(
     val id: String,
     val name: String,
@@ -133,19 +120,6 @@ data class MCPServer(
     val enabled: Boolean,
     val transport: String,
     val auth: String? = null,
-)
-
-data class DreamConfig(
-    val enabled: Boolean = true,
-    val window: String = "night",          // night | always | custom
-    val onCharging: Boolean = true,
-    val onWifi: Boolean = true,
-    val activities: Map<String, Boolean> = mapOf(
-        "reorganize" to true, "plan" to true, "recap" to true,
-        "prefetch" to false, "polish" to false,
-    ),
-    val budget: String = "medium",          // low | medium | high
-    val lastRun: String = "今早 03:24 · 整理 7 条记忆 / 草拟今日计划",
 )
 
 /**
@@ -280,119 +254,3 @@ enum class ProviderKind(val titleRes: Int, val idPrefix: String) {
 }
 
 // MARK: - Canonical settings mock data (the iOS SettingsStore defaults) -------
-
-/**
- * The verbatim default settings dataset. Held separately from the mutable
- * [com.lingxi.code.settings.SettingsStore] so previews/tests can read the
- * canonical seed without a ViewModel.
- */
-object SettingsMock {
-    val llmProviders: List<GenericProvider> = listOf(
-        GenericProvider("p_ant", "anthropic", "Anthropic", "https://api.anthropic.com", "sk-ant-api03-••••••••7Hq2", "claude-sonnet-4-5", status = ConnStatus.Connected, isDefault = true, enabled = true),
-        GenericProvider("p_oai", "openai", "OpenAI", "https://api.openai.com/v1", "sk-proj-••••••••4nQ8", "gpt-4o", status = ConnStatus.Idle, enabled = true),
-        GenericProvider("p_dsk", "deepseek", "DeepSeek", "https://api.deepseek.com", "", "deepseek-flash", status = ConnStatus.Idle, enabled = false),
-    )
-
-    val searchProviders: List<GenericProvider> = listOf(
-        GenericProvider("s_brv", "brave", "Brave", "https://api.search.brave.com/res/v1", "BSA••••••a9Z", status = ConnStatus.Connected, isDefault = true, enabled = true),
-        GenericProvider("s_jin", "tavily", "Tavily", "https://api.tavily.com", "", status = ConnStatus.Idle, enabled = false),
-    )
-
-    val fetchProviders: List<GenericProvider> = listOf(
-        GenericProvider("f_jin", "jina", "Jina Reader", "https://r.jina.ai", "", status = ConnStatus.Connected, isDefault = true, enabled = true),
-    )
-
-    /**
-     * [resolve] maps (string resource id, zh-Hans fallback) to the localized
-     * text; the default returns [fallback] verbatim so [SettingsMockTest]
-     * (pure JVM, no `Context`) and any preview keep seeing the original
-     * Chinese copy unmodified. The production caller ([SettingsStore]'s
-     * `_state` init) passes its real Context-backed resolver instead.
-     */
-    fun skills(resolve: (id: Int, fallback: String) -> String = { _, fallback -> fallback }): List<Skill> = listOf(
-        Skill(
-            "sk1",
-            resolve(R.string.settings_skill_seed_weekly_report_name, "周报生成"),
-            "官方",
-            resolve(R.string.settings_skill_seed_weekly_report_desc, "聚合 Linear / GitHub / 日历自动出周报"),
-            listOf(
-                resolve(R.string.settings_skill_seed_weekly_report_trigger_1, "每周五 17:00"),
-                resolve(R.string.settings_skill_seed_weekly_report_trigger_2, "@周报"),
-            ),
-            enabled = true,
-            builtin = true,
-        ),
-        Skill(
-            "sk2",
-            resolve(R.string.settings_skill_seed_code_review_name, "代码评审"),
-            "官方",
-            resolve(R.string.settings_skill_seed_code_review_desc, "对粘贴的 diff 给出严格 review"),
-            listOf("/review", resolve(R.string.settings_skill_seed_code_review_trigger_2, "拖入 .diff")),
-            enabled = true,
-            builtin = true,
-        ),
-        Skill(
-            "sk3",
-            resolve(R.string.settings_skill_seed_meeting_notes_name, "会议纪要"),
-            "官方",
-            resolve(R.string.settings_skill_seed_meeting_notes_desc, "从语音/文本提取要点 + action item"),
-            listOf(resolve(R.string.settings_skill_seed_meeting_notes_trigger_1, "会议结束后")),
-            enabled = true,
-            builtin = true,
-        ),
-        Skill(
-            "sk4",
-            resolve(R.string.settings_skill_seed_paper_reading_name, "论文精读"),
-            "社区 · @arxiv-fan",
-            resolve(R.string.settings_skill_seed_paper_reading_desc, "arXiv 链接 → 结构化摘要 + 批注"),
-            listOf(resolve(R.string.settings_skill_seed_paper_reading_trigger_1, "粘贴 arxiv URL")),
-            enabled = false,
-            builtin = false,
-        ),
-        Skill(
-            "sk5",
-            "CSS Doctor",
-            "社区 · @lin",
-            resolve(R.string.settings_skill_seed_css_doctor_desc, "诊断布局问题并给出修复"),
-            listOf("/css"),
-            enabled = false,
-            builtin = false,
-        ),
-        Skill(
-            "sk6",
-            resolve(R.string.settings_skill_seed_polish_name, "英文润色"),
-            "我",
-            resolve(R.string.settings_skill_seed_polish_desc, "中→英写作润色，保留原意"),
-            listOf("/polish"),
-            enabled = true,
-            builtin = false,
-        ),
-    )
-
-    fun mcpServers(resolve: (id: Int, fallback: String) -> String = { _, fallback -> fallback }): List<MCPServer> = listOf(
-        MCPServer("mcp1", "Filesystem", "stdio://npx -y @modelcontextprotocol/server-filesystem", 8, ConnStatus.Connected, enabled = true, transport = "stdio"),
-        MCPServer("mcp2", "GitHub", "https://mcp.github.com", 14, ConnStatus.Connected, enabled = true, transport = "sse", auth = "oauth"),
-        MCPServer("mcp3", "Linear", "https://mcp.linear.app", 6, ConnStatus.Connected, enabled = true, transport = "sse", auth = "oauth"),
-        MCPServer("mcp4", "Notion", "https://mcp.notion.com", 12, ConnStatus.Idle, enabled = false, transport = "sse", auth = "oauth"),
-        MCPServer(
-            "mcp5",
-            resolve(R.string.settings_mcp_seed_postgres_local_name, "Postgres (本地)"),
-            "stdio://uvx mcp-server-postgres",
-            4,
-            ConnStatus.Error,
-            enabled = true,
-            transport = "stdio",
-        ),
-    )
-
-    /** Build a fresh provider from a preset (used by the A7 add-provider flow). */
-    fun newProvider(kind: ProviderKind, presetId: String): GenericProvider {
-        val preset = kind.presets.first { it.id == presetId }
-        val id = kind.idPrefix + "_" + UUID.randomUUID().toString().take(5).lowercase()
-        return GenericProvider(
-            id = id, preset = presetId, name = preset.name, url = preset.defaultUrl,
-            key = "", model = preset.models.firstOrNull() ?: "",
-            status = ConnStatus.Idle, enabled = true,
-        )
-    }
-}

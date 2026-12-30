@@ -77,13 +77,15 @@ fn path_key(path: &Path) -> String {
     digest[..24].to_owned()
 }
 
-fn skill_id(command: &SlashCommand, name: &str) -> String {
+fn skill_id(command: &SlashCommand, name: &str) -> Option<String> {
     let source = source(command);
     // Never let an enabled Bot copy silently select a shadowed command.
     if source == "user" && command.loaded_from.as_deref() == Some("commands_DEPRECATED") {
-        return format!("user-command/{name}");
+        return Some(format!("user-command/{name}"));
     }
-    if let Some(file) = project_file(command) {
+    if matches!(source, "project" | "local") {
+        // A workspace entry without a physical source has no stable grant.
+        let file = project_file(command)?;
         // Qualification changes as directories are discovered. A disk
         // command's identity is its own file and original command name.
         let original = command
@@ -91,42 +93,10 @@ fn skill_id(command: &SlashCommand, name: &str) -> String {
             .as_ref()
             .and_then(|n| n.string_at(""))
             .unwrap_or(name);
-        format!("{source}/{}/{original}", path_key(file))
+        Some(format!("{source}/{}/{original}", path_key(file)))
     } else {
-        format!("{source}/{name}")
+        Some(format!("{source}/{name}"))
     }
-}
-
-// Keep plugin and qualified project selection IDs saved by older clients.
-fn previous_id(command: &SlashCommand, name: &str) -> Option<String> {
-    if command.source == command_api::CommandSource::Plugin {
-        return command
-            .unqualified_name
-            .as_ref()?
-            .string_at("")
-            .map(|full| format!("{}/{full}", source(command)));
-    }
-    if command.unqualified_name.is_some() {
-        if let Some(file) = project_file(command) {
-            return Some(format!("{}/{}/{name}", source(command), path_key(file)));
-        }
-    }
-    None
-}
-
-// Before call names were escaped, nested selection keys used raw path
-// components. Only migrate an alias backed by this exact physical source.
-fn legacy_path_id(command: &SlashCommand, name: &str) -> Option<String> {
-    let file = project_file(command)?;
-    let leaf = command.unqualified_name.as_ref()?.string_at("")?;
-    let namespace = name.strip_suffix(leaf)?.strip_suffix(':')?;
-    let path = namespace
-        .split(':')
-        .map(|part| percent_encoding::percent_decode_str(part).decode_utf8_lossy())
-        .collect::<Vec<_>>()
-        .join("/");
-    let original = format!("{path}:{leaf}");
-    (original != name).then(|| format!("{}/{}/{original}", source(command), path_key(file)))
 }
 
 impl Profile {
@@ -134,26 +104,19 @@ impl Profile {
         if !catalog_skill(command) || command.disable_model_invocation {
             return false;
         }
-        // Synced instructions require explicit, account-scoped opt-in. The
-        // host supplies only the current owner's selected in-memory prompts.
-        if source(command) == "account" {
-            return matches!(self, Self::Custom { enabled } if command.name.string_at("")
-                .is_some_and(|name| enabled.contains(&skill_id(command, name))));
-        }
         match self {
-            Self::Chat => in_template(command, ConversationMode::Chat),
-            Self::Code => in_template(command, ConversationMode::Code),
-            Self::Custom { enabled } => command.name.string_at("").is_some_and(|name| {
-                // Older Bot records used exact command names. New selections
-                // always carry the source and, for project skills, file identity.
-                enabled.contains(&skill_id(command, name))
-                    || previous_id(command, name).is_some_and(|id| enabled.contains(&id))
-                    || legacy_path_id(command, name).is_some_and(|id| enabled.contains(&id))
-                    || (!name.contains('/')
-                        && enabled.contains(name)
-                        && (source(command) != "user"
-                            || skill_id(command, name).starts_with("user/")))
-            }),
+            // Synced instructions always require an explicit account selection.
+            Self::Chat => {
+                source(command) != "account" && in_template(command, ConversationMode::Chat)
+            }
+            Self::Code => {
+                source(command) != "account" && in_template(command, ConversationMode::Code)
+            }
+            Self::Custom { enabled } => command
+                .name
+                .string_at("")
+                .and_then(|name| skill_id(command, name))
+                .is_some_and(|id| enabled.contains(&id)),
         }
     }
 
@@ -236,6 +199,7 @@ fn workspace_rows(
         .filter(|c| catalog_skill(c))
         .filter_map(|command| {
             let name = command.name.string_at("")?;
+            let id = skill_id(command, name)?;
             let project = project_file(command)
                 .and_then(|file| {
                     file.ancestors()
@@ -243,9 +207,7 @@ fn workspace_rows(
                 })
                 .and_then(Path::parent);
             Some(serde_json::json!({
-                "id": skill_id(command, name),
-                "previousId": previous_id(command, name),
-                "legacyPathId": legacy_path_id(command, name),
+                "id": id,
                 "name": name,
                 "workspace": project.and_then(Path::file_name).and_then(|name| name.to_str()),
                 "workspaceKey": project.map(path_key),
@@ -348,6 +310,46 @@ mod tests {
         assert!(row.get("listed").is_none());
     }
 
+    #[tokio::test]
+    async fn custom_skill_grants_only_match_the_current_physical_source() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let cwd = dir.path().join("repo");
+        let folder = cwd.join(branding::DOT_DIR).join("skills").join("daily");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(
+            folder.join("SKILL.md"),
+            "---\nname: daily\ndescription: Daily report\n---\nWrite a report",
+        )
+        .unwrap();
+        let registry = desktop_skill_preview(&home, &cwd).await.unwrap();
+        let mut command = registry.resolve(&"daily".into()).unwrap().clone();
+        let file_key = path_key(project_file(&command).unwrap());
+        let grant = |id: String| Profile::Custom {
+            enabled: HashSet::from([id]),
+        };
+        command.name = "packages:web:daily".into();
+        command.unqualified_name = Some("daily".into());
+        assert!(grant(format!("project/{file_key}/daily")).allows(&command));
+        for stale in [
+            "daily".to_owned(),
+            "packages:web:daily".to_owned(),
+            "project/daily".to_owned(),
+            format!("project/{file_key}/packages:web:daily"),
+            format!("project/{file_key}/packages/web:daily"),
+            format!("project/{}/daily", path_key(&home)),
+        ] {
+            assert!(!grant(stale).allows(&command));
+        }
+        let mut plugin = command.clone();
+        plugin.source = command_api::CommandSource::Plugin;
+        assert!(grant("plugin/packages:web:daily".into()).allows(&plugin));
+        assert!(!grant("plugin/daily".into()).allows(&plugin));
+        command.disable_model_invocation = true;
+        assert!(!grant(format!("project/{file_key}/daily")).allows(&command));
+    }
+
     #[test]
     fn bot_skills_policy_tracks_reregistration_and_late_commands() {
         let mut registry = CommandRegistry::new();
@@ -381,7 +383,7 @@ mod tests {
         std::fs::create_dir(&cwd).unwrap();
         for (name, extra) in [
             ("bot-brief", "session-modes: [chat]"),
-            ("legacy", ""),
+            ("ordinary", ""),
             ("manual", "disable-model-invocation: true"),
         ] {
             let path = home.join("skills").join(name);
@@ -421,7 +423,7 @@ mod tests {
         } else {
             assert!(!offline.iter().any(|row| row["name"] == "local-app"));
         }
-        assert!(loaded(&registry, "legacy"));
+        assert!(loaded(&registry, "ordinary"));
         Profile::Code.apply(&mut registry);
         if crate::INTERNAL_DESKTOP {
             assert!(loaded(&registry, "local-app"));
@@ -431,7 +433,7 @@ mod tests {
                 .any(|row| row["name"] == "local-app"));
         }
         assert!(loaded(&registry, "simplify"));
-        assert!(loaded(&registry, "legacy"));
+        assert!(loaded(&registry, "ordinary"));
         assert!(loaded(&registry, "bot-brief"));
         Profile::Custom {
             enabled: HashSet::from([
@@ -442,7 +444,7 @@ mod tests {
         }
         .apply(&mut registry);
         assert!(loaded(&registry, "bot-brief") && loaded(&registry, "simplify"));
-        assert!(!loaded(&registry, "legacy") && !loaded(&registry, "decision"));
+        assert!(!loaded(&registry, "ordinary") && !loaded(&registry, "decision"));
         Profile::Custom {
             enabled: HashSet::new(),
         }

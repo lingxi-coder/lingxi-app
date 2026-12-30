@@ -139,7 +139,7 @@ internal class SessionHost(private val context: Context, initialGeneration: Int)
                 if (state.streaming && vm.isFlowTurn) entry.flowController?.let { controller ->
                     // Never speak an earlier turn while waiting for the first current delta.
                     val row = state.streamingMessage
-                    controller.updateReply(row?.takeIf { it.role == com.lingxi.code.model.Role.Ai }?.text.orEmpty(), true)
+                    if (row?.role == com.lingxi.code.model.Role.Ai) controller.updateReply(state.confirmedSpeechPrefix, true)
                 }
             }
         }

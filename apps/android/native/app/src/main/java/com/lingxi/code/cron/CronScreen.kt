@@ -17,6 +17,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
@@ -59,6 +61,10 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.lingxi.code.R
+import com.lingxi.code.safety.SharingConsent
+import com.lingxi.code.bindings.client.ReasoningSelectionDto
+import com.lingxi.code.theme.ConfirmDialog
+import java.text.DateFormatSymbols
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -97,7 +103,6 @@ fun CronScreen(
     draftDirty: androidx.compose.runtime.MutableState<Boolean>? = null,
 ) {
     val state by vm.state.collectAsState()
-    val modelState = engineSource?.modelState?.collectAsState()?.value
     val activeMode = engineSource?.activeSessionState?.collectAsState()?.value?.mode
     val projects = projectStore?.state?.collectAsState()?.value
     val context = LocalContext.current
@@ -106,11 +111,31 @@ fun CronScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     var query by rememberSaveable { mutableStateOf("") }
     var filter by rememberSaveable { mutableStateOf("all") }
+    var templatesExpanded by rememberSaveable { mutableStateOf(false) }
     var detail by rememberSaveable(initialTaskKey, initialPrompt) { mutableStateOf(initialTaskKey != null || initialPrompt != null) }
     var prompt by rememberSaveable { mutableStateOf("") }
-    var cronExpr by rememberSaveable { mutableStateOf("0 9 * * *") }
+    var cronExpr by rememberSaveable { mutableStateOf(CronEditorSchedule.DEFAULT) }
+    var draftZone by rememberSaveable { mutableStateOf(ZoneId.systemDefault().id) }
+    var reasoningReset by rememberSaveable { mutableStateOf(false) }
+    var pendingDelete by remember { mutableStateOf<AndroidCronTask?>(null) }
     var recurring by rememberSaveable { mutableStateOf(true) }
+    var expiresAtMs by rememberSaveable { mutableStateOf<Long?>(null) }
     var selectedScopeId by rememberSaveable { mutableStateOf(GLOBAL_CRON_SCOPE_ID) }
+    // A no-project task has its own scheduler workspace as well.
+    val projectScope = state.scopes.singleOrNull { detail && it.scopeId == selectedScopeId }
+    val consentRevision by SharingConsent.revision.collectAsState()
+    var reloadCatalog by remember(projectScope) { mutableStateOf(0) }
+    var projectModels by remember(projectScope, consentRevision, reloadCatalog) { mutableStateOf<com.lingxi.code.model.EngineModelState?>(null) }
+    var loadingModels by remember(projectScope, consentRevision, reloadCatalog) { mutableStateOf(projectScope != null) }
+    var useProjectDefault by rememberSaveable { mutableStateOf(true) }
+    LaunchedEffect(projectScope, consentRevision, reloadCatalog) {
+        if (projectScope != null) {
+            // A fast scope change cancels the old lookup without touching a live conversation.
+            kotlinx.coroutines.delay(200)
+            projectModels = vm.projectModels(projectScope)
+            loadingModels = false
+        }
+    }
     var editingTaskId by rememberSaveable { mutableStateOf<String?>(null) }
     var metadata by rememberSaveable { mutableStateOf(CronAutomation.defaults("").json) }
     var formMode by rememberSaveable { mutableStateOf<String?>(null) }
@@ -128,21 +153,32 @@ fun CronScreen(
     fun change(value: CronAutomation) { metadata = value.json; dirty = true }
     fun navigate(action: () -> Unit) { if (dirty) discardAction = action else action() }
     fun select(task: AndroidCronTask) {
+        draftZone = ZoneId.systemDefault().id
+        reasoningReset = false
         editingTaskId = task.task.id
+        useProjectDefault = false
         selectedScopeId = task.scope.scopeId
         prompt = task.task.prompt
         cronExpr = task.task.cron
         recurring = task.task.recurring
+        expiresAtMs = task.task.expiresAtMs?.toLong()
         val existing = CronAutomation.from(task.task)
         metadata = existing.json
         formMode = if (existing.runMode == "selected_session") existing.targetSessionMode else existing.sessionMode
         detail = true; dirty = false; formError = null
     }
-    fun create() {
+    fun create(template: CronTemplate? = null) {
         editingTaskId = null; selectedScopeId = GLOBAL_CRON_SCOPE_ID
-        prompt = ""; cronExpr = "0 9 * * *"; recurring = true
+        useProjectDefault = true
+        prompt = template?.let { context.getString(it.instructions) }.orEmpty()
+        cronExpr = template?.cron ?: CronEditorSchedule.DEFAULT
+        recurring = true
+        expiresAtMs = null
+        draftZone = ZoneId.systemDefault().id
+        reasoningReset = false
         formMode = activeMode?.wireValue
-        metadata = CronAutomation.defaults(modelState?.active.orEmpty())
+        metadata = CronAutomation.defaults("")
+            .change("name", template?.let { context.getString(it.title) })
             .change("sessionMode", formMode).change("sessionScopeKey", cronCreatedSessionScope(selectedScopeId)).json
         detail = true; dirty = false; formError = null
     }
@@ -173,28 +209,69 @@ fun CronScreen(
     LaunchedEffect(activeMode, detail, editingTaskId, formMode) {
         if (detail && editingTaskId == null && formMode == null && activeMode != null) {
             formMode = activeMode.wireValue
-            metadata = automation.change("sessionMode", activeMode.wireValue)
+            metadata = CronAutomation(metadata).change("sessionMode", activeMode.wireValue)
                 .change("sessionScopeKey", cronCreatedSessionScope(selectedScopeId)).json
         }
     }
     // A new task needs a model; fill it in once the engine reports the active one.
-    val activeModel = modelState?.active.orEmpty()
-    LaunchedEffect(activeModel, detail, editingTaskId) {
-        if (detail && editingTaskId == null && activeModel.isNotBlank() && automation.model.isBlank()) {
-            metadata = automation.change("model", activeModel).json
+    val scopedModels = projectModels
+    val activeModel = scopedModels?.active.orEmpty()
+    LaunchedEffect(activeModel, detail, editingTaskId, selectedScopeId, projectModels) {
+        if (!detail || editingTaskId != null || loadingModels) return@LaunchedEffect
+        if ((activeModel.isNotBlank() && CronAutomation(metadata).model.isBlank()) ||
+            (useProjectDefault && projectModels != null)) {
+            metadata = CronAutomation(metadata).change("model", activeModel)
+                .withReasoning(scopedModels?.details?.get(activeModel)?.reasoningSpec?.providerDefault ?: ReasoningSelectionDto.Automatic).json
         }
     }
-    LaunchedEffect(initialTaskKey, state.tasks) {
+    val missingLink = stringResource(R.string.cron_link_missing)
+    LaunchedEffect(initialTaskKey, state.tasks, state.loading) {
         if (!appliedInitialTask && initialTaskKey != null) {
-            state.tasks.firstOrNull { "${it.scope.scopeId}:${it.task.id}" == initialTaskKey }?.let {
-                select(it); appliedInitialTask = true
+            val task = state.tasks.singleOrNull { "${it.scope.scopeId}:${it.task.id}" == initialTaskKey }
+            if (task != null) {
+                select(task)
+                appliedInitialTask = true
+            } else if (!state.loading) {
+                detail = false
+                formError = missingLink
+                appliedInitialTask = true
             }
         }
+    }
+    LaunchedEffect(selectedRunId, state.history, state.loading) {
+        if (selectedRunId != null && !state.loading && state.history.none { it.runId == selectedRunId }) {
+            selectedRunId = null
+            formError = missingLink
+        }
+    }
+    // A missing/deleted deep link must never offer to create a new task in another workspace.
+    if (initialTaskKey != null && !appliedInitialTask) {
+        CircularProgressIndicator()
+        return
     }
     discardAction?.let { action ->
         ConfirmDiscardCronChanges(
             onDiscard = { discardAction = null; dirty = false; action() },
             onKeepEditing = { discardAction = null },
+        )
+    }
+    pendingDelete?.let { task ->
+        ConfirmDialog(
+            onDismiss = { pendingDelete = null },
+            title = stringResource(R.string.cron_confirm_delete),
+            body = CronAutomation.from(task.task).name.ifBlank { task.task.prompt.lineSequence().first().take(90) },
+            destructive = true,
+            confirm = stringResource(R.string.common_delete),
+            onConfirm = {
+                pendingDelete = null
+                vm.delete(task.scope.scopeId, task.task.id) { error ->
+                    formError = error
+                    if (error == null && selectedScopeId == task.scope.scopeId && editingTaskId == task.task.id) {
+                        dirty = false
+                        detail = false
+                    }
+                }
+            },
         )
     }
     // The settings host renders this page inside a scrolling Box, which
@@ -213,17 +290,38 @@ fun CronScreen(
                         }
                     }
                     OutlinedTextField(query, { query = it }, label = { Text(stringResource(R.string.cron_search_tasks)) }, singleLine = true, modifier = Modifier.fillMaxWidth(), colors = lingxiOutlinedColors())
-                    Button(onClick = { navigate { create() } }) { Text(stringResource(R.string.common_create)) }
-                    if (state.loading) CircularProgressIndicator()
-                    val visibleTasks = state.tasks.filter { task ->
-                        (filter == "all" || CronAutomation.from(task.task).status == filter) &&
-                            (query.isBlank() || "${CronAutomation.from(task.task).name} ${task.task.prompt} ${task.scope.projectName}".contains(query, ignoreCase = true))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Button(onClick = { navigate { create() } }) { Text(stringResource(R.string.common_create)) }
+                        TextButton(onClick = { templatesExpanded = !templatesExpanded }) {
+                            Text(stringResource(R.string.cron_templates) + if (templatesExpanded) "  ⌃" else "  ⌄")
+                        }
                     }
+                    if (templatesExpanded) {
+                        CronTemplate.entries.forEach { template ->
+                            Column(
+                                modifier = Modifier.fillMaxWidth().clickable(role = androidx.compose.ui.semantics.Role.Button) {
+                                    navigate { create(template); templatesExpanded = false }
+                                }.padding(vertical = 8.dp),
+                            ) {
+                                Text(stringResource(template.title), fontWeight = FontWeight.SemiBold)
+                                Text(stringResource(template.instructions), color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    }
+                    if (state.loading) CircularProgressIndicator()
+                    val visibleTasks = state.tasks.filter { it.matchesFilter(filter, query) }
                     visibleTasks.forEach { task ->
                         CronTaskCard(task,
                             onEdit = { navigate { select(task) } },
                             onRunNow = { vm.runNow(task.scope.scopeId, task.task.id) { formError = it } },
-                            onDelete = { vm.delete(task.scope.scopeId, task.task.id) { formError = it } },
+                            onPause = { pause ->
+                                navigate {
+                                    detail = false
+                                    vm.setPaused(task.scope.scopeId, task.task.id, pause) { formError = it }
+                                }
+                            },
+                            onDelete = { pendingDelete = task },
                         )
                     }
                     if (visibleTasks.isEmpty() && !state.loading && state.errorMessage == null) {
@@ -263,8 +361,11 @@ fun CronScreen(
                         }
                     }
                     CronChoice(stringResource(R.string.cron_run_project_label), selectedScopeId, state.scopes.map { it.scopeId to if (it.projectId == null) stringResource(R.string.common_none) else it.projectName }, enabled = editingTaskId == null && automation.runMode != "selected_session") {
-                        selectedScopeId = it
-                        change(automation.change("sessionScopeKey", cronCreatedSessionScope(it)))
+                        if (selectedScopeId != it) {
+                            selectedScopeId = it
+                            useProjectDefault = true
+                            change(automation.change("sessionScopeKey", cronCreatedSessionScope(it)).change("model", ""))
+                        }
                     }
                     if (automation.runMode == "selected_session") {
                         val mode = com.lingxi.code.model.SessionMode.entries.firstOrNull { it.wireValue == formMode }
@@ -274,8 +375,12 @@ fun CronScreen(
                         else emptyList()
                         CronChoice(stringResource(R.string.drawer_tab_chat), automation.targetSessionId, sessions.map { it.sessionId to it.label }) { id ->
                             sessions.singleOrNull { it.sessionId == id }?.let { target ->
+                                val config = if (selectedScopeId != target.schedulerScopeId) {
+                                    useProjectDefault = true
+                                    automation.change("model", "")
+                                } else automation
                                 selectedScopeId = target.schedulerScopeId
-                                change(automation.withTarget(target))
+                                change(config.withTarget(target))
                             }
                         }
                     }
@@ -285,27 +390,95 @@ fun CronScreen(
                             .change("sessionScopeKey", cronCreatedSessionScope(selectedScopeId)).json
                         dirty = true
                     }) { Text(stringResource(R.string.cron_copy_project)) }
-                    CronChoice(stringResource(R.string.session_details_model), automation.model, modelState?.available.orEmpty().map { it to (modelState?.details?.get(it)?.displayName ?: it) }) { model ->
-                        change(automation.change("model", model).withReasoning(com.lingxi.code.bindings.client.ReasoningSelectionDto.Automatic))
+                    val choicesForScope = scopedModels?.available.orEmpty()
+                    val modelChoices = remember(scopedModels) {
+                        choicesForScope.map {
+                            val details = scopedModels?.details?.get(it)
+                            it to if (details == null) it else "${details.displayName} · ${details.providerLabel}"
+                        }
                     }
-                    val reasoningOptions = modelState?.details?.get(automation.model)?.reasoningOptions.orEmpty().filter { it.persistable }
+                    CronChoice(stringResource(R.string.session_details_model), automation.model, modelChoices,
+                        enabled = !loadingModels, modelPicker = true) { model ->
+                        useProjectDefault = false
+                        val details = scopedModels?.details?.get(model)
+                        val supported = details?.reasoningSpec?.options?.map { it.selection }
+                            ?: details?.reasoningOptions.orEmpty().map { it.selection }
+                        val next = automation.selectingModel(model, supported,
+                            details?.reasoningSpec?.providerDefault ?: ReasoningSelectionDto.Automatic)
+                        if (next != automation) {
+                            reasoningReset = next.reasoningJson != automation.reasoningJson
+                            change(next)
+                        }
+                    }
+                    if (projectScope != null) {
+                        val hint = when {
+                            loadingModels -> R.string.remote_loading
+                            projectModels == null -> R.string.cron_project_models_unavailable
+                            choicesForScope.isEmpty() || (automation.model.isNotBlank() && automation.model !in choicesForScope) ->
+                                R.string.provider_account_model_no_eligible
+                            else -> null
+                        }
+                        if (hint != null) Text(stringResource(hint), style = MaterialTheme.typography.bodySmall)
+                        if (!loadingModels && projectModels == null) {
+                            TextButton(enabled = !submitting, onClick = {
+                                // Consent changes only refresh the read-only catalog. They cannot submit the draft.
+                                if (SharingConsent.admit()) reloadCatalog++
+                            }) { Text(stringResource(R.string.cron_authorize_project_models)) }
+                        }
+                    }
+                    val reasoningOptions = scopedModels?.details?.get(automation.model)?.reasoningOptions.orEmpty().filter { it.persistable }
                     val choices = reasoningOptions.map { reasoningJson(it.selection).toString() to it.label }
-                    CronChoice(stringResource(R.string.model_detail_reasoning), automation.reasoningJson, choices.distinctBy { it.first }, fallbackLabel = cronReasoningLabel(automation.reasoningJson)) { change(automation.change("reasoning", org.json.JSONObject(it))) }
+                    CronChoice(stringResource(R.string.model_detail_reasoning), automation.reasoningJson, choices.distinctBy { it.first }, fallbackLabel = cronReasoningLabel(automation.reasoningJson)) {
+                        useProjectDefault = false
+                        reasoningReset = false
+                        change(automation.change("reasoning", org.json.JSONObject(it)))
+                    }
+                    val range = scopedModels?.details?.get(automation.model)?.reasoningSpec?.budgetRange
+                    val reasoning = org.json.JSONObject(automation.reasoningJson)
+                    if (range != null && reasoning.optString("type") == "token_budget") {
+                        CronBudgetField(reasoning.optLong("tokens").toULong(), range.minTokens, range.maxTokens) {
+                            useProjectDefault = false
+                            change(automation.withReasoning(ReasoningSelectionDto.TokenBudget(it)))
+                        }
+                    }
+                    if (reasoningReset) Text(stringResource(R.string.cron_reasoning_reset), style = MaterialTheme.typography.bodySmall)
                     CronChoice(stringResource(R.string.settings_notifications), automation.notificationPolicy, listOf("all" to stringResource(R.string.cron_notify_all), "failed" to stringResource(R.string.cron_notify_failed), "none" to stringResource(R.string.composer_effort_off)), divider = false) { change(automation.change("notificationPolicy", it)) }
                     }
-                    Text(stringResource(R.string.cron_frequency), fontWeight = FontWeight.SemiBold)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
-                        schedulePresets().forEach { preset -> AssistChip(onClick = { cronExpr = preset.cron; recurring = true; dirty = true }, label = { Text(preset.label) }) }
-                        AssistChip(onClick = { openOneShotDateTimePicker(context) { cronExpr = it; recurring = false; dirty = true } }, label = { Text(stringResource(R.string.cron_one_time_datetime_button)) })
-                    }
-                    OutlinedTextField(cronExpr, { cronExpr = it; dirty = true }, label = { Text(stringResource(R.string.cron_advanced_expression_label)) }, singleLine = true, modifier = Modifier.fillMaxWidth(), colors = lingxiOutlinedColors())
+                    CronTimingFields(cronExpr, editingTaskId, onChange = { value, repeat ->
+                        cronExpr = value
+                        if (repeat != null) recurring = repeat
+                        dirty = true
+                    })
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Switch(recurring, { recurring = it; dirty = true })
                         Text(stringResource(if (recurring) R.string.cron_recurring_toggle else R.string.cron_run_once_toggle))
                     }
-                    Text("${stringResource(R.string.cron_time_zone)}: ${ZoneId.systemDefault().id}", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    val advice = remember(cronExpr, recurring) { CronTimingAdvice.forSchedule(cronExpr, recurring) }
+                    CronExpiryFields(expiresAtMs, advice?.days ?: 30) { expiresAtMs = it; dirty = true }
+                    if (advice != null) {
+                        Row {
+                            TextButton(onClick = {
+                                expiresAtMs = System.currentTimeMillis() + advice.days * 86_400_000L
+                                dirty = true
+                            }) { Text(stringResource(if (advice.days == 1) R.string.cron_expiry_one_day else R.string.cron_expiry_seven_days)) }
+                            advice.slower?.let { slower ->
+                                TextButton(onClick = { cronExpr = slower; dirty = true }) {
+                                    Text(stringResource(R.string.cron_use_15_minute_interval))
+                                }
+                            }
+                        }
+                    }
+                    Text("${stringResource(R.string.cron_time_zone)}: $draftZone", color = MaterialTheme.colorScheme.onSurfaceVariant)
                     val validation = stringResource(R.string.cron_form_validation_error)
-                    Button(enabled = !submitting, onClick = {
+                    val changedZone = stringResource(R.string.cron_timezone_changed)
+                    val invalidExpiry = stringResource(R.string.cron_invalid_expiry)
+                    Button(enabled = !submitting && !loadingModels, onClick = {
+                        if (automation.status == "active" && expiresAtMs?.let { it <= System.currentTimeMillis() } == true) {
+                            formError = invalidExpiry; return@Button
+                        }
+                        if (draftZone != ZoneId.systemDefault().id) {
+                            formError = changedZone; return@Button
+                        }
                         val selectedMode = com.lingxi.code.model.SessionMode.entries.firstOrNull { it.wireValue == formMode }
                         if (prompt.isBlank() || cronExpr.isBlank() || automation.model.isBlank() || selectedMode == null ||
                             (automation.runMode == "selected_session" && (automation.targetSessionId.isBlank() ||
@@ -317,6 +490,7 @@ fun CronScreen(
                         }
                         submitting = true
                         val saveScope = selectedScopeId
+                        val saveZone = draftZone
                         val saveAutomation = automation
                         val validate: suspend () -> Unit = {
                             val store = requireNotNull(projectStore) { validation }
@@ -328,13 +502,14 @@ fun CronScreen(
                                 val targets = cronSessionTargets(store.state.value, vm.state.value.generatedSessions, currentOwners, selectedMode)
                                 require(targets.count { saveAutomation.matchesTarget(it, saveScope, selectedMode) } == 1) { validation }
                             }
+                            require(saveZone == ZoneId.systemDefault().id) { changedZone }
                         }
                         val result: (String?) -> Unit = { error ->
                             submitting = false; formError = error
                             if (error == null) { dirty = false; detail = false }
                         }
-                        editingTaskId?.let { vm.update(saveScope, it, cronExpr, prompt, recurring, saveAutomation, validate, result) }
-                            ?: vm.create(saveScope, cronExpr, prompt, recurring, saveAutomation, validate, result)
+                        editingTaskId?.let { vm.update(saveScope, it, cronExpr, prompt, recurring, saveAutomation, expiresAtMs, validate, result) }
+                            ?: vm.create(saveScope, cronExpr, prompt, recurring, saveAutomation, expiresAtMs, validate, result)
                     }) { Text(stringResource(if (submitting) R.string.audio_settings_saving else R.string.settings_save)) }
                 }
             }
@@ -344,7 +519,8 @@ fun CronScreen(
         if (!state.exactAlarmAllowed) ExactAlarmBanner()
         HorizontalDivider()
         Text(stringResource(R.string.cron_run_history_section), fontWeight = FontWeight.SemiBold)
-        state.history.filter { !detail || editingTaskId == null || (it.scopeId == selectedScopeId && it.taskId == editingTaskId) }.take(50).forEach { run ->
+        state.history.filter { !detail || editingTaskId == null || (it.scopeId == selectedScopeId && it.taskId == editingTaskId) }
+            .visibleCronHistory(selectedRunId).forEach { run ->
             RunHistoryCard(run, selectedRunId == run.runId, { selectedRunId = if (selectedRunId == run.runId) null else run.runId })
             if (selectedRunId == run.runId && run.sessionId != null) {
                 OutlinedButton(onClick = { onOpenSession(run) }) { Text(stringResource(R.string.cron_open_chat)) }
@@ -355,6 +531,53 @@ fun CronScreen(
 }
 
 @Composable
+private fun CronTimingFields(
+    expression: String,
+    taskId: String?,
+    onChange: (String, Boolean?) -> Unit,
+) {
+    val context = LocalContext.current
+    val schedule = remember(expression) { CronEditorSchedule.parse(expression) }
+    var custom by rememberSaveable(taskId) { mutableStateOf(false) }
+    val frequency = if (custom) CronFrequency.Custom else schedule.frequency
+    CronChoice(stringResource(R.string.cron_frequency), frequency.name, listOf(
+        CronFrequency.Daily.name to stringResource(R.string.cron_daily),
+        CronFrequency.Weekdays.name to stringResource(R.string.cron_weekdays),
+        CronFrequency.Weekly.name to stringResource(R.string.cron_weekly),
+        CronFrequency.Custom.name to stringResource(R.string.cron_custom),
+    )) {
+        val chosen = CronFrequency.valueOf(it)
+        custom = chosen == CronFrequency.Custom
+        if (chosen != schedule.frequency) schedule.copy(frequency = chosen).expression?.let { value -> onChange(value, null) }
+    }
+    if (frequency == CronFrequency.Weekly) {
+        val names = DateFormatSymbols.getInstance(context.resources.configuration.locales[0]).weekdays
+        CronChoice(stringResource(R.string.cron_weekday), schedule.weekday.toString(),
+            listOf(1, 2, 3, 4, 5, 6, 0).map { it.toString() to names[it + 1] }) { day ->
+            schedule.copy(weekday = day.toInt()).expression?.let { onChange(it, null) }
+        }
+    }
+    if (frequency != CronFrequency.Custom) {
+        val clock = java.time.LocalTime.of(schedule.hour, schedule.minute).format(DateTimeFormatter.ofPattern("HH:mm"))
+        TextButton(onClick = {
+            TimePickerDialog(context, { _, hour, minute ->
+                schedule.copy(hour = hour, minute = minute).expression?.let { onChange(it, null) }
+            }, schedule.hour, schedule.minute, true).show()
+        }) { Text("${stringResource(R.string.cron_time)}  $clock") }
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+        schedulePresets().forEach { preset ->
+            AssistChip(onClick = { custom = false; onChange(preset.cron, true) }, label = { Text(preset.label) })
+        }
+        AssistChip(onClick = { openOneShotDateTimePicker(context) { custom = true; onChange(it, false) } },
+            label = { Text(stringResource(R.string.cron_one_time_datetime_button)) })
+    }
+    OutlinedTextField(expression, { custom = true; onChange(it, null) },
+        label = { Text(stringResource(R.string.cron_advanced_expression_label)) }, singleLine = true,
+        modifier = Modifier.fillMaxWidth(), colors = lingxiOutlinedColors())
+}
+
+@Composable
 private fun CronChoice(
     label: String,
     value: String,
@@ -362,6 +585,7 @@ private fun CronChoice(
     enabled: Boolean = true,
     divider: Boolean = true,
     fallbackLabel: String? = null,
+    modelPicker: Boolean = false,
     onChange: (String) -> Unit,
 ) {
     var expanded by remember { mutableStateOf(false) }
@@ -383,7 +607,26 @@ private fun CronChoice(
             }
             if (divider) HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
         }
-        androidx.compose.material3.DropdownMenu(expanded, { expanded = false }) {
+        if (modelPicker && expanded && interactive) {
+            var query by remember { mutableStateOf("") }
+            val matching = remember(choices, query) {
+                val search = query.trim()
+                choices.filter { it.first.contains(search, ignoreCase = true) || it.second.contains(search, ignoreCase = true) }
+            }
+            com.lingxi.code.components.ModelSelectionSheet(label, onDismiss = { expanded = false }) {
+                OutlinedTextField(query, { query = it }, label = { Text(stringResource(R.string.composer_search_models_placeholder)) },
+                    singleLine = true, modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp), colors = lingxiOutlinedColors())
+                LazyColumn(Modifier.weight(1f)) {
+                    if (matching.isEmpty()) item { Text(stringResource(R.string.composer_no_matching_models), Modifier.padding(20.dp)) }
+                    items(matching) { (id, title) ->
+                        Column(Modifier.fillMaxWidth().clickable { expanded = false; onChange(id) }.padding(horizontal = 20.dp, vertical = 12.dp)) {
+                            Text(title, color = if (value == id) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
+                            if (title != id) Text(id, style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+            }
+        } else if (!modelPicker) androidx.compose.material3.DropdownMenu(expanded, { expanded = false }) {
             choices.forEach { (id, title) -> androidx.compose.material3.DropdownMenuItem(text = { Text(title) }, onClick = { expanded = false; onChange(id) }) }
         }
     }
@@ -433,6 +676,7 @@ private fun CronTaskCard(
     task: AndroidCronTask,
     onEdit: () -> Unit,
     onRunNow: () -> Unit,
+    onPause: (Boolean) -> Unit,
     onDelete: () -> Unit,
 ) {
     Card(
@@ -493,7 +737,21 @@ private fun CronTaskCard(
                 color = MaterialTheme.colorScheme.primary,
             )
             val automation = CronAutomation.from(task.task)
-            Text(cronTaskStatusLabel(automation.status), color = MaterialTheme.colorScheme.primary)
+            val expired = task.task.isExpired()
+            task.task.expiresAtMs?.let { end ->
+                val label = stringResource(if (expired) R.string.cron_expired else R.string.cron_expires)
+                Text("$label · ${formatExpiry(end.toLong())}", style = MaterialTheme.typography.bodySmall)
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(cronTaskStatusLabel(automation.status), color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.weight(1f))
+                val active = automation.status == "active"
+                if (active || (!expired && automation.status == "paused")) {
+                    TextButton(onClick = { onPause(active) }) {
+                        Text(stringResource(if (active) R.string.cron_pause else R.string.cron_resume))
+                    }
+                }
+            }
             automation.statusReason?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             val stateText = when {
                 task.schedulingMode == CronSchedulingMode.Unsupported ->
@@ -508,7 +766,8 @@ private fun CronTaskCard(
             Text(
                 buildString {
                     append(stateText)
-                    task.task.nextFireMs?.toLong()?.let {
+                    task.task.nextFireMs?.takeIf { !expired && automation.status == "active" && automation.statusReason == null &&
+                            task.schedulingMode != CronSchedulingMode.Unsupported }?.toLong()?.let {
                         append(stringResource(R.string.cron_next_fire_suffix_fmt, formatEpochMs(it)))
                     }
                 },
@@ -608,25 +867,68 @@ private fun openExactAlarmSettings(context: android.content.Context) {
     }
 }
 
-private fun openOneShotDateTimePicker(
+private fun formatExpiry(ms: Long): String = Instant.ofEpochMilli(ms).atZone(ZoneId.systemDefault())
+    .format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"))
+
+@Composable
+private fun CronBudgetField(tokens: ULong, min: ULong, max: ULong, onChange: (ULong) -> Unit) {
+    var text by remember(tokens, min, max) { mutableStateOf(tokens.toString()) }
+    val selected = text.toULongOrNull()?.takeIf { it in min..max }
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 16.dp)) {
+        OutlinedTextField(text, { text = it.filter(Char::isDigit).take(20) },
+            label = { Text(stringResource(R.string.cron_token_budget)) },
+            supportingText = { Text(stringResource(R.string.composer_reasoning_budget_range_fmt, min.toString(), max.toString())) },
+            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Number),
+            singleLine = true, modifier = Modifier.weight(1f), colors = lingxiOutlinedColors())
+        TextButton(enabled = selected != null && selected != tokens, onClick = { selected?.let(onChange) }) {
+            Text(stringResource(R.string.composer_reasoning_apply_budget))
+        }
+    }
+}
+
+@Composable
+private fun CronExpiryFields(expiresAtMs: Long?, defaultDays: Int, onChange: (Long?) -> Unit) {
+    val context = LocalContext.current
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(stringResource(R.string.cron_expires), modifier = Modifier.weight(1f))
+        FilterChip(selected = expiresAtMs == null, onClick = { onChange(null) },
+            label = { Text(stringResource(R.string.cron_no_expiry)) })
+        TextButton(onClick = {
+            val seed = Calendar.getInstance().apply {
+                if (expiresAtMs != null && expiresAtMs > timeInMillis) timeInMillis = expiresAtMs
+                else add(Calendar.DAY_OF_YEAR, defaultDays)
+            }
+            openCronDateTimePicker(context, seed, limitToYear = false) { onChange(it.timeInMillis) }
+        }) { Text(expiresAtMs?.let(::formatExpiry) ?: stringResource(R.string.cron_end_date)) }
+    }
+}
+
+private fun openOneShotDateTimePicker(context: android.content.Context, onSelected: (String) -> Unit) {
+    val seed = Calendar.getInstance().apply { add(Calendar.HOUR_OF_DAY, 1) }
+    openCronDateTimePicker(context, seed, limitToYear = true) {
+        onSelected("${it.get(Calendar.MINUTE)} ${it.get(Calendar.HOUR_OF_DAY)} ${it.get(Calendar.DAY_OF_MONTH)} ${it.get(Calendar.MONTH) + 1} *")
+    }
+}
+
+private fun openCronDateTimePicker(
     context: android.content.Context,
-    onSelected: (String) -> Unit,
+    selected: Calendar,
+    limitToYear: Boolean,
+    onSelected: (Calendar) -> Unit,
 ) {
-    val selected = Calendar.getInstance().apply { add(Calendar.HOUR_OF_DAY, 1) }
     DatePickerDialog(
         context,
         { _, year, month, day ->
-            selected.set(Calendar.YEAR, year)
-            selected.set(Calendar.MONTH, month)
-            selected.set(Calendar.DAY_OF_MONTH, day)
             TimePickerDialog(
                 context,
                 { _, hour, minute ->
-                    selected.set(Calendar.HOUR_OF_DAY, hour)
-                    selected.set(Calendar.MINUTE, minute)
-                    selected.set(Calendar.SECOND, 0)
-                    if (selected.timeInMillis > System.currentTimeMillis()) {
-                        onSelected("$minute $hour $day ${month + 1} *")
+                    selected.clear()
+                    selected.isLenient = false
+                    selected.set(year, month, day, hour, minute, 0)
+                    if (runCatching { selected.timeInMillis }.getOrNull()?.let { it > System.currentTimeMillis() } == true) {
+                        onSelected(selected)
+                    } else if (!limitToYear) {
+                        android.widget.Toast.makeText(context, R.string.cron_invalid_expiry, android.widget.Toast.LENGTH_SHORT).show()
                     }
                 },
                 selected.get(Calendar.HOUR_OF_DAY),
@@ -639,7 +941,7 @@ private fun openOneShotDateTimePicker(
         selected.get(Calendar.DAY_OF_MONTH),
     ).apply {
         datePicker.minDate = System.currentTimeMillis()
-        datePicker.maxDate = System.currentTimeMillis() + 366L * 24L * 60L * 60L * 1000L
+        if (limitToYear) datePicker.maxDate = System.currentTimeMillis() + 366L * 24L * 60L * 60L * 1000L
         show()
     }
 }

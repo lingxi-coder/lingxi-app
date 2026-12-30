@@ -27,6 +27,9 @@ class CronManagementViewModel(app: Application) : AndroidViewModel(app) {
         repository.refresh()
     }
 
+    internal suspend fun projectModels(scope: CronScope): com.lingxi.code.model.EngineModelState? =
+        runCronCatching { repository.projectModels(scope) }.getOrNull()
+
     fun reconcile(reason: String = "ui") {
         viewModelScope.launch {
             runCatching { repository.reconcile(reason) }
@@ -39,13 +42,14 @@ class CronManagementViewModel(app: Application) : AndroidViewModel(app) {
         prompt: String,
         recurring: Boolean,
         automation: CronAutomation,
+        expiresAtMs: Long?,
         validateBeforeSave: suspend () -> Unit = {},
         onResult: (String?) -> Unit,
     ) {
         viewModelScope.launch {
             val error = runCatching {
                 validateBeforeSave()
-                repository.create(scopeId, cron, prompt, recurring, automation)
+                repository.create(scopeId, cron, prompt, recurring, automation, expiresAtMs)
             }.exceptionOrNull()?.message
             onResult(error)
         }
@@ -58,15 +62,23 @@ class CronManagementViewModel(app: Application) : AndroidViewModel(app) {
         prompt: String,
         recurring: Boolean,
         automation: CronAutomation,
+        expiresAtMs: Long?,
         validateBeforeSave: suspend () -> Unit = {},
         onResult: (String?) -> Unit,
     ) {
         viewModelScope.launch {
             val error = runCatching {
                 validateBeforeSave()
-                repository.update(scopeId, taskId, cron, prompt, recurring, automation)
+                repository.update(scopeId, taskId, cron, prompt, recurring, automation, expiresAtMs)
             }.exceptionOrNull()?.message
             onResult(error)
+        }
+    }
+
+    fun setPaused(scopeId: String, taskId: String, paused: Boolean, onResult: (String?) -> Unit) {
+        viewModelScope.launch {
+            val error = runCronCatching { repository.setPaused(scopeId, taskId, paused) }.exceptionOrNull()
+            onResult(error?.message)
         }
     }
 

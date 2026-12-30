@@ -32,7 +32,7 @@ struct DeepLinkImportPreview: View {
                         if kind == "mcp", let name = payload["name"] as? String,
                            let raw = mcpScope["raw_json"] as? String,
                            let root = DesktopSettingsRepository.object(raw),
-                           (root["mcpServers"] as? [String: Any] ?? root)[name] != nil {
+                           (root["mcpServers"] as? [String: Any])?[name] != nil {
                             Text(String(localized: "settings_link_import_conflicts \(name)")).foregroundStyle(.orange)
                         }
                         if let pluginSummary { Text(pluginSummary) }

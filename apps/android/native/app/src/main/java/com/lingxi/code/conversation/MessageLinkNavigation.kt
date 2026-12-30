@@ -5,12 +5,13 @@ import com.lingxi.code.model.Message
 /** Locate the persisted envelope even when its content projects to several prose/tool rows. */
 internal fun messageLinkRenderIndex(items: List<ChatRenderItem>, messages: List<Message>, uuid: String): Int {
     val message = messages.firstOrNull { it.matchesTranscriptUuid(uuid) } ?: return -1
-    val tools = message.blocks.filterIsInstance<MessageContent.Tool>().map { it.call.id }.toSet()
     return items.indexOfFirst { item ->
         when (item) {
             is ChatRenderItem.Message -> item.message.matchesTranscriptUuid(uuid)
             is ChatRenderItem.SkillInstructions -> item.message.matchesTranscriptUuid(uuid)
-            is ChatRenderItem.Tools -> item.calls.any { it.id in tools }
+            // buildSettledRows prevents merging across an explicit link anchor.
+            // The provider's tool ID alone can lead to an older turn.
+            is ChatRenderItem.Tools -> item.anchor.startsWith(message.id + ":")
             is ChatRenderItem.Visualization -> item.messageId == message.id
             else -> false
         }

@@ -4,6 +4,57 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class TranscriptToolGroupTest {
+    @Test fun imageInspectionRecognizesScopedNamesAndPermissionLabelsStayStandalone() {
+        for (tool in listOf("mcp__vision__view_image", "vision.readImage", "tools/view_image:detail", "image:read_image")) {
+            assertTrue(isImageInspectionTool(tool))
+        }
+        assertFalse(isImageInspectionTool("preview_image"))
+        assertNull(toolGroupingKey(ToolCallUi("permission", "host", header =
+            ToolHeaderUi(ToolVerbUi.Generic, "Request Permission", title = "Request Permission"))))
+    }
+
+    @Test fun onlyTheLatestInvocationInTheActiveTurnReceivesRecoveryData() {
+        val user = com.lingxi.code.model.Message(com.lingxi.code.model.Role.User, "Again", id = "user")
+        val messages = listOf(
+            message("old", tool("reused", AgentToolStatus.Failed)), user,
+            message("new", tool("reused", AgentToolStatus.Running)).copy(transcriptUuid = "new-uuid"))
+        val recovered = state(*messages.toTypedArray()).copy(agentRun = AgentRunState(7,
+            tools = listOf(AgentToolRunState("reused", "Read", status = AgentToolStatus.Completed,
+                display = ToolResultDisplayUi(headline = "Recovered")))))
+        val rows = buildChatRenderItems(recovered, "new-uuid")
+        val calls = rows.filterIsInstance<ChatRenderItem.Tools>().flatMap { it.calls }
+        assertEquals(listOf(AgentToolStatus.Failed, AgentToolStatus.Completed), calls.map { it.status })
+        assertEquals(listOf(null, "Recovered"), calls.map { it.display?.headline })
+        assertEquals(2, messageLinkRenderIndex(rows, messages, "new-uuid"))
+        assertEquals(calls, summaryToolTurns(recovered).flatten())
+    }
+
+    @Test fun summariesPreserveTurnBoundariesAndOnlyCountConfirmedNonemptyEdits() {
+        fun edit(id: String, path: String, added: Int, removed: Int, status: AgentToolStatus = AgentToolStatus.Completed) =
+            MessageContent.Tool(ToolCallUi(id, "Edit", status = status, display = ToolResultDisplayUi(
+                diff = StructuredDiffUi(path, null, 1, added, removed, 0, emptyList()))))
+        val messages = listOf(
+            message("one", edit("same", " a.kt ", 2, 1), edit("no-op", "empty.kt", 0, 0),
+                edit("failed", "failed.kt", 1, 0, AgentToolStatus.Failed)),
+            message("two", edit("other", "b.kt", 8, 0), edit("third", "a.kt", 3, 4)),
+            com.lingxi.code.model.Message(com.lingxi.code.model.Role.User, "Again", id = "user"),
+            message("three", edit("same", "a.kt", 1, 0), edit("unknown", "", 1, 0)))
+        val restored = state(*messages.toTypedArray()).copy(agentRunsByMessageId = reconstructTerminalAgentRuns(messages))
+        val changes = summaryToolTurns(restored).map(::collectTurnFileChanges)
+        assertEquals(listOf(listOf("a.kt", "b.kt"), listOf("a.kt")), changes.map { it.map { file -> file.path } })
+        assertEquals(5L, changes[0][0].additions)
+        assertEquals(5L, changes[0][0].removals)
+        assertEquals(listOf(2, 3), changes[0][0].diffs.map { it.additions })
+        assertEquals(changes, buildChatRenderItems(restored).filterIsInstance<ChatRenderItem.AgentRun>().map { it.changes })
+    }
+
+    @Test fun streamingAnswerOwnsProgressWithoutAnExtraPendingRow() {
+        val current = state().copy(streaming = true)
+        assertEquals(listOf(ChatRenderItem.StreamingIndicator), buildChatRenderItems(current))
+        val answer = message("response").copy(text = "Hello")
+        assertTrue(buildChatRenderItems(current.copy(streamingMessage = answer)).single() is ChatRenderItem.Streaming)
+    }
+
     @Test fun hostSkillIdentitySurvivesRevisedTextAndMissingAdjacentCall() {
         val dto = com.lingxi.code.bindings.client.MessageDto(
             transcriptUuid = "skill-row", role = "user", skillName = "lingxi-api",
@@ -40,8 +91,8 @@ class TranscriptToolGroupTest {
         assertFalse(isTaskProgressTool("TaskStop"))
         assertEquals(com.lingxi.code.components.LXIconName.ListChecks, toolIconName(null, "TaskList"))
         assertEquals(com.lingxi.code.components.LXIconName.Send, toolIconName(null, "SendMessage"))
-        assertEquals(com.lingxi.code.components.LXIconName.Apps, toolIconName(ToolVerbUi.Generic, "LocalApp"))
-        assertEquals(com.lingxi.code.components.LXIconName.Globe, toolIconName(ToolVerbUi.Generic, "browser"))
+        assertEquals(com.lingxi.code.components.LXIconName.Apps, toolIconName(null, "LocalApp"))
+        assertEquals(com.lingxi.code.components.LXIconName.Globe, toolIconName(null, "browser"))
     }
 
     @Test fun structuredAgentIdentitySupportsBothWireSpellings() {
@@ -133,45 +184,24 @@ class TranscriptToolGroupTest {
         assertEquals(listOf("a", "b"), buildChatRenderItems(current, "anchor").map { it.key })
     }
 
-    @Test fun skillPromptIsCollapsedWithoutReclassifyingAnUnrelatedUserMessage() {
-        val text = "# LingXi API guide\n\nFull instructions."
-        val call = ToolCallUi("skill", "Skill", status = AgentToolStatus.Completed, skillBody = text)
-        val user = com.lingxi.code.model.Message(com.lingxi.code.model.Role.User, text, id = "injected")
-        val rows = buildChatRenderItems(state(message("assistant", MessageContent.Tool(call)), user))
-        assertEquals("injected", rows.filterIsInstance<ChatRenderItem.SkillInstructions>().single().key)
-        val ordinary = buildChatRenderItems(state(message("assistant", MessageContent.Tool(call)), user.copy(text = "Another request")))
-        assertTrue(ordinary.last() is ChatRenderItem.Message)
-    }
-
-    @Test fun currentLocalAppTitleMatchesWithoutToolBody() {
+    @Test fun onlyHostIdentifiedSkillCompanionsAreCollapsed() {
         val call = ToolCallUi("skill", "Skill", status = AgentToolStatus.Completed,
             header = ToolHeaderUi(ToolVerbUi.Skill, "Skill", primary = "local-app", title = "Skill(local-app)"))
-        for (title in listOf("Local apps", "Desktop Local Apps")) {
-            for (newline in listOf("\n", "\r\n")) {
-                val text = "# $title\n\nCreate an application project.".replace("\n", newline)
-                assertTrue(matchesSkillInstructions(call, text))
-                assertFalse(matchesSkillInstructions(call.copy(header = call.header?.copy(primary = "other")), text))
-                assertFalse(matchesSkillInstructions(call.copy(status = AgentToolStatus.Failed), text))
-            }
-        }
+        val prior = message("assistant", MessageContent.Tool(call))
+        val user = com.lingxi.code.model.Message(com.lingxi.code.model.Role.User, "# Local apps\n\nMy request", id = "user")
+        assertTrue(buildChatRenderItems(state(prior, user)).last() is ChatRenderItem.Message)
+        assertTrue(buildChatRenderItems(state(prior, user.copy(skillName = "local-app"))).last() is ChatRenderItem.SkillInstructions)
     }
 
-    @Test fun skillDirectoryPreamblesMatchWithoutFoldingUnrelatedUserText() {
+    @Test fun onlyTheCurrentSkillDirectoryPreambleIsHidden() {
         val text = "# LingXi API guide\n\nFull instructions."
-        val call = ToolCallUi("skill", "Skill", status = AgentToolStatus.Completed, skillBody = text)
         val directory = "Base directory for this skill: /skills/lingxi-api\n"
         val resolution = "Resolve relative references and assets from this directory; use their exact paths instead of searching the application home directory. Use read-only file tools for skill assets; keep project writes in the project directory.\n"
-        for (preamble in listOf("", "$directory\n", "$directory$resolution\n")) {
-            for (newline in listOf("\n", "\r\n")) {
-                val prompt = (preamble + text).replace("\n", newline)
-                assertTrue(matchesSkillInstructions(call, prompt))
-                assertEquals(text, skillInstructionText(prompt))
-                val user = com.lingxi.code.model.Message(com.lingxi.code.model.Role.User, prompt, id = "injected")
-                assertTrue(buildChatRenderItems(state(message("assistant", MessageContent.Tool(call)), user)).last() is ChatRenderItem.SkillInstructions)
-            }
+        assertEquals(directory + "\n" + text, skillInstructionText(directory + "\n" + text))
+        for (newline in listOf("\n", "\r\n")) {
+            val prompt = ("$directory$resolution\n" + text).replace("\n", newline)
+            assertEquals(text, skillInstructionText(prompt))
         }
-        assertFalse(matchesSkillInstructions(call, "$directory$resolution\n# My request"))
-        assertFalse(matchesSkillInstructions(call.copy(status = AgentToolStatus.Failed), text))
     }
 
     @Test fun groupsSpanAssistantEnvelopesButStopAtProseAndUserMessages() {

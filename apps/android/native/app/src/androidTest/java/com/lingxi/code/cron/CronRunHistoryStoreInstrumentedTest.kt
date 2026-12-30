@@ -82,8 +82,8 @@ class CronRunHistoryStoreInstrumentedTest {
     @Test
     fun executionIdentityAndNotificationClaimSurviveReload() {
         val scope = CronScope("global", null, "None", root.path, "/home/lingxi/lingxi/global")
-        val run = store.enqueue(scope, "task", "prompt", 900L)!!
-        store.attachExecution(run.runId, "19587a33-0725-48db-abca-8a2aed345f6b", "provider/model", "failed",
+        val run = store.enqueue(scope, "task", "prompt", 900L, notificationPolicy = "failed")!!
+        store.attachExecution(run.runId, "19587a33-0725-48db-abca-8a2aed345f6b", "provider/model",
             sessionTranscriptPath = "/guest/session.jsonl", sessionMode = "chat", sessionScopeKey = "scheduled")
         store.markTerminal(run.runId, CronRunStatus.Failed, errorMessage = "failed")
         assertTrue(store.claimNotification(run.runId))

@@ -5,6 +5,8 @@ import com.lingxi.code.model.ConversationScope
 import com.lingxi.code.model.Project
 import com.lingxi.code.model.SessionMode
 import com.lingxi.code.model.SessionRow
+import com.lingxi.code.model.canonicalSessionId
+import com.lingxi.code.model.persistenceKey
 import com.lingxi.code.project.projectWorkspaceKey
 import com.lingxi.code.project.sortProjectsForList
 
@@ -102,8 +104,8 @@ internal fun buildRecentGroups(
         }
     }
     val visible = all
-        .distinctBy(RecentSession::uuid)
         .filter { it.mode == mode }
+        .distinctBy { canonicalSessionId(it.uuid) }
         .filter { normalizedQuery.isEmpty() || it.matches(normalizedQuery) }
         .sortedWith(
             compareByDescending<RecentSession> { it.pinnedAtEpochMillis != null }
@@ -135,6 +137,58 @@ internal data class CodeHome(
     /** The unpinned sessions of every project, newest first. */
     val sessions: Map<String, List<RecentSession>>,
 )
+
+/** A short preview must never hide the selected conversation or unread replies. */
+internal fun projectSessionPreview(
+    sessions: List<RecentSession>,
+    activeSession: String,
+    unread: (RecentSession) -> Boolean,
+): List<RecentSession> = sessions.filterIndexed { index, row ->
+    index < 3 || row.uuid == activeSession || unread(row)
+}
+
+/** Apply the saved order within a section. Unranked sessions stay ahead in their existing newest-first order. */
+internal fun List<RecentSession>.inSessionOrder(saved: List<String>?): List<RecentSession> {
+    if (saved.isNullOrEmpty() || size < 2) return this
+    val ranks = saved.withIndex().associate { it.value to it.index }
+    return sortedBy { ranks[it.uuid] ?: -1 }
+}
+
+internal val RecentSession.orderKey: String get() = "${mode.wireValue}:${scope.persistenceKey()}"
+
+/** Keep the positions of other workspaces when Chat or search interleaves them. */
+internal fun List<RecentSession>.orderedInScopes(orders: Map<String, List<String>>): List<RecentSession> {
+    val grouped = groupBy { it.orderKey }.mapValues { (key, rows) ->
+        rows.inSessionOrder(orders[key]).iterator()
+    }
+    return map { grouped.getValue(it.orderKey).next() }
+}
+
+internal data class SessionOrder(val rows: List<RecentSession>, val visible: List<RecentSession>) {
+    fun reorderedIds(sorted: List<RecentSession>): List<String>? {
+        if (visible == sorted || visible.isEmpty()) return null
+        val ids = visible.mapTo(mutableSetOf()) { it.uuid }
+        if (ids.size != visible.size || visible.size != sorted.size || sorted.toSet() != visible.toSet() ||
+            rows.any { it.orderKey != visible.first().orderKey } || rows.filter { it.uuid in ids } != visible) return null
+        val updates = sorted.iterator()
+        return rows.map { if (it.uuid in ids) updates.next().uuid else it.uuid }
+    }
+}
+
+/** Search and collapsed project previews leave hidden rows in their original slots. */
+internal fun List<RecentSession>.sessionOrdersFor(visible: List<RecentSession>): Map<String, SessionOrder> {
+    val shown = visible.groupBy { it.orderKey }
+    return groupBy { it.orderKey }.mapValues { (key, rows) -> SessionOrder(rows, shown[key].orEmpty()) }
+}
+
+internal fun reorderedSessionIds(
+    rows: List<RecentSession>, visible: List<RecentSession>, from: Int, to: Int,
+): List<String>? {
+    if (from == to || from !in visible.indices || to !in visible.indices) return null
+    val sorted = visible.toMutableList()
+    sorted.add(to, sorted.removeAt(from))
+    return SessionOrder(rows, visible).reorderedIds(sorted)
+}
 
 /** Arrange [groups] (Code sessions) and [projects]; pins are ordered together, the latest first. */
 internal fun buildCodeHome(groups: List<RecentGroup>, projects: List<Project>, projectPinnedAt: (String) -> Long?): CodeHome {
@@ -170,7 +224,7 @@ private fun SessionRow.toRecent(
     transcriptPath = transcriptPath,
 )
 
-private fun RecentSession.matches(normalizedQuery: String): Boolean =
+internal fun RecentSession.matches(normalizedQuery: String): Boolean =
     title.lowercase().contains(normalizedQuery) ||
         workspaceName.lowercase().contains(normalizedQuery) ||
         relativeTime.lowercase().contains(normalizedQuery)

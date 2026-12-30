@@ -312,62 +312,33 @@ class TeamTriageLogTest {
         assertTrue("what the closed read would have brought is not there", reader.list.items.isEmpty())
     }
 
-    @Test fun directLookupChunksDistinctIdsAndOnlyFallsBackOnUnsupportedInput() = runBlocking {
+    @Test fun directLookupChunksDistinctIdsAndChecksTheConversation() = runBlocking {
         val wanted = (1..52).map(::item)
         val batches = mutableListOf<Int>()
-        val found = TeamTriageSearch.lookup(wanted.map { it.taskId } + wanted[0].taskId, { ids ->
+        val found = TeamTriageSearch.lookup("chat_0001", wanted.map { it.taskId } + wanted[0].taskId) { ids ->
             batches += ids.size
-            TeamTriagePage(wanted.filter { it.taskId in ids })
-        }) { _, _ -> error("not a legacy server") }
-        assertEquals(listOf(50, 2), batches)
-        assertEquals(52, found.size)
-        val first = wanted.first()
-        val old = TeamTriageSearch.lookup(listOf(first.taskId), { throw TeamMessageFailure("INVALID_INPUT") }) { _, _ -> TeamTriagePage(listOf(first)) }
-        assertEquals(first, old[first.taskId])
-        val refused = TeamTriageSearch.lookup(listOf(first.taskId), { throw TeamMessageFailure("MAINTAINER_REQUIRED") }) { _, _ -> TeamTriagePage(listOf(first)) }
-        assertTrue(refused.isEmpty())
-    }
-
-    // Why a Bot stayed silent
-
-    @Test fun theReasonOfASilenceIsLookedForFromTheNewestVerdictDownOnlyAsFarAsItMust() = runBlocking {
-        val all = (260 downTo 1).map(::item)
-        val limits = mutableListOf<Int>()
-        val read: TeamTriageRead = { cursor, limit ->
-            limits += limit
-            val from = cursor?.let { id -> all.indexOfFirst { it.taskId == id } + 1 } ?: 0
-            val rows = all.subList(from, minOf(all.size, from + limit))
-            TeamTriagePage(rows, if (from + limit < all.size) rows.last().taskId else null)
+            TeamTriagePage(listOf(wanted[0].copy(conversationId = "wrong"), item(80)) + wanted.filter { it.taskId in ids })
         }
-        val near = TeamTriageSearch.find(listOf("task-0260", "task-0220"), read = read)
-        assertEquals(setOf("task-0260", "task-0220"), near.keys); assertEquals("both are on the first page: one read of 50", listOf(50), limits)
-        limits.clear()
-        val far = TeamTriageSearch.find(listOf("task-0260", "task-0150"), read = read)
-        assertEquals(setOf("task-0260", "task-0150"), far.keys); assertEquals(3, limits.size)
-        limits.clear()
-        val lost = TeamTriageSearch.find(listOf("task-0150", "task-9999"), read = read)
-        assertEquals("a task with no row is not in the answer", setOf("task-0150"), lost.keys)
-        assertEquals("and the search is not endless", TeamTriageRules.FIND_PAGES, limits.size); assertEquals(4, TeamTriageRules.FIND_PAGES)
-        limits.clear()
-        assertTrue(TeamTriageSearch.find(listOf("task-0001"), pages = 2, read = read).isEmpty()); assertEquals("the cap of pages is a parameter", 2, limits.size)
-        limits.clear()
-        assertTrue(TeamTriageSearch.find(emptyList(), read = read).isEmpty()); assertEquals("nothing wanted, nothing read", 0, limits.size)
-        // A cursor that does not move ends the search; a read that fails ends it with what it has.
-        var stuck = 0
-        assertTrue(TeamTriageSearch.find(listOf("x"), read = { _, _ -> stuck += 1; TeamTriagePage(emptyList(), "task-0001") }).isEmpty()); assertEquals(2, stuck)
-        val two = item(2)
-        val partial = TeamTriageSearch.find(listOf("task-0002", "task-0001"), read = { cursor, _ ->
-            if (cursor != null) throw TeamMessageFailure("SERVICE_UNAVAILABLE")
-            TeamTriagePage(listOf(two), "task-0002")
-        })
-        assertEquals(setOf("task-0002"), partial.keys)
+        assertEquals(listOf(50, 2), batches)
+        assertEquals(wanted, found.values.toList())
+        var calls = 0
+        val partial = TeamTriageSearch.lookup("chat_0001", wanted.map { it.taskId }) { ids ->
+            if (++calls == 2) throw TeamMessageFailure("INVALID_INPUT")
+            TeamTriagePage(wanted.filter { it.taskId in ids })
+        }
+        assertEquals(2, calls)
+        assertEquals(wanted.take(50), partial.values.toList())
+        val refused = TeamTriageSearch.lookup("chat_0001", listOf(wanted[0].taskId)) {
+            throw TeamMessageFailure("MAINTAINER_REQUIRED")
+        }
+        assertTrue(refused.isEmpty())
     }
 
     @Test fun aSearchThatIsCancelledIsNotASearchThatFailed() = runBlocking {
         val gate = CompletableDeferred<Unit>()
         var entered = false
         val search = launch {
-            TeamTriageSearch.find(listOf("task-0001"), read = { _, _ -> entered = true; gate.await(); TeamTriagePage(emptyList()) })
+            TeamTriageSearch.lookup("chat_0001", listOf("task-0001")) { entered = true; gate.await(); TeamTriagePage(emptyList()) }
             fail("a cancelled search does not come back with an answer")
         }
         yield()

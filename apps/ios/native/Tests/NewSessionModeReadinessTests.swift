@@ -73,6 +73,11 @@ final class SessionHostOwnershipTests: XCTestCase {
     }
 
     func testFailedLocalAppResultPresentationUsesStableKeyWithoutChangingRawText() {
+        let key = "local_app_development_requires_code"
+        for reason in [key, "Error:" + key, "  Error:  " + key + " use Code", key + ": switch to Code"] {
+            XCTAssertTrue(LocalAppToolFailurePresentation.requiresCode(tool: "local_app", failed: true, headline: nil, body: reason))
+        }
+        XCTAssertFalse(LocalAppToolFailurePresentation.requiresCode(tool: "local_app", failed: true, headline: key + "/file", body: nil))
         let raw = "local_app_development_requires_code: Local App development requires a Code session."
         for (headline, body) in [(raw, "details"), ("Failed", raw), ("Failed", "Error: " + raw)] {
             for fallback in [headline, body] {
@@ -743,7 +748,7 @@ final class SessionHostOwnershipTests: XCTestCase {
         first.model.activeSessionId = sessionID
         let retained = try host.retain(source: first, scope: .global, mode: .chat,
                                        sessionID: sessionID, workspace: "/global", draft: "keep")
-        XCTAssertTrue(try host.entryForClaim(sessionID: "sess:" + sessionID.uppercased(), scope: .global, mode: .chat) === retained)
+        XCTAssertTrue(try host.entryForClaim(sessionID: sessionID.uppercased(), scope: .global, mode: .chat) === retained)
         XCTAssertThrowsError(try host.entryForClaim(sessionID: sessionID, scope: .project("p"), mode: .chat))
         XCTAssertThrowsError(try host.entryForClaim(sessionID: sessionID, scope: .global, mode: .code))
         let duplicate = MockConversationSource(sessionMode: .chat)
@@ -815,7 +820,7 @@ final class SessionHostOwnershipTests: XCTestCase {
                                 sessionID: "", workspace: "/p", draft: "b")
         let id = "22222222-2222-4222-8222-222222222222"
         XCTAssertTrue(host.claimIdentity(id, for: first, scope: .global, mode: .chat))
-        XCTAssertFalse(host.claimIdentity("sess:" + id.uppercased(), for: second, scope: .project("p"), mode: .code))
+        XCTAssertFalse(host.claimIdentity(id.uppercased(), for: second, scope: .project("p"), mode: .code))
         XCTAssertFalse(host.claimIdentity("33333333-3333-4333-8333-333333333333", for: first, scope: .global, mode: .chat))
         XCTAssertEqual(a.sessionID, id)
         XCTAssertEqual(b.sessionID, "")
@@ -1212,7 +1217,7 @@ final class DurableConversationTurnCollectionTests: XCTestCase {
         }
         let first = DurableConversationTurnClientStore(config: config(firstID.lowercased()))
         let other = DurableConversationTurnClientStore(config: config(otherID))
-        try await first.begin(sessionID: "sess:\(firstID)", turnID: 1)
+        try await first.begin(sessionID: firstID, turnID: 1)
         try await other.begin(sessionID: otherID, turnID: 7)
         do {
             try await first.begin(sessionID: firstID.lowercased(), turnID: 2)

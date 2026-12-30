@@ -135,7 +135,6 @@ final class TeamsPointerParserTests: XCTestCase {
         XCTAssertEqual(value, TeamMessageConversation(
             id: "c1", kind: "bot_dm", title: "Helper", participants: ["user:u1", "shared_bot:sharedbot_helper"], lastSeq: 5, lastChangeSeq: 7, lastReadSeq: 2,
             sharedBotId: "sharedbot_helper", lastMessage: TeamLastMessage(id: "m1", seq: 3, atMs: 1_793_613_600_000, authorKind: "user", authorUid: "u2", authorSharedBotId: nil, preview: "hi", recalled: false)))
-        XCTAssertEqual(value.unread, 3)
     }
 
     func testANullPointerIsAConversationWithoutMessages() throws {

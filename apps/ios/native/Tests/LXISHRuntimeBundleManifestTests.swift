@@ -99,7 +99,7 @@ final class LXISHRuntimeBundleManifestTests: XCTestCase {
             if let previous { setenv(key, previous, 1) }
             else { unsetenv(key) }
         }
-        let descriptor = TerminalRuntimeDescriptor.make(appSandboxRoot: temporaryRoot.path, project: nil,
+        let descriptor = TerminalRuntimeDescriptor.make(project: nil,
                                                         linuxRuntime: LinuxRuntimeState())
         XCTAssertNil(descriptor.config, "a different brand's bundle must not configure an installable runtime")
     }

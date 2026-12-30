@@ -11,6 +11,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -24,10 +25,12 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Switch
 import androidx.compose.ui.semantics.Role
 import com.lingxi.code.components.ModelSelectionSheet
 import androidx.compose.foundation.layout.padding
@@ -125,6 +128,9 @@ fun Composer(
     /** The active model's effort control, shown at the top of the model menu. */
     reasoning: ReasoningControl? = null,
     onReasoningChange: (String) -> Unit = {},
+    fastMode: Boolean? = null,
+    fastModePending: Boolean = false,
+    onSetFastMode: ((Boolean) -> Unit)? = null,
     contextUsage: AgentRunUsage? = null,
     effectivePermissionMode: String = "auto",
     onOpenPermissionSettings: () -> Unit = {},
@@ -160,6 +166,7 @@ fun Composer(
     modelProviderStatuses: List<ModelProviderStatus> = emptyList(),
     accountUsage: List<com.lingxi.code.bindings.client.AccountUsageRowDto> = emptyList(),
     accountRepository: com.lingxi.code.settings.ProviderAccountsRepository? = null,
+    sessionAccounts: SessionAccountPicker? = null,
     accountModelAvailability: List<ProviderAccountModelAvailability> = emptyList(),
     remoteModelSelection: Boolean = false,
     /** Opens a specific provider editor, or the provider list when id is null. */
@@ -175,19 +182,30 @@ fun Composer(
     onDismissCommandResult: () -> Unit = {},
     suggestionTurnKey: String = "",
     historySessionKey: String = "",
+    mentionContext: ComposerMentionContext? = null,
     historyMessages: List<String> = emptyList(),
     onSuggestionFeedback: (String) -> Unit = {},
+    onLocalCommandSubmission: (String) -> Unit = {},
+    onRunUtility: ((ComposerControlCommand, String) -> Boolean)? = null,
     /** Discards the recovered turn after the host confirms cancellation. */
     onDiscardRecovery: () -> Unit = {},
 ) {
     val t = LingXiTheme.palette
     val hasText = text.trim().isNotEmpty()
     val promptHistory = remember(historySessionKey) { ComposerPromptHistory() }
-    var editorValue by remember(historySessionKey) { mutableStateOf(TextFieldValue(text, TextRange(text.length))) }
-    // A programmatic draft replacement (send, voice, or follow-up) moves the
-    // caret to its end; ordinary edits retain selection and IME composition.
-    val fieldValue = if (editorValue.text == text) editorValue else TextFieldValue(text, TextRange(text.length))
-    SideEffect { if (editorValue != fieldValue) editorValue = fieldValue }
+    var editorValue by remember { mutableStateOf(TextFieldValue(text, TextRange(text.length))) }
+    var editorSession by remember { mutableStateOf(historySessionKey) }
+    var awaitingFirstSession by remember { mutableStateOf(false) }
+    // Assigning the first ID to a draft being typed keeps its selection. A
+    // different established session owns a fresh editor even for identical text.
+    val sameDraft = editorSession == historySessionKey ||
+        (awaitingFirstSession && historySessionKey.isNotBlank() && inputEnabled)
+    val fieldValue = if (sameDraft && editorValue.text == text) editorValue else TextFieldValue(text, TextRange(text.length))
+    SideEffect {
+        editorSession = historySessionKey
+        awaitingFirstSession = historySessionKey == "new" && inputEnabled && !enabled
+        if (editorValue != fieldValue) editorValue = fieldValue
+    }
     val slashHint = remember(text, fieldValue.selection.end, slashCommands) {
         slashArgumentHint(text, fieldValue.selection.end, slashCommands)
     }
@@ -217,19 +235,111 @@ fun Composer(
         }
     }
     var dismissedSlashDraft by rememberSaveable(historySessionKey) { mutableStateOf<String?>(null) }
-    val commandSuggestions = remember(text, slashCommands, enabled, isStreaming, dismissedSlashDraft) {
-        if (enabled && !isStreaming && dismissedSlashDraft != text) slashCommandSuggestions(text, slashCommands) else emptyList()
+    val canCompleteSlash = fieldValue.selection.collapsed && fieldValue.selection.end == text.length &&
+        fieldValue.composition == null && enabled && !isStreaming && dismissedSlashDraft != text
+    val commandSuggestions = remember(text, slashCommands, canCompleteSlash) {
+        if (canCompleteSlash) slashCommandSuggestions(text, slashCommands) else emptyList()
+    }
+    var editorFocused by remember { mutableStateOf(false) }
+    var menuMention by remember(mentionContext, text, enabled, inputEnabled) { mutableStateOf<ActiveMention?>(null) }
+    val mention = menuMention ?: remember(text, fieldValue.selection, fieldValue.composition, mentionContext, editorFocused, enabled, inputEnabled, dismissedSlashDraft) {
+        if (editorFocused && enabled && inputEnabled && mentionContext != null && fieldValue.selection.collapsed &&
+            fieldValue.composition == null && dismissedSlashDraft != text) activeMention(text, fieldValue.selection.end)
+        else null
+    }
+    var filesOnly by remember(mentionContext, mention?.start) { mutableStateOf(false) }
+    val mentionChoices = if (mention != null && mentionContext != null) rememberMentionChoices(
+        mentionContext, mention, filesOnly, slashCommands.any { !it.hidden && it.name == "goal" },
+        !isStreaming && attachment == null && attachments.isEmpty() && visualizationChip == null &&
+            !text.substring(0, mention.start).trimStart().startsWith('@'),
+    ) else null
+    var mentionIndex by remember(mentionChoices?.rows, mention) { mutableStateOf(0) }
+    fun acceptMention(row: MentionEntry) {
+        if (mention == null || !row.enabled || mentionContext?.isCurrent() != true || editorValue != fieldValue) return
+        if (row.kind == MentionKind.Files) {
+            menuMention = mention.copy(query = "")
+            filesOnly = true
+            return
+        }
+        menuMention = null
+        val (newText, caret) = mention.insert(text, row)
+        promptHistory.reset()
+        onDismissCommandResult()
+        dismissedSlashDraft = newText
+        editorValue = TextFieldValue(newText, TextRange(caret))
+        onTextChange(newText)
+        when (row.kind) {
+            MentionKind.Attach -> onCameraClick()
+            MentionKind.Plan -> mentionContext.enablePlan()
+            else -> Unit
+        }
+    }
+    var commandIndex by remember(historySessionKey, text, commandSuggestions) { mutableStateOf(0) }
+    var modelPickerOpen by remember(historySessionKey) { mutableStateOf(false) }
+    var expandEffort by remember(historySessionKey) { mutableStateOf(false) }
+    fun acceptCommand(command: ConversationSlashCommand) {
+        promptHistory.reset()
+        onDismissCommandResult()
+        onTextChange(completedSlashDraft(text, command))
+    }
+    val localCommand = remember(text, slashCommands, remoteModelSelection) {
+        if (remoteModelSelection) null else composerControlCommand(text, slashCommands)
+    }
+    val submitEnabled = enabled && !showDiscardRecovery &&
+        !(isStreaming && !remoteModelSelection && slashMustWaitForTurn(text, slashCommands)) &&
+        !(localCommand != null && (attachment != null || attachments.isNotEmpty() || visualizationChip != null))
+    fun submitDraft() {
+        if (!submitEnabled) return
+        if (modelSetupRequired) {
+            onOpenModelSettings()
+            return
+        }
+        val command = localCommand ?: return onSend()
+        onDismissCommandResult()
+        when (command) {
+            ComposerControlCommand.Model, ComposerControlCommand.Effort -> {
+                expandEffort = command == ComposerControlCommand.Effort
+                modelPickerOpen = true
+            }
+            ComposerControlCommand.Permissions -> onOpenPermissionSettings()
+            ComposerControlCommand.FastOn, ComposerControlCommand.FastOff, ComposerControlCommand.FastToggle -> {
+                if (fastMode == null || model.details?.supportsFastMode != true || onSetFastMode == null) {
+                    onSend()
+                    return
+                }
+                if (fastModePending) return
+                onSetFastMode(if (command == ComposerControlCommand.FastToggle) !fastMode else command == ComposerControlCommand.FastOn)
+            }
+            else -> {
+                if (onRunUtility == null) {
+                    onSend()
+                    return
+                }
+                val submitted = onRunUtility(command, text)
+                if (command.usage != null) {
+                    // A slash on a later line would otherwise cover the usage message.
+                    dismissedSlashDraft = text
+                    return
+                }
+                if (!submitted) return
+            }
+        }
+        onLocalCommandSubmission(text)
+        promptHistory.reset()
+        onTextChange("")
     }
     val dismissCommandSurface = {
+        menuMention = null
         dismissedSlashDraft = text
         onDismissCommandResult()
     }
-    BackHandler(enabled = commandResult != null || commandSuggestions.isNotEmpty()) { dismissCommandSurface() }
+    val hasPanel = commandResult != null || commandSuggestions.isNotEmpty() || mentionChoices != null
+    BackHandler(enabled = hasPanel) { dismissCommandSurface() }
     val commandPanelHeight = (LocalConfiguration.current.screenHeightDp.dp * .3f).coerceIn(100.dp, 260.dp)
     Column(
         modifier = modifier
             .onPreviewKeyEvent { event ->
-                if (event.key == Key.Escape && event.type == KeyEventType.KeyDown && (commandResult != null || commandSuggestions.isNotEmpty())) {
+                if (event.key == Key.Escape && event.type == KeyEventType.KeyDown && hasPanel) {
                     dismissCommandSurface(); true
                 } else false
             }
@@ -237,13 +347,12 @@ fun Composer(
             .padding(horizontal = 14.dp)
             .padding(top = 8.dp, bottom = 4.dp),
     ) {
-        if (commandSuggestions.isNotEmpty()) {
-            SlashCommandSuggestionPanel(commandSuggestions, commandPanelHeight, onSelect = { command ->
-                val typed = text.removePrefix("/")
-                val trigger = command.aliases.firstOrNull { it.equals(typed, ignoreCase = true) } ?: command.name
-                onDismissCommandResult()
-                onTextChange("/$trigger ")
-            }, onClose = dismissCommandSurface)
+        if (mentionChoices != null) {
+            ComposerMentionPanel(mentionChoices, commandPanelHeight, mentionIndex, ::acceptMention, dismissCommandSurface,
+                search = menuMention?.query, onSearch = { menuMention = menuMention?.copy(query = it) })
+        } else if (commandSuggestions.isNotEmpty()) {
+            SlashCommandSuggestionPanel(commandSuggestions, commandPanelHeight, selectedIndex = commandIndex,
+                onSelect = ::acceptCommand, onClose = dismissCommandSurface)
         } else if (commandResult != null) {
             SlashCommandResultPanel(commandResult, commandPanelHeight, onClose = onDismissCommandResult)
         }
@@ -303,17 +412,31 @@ fun Composer(
                     keyboardActions = androidx.compose.foundation.text.KeyboardActions(
                         // Running submits join Rust's pending-message queue; the
                         // existing reply collector remains the sole turn owner.
-                        onSend = {
-                            if (enabled) {
-                                if (modelSetupRequired) onOpenModelSettings() else onSend()
-                            }
-                        },
+                        onSend = { submitDraft() },
                     ),
                     keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
                         imeAction = ImeAction.Send,
                     ),
-                    modifier = Modifier.fillMaxWidth().onPreviewKeyEvent { event ->
-                        if (visibleSuggestion != null && event.type == KeyEventType.KeyDown
+                    modifier = Modifier.fillMaxWidth().onFocusChanged { editorFocused = it.isFocused }.onPreviewKeyEvent { event ->
+                        if (mentionChoices != null && event.type == KeyEventType.KeyDown &&
+                            !event.isShiftPressed && !event.isCtrlPressed && !event.isAltPressed && !event.isMetaPressed) {
+                            when (event.key) {
+                                Key.DirectionUp -> mentionIndex = (mentionIndex - 1).coerceAtLeast(0)
+                                Key.DirectionDown -> mentionIndex = (mentionIndex + 1).coerceAtMost(mentionChoices.rows.lastIndex.coerceAtLeast(0))
+                                Key.Tab, Key.Enter -> mentionChoices.rows.getOrNull(mentionIndex)?.let(::acceptMention)
+                                else -> return@onPreviewKeyEvent false
+                            }
+                            true
+                        } else if (commandSuggestions.isNotEmpty() && event.type == KeyEventType.KeyDown &&
+                            !event.isShiftPressed && !event.isCtrlPressed && !event.isAltPressed && !event.isMetaPressed) {
+                            when (event.key) {
+                                Key.DirectionUp -> commandIndex = (commandIndex - 1).coerceAtLeast(0)
+                                Key.DirectionDown -> commandIndex = (commandIndex + 1).coerceAtMost(commandSuggestions.lastIndex)
+                                Key.Tab, Key.Enter -> acceptCommand(commandSuggestions[commandIndex])
+                                else -> return@onPreviewKeyEvent false
+                            }
+                            true
+                        } else if (visibleSuggestion != null && event.type == KeyEventType.KeyDown
                             && !event.isShiftPressed && !event.isCtrlPressed && !event.isAltPressed && !event.isMetaPressed
                             && (event.key == Key.Tab || event.key == Key.DirectionRight)) {
                             acceptSuggestion(); true
@@ -324,6 +447,7 @@ fun Composer(
                                 fieldValue.selection.start, fieldValue.selection.end, event.key == Key.DirectionUp)
                             if (recalled == null) false else {
                                 editorValue = TextFieldValue(recalled, TextRange(recalled.length))
+                                dismissedSlashDraft = recalled
                                 onTextChange(recalled)
                                 true
                             }
@@ -393,9 +517,9 @@ fun Composer(
                         // Idle with text: the accent Send button.
                         hasText -> ComposerSendButton(
                             label = sendDescription,
-                            enabled = enabled,
+                            enabled = submitEnabled,
                             modifier = Modifier.testTag(UiTags.COMPOSER_SEND),
-                            onClick = { if (modelSetupRequired) onOpenModelSettings() else onSend() },
+                            onClick = ::submitDraft,
                         )
                         // Idle, empty: separate ordinary recording and Flow Mode.
                         else -> Row(
@@ -430,9 +554,21 @@ fun Composer(
                 }
             }
             val attachmentAction: @Composable () -> Unit = {
-                IconHit(onClick = { if (enabled) onCameraClick() }, modifier = Modifier.testTag(UiTags.COMPOSER_CAMERA)) {
+                val offersMentions = enabled && inputEnabled && mentionContext != null && fieldValue.composition == null
+                IconHit(onClick = {
+                    when {
+                        !enabled -> Unit
+                        !offersMentions -> onCameraClick()
+                        menuMention != null -> dismissCommandSurface()
+                        else -> {
+                            val caret = fieldValue.selection.max
+                            menuMention = mention ?: ActiveMention(caret, caret, "")
+                        }
+                    }
+                }, modifier = Modifier.testTag(UiTags.COMPOSER_CAMERA),
+                    onLongClick = if (offersMentions) onCameraClick else null) {
                     LXIcon(LXIconName.Plus, size = 20.dp, color = t.text3,
-                        contentDescription = stringResource(R.string.composer_camera))
+                        contentDescription = stringResource(if (offersMentions) R.string.composer_mentions_title else R.string.composer_camera))
                 }
             }
             Row(
@@ -444,14 +580,18 @@ fun Composer(
                 Spacer(Modifier.weight(1f))
                 ComposerContextWindow(contextUsage, model.details?.contextBudget?.effectiveInputBudget, model.details)
                 ModelChip(
+                    open = modelPickerOpen, onOpenChange = { modelPickerOpen = it; expandEffort = false },
+                    expandEffort = expandEffort,
                     model = model, models = availableModels, modelSetupRequired = modelSetupRequired,
                     modelAvailabilityNotice = modelAvailabilityNotice,
                     onOpenModelSettings = onOpenModelSettings, providerStatuses = modelProviderStatuses,
+                    sessionAccounts = sessionAccounts,
                     accountRepository = accountRepository, accountUsage = accountUsage,
                     accountAvailability = accountModelAvailability,
                     remoteModelSelection = remoteModelSelection,
                     onOpenProviderSettings = onOpenProviderSettings, onModelChange = onModelChange,
                     reasoning = reasoning, onReasoningChange = onReasoningChange,
+                    fastMode = fastMode, fastModePending = fastModePending, onSetFastMode = onSetFastMode,
                 )
                 turnActions()
             }
@@ -591,10 +731,11 @@ private fun AttachmentThumb(attachment: ComposerAttachment, onRemove: () -> Unit
 private fun IconHit(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    onLongClick: (() -> Unit)? = null,
     content: @Composable () -> Unit,
 ) {
     Box(
-        modifier = modifier.size(48.dp).clickable(onClick = onClick),
+        modifier = modifier.size(48.dp).combinedClickable(onClick = onClick, onLongClick = onLongClick),
         contentAlignment = Alignment.Center,
     ) { content() }
 }
@@ -606,6 +747,9 @@ private fun IconHit(
  */
 @Composable
 private fun ModelChip(
+    open: Boolean,
+    onOpenChange: (Boolean) -> Unit,
+    expandEffort: Boolean,
     model: ModelOption,
     models: List<ModelOption>,
     modelSetupRequired: Boolean,
@@ -614,16 +758,19 @@ private fun ModelChip(
     providerStatuses: List<ModelProviderStatus>,
     accountRepository: com.lingxi.code.settings.ProviderAccountsRepository?, accountUsage: List<com.lingxi.code.bindings.client.AccountUsageRowDto>,
     accountAvailability: List<ProviderAccountModelAvailability>,
+    sessionAccounts: SessionAccountPicker?,
     remoteModelSelection: Boolean,
     onOpenProviderSettings: (String?) -> Unit,
     onModelChange: (ModelOption) -> Unit,
     reasoning: ReasoningControl?,
     onReasoningChange: (String) -> Unit,
+    fastMode: Boolean?,
+    fastModePending: Boolean,
+    onSetFastMode: ((Boolean) -> Unit)?,
 ) {
     val t = LingXiTheme.palette
     val context = LocalContext.current
     val reasoningLabel = effortLabel(reasoning?.selection.orEmpty())
-    var open by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
     var selectedDetails by remember { mutableStateOf<CatalogModelDetails?>(null) }
     val availabilityById = remember(accountAvailability) {
@@ -663,12 +810,14 @@ private fun ModelChip(
     }
 
     val firstSetup = modelSetupRequired && modelAvailabilityNotice == null
+    val showFastMode = !remoteModelSelection && model.details?.supportsFastMode == true && onSetFastMode != null
     val modelDescription = modelAvailabilityNotice ?: if (firstSetup) stringResource(R.string.composer_setup_model)
+        else if (showFastMode && fastMode == true) "${model.name}, $reasoningLabel, ${stringResource(R.string.composer_fast_mode_on)}"
         else "${model.name}, $reasoningLabel"
     Box {
         IconButton(
             onClick = {
-                if (firstSetup) onOpenModelSettings() else open = true
+                if (firstSetup) onOpenModelSettings() else onOpenChange(true)
             },
             modifier = Modifier
                 .size(48.dp)
@@ -689,23 +838,31 @@ private fun ModelChip(
         if (open) {
             ModelSelectionSheet(
                 title = stringResource(R.string.composer_select_model),
-                onDismiss = { open = false },
+                onDismiss = { onOpenChange(false) },
             ) {
                 ModelSearchField(query = query, onQueryChange = { query = it })
                 LazyColumn(Modifier.weight(1f).selectableGroup()) {
                     if (query.isBlank() && !remoteModelSelection && accountRepository != null) {
+                        if (sessionAccounts != null) {
+                            item(key = "model-session-account") {
+                                SessionAccountMenu(sessionAccounts, accountRepository, visibleModels, providerStatuses) {
+                                    recentsStore.record(it)
+                                    onOpenChange(false)
+                                }
+                            }
+                        }
                         item(key = "model-accounts") {
                             com.lingxi.code.settings.ModelAccountOverview(
                                 model.id.substringBefore('/'), accountRepository, accountUsage,
                             ) {
-                                open = false
+                                onOpenChange(false)
                                 onOpenProviderSettings(EngineModelCatalog.providerStatus(model.providerId, providerStatuses)?.settingsId)
                             }
                         }
                     }
                     if (query.isBlank() && reasoning != null) {
                         item {
-                            var expanded by remember { mutableStateOf(false) }
+                            var expanded by remember { mutableStateOf(expandEffort) }
                             ListItem(
                                 headlineContent = { Text(stringResource(R.string.composer_model_options)) },
                                 supportingContent = { Text(effortLabel(reasoning.selection)) },
@@ -714,6 +871,19 @@ private fun ModelChip(
                                 modifier = Modifier.clickable { expanded = !expanded }.testTag("composer.model.options"),
                             )
                             if (expanded) EffortPicker(control = reasoning, onSelect = onReasoningChange)
+                        }
+                    }
+                    if (query.isBlank() && showFastMode && fastMode != null) {
+                        item(key = "model-fast-mode") {
+                            ListItem(
+                                headlineContent = { Text(stringResource(R.string.composer_fast_mode)) },
+                                trailingContent = { Switch(checked = fastMode, enabled = !fastModePending, onCheckedChange = null) },
+                                colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                                modifier = Modifier.toggleable(
+                                    value = fastMode, enabled = !fastModePending, role = Role.Switch,
+                                    onValueChange = onSetFastMode,
+                                ).testTag("composer.model.fast-mode"),
+                            )
                         }
                     }
                     if (recents.isNotEmpty()) {
@@ -731,12 +901,12 @@ private fun ModelChip(
                                 providerStatuses = providerStatuses, canSelect = availabilityById[m.id]?.hasEligibleAccounts == true, remoteModelSelection = remoteModelSelection,
                                 onShowDetails = { selectedDetails = it },
                                 onSelected = {
-                                    open = false
+                                    onOpenChange(false)
                                     recentsStore.record(m.id)
                                     recentRefs = recentsStore.references()
                                     onModelChange(m)
                                 },
-                                onOpenProviderSettings = { settingsId -> open = false; onOpenProviderSettings(settingsId) },
+                                onOpenProviderSettings = { settingsId -> onOpenChange(false); onOpenProviderSettings(settingsId) },
                             )
                         }
                     }
@@ -757,12 +927,12 @@ private fun ModelChip(
                                 providerStatuses = providerStatuses, canSelect = availabilityById[m.id]?.hasEligibleAccounts == true, remoteModelSelection = remoteModelSelection,
                                 onShowDetails = { selectedDetails = it },
                                 onSelected = {
-                                    open = false
+                                    onOpenChange(false)
                                     recentsStore.record(m.id)
                                     recentRefs = recentsStore.references()
                                     onModelChange(m)
                                 },
-                                onOpenProviderSettings = { settingsId -> open = false; onOpenProviderSettings(settingsId) },
+                                onOpenProviderSettings = { settingsId -> onOpenChange(false); onOpenProviderSettings(settingsId) },
                             )
                         }
                     }

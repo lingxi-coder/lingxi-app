@@ -2527,11 +2527,11 @@
           "connected": true,
           "online": true,
           "paired": true,
-          "live": "unsupported",
+          "live": "unavailable",
           "snapshot": null
         },
         "expect": {
-          "kind": "unsupported",
+          "kind": "unavailable",
           "source": "live",
           "dimmed": false,
           "actionable": true,

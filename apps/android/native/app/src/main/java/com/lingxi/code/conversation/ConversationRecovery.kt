@@ -109,6 +109,7 @@ internal class DurableConversationTurnClientStore(
             val matches = SessionMode.entries.filter { mode ->
                 val scope = "$workspaceKey#${mode.wireValue}"
                 val ownerPrefix = prefix(scope) + id + "."
+                if (!prefs.contains(queuedKey(scope, id))) return@filter false
                 prefs.all.keys.any { key ->
                     key.startsWith(ownerPrefix) && key.removePrefix(ownerPrefix).toLongOrNull() != null
                 } || !prefs.getString(queuedKey(scope, id), "").isNullOrBlank()
@@ -158,13 +159,16 @@ internal class DurableConversationTurnClientStore(
 
     fun load(): DurableConversationTurnRecord? = synchronized(lock) {
         val owner = ownerSessionId ?: return@synchronized null
+        // begin() commits the queue marker and active identity in one edit.
+        // A standalone active key is not proof of a recoverable owner.
+        if (!preferences.contains(queuedKey(scope, owner))) return@synchronized null
         val candidates = preferences.all.keys.filter { it.startsWith(prefix(scope)) }.mapNotNull { key ->
             val suffix = key.removePrefix(prefix(scope))
             val separator = suffix.lastIndexOf('.')
             if (separator <= 0) null else {
                 val id = suffix.substring(0, separator)
                 val turn = suffix.substring(separator + 1).toLongOrNull()
-                if (turn == null || owner != id) null
+                if (turn == null || owner != id || preferences.getLong(key, Long.MIN_VALUE) != turn) null
                 else DurableConversationTurnRecord(scope, id, turn,
                     preferences.getLong(queuedOwnerKey(scope, id), Long.MIN_VALUE) == turn)
             }
@@ -468,6 +472,14 @@ internal class RecoveringConversationSource(
     }
     @Volatile private var retainedSource: ConversationSource? = null
     override val turnAdmissionReady: Boolean get() = retainedSource?.turnAdmissionReady == true
+    private fun turnFileOwner() = synchronized(ownershipLock) { retainedSource?.takeUnless { closed } }
+
+    override suspend fun turnFileSnapshots(sessionId: String) =
+        turnFileOwner()?.turnFileSnapshots(sessionId).orEmpty()
+
+    override suspend fun applyTurnFileAction(sessionId: String, token: String, undo: Boolean) =
+        turnFileOwner()?.applyTurnFileAction(sessionId, token, undo) ?: "unavailable"
+
     internal fun acknowledgeAuthoringBinding(identity: com.lingxi.code.project.AuthoringSourceIdentity, sessionId: String): Boolean =
         (retainedSource as? EngineConversationSource)?.acknowledgeAuthoringBinding(identity, sessionId) == true
     internal fun verifiedAuthoringSource(): com.lingxi.code.project.AuthoringSourceIdentity? =
@@ -534,6 +546,9 @@ internal class RecoveringConversationSource(
     }
 
     override fun queuedExecutorFor(event: ClientEvent): Long? = retainedSource?.queuedExecutorFor(event)
+    override val canWithdrawQueuedPrompt: Boolean get() = retainedSource?.canWithdrawQueuedPrompt == true
+    override suspend fun withdrawQueuedPrompt(expectedSessionId: String, turnId: Long): Boolean =
+        pendingSource.await()?.withdrawQueuedPrompt(expectedSessionId, turnId) == true
     override fun queuedRecoveryOwnerFor(event: ClientEvent): Long? = retainedSource?.queuedRecoveryOwnerFor(event)
     override fun queuedProjectionSessionFor(event: ClientEvent): String? = retainedSource?.queuedProjectionSessionFor(event)
     override fun rawProjectionOwnerFor(event: ClientEvent): Long? = retainedSource?.rawProjectionOwnerFor(event)
@@ -577,8 +592,8 @@ internal class RecoveringConversationSource(
         pendingSource.await()?.submitClientCommand(command)
     }
 
-    override suspend fun refreshExecutionStatus() {
-        pendingSource.await()?.refreshExecutionStatus()
+    override suspend fun refreshExecutionStatus(requestId: String) {
+        pendingSource.await()?.refreshExecutionStatus(requestId)
     }
 
     override suspend fun attachDurableTurnForUi(afterSequence: Long) {
@@ -687,11 +702,8 @@ internal class RecoveringConversationSource(
         raw: ClientTextDto,
         images: List<ImageRefDto>,
         turnId: Long,
-    ): Flow<ReplyEvent> = submitSlashForComposer(raw, images, turnId, onNotAdmitted = {})
-
-    internal fun submitSlashForComposer(
-        raw: ClientTextDto, images: List<ImageRefDto>, turnId: Long, onNotAdmitted: () -> Unit,
-        tryBeginNative: () -> Boolean = { true },
+        onNotAdmitted: () -> Unit,
+        tryBeginNative: () -> Boolean,
     ): Flow<ReplyEvent> = flow {
         val delegate = pendingSource.await() as? SlashCommandConversationSource
         if (delegate == null) {
@@ -700,12 +712,7 @@ internal class RecoveringConversationSource(
             emit(ReplyEvent.End)
             return@flow
         }
-        emitAll(if (delegate is EngineConversationSource)
-            delegate.submitSlashForComposer(raw, images, turnId, onNotAdmitted, tryBeginNative)
-        else {
-            if (!tryBeginNative()) throw kotlinx.coroutines.CancellationException("Turn cancelled before submission")
-            delegate.submitSlashCommand(raw, images, turnId)
-        })
+        emitAll(delegate.submitSlashCommand(raw, images, turnId, onNotAdmitted, tryBeginNative))
     }
 
     override suspend fun cancel(turnId: Long?) {

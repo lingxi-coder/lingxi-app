@@ -9,6 +9,77 @@ import java.io.File
 import java.nio.file.Files
 
 class TeamBotsTest {
+    @Test fun taskReportUsesOnlyCurrentMembershipAndCompletePricedCosts() {
+        val me = TeamMemberRef("private-user", 3)
+        val task = TeamTask("=cmd", "private-chat", "private-bot", me, "completed", 50, 60,
+            "private-reply", "private-artifact", TeamTaskUsage("complete", 1, 2, 11.0, "USD"), activeSpentMs = 17)
+        val report = TeamTaskReport(me, 123)
+        report.add(listOf(task, task.copy(taskId = "private-other", requester = me.copy(generation = 4))), "next")
+        report.add(listOf(task, task.copy(taskId = "partial", usage = task.usage?.copy(status = "partial")),
+            task.copy(taskId = "missing", usage = null)), null)
+        val raw = String(report.bytes(csv = false))
+        assertFalse(raw.contains("private-"))
+        val result = JSONObject(raw)
+        assertEquals(3, result.getJSONArray("tasks").length())
+        assertEquals(17, result.getJSONArray("tasks").getJSONObject(0).getInt("activeSpentMs"))
+        val totals = result.getJSONObject("totals")
+        assertEquals(1, totals.getInt("unpricedUsage"))
+        assertEquals(1, totals.getInt("partialUsage"))
+        assertEquals(11, totals.getJSONObject("completeCostMicrosByCurrency").getInt("USD"))
+        val csv = String(report.bytes(csv = true))
+        assertTrue(csv.contains("\"'=cmd\""))
+        assertFalse(csv.contains("private-"))
+        val failure = runCatching { report.add(emptyList(), "next") }.exceptionOrNull()
+        assertEquals("TASK_REPORT_CURSOR_LOOP", (failure as? TeamMessageFailure)?.code)
+    }
+
+    @Test fun teamNoticesRequireTheExactRequestersReplyOrQuestion() {
+        val viewer = TeamMemberRef("member", 3)
+        val rejoined = viewer.copy(generation = 4)
+        val task = TeamTask("task", "chat", "bot", viewer, "completed", 1, 2, "reply", null)
+        val wait = TeamTaskWait("wait", "human_input", viewer, 100, "question")
+        val asking = task.copy(state = "waiting", wait = wait)
+        assertEquals("reply", task.noticeMessageId(viewer))
+        assertNull(task.noticeMessageId(rejoined))
+        assertEquals("question", asking.noticeMessageId(viewer))
+        assertNull(asking.copy(wait = wait.copy(recipient = rejoined)).noticeMessageId(viewer))
+        assertNull(asking.copy(wait = wait.copy(kind = "delegation")).noticeMessageId(viewer))
+        val reply = TeamMessage("reply", 2, "", "shared_bot", "hi", 2, "change", false, null, null, taskId = "task")
+        assertNull(reply.notificationObservationId(viewer.uid, emptySet()))
+        assertEquals("reply", reply.notificationObservationId(viewer.uid, setOf("reply")))
+        assertNull(reply.copy(recalled = true).notificationObservationId(viewer.uid, setOf("reply")))
+        assertNull(reply.copy(authorKind = "user", authorUid = "other", kind = "unknown").notificationObservationId(viewer.uid, emptySet()))
+        assertEquals("reply", reply.notificationObservationId(viewer.uid)) // Hosted service.
+    }
+
+    @Test fun taskPlacementKeepsUnansweredRunsReachableAndLinksEachReplyOnce() {
+        fun message(id: String, seconds: Int?) = TeamMessage(id, 1, "user", "user", "text", 1, id, false, null, null,
+            createdAt = seconds?.let { "1970-01-01T00:00:0${it}Z" })
+        fun run(id: String, created: Long, state: String = "expired", reply: String? = null) =
+            TeamTask(id, "chat", "bot", TeamMemberRef("u", 1), state, created, 10_000, reply, null)
+        val visible = listOf(
+            message("request", 2).copy(taskIds = listOf("done", "unknown", "unknown")),
+            message("unstamped", null), message("reply", 4), message("skewed", 3),
+        )
+        val tasks = listOf(
+            run("done", 2_000, "completed", "reply"), run("later", 4_000), run("earlier", 2_000),
+            run("later", 4_000), run("old", 100), run("running", 101, "running"),
+            run("held", 102, "awaiting_approval"), run("auth", 103, "authorization_required"),
+            run("elsewhere", 2_000).copy(conversationId = "other"), run("hiddenReply", 2_000, "completed", "hidden"),
+        )
+        fun place(older: Boolean, standalone: Boolean = true) = TeamTaskPlacement("chat", visible, tasks, older, standalone)
+        val window = place(true)
+        assertEquals(mapOf("request" to listOf("unknown"), "reply" to listOf("done")), window.inlineIds)
+        assertEquals(mapOf("request" to listOf("earlier"), "skewed" to listOf("later")),
+            window.after.mapValues { it.value.map(TeamTask::taskId) })
+        assertTrue(window.head.isEmpty())
+        assertEquals(listOf("running", "held", "auth"), window.tail.map(TeamTask::taskId))
+        assertEquals(listOf("old", "running", "held", "auth"), place(false).head.map(TeamTask::taskId))
+        val post = place(true, false)
+        assertTrue(post.head.isEmpty() && post.tail.isEmpty() && post.after.isEmpty())
+        assertEquals(window.inlineIds, post.inlineIds)
+    }
+
     private fun command() = JSONObject("""{"schemaVersion":1,"commandId":"command_0001","teamId":"team_0001","generation":7,"action":"submit","payload":{"conversationId":"chat_0001","messageId":"message_0001","changeId":"change_0001","text":"Hello","targets":["sharedbot_01"]}}""")
     private fun vectors(): JSONObject {
         val root = generateSequence(File(System.getProperty("user.dir"))) { it.parentFile }.first { File(it, "packages/teams/contracts/execution-vectors.json").isFile }

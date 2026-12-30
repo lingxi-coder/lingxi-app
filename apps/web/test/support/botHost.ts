@@ -65,12 +65,10 @@ const isBotMethod = (method: string): boolean => /^bots?\./u.test(method);
  * `bot.thread.create` of the real one, and the ways a test makes it misbehave.
  */
 export class BotHost {
-  /** `false`: a desktop from before Bots, whose answer to every Bot method is the unknown-method error. */
-  supported = true;
   bots: RemoteBotSummary[] = [];
   sessions: RemoteSessionSummary[] = [];
   readonly threads = new Map<string, RemoteSessionSummary[]>();
-  /** The error to answer a method with (Bot methods: only where `supported`). */
+  /** The error to answer a method with. */
   readonly failWith = new Map<string, RemoteRpcError>();
   /** The chats made so far, by `client_request_id`: a repeat is given the first one, as the real desktop does. */
   readonly created = new Map<string, string>();
@@ -103,7 +101,6 @@ export class BotHost {
   }
 
   private async handle(method: string, params: Record<string, any>, connection: HostConnection): Promise<unknown> {
-    if (isBotMethod(method) && !this.supported) throw new RemoteRpcError('invalid_params', `unknown method ${method}`);
     const failure = this.failWith.get(method);
     if (failure !== undefined) throw failure;
     switch (method) {

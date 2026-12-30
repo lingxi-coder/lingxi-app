@@ -14,9 +14,7 @@ final class MobileLinuxProductAcceptanceTests: XCTestCase {
         let repository = ProjectRepository(projectsRoot: fixture.appendingPathComponent("Projects"))
         let project = try repository.createInternal(name: "Runtime acceptance")
         defer { try? FileManager.default.removeItem(at: fixture) }
-        var state = LinuxRuntimeState()
-        state.selectedMode = .mobileLinux
-        let descriptor = TerminalRuntimeDescriptor.make(appSandboxRoot: appRoot, project: project, linuxRuntime: state)
+        let descriptor = TerminalRuntimeDescriptor.make(project: project, linuxRuntime: LinuxRuntimeState())
         let config = try XCTUnwrap(descriptor.config)
         let runtime = try createIosMobileLinuxRuntime(config: NativeEngineFactory.mobileLinuxConfiguration(config, appSandboxRoot: appRoot))
         let status = try await runtime.boot()

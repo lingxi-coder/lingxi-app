@@ -16,6 +16,8 @@ struct UnifiedInboxView: View {
     @State private var selecting = false
     @State private var options = false
     @State private var confirmingReadAll = false
+    @State private var searching = false
+    @FocusState private var searchFocused: Bool
 
     var body: some View {
         @Bindable var inbox = inbox
@@ -76,6 +78,32 @@ struct UnifiedInboxView: View {
         }
         .navigationTitle(AppTab.messages.title)
         .navigationSubtitle(viewSubtitle)
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if searching || !inbox.search.isEmpty {
+                HStack {
+                    TextField("inbox_search", text: $inbox.search)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .focused($searchFocused)
+                        .submitLabel(.search)
+                        .accessibilityIdentifier("inbox.search")
+                    Button {
+                        searchFocused = false
+                        searching = false
+                        inbox.search = ""
+                    } label: {
+                        Image(systemName: "xmark").frame(width: 44, height: 44)
+                    }
+                    .accessibilityLabel("common_close")
+                    .accessibilityIdentifier("inbox.close-search")
+                }
+                .padding(.leading, 12)
+                .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 10))
+                .padding(.horizontal, 16)
+                .padding(.bottom, 6)
+                .onAppear { searchFocused = true }
+            }
+        }
         .refreshable { inbox.refreshNow() }
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
@@ -97,6 +125,11 @@ struct UnifiedInboxView: View {
                         Text("inbox_attention").tag(InboxFilter.attention)
                     }
                     .accessibilityIdentifier("inbox.filter")
+                    Button("inbox_search", systemImage: "magnifyingglass") {
+                        searching = true
+                        searchFocused = true
+                    }
+                    .accessibilityIdentifier("inbox.search-menu")
                     Button("friends_add", systemImage: "person.badge.plus", action: addFriend)
                         .accessibilityIdentifier("inbox.add-friend")
                     Button(selecting ? "inbox_select_done" : "inbox_select", systemImage: selecting ? "checkmark" : "checkmark.circle") {
@@ -108,6 +141,10 @@ struct UnifiedInboxView: View {
                         inbox.showArchived.toggle()
                     }
                     if inbox.uid != nil {
+                        Button("inbox_mark_shown_read", systemImage: "envelope.open") {
+                            inbox.markRead(inbox.visible.filter(\.isUnread))
+                        }
+                        .disabled(!inbox.visible.contains(where: \.isUnread))
                         Button("inbox_mark_all_read", systemImage: "envelope.open") { confirmingReadAll = true }
                             .disabled(!inbox.canMarkAllRead)
                         Button("inbox_settings", systemImage: "gearshape") { options = true }
@@ -126,7 +163,7 @@ struct UnifiedInboxView: View {
             Text("inbox_mark_all_read_message")
         }
         .onChange(of: inbox.uid) { _, _ in
-            options = false; confirmingReadAll = false; selecting = false; selection = []
+            options = false; confirmingReadAll = false; selecting = false; selection = []; searching = false
         }
     }
 

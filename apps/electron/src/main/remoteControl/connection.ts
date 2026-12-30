@@ -397,7 +397,7 @@ export class HostConnection {
 
     if (offer.transport === 'webrtc' && !config.forceTunnel) {
       try {
-        const sdp = await this.deps.peers.answer(this.connId, offer.sdp!, config.stunUrls);
+        const sdp = await this.deps.peers.answer(this.connId, offer.sdp!, config.stunUrls.map(url => ({ urls: [url] })));
         const link = this.deps.peers.link(this.connId);
         if (this.closed) return link.close('connection_closed');
         this.peer = link;

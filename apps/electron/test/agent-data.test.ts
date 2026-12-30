@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import { toolRequestId } from './support/tool-request-id.js';
 
 import type { ClientCommand } from '@lingxi/bridge-client';
 import { DataToolBridge } from '../src/main/dataToolBridge.js';
@@ -105,7 +106,7 @@ function bridge(agentCall: (call: AgentDataCall) => Promise<unknown>) {
   const replies = () => sent.map(command => JSON.parse((command as { result_json: string }).result_json));
   return { sent, tools, replies };
 }
-const ID = '00000000-0000-4000-8000-000000000001';
+const ID = toolRequestId(1);
 const event = (id = ID, timeout_ms = 60_000) => ({ type: 'data_request', request_id: id, timeout_ms,
   call_json: JSON.stringify({ request: { action: 'providers' }, agent, callId: 'c' }) }) as never;
 const settle = () => new Promise(resolve => setTimeout(resolve, 5));
@@ -145,7 +146,7 @@ test('a cancelled or disposed call is never answered, and a timed-out one answer
   const disposed = bridge(never);
   disposed.tools.handle(event());
   disposed.tools.dispose();
-  disposed.tools.handle(event('00000000-0000-4000-8000-000000000002'));
+  disposed.tools.handle(event(toolRequestId(2)));
   await settle();
   assert.deepEqual(disposed.sent, []);
 
@@ -157,7 +158,7 @@ test('a cancelled or disposed call is never answered, and a timed-out one answer
 
 test('at most eight calls run at once', async () => {
   const busy = bridge(() => new Promise<never>(() => {}));
-  for (let i = 0; i < 9; i++) busy.tools.handle(event(`00000000-0000-4000-8000-00000000001${i}`));
+  for (let i = 0; i < 9; i++) busy.tools.handle(event(toolRequestId(i + 1)));
   await settle();
   assert.deepEqual(busy.replies(), [{ error: { code: 'DATA_BUSY' } }]);
   busy.tools.dispose();
@@ -199,7 +200,7 @@ test('abandoned requests retain their execution slots until the host actually st
       await gate.promise;
       return { providers: [] };
     } }, response => replies.push(JSON.parse((response as { result_json: string }).result_json).error?.code ?? 'success'));
-    const id = (index: number) => '00000000-0000-4000-8000-' + String(index).padStart(12, '0');
+    const id = (index: number) => toolRequestId(index + 1);
     for (let i = 0; i < 8; ++i) {
       tools.handle(event(id(i), 10));
       if (mode === 'cancel') tools.handle({ type: 'data_cancel', request_id: id(i) });

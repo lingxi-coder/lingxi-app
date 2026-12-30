@@ -460,22 +460,66 @@ test('explicit source opt-in publishes sanitized metadata and securely derived s
   await assert.rejects(f.service.request('other', { action: 'list' }), /INVALID_SESSION/);
 });
 
-test('legacy archive migrates once and a unified unarchive survives repeated catalog refresh', async (t) => {
+test('inbox archive and unarchive persist across restarts and catalog updates', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'inbox-archive-'));
   const r = row();
-  r.archived = true;
   const f = fixture(null, [r], dir);
-  t.after(() => closeAndRemove(dir, f.service));
-  assert.equal((await f.service.request<InboxPage>(null, { action: 'list' })).items.length, 0);
   await f.service.request(null, {
     action: 'preferences',
-    expectedPreferencesRevision: 1,
+    expectedPreferencesRevision: 0,
     key,
     generation: 1,
-    patch: { archived: false },
+    patch: { archived: true, pinOrder: 2 },
   });
-  f.service.invalidateLocal();
-  assert.equal((await f.service.request<InboxPage>(null, { action: 'list' })).items.length, 1);
+  f.service.close();
+  const { service } = fixture(null, [r], dir);
+  t.after(() => closeAndRemove(dir, service));
+  assert.equal((await service.request<InboxPage>(null, { action: 'list' })).items.length, 0);
+  const saved = (await service.request<InboxPage>(null, { action: 'list', archived: true })).items[0]!;
+  assert.deepEqual([saved.key, saved.archived, saved.preferencesRevision, saved.pinOrder], [key, true, 1, 2]);
+  await service.request(null, {
+    action: 'preferences', expectedPreferencesRevision: 1, key, generation: 1, patch: { archived: false },
+  });
+  r.row = row('session', 200).row;
+  service.invalidateLocal();
+  const updated = (await service.request<InboxPage>(null, { action: 'list' })).items[0]!;
+  assert.deepEqual([updated.archived, updated.preferencesRevision, updated.pinOrder, updated.lastActivityAt], [false, 2, 2, 200]);
+});
+
+test('first publication syncs personal preferences once and preserves a newer cloud archive on conflict', async t => {
+  for (const conflict of [false, true]) {
+    const dir = mkdtempSync(join(tmpdir(), 'inbox-archive-sync-'));
+    const store = new LocalInboxStore(dir);
+    const uid = 'owner', scope = JSON.stringify(uid);
+    const entry = localEntry(row())!;
+    const patch = { archived: !conflict, pinOrder: 3, notificationMode: 'none' as const };
+    store.mutate(scope, entry, { action: 'preferences', key, generation: 1, expectedPreferencesRevision: 0, patch });
+    store.setEnabled(uid, true);
+    const calls: string[] = [];
+    const cloud: InboxItem = { ...entry.item, ...patch, archived: true, preferencesRevision: conflict ? 5 : 1,
+      stateRevision: conflict ? 7 : 1, pinOrder: conflict ? 8 : 3 };
+    const publisher = new SummaryPublisher(store, {
+      persistent: true, async read() { return 'a'.repeat(43); }, async write() {}, async remove() {},
+    }, () => ({ uid, epoch: 1 }), async () => new Map([[key, entry]]), async <T>(_uid: string, _epoch: number, input: object) => {
+      const cmd = input as { action: string; patch?: object; expectedPreferencesRevision?: number };
+      calls.push(cmd.action);
+      if (cmd.action === 'assistantSource') return { generation: 1, enabled: true } as T;
+      if (cmd.action === 'assistantPublish') return {} as T;
+      if (cmd.action === 'preferences') {
+        assert.equal(cmd.expectedPreferencesRevision, 0);
+        assert.deepEqual(cmd.patch, patch);
+        if (conflict) throw new Error('PREFERENCE_REVISION_CONFLICT');
+      } else assert.equal(cmd.action, 'get');
+      return { item: cloud } as T;
+    }, () => {}, () => {}, () => ({}));
+    t.after(() => { publisher.close(); closeAndRemove(dir, store); });
+    await publisher.request();
+    await publisher.request();
+    assert.deepEqual(calls, ['assistantSource', 'assistantPublish', 'preferences', ...(conflict ? ['get'] : [])]);
+    const mirrored = store.row(scope, entry, undefined, 1);
+    assert.deepEqual([mirrored.archived, mirrored.preferencesRevision, mirrored.pinOrder, mirrored.notificationMode],
+      [true, cloud.preferencesRevision, cloud.pinOrder, 'none']);
+  }
 });
 
 test('IPC denies a subframe and foreign WebContents before dispatch', async () => {
@@ -607,7 +651,7 @@ test('pending cloud notices re-check server eligibility before delivery and resp
   let canceled = false,
     visible = false;
   const actions: string[] = [];
-  const post = async (_uid: string, _epoch: number, command: { action: string; deviceId: string; id?: string }) => {
+  const post = async (_uid: string, _epoch: number, command: { action: string; deviceId: string; ids?: string[] }) => {
     actions.push(command.action);
     assert.equal(command.deviceId, 'device-1');
     const items = [
@@ -630,7 +674,7 @@ test('pending cloud notices re-check server eligibility before delivery and resp
           deliverable: true,
         },
       ];
-    if (command.action === 'notice') return { item: items.find(row => row.id === command.id) };
+    if (command.action === 'notificationItems') return { items: items.filter(row => command.ids?.includes(row.id)) };
     assert.equal(command.action, 'notificationCandidates');
     return { items };
   };
@@ -660,7 +704,7 @@ test('pending cloud notices re-check server eligibility before delivery and resp
   notices.changed('a', 1, { count: 2, shards: { '0': { revision: 2, changes: [{ id: 'direct', state: 'changed' }] } } });
   await wait(150);
   assert.deepEqual(alerts, ['team:t:c']);
-  assert.deepEqual(actions, ['notificationCandidates', 'notice', 'notice']);
+  assert.deepEqual(actions, ['notificationCandidates', 'notificationItems', 'notificationItems']);
 });
 
 test('an overdue alert and badge churn cannot bypass a failed scan retry deadline', async t => {
@@ -689,19 +733,17 @@ test('an overdue alert and badge churn cannot bypass a failed scan retry deadlin
   assert.equal(calls.length, 3);
 });
 
-test('an older server falls back to single device checks and transient retries end at expiry', async t => {
+test('a rejected notification batch never delivers unchecked alerts and retries only until expiry', async t => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 10_000 });
-  const checked: string[] = [], sent: string[] = [];
+  const checked: string[][] = [], sent: string[] = [];
   const delivery = new NoticeDelivery(async (_uid, _epoch, command) => {
     if (command.action === 'notificationCandidates') return { items: [] } as never;
-    if (command.action === 'notificationItems') {
-      checked.push('batch');
-      throw new Error('INVALID_INPUT');
-    }
-    checked.push(command.id);
-    if (command.id === 'offline') throw new Error('INBOX_OFFLINE');
-    return { item: { id: command.id, key, kind: 'reply', generation: 1, lastActivityAt: 10_000,
-      deliverAfter: 10_000, deliverable: true } } as never;
+    checked.push(command.ids);
+    assert.equal(command.action, 'notificationItems');
+    assert.equal(command.deviceId, 'desktop');
+    if (checked.length === 1) throw new Error('INVALID_INPUT');
+    if (checked.length === 2) return { items: [{ id: 'unrelated' }] } as never;
+    throw new Error('INBOX_OFFLINE');
   }, { has: () => false, remember: () => {} }, () => true, () => false, () => true,
     notice => { sent.push(notice.id!); return true; }, 'desktop');
   t.after(() => delivery.reset());
@@ -712,13 +754,14 @@ test('an older server falls back to single device checks and transient retries e
     { id: 'offline', state: 'changed' }, { id: 'ready', state: 'changed' },
   ] } } });
   await tick(125);
+  await tick(29_999);
+  const batch = ['offline', 'ready'];
+  assert.deepEqual(checked, [batch]);
   await tick(1);
-  await tick(1);
-  assert.deepEqual(checked, ['batch', 'offline', 'ready']);
-  assert.deepEqual(sent, ['ready']);
   await tick(30_000);
   await tick(3600_000);
-  assert.deepEqual(checked, ['batch', 'offline', 'ready', 'offline']);
+  assert.deepEqual(checked, [batch, batch, batch]);
+  assert.deepEqual(sent, []);
 });
 
 test('a burst checks at most 50 IDs per request and ignores alerts withdrawn in flight', async t => {

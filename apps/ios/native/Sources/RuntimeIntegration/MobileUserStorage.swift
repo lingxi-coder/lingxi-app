@@ -34,8 +34,7 @@ enum MobileUserStorage {
     /// Resolves a host-owned cron manifest; generated runs remain outside the Project list.
     static func scheduledWorkspace(sessionID: String?, managedRoot: String = LXISHDefaultWorkspace.managedRootPath()) throws -> String {
         let paths = directories(managedRoot: managedRoot)
-        guard let sessionID, !sessionID.isEmpty else { return paths.scheduledCwd }
-        let id = sessionID.hasPrefix("sess:") ? String(sessionID.dropFirst(5)) : sessionID
+        guard let id = sessionID, !id.isEmpty else { return paths.scheduledCwd }
         guard UUID(uuidString: id)?.uuidString.lowercased() == id else { throw ProjectRepositoryError.escapedWorkspace }
         let brandHome = URL(fileURLWithPath: paths.configHome, isDirectory: true)
         var descriptors: [Int32] = []

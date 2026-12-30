@@ -58,14 +58,7 @@ enum class AudioAccountIssue(val message: String) {
                     .distinct().singleOrNull() ?: Unavailable
             }
             if (code.isNotEmpty() && !error.isNull("reasonCode")) return fromCode(code) ?: Unavailable
-            fromCode(error.optString("kind"))?.let { return it }
-            val legacy = error.optString("message").lowercase(java.util.Locale.ROOT)
-            return when {
-                listOf("insufficient_quota", "quota_exhausted", "quota exceeded", "quota exhausted", "out of quota").any(legacy::contains) -> Quota
-                "429" in legacy || "rate limit" in legacy -> RateLimited
-                "authentication" in legacy || "401" in legacy -> Authentication
-                else -> null
-            }
+            return fromCode(error.optString("kind"))
         }
     }
 }
@@ -391,8 +384,12 @@ internal fun providerAudioRequestJson(request: DeviceAudioRequest, config: Audio
 }
 
 private fun JSONObject.optionalString(key: String): String? = if (isNull(key)) null else optString(key).takeIf(String::isNotBlank)
-private fun JSONObject.failureDetails() =
-    optJSONObject("error") ?: (opt("error") as? String)?.let { JSONObject().put("message", it) }
+private fun JSONObject.failureDetails(): JSONObject? {
+    if (isNull("error")) return null
+    return optJSONObject("error") ?: throw AudioOperationException(
+        DeviceAudioErrorKind.InvalidRequest, "Invalid audio provider response.",
+    )
+}
 
 private fun JSONObject.accountFailure(request: JSONObject?): AudioAccountIssue? {
     if (optString("kind") in setOf("cancelled", "timeout")) return null

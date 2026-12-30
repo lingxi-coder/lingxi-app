@@ -38,7 +38,7 @@ class SessionModeRoutingTest {
             relativeTime = "", mode = SessionMode.Chat,
         )
         // The owning project stays fixed even if a different session changes its cwd.
-        assertTrue(isRestorableSession("sess:$sessionId", row.uuid))
+        assertTrue(isRestorableSession(sessionId, row.uuid))
         assertTrue(sessionLinkModeMatchesOwner(SessionMode.Chat, row.mode, null, false))
         assertFalse(sessionLinkModeMatchesOwner(SessionMode.Code, row.mode, null, false))
         assertFalse(isRestorableSession("session-b", row.uuid))

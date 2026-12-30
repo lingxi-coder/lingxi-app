@@ -10,6 +10,39 @@ import harness_runtimeFFI
 #endif
 
 #if canImport(harness_runtimeFFI)
+/// One foreground renderer owns a serialized pair of lifecycle commands.
+/// No engine handle or UI owner is kept alive by the pending command chain.
+@MainActor
+final class MobileUISurface {
+    typealias Submit = @MainActor (ClientCommand) async throws -> Void
+    private let clientID = UUID().uuidString
+    private var submit: Submit?
+    private(set) var tail: Task<Void, Never>?
+
+    func attach(_ operation: @escaping Submit) {
+        guard submit == nil else { return }
+        submit = operation
+        let previous = tail
+        let id = clientID
+        tail = Task { @MainActor [weak self] in
+            await previous?.value
+            guard self?.submit != nil else { return }
+            try? await operation(.uiAttach(surface: .mobile, clientId: id))
+        }
+    }
+
+    func detach() {
+        guard let operation = submit else { return }
+        submit = nil
+        let previous = tail
+        let id = clientID
+        tail = Task { @MainActor in
+            await previous?.value
+            try? await operation(.uiDetach(clientId: id))
+        }
+    }
+}
+
 private final class EngineNativeDispatchEvidence: @unchecked Sendable {
     private let lock = NSLock()
     private var dispatched = false
@@ -93,6 +126,7 @@ final class EngineConversationSource: ConversationSource {
     /// approval.
     private var permissionSink: EnginePermissionSink?
     private var externalEventHandler: ((ClientEvent) -> Void)?
+    private var mentionListeners = [UUID: (ClientEvent) -> Void]()
     private static weak var settingsOwner: EngineConversationSource?
     private var settingsGeneration: UInt64 = 0
     private var providerCatalogEntries: [ProviderCatalogEntry] = []
@@ -148,8 +182,23 @@ final class EngineConversationSource: ConversationSource {
     private var queuedAdmissionRestoreTask: Task<Void, Never>?
     private var queuedRecoveryTask: Task<Void, Never>?
     private var testTurnAdmissionQuery: ((String, [UInt64]) async throws -> [MobileTurnAdmissionDto])?
+    private var testQueuedWithdrawal: ((String, UInt64) async throws -> Bool)?
     private var rejectedPromptRestorers: [ConversationTurnToken: (ConversationUnsentPrompt) -> Bool] = [:]
     private var currentAssistantBlockKey: UInt64?
+    private var pendingContinuationText: String?
+    private var pluginToastTask: Task<Void, Never>?
+
+    private func showPluginToast(_ message: String, timeout: UInt64) {
+        pluginToastTask?.cancel()
+        model.pluginToast = message
+        pluginToastTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(Int(min(timeout, UInt64(Int32.max)))))
+            guard !Task.isCancelled else { return }
+            self?.model.pluginToast = nil
+        }
+    }
+    private var serverFallbackModel: String?
+    private var failedAPITurn: ConversationTurnToken?
     private var assistantRowsByBlock: [UInt64: Set<UUID>] = [:]
     private var assistantOrderedRowsByIdentity: [String: [UUID]] = [:]
     private var assistantRowsByIdentity: [String: Set<UUID>] = [:]
@@ -204,6 +253,7 @@ final class EngineConversationSource: ConversationSource {
     private var authoringWorkspaceValidation: UUID?
     private var workspaceMutationsInFlight = 0
     private var ownerCommandsInFlight = 0
+    private var changingSessionAccount = false
     private var durableCheckpointOwners: [UInt64: String] = [:]
     private var durableCleanupPending: [String: Set<UInt64>] = [:]
     private var durableCleanupTasks: [UInt64: Task<Void, Never>] = [:]
@@ -242,7 +292,7 @@ final class EngineConversationSource: ConversationSource {
         return .attached(attachment: attachment, logicalOwner: .session(sessionID: model.activeSessionId))
     }
     var isAvailableForPrompts: Bool {
-        !isRetiredForReconnect && !sideEnded && !sessionOwnerRejected && !authoringMountAuthorizationPending
+        !changingSessionAccount && !isRetiredForReconnect && !sideEnded && !sessionOwnerRejected && !authoringMountAuthorizationPending
             && !model.authoringBindingPending && authoringWorkspaceValidation == nil
             && (authoringOwner.map { canonicalSessionID(model.activeSessionId) == canonicalSessionID($0.sessionID) } ?? true)
     }
@@ -468,6 +518,10 @@ final class EngineConversationSource: ConversationSource {
 
     private func rejectSessionOwner(_ message: String) {
         sessionOwnerRejected = true
+        pendingTaskReads.values.forEach { $0.finish() }
+        pendingTaskReads.removeAll()
+        model.backgroundTasks = []
+        model.proactivity = nil
         if case let .resume(requestedID) = pendingSessionTransition {
             model.sessionTransitionFailure = SessionTransitionFailure(requestedSessionID: requestedID)
         }
@@ -574,14 +628,7 @@ final class EngineConversationSource: ConversationSource {
         self.handleBuilder = handleBuilder
         self.permissionModeRepository = permissionModeRepository
             ?? PermissionModeConfigurationRepository()
-        // Seed the chip from the mock catalog only as a placeholder until the
-        // engine's `ModelList` lands (SHIP-BLOCKER #2). The REAL active model is
-        // `activeModelId`, set below from the (possibly empty) configured id and
-        // then authoritatively replaced by `ModelList.current` / `ModelChanged`.
-        self.model = ConversationModel(
-            messages: [],
-            model: MockData.models.first(where: { $0.id == config.model })
-                ?? MockData.models[0], persistDisclosures: !(memoryOnly || remoteProjection))
+        self.model = ConversationModel(persistDisclosures: !(memoryOnly || remoteProjection))
         if let sessionID = config.initialSessionId, !sessionID.isEmpty {
             pendingSessionTransition = .resume(sessionID)
             self.model.sessionTransitionPending = true
@@ -788,7 +835,7 @@ final class EngineConversationSource: ConversationSource {
     // MARK: ConversationSource
 
     func startNewConversation() {
-        guard !isSideChat, authoringOwner == nil, !model.authoringBindingPending else { return }
+        guard !isSideChat, authoringOwner == nil, !model.authoringBindingPending, model.withdrawingQueuedPrompt == nil else { return }
         // A paused/waiting durable turn is still owned by the engine even
         // though `model.streaming` is false. Do not clear its checkpoint or
         // replace the session until recovery reaches Running or a terminal
@@ -963,6 +1010,7 @@ final class EngineConversationSource: ConversationSource {
         replayProjectionState = nil
         pendingUserRowsByToken = [:]
         currentAssistantBlockKey = nil
+        pendingContinuationText = nil
         assistantRowsByBlock = [:]
         assistantOrderedRowsByIdentity = [:]
         model.transcriptUUIDToolIDs = [:]
@@ -1003,7 +1051,11 @@ final class EngineConversationSource: ConversationSource {
     }
 
     private func invalidateTurnContext() {
+        taskListRefresh = nil
+        serverFallbackModel = nil
         acceptedQueuedTurns.removeAll()
+        model.editableQueuedPrompts.removeAll()
+        model.withdrawingQueuedPrompt = nil
         unconfirmedQueuedTurnIDs.removeAll()
         queuedSubmissionsInFlight.removeAll()
         nativeSubmissionsInFlight.removeAll()
@@ -1043,6 +1095,7 @@ final class EngineConversationSource: ConversationSource {
         }
         sessionEpoch &+= 1
         model.planActive = false
+        model.proactivity = nil
         pendingPlanMode = nil
         pendingGoalClears.removeAll()
         streamingIndex = nil
@@ -1059,6 +1112,8 @@ final class EngineConversationSource: ConversationSource {
     }
 
     private func clearTurnPointers(keepEpoch: Bool = true) {
+        failedAPITurn = nil
+        serverFallbackModel = nil
         retainedReplayCursor = nil
         unownedExecutorObserved = false
         if let token = activeConversationTurnToken {
@@ -1146,6 +1201,48 @@ final class EngineConversationSource: ConversationSource {
         }
     }
 
+    private func removeSupersededRows(_ identities: [String]) {
+        let removed = Set(identities.compactMap(UUID.init(uuidString:)))
+        guard !removed.isEmpty else { return }
+        let rows = Set(model.messages.compactMap { message -> UUID? in
+            guard message.role == .ai, let identity = message.transcriptUUID,
+                  removed.contains(identity) else { return nil }
+            return message.id
+        })
+        removeAssistantRows(rows, reasoning: [])
+    }
+
+    private func removeAssistantRows(_ rows: Set<UUID>, reasoning: Set<String>) {
+        guard !rows.isEmpty || !reasoning.isEmpty else { return }
+        let liveID = streamingIndex.flatMap { model.messages.indices.contains($0) ? model.messages[$0].id : nil }
+        model.messages.removeAll { rows.contains($0.id) && $0.role == .ai }
+        model.items.removeAll {
+            if case let .message(message) = $0 { return rows.contains(message.id) && message.role == .ai }
+            return false
+        }
+        for id in rows { model.messageDetails.removeValue(forKey: id) }
+        for index in model.items.indices {
+            guard case var .run(run) = model.items[index] else { continue }
+            run.activities.removeAll {
+                switch $0 {
+                case let .textBoundary(_, messageID): return rows.contains(messageID)
+                case let .reasoning(id, _): return reasoning.contains(id)
+                default: return false
+                }
+            }
+            run.reasoning = run.activities.compactMap {
+                if case let .reasoning(_, text) = $0 { return text }
+                return nil
+            }.joined()
+            model.items[index] = .run(run)
+        }
+        streamingIndex = liveID.flatMap { model.indexOfMessage(id: $0) }
+        streamingItemIndex = liveID.flatMap { model.indexOfMessageItem(id: $0) }
+        activeRunItemIndex = model.items.lastIndex { if case .run = $0 { return true }; return false }
+        currentResponseMessageIDs.removeAll(where: rows.contains)
+        if let buffer = streamingTextBuffer, rows.contains(buffer.row) { streamingTextBuffer = nil }
+    }
+
     private func removeMessage(id: UUID) {
         model.messages.removeAll { $0.id == id }
         model.items.removeAll {
@@ -1206,6 +1303,7 @@ final class EngineConversationSource: ConversationSource {
         else {
             var liveMessage = message
             liveMessage.streamed = true
+            liveMessage.servedModel = serverFallbackModel
             appendMessage(liveMessage, detail: detail)
             self.streamingIndex = model.messages.count - 1
             self.streamingItemIndex = model.items.count - 1
@@ -1225,6 +1323,7 @@ final class EngineConversationSource: ConversationSource {
         )
         stableMessage.sentAtMs = message.sentAtMs ?? oldMessage.sentAtMs
         stableMessage.streamed = true
+        stableMessage.servedModel = oldMessage.servedModel
         stableMessage.transcriptUUID = message.transcriptUUID ?? oldMessage.transcriptUUID
         model.withIndexRebuildSuppressed {
             model.messages[streamingIndex] = stableMessage
@@ -1254,6 +1353,7 @@ final class EngineConversationSource: ConversationSource {
         var stableMessage = Message(id: id, role: message.role, tag: message.tag, text: message.text,
                                     isNotice: message.isNotice)
         stableMessage.streamed = message.streamed || model.messages[messageIndex].streamed
+        stableMessage.servedModel = message.servedModel ?? model.messages[messageIndex].servedModel
         stableMessage.sentAtMs = message.sentAtMs ?? model.messages[messageIndex].sentAtMs
         stableMessage.transcriptUUID = message.transcriptUUID ?? model.messages[messageIndex].transcriptUUID
         stableMessage.visualization = message.visualization
@@ -1347,6 +1447,13 @@ final class EngineConversationSource: ConversationSource {
             }) else { return }
             run.activities.append(.tool(id: id))
         }
+    }
+
+    private func appendPluginNotice(_ text: String) {
+        let notice = ConversationExecutionNotice(id: UUID().uuidString, kind: .info, text: text)
+        updateActiveRun { $0.notices.append(notice) }
+        appendNoticeActivity(id: notice.id)
+        model.statusLine = text
     }
 
     private func appendNoticeActivity(id: String) {
@@ -1750,8 +1857,57 @@ final class EngineConversationSource: ConversationSource {
         queuedAdmissionRetirements[key] = task
     }
 
+    private func removeQueuedEditor(_ turnID: UInt64) {
+        model.editableQueuedPrompts.removeAll { $0.token.clientTurnId == turnID }
+    }
+
+    /// A normal cancel could target the current turn or a coalesced group.
+    /// Restore the original input only after a single-prompt withdrawal receipt.
+    func withdrawQueuedPrompt(_ prompt: ConversationUnsentPrompt) async -> Bool {
+        let id = prompt.token.clientTurnId
+        guard !isSideChat, isAvailableForPrompts, ownsUnsentPrompt(prompt),
+              !model.isCancelling, !model.isSelectedAgentReadOnly, model.withdrawingQueuedPrompt == nil,
+              model.editableQueuedPrompts.contains(where: { $0.id == prompt.id }),
+              let admission = acceptedQueuedTurns[id], queuedAdmissionIsCurrent(admission),
+              admission.originalPrompt?.id == prompt.id else { return false }
+        model.withdrawingQueuedPrompt = id
+        ownerCommandsInFlight += 1
+        defer {
+            ownerCommandsInFlight -= 1
+            if model.withdrawingQueuedPrompt == id {
+                model.withdrawingQueuedPrompt = nil
+                recoverQueuedTurnIfIdle(sessionID: admission.sessionID)
+            }
+        }
+        do {
+            let removed: Bool
+            if let testQueuedWithdrawal {
+                removed = try await testQueuedWithdrawal(admission.sessionID, id)
+            } else if let handle {
+                removed = try await handle.withdrawQueuedPrompt(expectedSessionId: admission.sessionID, turnId: id)
+            } else {
+                throw CancellationError()
+            }
+            guard queuedAdmissionIsCurrent(admission), !isRetiredForReconnect, !sessionOwnerRejected else { return false }
+            guard removed else {
+                removeQueuedEditor(id)
+                model.error = ConversationError(kind: .host, message: String(localized: "chat_queued_edit_late"))
+                return false
+            }
+            retireQueuedAdmission(admission)
+            restoreRejectedQueuedPrompt(admission)
+            return true
+        } catch {
+            if queuedAdmissionIsCurrent(admission) {
+                model.error = ConversationError(kind: .host, message: String(localized: "chat_queued_edit_failed"))
+            }
+            return false
+        }
+    }
+
     private func retireQueuedAdmission(_ admission: QueuedTurnAdmission) {
         guard queuedAdmissionIsCurrent(admission) else { return }
+        removeQueuedEditor(admission.turnID)
         acceptedQueuedTurns.removeValue(forKey: admission.turnID)
         unconfirmedQueuedTurnIDs.remove(admission.turnID)
         retireQueuedID(admission.turnID, sessionID: admission.sessionID)
@@ -1783,6 +1939,9 @@ final class EngineConversationSource: ConversationSource {
                 unconfirmedQueuedTurnIDs.insert(turnID)
                 model.error = ConversationError(kind: .host, message: "The queued prompt delivery is unconfirmed: \(error)")
             }
+        } else if let prompt = admission.originalPrompt, ownsUnsentPrompt(prompt),
+                  !model.editableQueuedPrompts.contains(where: { $0.id == prompt.id }) {
+            model.editableQueuedPrompts.append(prompt)
         }
         recoverQueuedTurnIfIdle(sessionID: sessionID)
     }
@@ -1818,6 +1977,7 @@ final class EngineConversationSource: ConversationSource {
         guard queuedAdmissionIsCurrent(admission), currentTurnId == nil else { return false }
         let turnID = admission.turnID
         acceptedQueuedTurns.removeValue(forKey: turnID)
+        removeQueuedEditor(turnID)
         unconfirmedQueuedTurnIDs.remove(turnID)
         let token = startTurnOwner(turnID)
         unownedExecutorObserved = false
@@ -1999,7 +2159,7 @@ final class EngineConversationSource: ConversationSource {
         guard !isSideChat, currentTurnId == nil, !model.isCancelling,
               !model.sessionTransitionPending, queuedAdmissionRestoreTask == nil,
               queuedRecoveryTask == nil, durableRecoveryTask == nil,
-              !queuedTurnClaimPending,
+              !queuedTurnClaimPending, model.withdrawingQueuedPrompt == nil,
               acceptedQueuedTurns.values.contains(where: { $0.sessionID == owner }),
               !acceptedQueuedTurns.values.contains(where: { $0.sessionID == owner && queuedSubmissionsInFlight.contains($0.turnID) }) else { return }
         queuedRecoveryTask = Task { @MainActor [weak self] in
@@ -2022,7 +2182,7 @@ final class EngineConversationSource: ConversationSource {
                       canonicalSessionID(model.activeSessionId) == owner, currentTurnId == nil else { return }
                 for fact in facts where fact.settled || !fact.admitted {
                     if let admission = acceptedQueuedTurns[fact.turnId], queuedAdmissionIsCurrent(admission),
-                       !queuedSubmissionsInFlight.contains(fact.turnId) {
+                       !queuedSubmissionsInFlight.contains(fact.turnId), model.withdrawingQueuedPrompt != fact.turnId {
                         retireQueuedAdmission(admission)
                         if !fact.admitted { restoreRejectedQueuedPrompt(admission) }
                     }
@@ -2218,7 +2378,7 @@ final class EngineConversationSource: ConversationSource {
         try Task.checkCancellation()
         let ownsTurnAdmission: Bool
         switch command {
-        case .sendPrompt, .sendAudioPrompt, .runSlashCommand, .startRealtimeAudio, .realtimeAudioInput, .forceCompact,
+        case .sendPrompt, .sendAudioPrompt, .runSlashCommand, .startRealtimeAudio, .realtimeAudioInput, .taskMessage, .forceCompact,
              .prepareSessionHandoff, .retrySessionHandoff:
             guard isAvailableForPrompts else { throw LocalAppServiceFailure("AUTHORING_PENDING", "The app authoring binding is not ready.") }
             ownsTurnAdmission = true
@@ -2244,6 +2404,8 @@ final class EngineConversationSource: ConversationSource {
         let handle = try await ensureHandle()
         try Task.checkCancellation()
         if let expectedSessionEpoch, sessionEpoch != expectedSessionEpoch { throw CancellationError() }
+        if case .recordPromptSuggestionSubmission = command,
+           !SafetyConsent.shared.permits(sharingRoute()) || isRetiredForReconnect || model.sessionTransitionPending { return }
         if sideID != nil, sideEnded { throw CancellationError() }
         let needsConsent: Bool
         switch command {
@@ -2257,6 +2419,7 @@ final class EngineConversationSource: ConversationSource {
             guard await SafetyConsent.shared.request(route), epoch == sessionEpoch,
                   !isRetiredForReconnect, !sideEnded, route == sharingRoute(),
                   SafetyConsent.shared.permits(route) else { throw CancellationError() }
+            try Task.checkCancellation()
         }
         #if DEBUG
         if beforePromptDispatch != nil { await promptDispatchBarrierForTesting?() }
@@ -3283,6 +3446,23 @@ final class EngineConversationSource: ConversationSource {
             pendingPermission: pendingPermission, elicitationActive: false)) }
     }
 
+    /// Runtime-owned SendPrompt and RunSlashCommand record their own submission.
+    func recordLocalCommandSubmission(_ raw: String) {
+        guard !isSideChat, !isRetiredForReconnect, !sessionOwnerRejected, !model.sessionTransitionPending,
+              !model.streaming, SlashCommandMatcher.controlCommand(for: raw, catalog: model.slashCommands) != nil else { return }
+        let epoch = sessionEpoch
+        let session = model.activeSessionId
+        model.promptSuggestion = nil
+        model.promptSuggestionSourceCodeUnits = nil
+        model.promptSuggestionUuid = nil
+        Task { [weak self] in
+            guard let self, !isRetiredForReconnect, !model.sessionTransitionPending,
+                  epoch == sessionEpoch, session == model.activeSessionId else { return }
+            try? await submitCommand(.recordPromptSuggestionSubmission(text: raw.trimmingCharacters(in: .whitespacesAndNewlines)),
+                                     expectedSessionEpoch: epoch)
+        }
+    }
+
     func promptSuggestionFeedback(sessionId: String, uuid: String, action: String) {
         Task { try? await submitCommand(.promptSuggestionFeedback(sessionId: sessionId, uuid: uuid, action: action)) }
     }
@@ -3406,6 +3586,125 @@ final class EngineConversationSource: ConversationSource {
 
     func providerAccountCommand(requestJSON: String, credential: String?) async throws -> String {
         try await (try await ensureHandle()).providerAccountCommand(requestJson: requestJSON, credential: credential)
+    }
+
+    /// Bind both the picker and a delayed cost confirmation to the exact
+    /// foreground engine, session and directory from which they were opened.
+    struct SessionAccountOwner: Hashable {
+        let engine: ObjectIdentifier
+        let epoch: UInt64
+        let settingsGeneration: UInt64
+        let session: String
+        let model: String
+        let generation: UInt64
+        let scope: String
+        let revision: UInt64
+    }
+
+    var sessionAccountOwner: SessionAccountOwner? {
+        guard !isRemoteProjection, !isSideChat, Self.settingsOwner === self,
+              !isRetiredForReconnect, !sessionOwnerRejected, hasConfirmedSessionState,
+              !model.sessionTransitionPending, !model.activeSessionId.isEmpty, let handle,
+              !SessionAccountDirectory.binding(model.activeModelId).isEmpty else { return nil }
+        let repository = ProviderAccountRepository.shared
+        let snapshot = repository.snapshot
+        guard !snapshot.storeScope.isEmpty else { return nil }
+        return SessionAccountOwner(engine: ObjectIdentifier(handle), epoch: sessionEpoch,
+            settingsGeneration: settingsGeneration, session: canonicalSessionID(model.activeSessionId),
+            model: model.activeModelId, generation: repository.generation,
+            scope: snapshot.storeScope, revision: snapshot.configRevision)
+    }
+
+    func sessionAccount(for owner: SessionAccountOwner) async throws -> SessionAccountSelection? {
+        guard owner == sessionAccountOwner, let handle else { throw CancellationError() }
+        let raw = try await handle.sessionAccount(expectedSessionId: owner.session)
+        guard owner == sessionAccountOwner else { throw CancellationError() }
+        let choice = try JSONDecoder().decode(SessionAccountSelection?.self, from: Data(raw.utf8))
+        guard choice == nil || choice?.storeScope == owner.scope else { throw ProviderAccountError.invalidResponse }
+        return choice
+    }
+
+    func changeSessionAccount(_ action: SessionAccountDirectory.Action, owner: SessionAccountOwner,
+                              previous: SessionAccountSelection?, confirmed: Bool) async throws {
+        let accounts = ProviderAccountRepository.shared
+        guard sessionAccountOwner == owner, let handle, isAvailableForPrompts,
+              !model.streaming, !model.controlsPending, !model.slashCommandPending, !hasActiveRealtimeAudio,
+              ownerCommandsInFlight == 0, workspaceMutationsInFlight == 0, !promptAdmissionPending,
+              !accounts.busy, !accounts.snapshotReadFailed else { throw ProviderAccountError.operationInProgress }
+        changingSessionAccount = true
+        ownerCommandsInFlight += 1
+        defer {
+            changingSessionAccount = false
+            ownerCommandsInFlight -= 1
+        }
+        guard try await sessionAccount(for: owner) == previous else { throw ProviderAccountError.invalidResponse }
+        // Eligibility can change without a configuration revision (cooldown,
+        // quota or revoked entitlement). Re-read this very handle before setting.
+        let raw = try await handle.providerAccountsSnapshot()
+        let snapshot = try JSONDecoder().decode(ProviderAccountSnapshot.self, from: Data(raw.utf8))
+        guard owner == sessionAccountOwner, !accounts.busy, !accounts.snapshotReadFailed,
+              !model.streaming, !model.slashCommandPending, !hasActiveRealtimeAudio,
+              snapshot.storeScope == owner.scope, snapshot.configRevision == owner.revision else {
+            throw ProviderAccountError.unavailable
+        }
+        let directory = ProviderRepository.shared.sessionAccounts(model: owner.model, snapshot: snapshot, selection: previous)
+        let request = try directory.request(action, confirmed: confirmed)
+        let json = String(decoding: try JSONEncoder().encode(request), as: UTF8.self)
+        try Task.checkCancellation()
+        // The runtime checks the session, current model, account generation and
+        // revision and changes both model and selection under the same lock.
+        try await handle.setSessionAccount(expectedSessionId: owner.session, requestJson: json)
+        guard self.handle === handle, sessionEpoch == owner.epoch,
+              canonicalSessionID(model.activeSessionId) == owner.session else { return }
+        refreshAudioSessionContext()
+    }
+
+    var composerMentionOwner: ComposerMentionOwner? {
+        guard !isRemoteProjection, !isSideChat, !model.sessionTransitionPending, isAvailableForPrompts,
+              let workspace = model.workspaceState, !workspace.sessionId.isEmpty, !workspace.cwd.isEmpty,
+              canonicalSessionID(workspace.sessionId) == canonicalSessionID(model.activeSessionId) else { return nil }
+        return ComposerMentionOwner(engine: ObjectIdentifier(self), epoch: sessionEpoch, workspace: workspace)
+    }
+
+    /// Subscribe before dispatch. Never displace the settings or marketplace listener.
+    func composerMentionCatalog(for owner: ComposerMentionOwner) async -> [ComposerMention] {
+        guard composerMentionOwner == owner else { return [] }
+        let token = UUID()
+        let (ready, signal) = AsyncStream<Void>.makeStream()
+        var skills: [(String, String)]?, plugins: String?, metadata: String?
+        mentionListeners[token] = { event in
+            switch event {
+            case .skills(let rows): skills = rows.map { ($0.name, $0.sourceDir) }
+            case .pluginCatalog(let json): plugins = json
+            case .skillCatalog(let json): metadata = json
+            default: return
+            }
+            if skills != nil, plugins != nil, metadata != nil { signal.finish() }
+        }
+        let timeout = Task {
+            try? await Task.sleep(for: .seconds(5))
+            signal.finish()
+        }
+        defer {
+            timeout.cancel()
+            mentionListeners.removeValue(forKey: token)
+        }
+        let requests: [ClientCommand] = [
+            .refreshListings(which: [.skills]),
+            .pluginAdmin(command: .init(action: "get_catalog", operationId: nil, target: nil,
+                                        scope: nil, revision: nil, payloadJson: nil)),
+            .skillAdmin(command: .init(action: "get_catalog", operationId: nil, target: nil,
+                                       scope: nil, revision: nil, payloadJson: nil)),
+        ]
+        for command in requests {
+            guard !Task.isCancelled, composerMentionOwner == owner else { return [] }
+            try? await submitCommand(command, expectedSessionEpoch: owner.epoch)
+        }
+        for await _ in ready {}
+        guard !Task.isCancelled, composerMentionOwner == owner else { return [] }
+        return await Task.detached(priority: .userInitiated) { [plugins, skills, metadata] in
+            ComposerMention.catalog(plugins: plugins, skills: skills ?? [], metadata: metadata)
+        }.value
     }
 
     func setExternalEventHandler(_ handler: ((ClientEvent) -> Void)?) {
@@ -3610,12 +3909,6 @@ final class EngineConversationSource: ConversationSource {
                 // out-of-band bootstrap path as models/sessions so the picker
                 // is populated before the first turn.
                 try? await handle.submit(command: .listSessionAgents)
-                // Seed the pinned tasks panel: a re-opened scope may already
-                // have a background task running; its rows arrive as `TaskRow`
-                // events (zero rows ⇒ zero events). Best-effort — unlike the
-                // model/session listings above, the panel is not worth
-                // failing the whole handle over (it self-heals on pushes).
-                try? await handle.submit(command: .taskList(statusFilter: nil, requestId: nil))
                 return handle
             } catch {
                 throw HandleBootstrapFailure(underlying: error, sessionID: owner, handle: handle)
@@ -3643,6 +3936,7 @@ final class EngineConversationSource: ConversationSource {
                 self.permissionSink = permissionSink
                 listener.finishBootstrap()
                 handleBuildTask = nil
+                refreshBackgroundTasks()
                 return builtHandle
             } catch {
                 if handleBuildAttemptID == attemptID {
@@ -3716,6 +4010,8 @@ final class EngineConversationSource: ConversationSource {
                 userInfo: [NSLocalizedDescriptionKey: String(localized: "chat_error_finish_background_turn_first")])
         }
         isRetiredForReconnect = true
+        pendingTaskReads.values.forEach { $0.finish() }
+        pendingTaskReads.removeAll()
         let audioTask = audioContextTask
         let buildTask = handleBuildTask
         handleBuildAttemptID &+= 1
@@ -3781,18 +4077,143 @@ final class EngineConversationSource: ConversationSource {
         }
     }
 
+    // Closing the inspector must not reassign an in-flight chunk to the next
+    // offset. Keep the read until the host replies, even if the view disappears.
+    private final class TaskRead {
+        var previous: TaskOutputSnapshot?
+        let stream = AsyncStream<TaskOutputSnapshot>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        var waiter: AsyncStream<Void>.Continuation?
+
+        func finish() {
+            stream.continuation.finish()
+            waiter?.finish()
+        }
+    }
+    private var pendingTaskReads: [String: TaskRead] = [:]
+    private var taskListRefresh: BackgroundTaskListRefresh?
+    private var taskMessagesInFlight: Set<String> = []
+
+    private func ownsTurnFiles(_ id: String, epoch: UInt64) -> Bool {
+        !Task.isCancelled && !sessionOwnerRejected && !isSideChat && !isRemoteProjection &&
+            !isRetiredForReconnect && hasConfirmedSessionState && sessionEpoch == epoch &&
+            currentTurnId == nil && !model.isCancelling && !model.streaming && !model.slashCommandPending &&
+            !model.authoringBindingPending && !model.sessionTransitionPending &&
+            model.selectedAgentID == ConversationModel.mainAgentID && canonicalSessionID(model.activeSessionId) == id
+    }
+
+    func turnFileSnapshots(sessionID: String) async -> [ConversationTurnRecovery] {
+        let epoch = sessionEpoch
+        guard let handle, ownsTurnFiles(sessionID, epoch: epoch) else { return [] }
+        let entries = await handle.turnFileSnapshots(expectedSessionId: sessionID)
+        guard self.handle === handle, ownsTurnFiles(sessionID, epoch: epoch) else { return [] }
+        return entries.map {
+            ConversationTurnRecovery(id: $0.token, files: $0.files, action: $0.action, session: sessionID, epoch: epoch)
+        }
+    }
+
+    func applyTurnFileAction(_ entry: ConversationTurnRecovery) async -> String {
+        guard let handle, ownsTurnFiles(entry.session, epoch: entry.epoch),
+              let undo = entry.direction(session: canonicalSessionID(model.activeSessionId), epoch: sessionEpoch)
+        else { return "unavailable" }
+        let result = await handle.applyTurnFileAction(expectedSessionId: entry.session, token: entry.id, undo: undo)
+        guard self.handle === handle, ownsTurnFiles(entry.session, epoch: entry.epoch) else { return "unavailable" }
+        return result
+    }
+
+    func readTaskOutput(_ taskID: String, previous: TaskOutputSnapshot?) async -> TaskOutputSnapshot? {
+        let epoch = sessionEpoch
+        let session = model.activeSessionId
+        func current() -> Bool {
+            !Task.isCancelled && !sessionOwnerRejected && !isSideChat && !isRetiredForReconnect && epoch == sessionEpoch &&
+                session == model.activeSessionId && !model.sessionTransitionPending &&
+                model.backgroundTasks.contains(where: { $0.id == taskID })
+        }
+        guard current() else { return nil }
+        let read = TaskRead()
+        let (drain, signal) = AsyncStream<Void>.makeStream()
+        let timeout = Task {
+            try? await Task.sleep(for: .seconds(10))
+            if !Task.isCancelled { signal.finish(); read.stream.continuation.finish() }
+        }
+        defer {
+            timeout.cancel()
+            read.previous = nil
+            read.stream.continuation.finish()
+        }
+        if let prior = pendingTaskReads[taskID] {
+            prior.waiter?.finish()
+            prior.waiter = signal
+            for await _ in drain {}
+            guard current(), pendingTaskReads[taskID] == nil else { return nil }
+        }
+        read.previous = previous
+        pendingTaskReads[taskID] = read
+        let offset = previous?.nextOffset ?? 0
+        Task { [weak self] in
+            guard let self else { read.finish(); return }
+            do {
+                try await self.submitCommand(.taskOutput(taskId: taskID, offset: offset),
+                    expectedSessionEpoch: epoch, beforePromptDispatch: {
+                        current() && self.pendingTaskReads[taskID] === read
+                    })
+            } catch {
+                if self.pendingTaskReads[taskID] === read { self.pendingTaskReads[taskID] = nil }
+                read.finish()
+            }
+        }
+        for await snapshot in read.stream.stream { return current() ? snapshot : nil }
+        return nil
+    }
+
+    func canMessageTask(_ taskID: String) -> Bool {
+        !isSideChat && !isRemoteProjection && isAvailableForPrompts &&
+            !model.sessionTransitionPending && !model.isSelectedAgentReadOnly &&
+            model.backgroundTasks.contains { $0.id == taskID && $0.canMessage }
+    }
+
+    func sendTaskMessage(_ taskID: String, message: String) async throws {
+        let epoch = sessionEpoch
+        let session = model.activeSessionId
+        func current() -> Bool { session == model.activeSessionId && epoch == sessionEpoch && canMessageTask(taskID) }
+        guard !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              current(), taskMessagesInFlight.insert(taskID).inserted else { throw CancellationError() }
+        defer { taskMessagesInFlight.remove(taskID) }
+        try await submitCommand(.taskMessage(taskId: taskID, message: message),
+                                expectedSessionEpoch: epoch, beforePromptDispatch: current)
+        if current() { refreshBackgroundTasks() }
+    }
+
+    func stopBackgroundTask(_ taskID: String) async throws {
+        let epoch = sessionEpoch
+        let session = model.activeSessionId
+        func current() -> Bool {
+            !sessionOwnerRejected && !isSideChat && !isRetiredForReconnect && !model.sessionTransitionPending &&
+                session == model.activeSessionId && epoch == sessionEpoch &&
+                model.backgroundTasks.contains(where: { $0.id == taskID && $0.status.requiresExecutionLease })
+        }
+        guard current() else { throw CancellationError() }
+        try await submitCommand(.taskStop(taskId: taskID), expectedSessionEpoch: epoch, beforePromptDispatch: current)
+        if epoch == sessionEpoch && !isRetiredForReconnect && !sessionOwnerRejected { refreshBackgroundTasks() }
+    }
+
     /// Pull the background-task rows (out-of-band, like `listSessions`).
     /// Each row lands on `apply` as a `TaskRow` event → the pinned panel.
     /// Uses the live handle in production, while allowing the injected
     /// command submitter to keep this path covered by hermetic tests.
     /// Neither route triggers an engine build.
     func refreshBackgroundTasks() {
-        guard !isSideChat else { return }
+        guard !isSideChat, !sessionOwnerRejected, !isRetiredForReconnect else { return }
         guard handle != nil || testCommandSubmitter != nil else { return }
+        let refresh = BackgroundTaskListRefresh(epoch: sessionEpoch)
+        taskListRefresh = refresh
         Task { [weak self] in
-            guard let self else { return }
-            // Best-effort: the panel self-heals on the next status push.
-            try? await self.submitCommand(.taskList(statusFilter: nil, requestId: nil))
+            guard let self, self.taskListRefresh?.requestID == refresh.requestID else { return }
+            do {
+                try await self.submitCommand(.taskList(statusFilter: nil, requestId: refresh.requestID),
+                    expectedSessionEpoch: refresh.epoch)
+            } catch {
+                if self.taskListRefresh?.requestID == refresh.requestID { self.taskListRefresh = nil }
+            }
         }
     }
 
@@ -3804,13 +4225,15 @@ final class EngineConversationSource: ConversationSource {
         status: BackgroundTaskSnapshot.Status,
         startedAtMs: UInt64? = nil,
         errorText: String? = nil,
-        taskType: String? = nil
+        taskType: String? = nil,
+        allowRestart: Bool = false
     ) {
         let reason = errorText.flatMap { $0.isEmpty ? nil : $0 }
         if let index = model.backgroundTasks.firstIndex(where: { $0.id == id }) {
             if let taskType { model.backgroundTasks[index].taskType = taskType }
-            if !(model.backgroundTasks[index].status.isTerminal && !status.isTerminal) {
+            if allowRestart || !(model.backgroundTasks[index].status.isTerminal && !status.isTerminal) {
                 model.backgroundTasks[index].status = status
+                if allowRestart && !status.isTerminal { model.backgroundTasks[index].errorText = nil }
             }
             if let description, !description.isEmpty {
                 model.backgroundTasks[index].descriptionText = description
@@ -3955,15 +4378,29 @@ final class EngineConversationSource: ConversationSource {
         sessionID: String,
         agentId: String,
         rows: [SessionAgentMessageRowDto],
-        nextMessageIndex: UInt64? = nil,
-        revision: UInt64 = 0
+        nextMessageIndex watermark: UInt64,
+        revision: UInt64
     ) {
         guard agentId != ConversationModel.mainAgentID else { return }
         guard sessionID == model.activeSessionId else { return }
         // Deleted rows leave gaps in the host's numbering, so the position in
         // the array is not the wire index.
+        let existing = model.agentTranscripts[agentId]
+        let tombstones = existing?.tombstones ?? []
+        var seenIDs = Set<String>()
+        var seenPositions = Set<UInt64>()
+        guard rows.allSatisfy({ row in
+            !row.messageUuid.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+                row.messageIndex < watermark && seenPositions.insert(row.messageIndex).inserted &&
+                seenIDs.insert(row.messageUuid).inserted
+        }) else {
+            if model.isAgentTranscriptLoading {
+                model.failAgentTranscript(agentId, sessionID: sessionID, message: String(localized: "chat_agent_load_failed"))
+            }
+            return
+        }
+        let rows = rows.filter { !tombstones.contains($0.messageUuid) }.sorted { $0.messageIndex < $1.messageIndex }
         let messages = rows.map(\.message)
-        let watermark = nextMessageIndex ?? UInt64(messages.count)
         if let current = model.agentTranscripts[agentId],
            current.loaded,
            revision <= current.revision || watermark < current.nextMessageIndex {
@@ -3982,138 +4419,131 @@ final class EngineConversationSource: ConversationSource {
             from: messages,
             sessionID: sessionID,
             identityPrefix: "\(sessionID)|agent|\(agentId)",
-            occurrenceOffsets: [:],
-            wireIndices: rows.map { Optional($0.messageIndex) }
+            agentRows: rows
         )
         var transcript = ConversationAgentTranscript(
+            rows: Dictionary(uniqueKeysWithValues: rows.map { ($0.messageIndex, $0) }),
+            tombstones: tombstones,
             messages: restored.messages,
             items: restored.items,
             details: restored.details,
-            wireSignatures: restored.wireSignatures,
-            wireIndices: restored.wireIndices,
             nextMessageIndex: watermark,
             revision: revision,
             loaded: true
         )
-        let pending = model.takePendingAgentMessages(agentID: agentId, sessionID: sessionID)
-            .sorted { lhs, rhs in
-                switch (lhs.index, rhs.index) {
-                case let (left?, right?): return left < right
-                case (.some, .none): return true
-                default: return false
-                }
-            }
+        // Rows received while loading already live in the transcript. Replay
+        // only the host-indexed tail outside the snapshot's exclusive watermark.
         var index = ConversationAgentTranscriptIndex(transcript)
-        for pendingMessage in pending {
-            if let position = pendingMessage.index {
-                guard position >= watermark, !index.wireIndices.contains(position) else { continue }
+        if let existing, !existing.loaded {
+            for row in existing.rows.values.sorted(by: { $0.messageIndex < $1.messageIndex })
+                where row.messageIndex >= watermark && !tombstones.contains(row.messageUuid)
+                    && !index.rowIDs.contains(row.messageUuid) {
+                _ = appendAgentRow(row, sessionID: sessionID, agentID: agentId, transcript: &transcript, index: &index)
             }
-            _ = appendAgentRow(pendingMessage.message, position: pendingMessage.index, sessionID: sessionID,
-                               agentID: agentId, transcript: &transcript, index: &index)
         }
         model.setAgentTranscript(agentId, transcript: transcript, index: index, sessionID: sessionID)
     }
 
-    private func mergeToolTraces(
-        _ base: [ConversationToolTrace],
-        _ update: [ConversationToolTrace]
-    ) -> [ConversationToolTrace] {
-        var result = base
-        for trace in update {
-            if let index = result.firstIndex(where: { $0.id == trace.id }) {
-                var merged = result[index]
-                merged.tool = trace.tool.isEmpty ? merged.tool : trace.tool
-                merged.status = trace.status
-                merged.inputSummary = trace.inputSummary ?? merged.inputSummary
-                merged.elapsedMs = trace.elapsedMs ?? merged.elapsedMs
-                merged.header = trace.header ?? merged.header
-                merged.display = trace.display ?? merged.display
-                result[index] = merged
-            } else {
-                result.append(trace)
-            }
-        }
-        return result
-    }
-
-    private func mergeActivities(
-        _ base: [ConversationExecutionActivity],
-        _ update: [ConversationExecutionActivity]
-    ) -> [ConversationExecutionActivity] {
-        var result = base
-        var ids = Set(base.map(\.id))
-        for activity in update where ids.insert(activity.id).inserted {
-            result.append(activity)
-        }
-        return result
-    }
-
-    /// Both a live row and a replayed row are new occurrences, even
-    /// when their signatures match. Snapshot overlap is fenced by wire index.
     private func appendAgentRow(
-        _ message: MessageDto, position: UInt64?, sessionID: String, agentID: String,
+        _ row: SessionAgentMessageRowDto, sessionID: String, agentID: String,
         transcript: inout ConversationAgentTranscript, index: inout ConversationAgentTranscriptIndex
     ) -> String? {
+        let message = row.message
         let incoming = Self.restoredTranscript(
             from: [message], sessionID: sessionID, identityPrefix: "\(sessionID)|agent|\(agentID)",
-            occurrenceOffsets: index.occurrences, wireIndices: [position], finalizeOrphans: false
+            agentRows: [row], finalizeOrphans: false
         )
         for message in incoming.messages where index.messageIDs.insert(message.id).inserted {
             transcript.messages.append(message)
         }
-        for item in incoming.items {
-            if case let .run(incomingRun) = item,
-               let offset = incomingRun.tools.compactMap({ index.firstRunByTool[$0.id] }).min(),
-               case let .run(existingRun) = transcript.items[offset] {
-                var merged = existingRun
-                merged.tools = mergeToolTraces(existingRun.tools, incomingRun.tools)
-                merged.reasoning = incomingRun.reasoning.isEmpty ? existingRun.reasoning : incomingRun.reasoning
-                merged.activities = mergeActivities(existingRun.activities, incomingRun.activities)
-                merged.status = incomingRun.status
-                transcript.items[offset] = .run(merged)
-                index.indexTools(incomingRun.tools, at: offset)
-            } else if index.itemIDs.insert(item.id).inserted {
-                if case let .run(run) = item { index.indexTools(run.tools, at: transcript.items.count) }
+        let starts = Set(message.blocks.compactMap { block -> String? in
+            if case let .toolUse(id, _, _, _) = block { return id }
+            return nil
+        })
+        for var item in incoming.items {
+            if case var .run(run) = item {
+                // A single result envelope can answer multiple earlier runs.
+                // Keep each result (including images and agent ID)
+                // at its own invocation and leave any orphan at its wire position.
+                var consumed = Set<String>()
+                for var result in run.tools where !starts.contains(result.id) {
+                    guard let offset = index.pendingRunByTool[result.id],
+                          case var .run(owner) = transcript.items[offset],
+                          let slot = owner.tools.lastIndex(where: { $0.id == result.id }) else { continue }
+                    let start = owner.tools[slot]
+                    if result.tool.isEmpty { result.tool = start.tool }
+                    result.header = result.header ?? start.header
+                    result.planDocument = result.planDocument ?? start.planDocument
+                    result.inputSummary = result.inputSummary ?? start.inputSummary
+                    result.elapsedMs = result.elapsedMs ?? start.elapsedMs
+                    owner.tools[slot] = result
+                    if owner.status == .running && !owner.tools.contains(where: { $0.status == .running }) {
+                        owner.status = .completed
+                    }
+                    transcript.items[offset] = .run(owner)
+                    index.pendingRunByTool[result.id] = nil
+                    consumed.insert(result.id)
+                }
+                if !consumed.isEmpty {
+                    run.tools.removeAll { consumed.contains($0.id) }
+                    run.activities.removeAll { activity in
+                        if case let .tool(id) = activity { return consumed.contains(id) }
+                        return false
+                    }
+                    if run.activities.isEmpty && run.tools.isEmpty { continue }
+                    item = .run(run)
+                }
+            }
+            if index.itemIDs.insert(item.id).inserted {
+                index.indexItem(item, at: transcript.items.count)
                 transcript.items.append(item)
             }
         }
         transcript.details.merge(incoming.details) { _, new in new }
-        for signature in incoming.wireSignatures {
-            index.occurrences[signature, default: 0] += 1
-            transcript.wireSignatures.append(signature)
-        }
-        transcript.wireIndices.append(position)
-        if let position {
-            index.wireIndices.insert(position)
-            transcript.nextMessageIndex = max(transcript.nextMessageIndex, position + 1)
-        }
+        transcript.rows[row.messageIndex] = row
+        index.rowIDs.insert(row.messageUuid)
+        transcript.nextMessageIndex = max(transcript.nextMessageIndex, row.messageIndex + 1)
         return incoming.messages.last?.text
     }
 
-    private func appendAgentMessage(
-        agentId: String,
-        message: MessageDto,
-        messageIndex: UInt64? = nil
-    ) {
-        guard agentId != ConversationModel.mainAgentID else { return }
+    private func retractAgentMessage(agentId: String, uuid: String) {
+        guard agentId != ConversationModel.mainAgentID, !uuid.isEmpty else { return }
         let sessionID = model.activeSessionId
-        guard !sessionID.isEmpty else { return }
-        guard model.shouldAcceptAgentMessage(
-            agentID: agentId,
-            sessionID: sessionID,
-            index: messageIndex
-        ) else { return }
-        _ = model.enqueuePendingAgentMessage(
-            message,
-            index: messageIndex,
-            agentID: agentId,
-            sessionID: sessionID
-        )
-        var latestText: String?
+        var changed = false
         model.updateAgentTranscript(agentId) { transcript, index in
-            latestText = appendAgentRow(message, position: messageIndex, sessionID: sessionID,
-                                        agentID: agentId, transcript: &transcript, index: &index)
+            guard transcript.tombstones.insert(uuid).inserted else { return }
+            let matches = transcript.rows.filter { $0.value.messageUuid == uuid }
+            guard !matches.isEmpty else { return }
+            changed = true
+            for key in matches.keys { transcript.rows.removeValue(forKey: key) }
+            let rows = transcript.rows.values.sorted { $0.messageIndex < $1.messageIndex }
+            let restored = Self.restoredTranscript(from: rows.map(\.message), sessionID: sessionID,
+                identityPrefix: "\(sessionID)|agent|\(agentId)", agentRows: rows)
+            transcript.messages = restored.messages
+            transcript.items = restored.items
+            transcript.details = restored.details
+            index = ConversationAgentTranscriptIndex(transcript)
         }
+        if changed { model.refreshRetractedAgentActivity(agentId) }
+    }
+
+    private func appendAgentMessage(agentId: String, row: SessionAgentMessageRowDto) {
+        guard agentId != ConversationModel.mainAgentID else { return }
+        guard model.agentTranscripts[agentId]?.tombstones.contains(row.messageUuid) != true else { return }
+        let sessionID = model.activeSessionId
+        guard !sessionID.isEmpty, row.messageIndex < UInt64.max,
+              !row.messageUuid.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        var latestText: String?
+        var accepted = false
+        model.updateAgentTranscript(agentId) { transcript, index in
+            guard transcript.rows[row.messageIndex] == nil,
+                  !index.rowIDs.contains(row.messageUuid),
+                  !transcript.loaded || row.messageIndex >= transcript.nextMessageIndex else { return }
+            accepted = true
+            latestText = appendAgentRow(row, sessionID: sessionID, agentID: agentId,
+                                        transcript: &transcript, index: &index)
+        }
+        guard accepted else { return }
         let activity = latestText?
             .split(whereSeparator: { $0 == "\n" || $0 == "\r" })
             .first
@@ -4340,6 +4770,12 @@ final class EngineConversationSource: ConversationSource {
         // Bootstrap and model changes can deliver the previous Plan value
         // while a request is in flight. Only its target unlocks the composer.
         model.planActive = dto.planActive
+        if !isSideChat, !dto.planActive, let policy = dto.proactivity, policy.optedIn || policy.optInAvailable {
+            model.proactivity = ConversationProactivity(optedIn: policy.optedIn, selectorGate: policy.selectorGate,
+                optInAvailable: policy.optInAvailable, level: policy.level)
+        } else {
+            model.proactivity = nil
+        }
         if let request = pendingPlanMode, request.epoch == sessionEpoch, request.enabled == dto.planActive {
             pendingPlanMode = nil
         }
@@ -4374,6 +4810,7 @@ final class EngineConversationSource: ConversationSource {
             DesktopSettingsRepository.shared.consume(event)
         }
         externalEventHandler?(event)
+        for listener in mentionListeners.values { listener(event) }
         switch event {
         case .textDelta, .thinkingDelta, .toolUseStarted, .turnEnded, .error:
             if acceptTurnEvent(event), let index = activeRunItemIndex,
@@ -4386,6 +4823,9 @@ final class EngineConversationSource: ConversationSource {
         switch event {
         case .turnStarted:
             guard acceptTurnEvent(event) else { return }
+            serverFallbackModel = nil
+            failedAPITurn = nil
+            model.creditsExhausted = false
             model.promptSuggestion = nil
             model.promptSuggestionSourceCodeUnits = nil
             model.promptSuggestionUuid = nil
@@ -4395,6 +4835,7 @@ final class EngineConversationSource: ConversationSource {
             assistantRowsByBlock = [:]
             assistantOrderedRowsByIdentity = [:]
             currentAssistantBlockKey = nil
+            pendingContinuationText = nil
             currentResponseReasoningIDs = []
             pendingAssistantIdentity = nil
             if let currentTurnId {
@@ -4489,6 +4930,19 @@ final class EngineConversationSource: ConversationSource {
             clearTurnPointers(keepEpoch: false)
             requestSessionCatalogRefreshAfterSettledTurn()
 
+        case let .queryModelChange(toModel):
+            guard acceptTurnEvent(event) else { return }
+            serverFallbackModel = toModel.isEmpty ? nil : toModel
+
+        case let .sessionStorageState(diskFull):
+            model.storagePaused = diskFull
+
+        case let .terminalApiError(status, _, _):
+            guard acceptTurnEvent(event), let token = activeConversationTurnToken else { return }
+            failedAPITurn = token
+            model.creditsExhausted = isCreditExhaustion(status: status, diagnostic: finalAssistantTextForActiveTurn())
+            // Do not release the owner or hide Stop until TurnEnded.
+
         case let .textDelta(text):
             guard acceptTurnEvent(event) else { return }
             let displayText = text.displayText
@@ -4538,6 +4992,27 @@ final class EngineConversationSource: ConversationSource {
             appendMessage(wakeup)
             if let companion { appendMessage(Message(role: .ai, text: companion, isNotice: true)) }
 
+        case let .uiToast(_, text, timeout):
+            showPluginToast(text.displayText, timeout: timeout)
+        case let .uiNotify(_, text):
+            showPluginToast(text.displayText, timeout: 4000)
+        case let .uiStatus(plugin, text):
+            if let text {
+                let status = ConversationModel.PluginStatus(id: plugin, text: text.displayText)
+                if let i = model.pluginStatuses.firstIndex(where: { $0.id == plugin }) {
+                    model.pluginStatuses[i] = status
+                } else {
+                    model.pluginStatuses.append(status)
+                }
+            } else {
+                model.pluginStatuses.removeAll { $0.id == plugin }
+            }
+        case let .uiLog(plugin, text):
+            guard acceptTurnEvent(event) else { return }
+            appendPluginNotice("[\(plugin)] \(text.displayText)")
+        case let .pageBlock(status, _):
+            guard acceptTurnEvent(event), status == .ready || status == .unavailable else { return }
+            appendPluginNotice(String(localized: "private_page_unavailable"))
         case let .systemNotice(message, isError):
             guard acceptTurnEvent(event) else { return }
             let displayMessage = message.displayText
@@ -4583,19 +5058,47 @@ final class EngineConversationSource: ConversationSource {
             guard acceptTurnEvent(event) else { return }
             model.pendingPermissions.removeAll { $0.requestId == requestId }
 
+        case let .taskOutputChunk(taskID, content, totalLines, truncated):
+            guard let read = pendingTaskReads.removeValue(forKey: taskID) else { return }
+            read.stream.continuation.yield(TaskOutputSnapshot(content: content, totalLines: totalLines,
+                truncated: truncated, previous: read.previous))
+            read.finish()
+
+        case let .taskListComplete(requestID, activeCount, error):
+            guard let refresh = taskListRefresh, refresh.requestID == requestID else { return }
+            taskListRefresh = nil
+            guard !sessionOwnerRejected, !model.sessionTransitionPending, refresh.epoch == sessionEpoch else { return }
+            guard error == nil, activeCount == refresh.activeCount else {
+                model.error = ConversationError(kind: .host, message: String(localized: "chat_task_refresh_failed"))
+                return
+            }
+            model.backgroundTasks.removeAll { refresh.listed[$0.id] == nil && !refresh.changed.contains($0.id) }
+
+        case let .taskLifecycle(json):
+            guard !sessionOwnerRejected, !model.sessionTransitionPending,
+                  let receipt = TaskLifecycleReceipt(json) else { return }
+            taskListRefresh?.changed.insert(receipt.id)
+            upsertBackgroundTask(id: receipt.id, description: receipt.description, status: receipt.status,
+                                 taskType: receipt.taskType, allowRestart: true)
+
         case let .taskRow(task):
+            guard !sessionOwnerRejected else { return }
             // A `TaskList` reply row (out-of-band, allowlisted). Rows
             // both seed the panel at bootstrap and backfill the
             // description for ids first seen via a status push.
             guard acceptTurnEvent(event) else { return }
             if let mapped = Self.backgroundTaskStatus(task.status) {
+                taskListRefresh?.listed[task.taskId] = mapped
+                let newer = taskListRefresh?.changed.contains(task.taskId) == true
+                    ? model.backgroundTasks.first(where: { $0.id == task.taskId }) : nil
                 upsertBackgroundTask(
                     id: task.taskId,
                     description: task.description.displayText,
-                    status: mapped,
+                    status: newer?.status ?? mapped,
                     startedAtMs: task.startedAtMs,
-                    errorText: task.error,
-                    taskType: task.taskType
+                    errorText: newer != nil && newer?.status != mapped ? nil : task.error,
+                    taskType: task.taskType,
+                    allowRestart: task.taskType == "local_agent" && taskListRefresh != nil
                 )
             }
 
@@ -4619,6 +5122,7 @@ final class EngineConversationSource: ConversationSource {
                 else { return }
             }
             if let mapped = Self.backgroundTaskStatus(status) {
+                taskListRefresh?.changed.insert(taskId)
                 let known = model.backgroundTasks.contains { $0.id == taskId }
                 upsertBackgroundTask(
                     id: taskId,
@@ -4711,33 +5215,17 @@ final class EngineConversationSource: ConversationSource {
             Self.turnLog.debug(
                 "tool heartbeat id=\(id, privacy: .public) name=\(tool, privacy: .public) elapsed_ms=\(elapsedMs, privacy: .public) turn=\(self.currentTurnId ?? 0, privacy: .public) accepted=\(accepted, privacy: .public) cancelling=\(self.model.isCancelling, privacy: .public)"
             )
-            guard accepted else { return }
-            if ConversationExecutionParsing.isShellTool(tool) {
-                upsertShellCard(id: id, create: {
-                    ConversationShellCard(
-                        sessionId: model.activeSessionId,
-                        turnId: currentTurnId,
-                        taskId: id,
-                        command: tool
-                    )
-                }, mutate: { card in
-                    card.durationMs = elapsedMs
-                })
-                upsertTool(id: id, tool: "Shell", syntheticInputSummary: nil) { trace in
-                    trace.tool = "Shell"
-                    trace.status = .running
-                    trace.elapsedMs = elapsedMs
+            // A clock tick cannot insert a tool, resurrect a completed one or
+            // steal the status line from a later activity.
+            guard accepted, let item = activeRunItemIndex, model.items.indices.contains(item),
+                  case let .run(run) = model.items[item],
+                  let slot = run.tools.firstIndex(where: { $0.id == id && $0.status == .running }),
+                  run.tools[slot].elapsedMs.map({ $0 / 1000 < elapsedMs / 1000 }) ?? true else { return }
+            updateActiveRun { active in
+                active.tools[slot].elapsedMs = elapsedMs
+                if let card = active.shellCards.firstIndex(where: { $0.taskId == id && $0.status == .running }) {
+                    active.shellCards[card].durationMs = elapsedMs
                 }
-                model.statusLine = String(localized: "chat_shell_running")
-                model.updateMainAgent(status: "working", latestActivity: model.statusLine)
-            } else {
-                upsertTool(id: id, tool: tool, syntheticInputSummary: nil) { trace in
-                    trace.tool = tool
-                    trace.status = .running
-                    trace.elapsedMs = elapsedMs
-                }
-                model.statusLine = String(localized: "chat_tool_running \(tool)")
-                model.updateMainAgent(status: "working", latestActivity: model.statusLine)
             }
 
         case let .toolUseResult(id, tool, resultJson, isError, display):
@@ -4746,6 +5234,13 @@ final class EngineConversationSource: ConversationSource {
                 "tool result id=\(id, privacy: .public) name=\(tool, privacy: .public) is_error=\(isError, privacy: .public) turn=\(self.currentTurnId ?? 0, privacy: .public) accepted=\(accepted, privacy: .public)"
             )
             guard accepted else { return }
+            // An unpaired result must also enter the activity ledger. A
+            // nonempty ledger otherwise hides tools absent from its order.
+            if !ensureActiveRun().tools.contains(where: { $0.id == id }) {
+                streamingIndex = nil
+                streamingItemIndex = nil
+                appendToolActivity(id: id)
+            }
             if supportsPlanMode, !isError, tool == "EnterPlanMode" || tool == "ExitPlanMode" {
                 let epoch = sessionEpoch
                 Task { [weak self] in
@@ -4797,7 +5292,6 @@ final class EngineConversationSource: ConversationSource {
                     trace.questionAnswers = isError ? nil : ConversationAnsweredQuestion.parse(tool: tool, json: resultJson)
                     trace.localApp = isError ? nil : PublishedLocalApp.parse(tool: tool, json: resultJson)
                     trace.images = trace.status == .completed ? ToolImages.parse(tool: tool, json: resultJson) : []
-                    trace.skillBody = isError ? nil : ConversationSkillInstructions.body(tool: tool, json: resultJson)
                     trace.spawnedAgentID = ConversationExecutionParsing.spawnedAgentID(tool: tool, resultJson: resultJson)
                 }
                 model.statusLine = wasCancelled
@@ -4864,25 +5358,21 @@ final class EngineConversationSource: ConversationSource {
             guard acceptTurnEvent(event) else { return }
             updateCoordinatorStatus(activeWorkers: activeWorkers, team: team)
 
+        case let .attachment(.nestedMemory(displayPath)):
+            guard !model.sessionTransitionPending, !model.activeSessionId.isEmpty else { return }
+            model.addWorkspaceAttachment(displayPath)
+
         case let .coordinatorWorker(worker):
+            guard !model.sessionTransitionPending, !model.activeSessionId.isEmpty else { return }
+            let viewModel = ConversationCoordinatorWorker(
+                id: worker.agentId, name: worker.name, agentType: worker.agentType,
+                status: worker.status == "working" ? "running" : worker.status
+            )
+            model.updateCoordinatorWorker(viewModel)
+            // Workers may report after their turn has ended. Update the
+            // roster, but do not create an unrelated execution trace.
             guard acceptTurnEvent(event) else { return }
-            // Older engines expose coordinator workers before the
-            // session-agent listing exists. Keep those rows selectable as
-            // read-only agents so the picker degrades gracefully.
-            model.upsertAgentSummary(ConversationAgentSummary(
-                id: worker.agentId,
-                name: worker.name,
-                agentType: worker.agentType,
-                status: worker.status,
-                latestActivity: model.statusLine
-            ))
             updateActiveRun { run in
-                let viewModel = ConversationCoordinatorWorker(
-                    id: worker.agentId,
-                    name: worker.name,
-                    agentType: worker.agentType,
-                    status: worker.status
-                )
                 if let index = run.workers.firstIndex(where: { $0.id == viewModel.id }) {
                     run.workers[index] = viewModel
                 } else {
@@ -4906,6 +5396,10 @@ final class EngineConversationSource: ConversationSource {
             currentAssistantBlockKey = blockKey
             streamingIndex = nil
             streamingItemIndex = nil
+            if let prefix = pendingContinuationText {
+                pendingContinuationText = nil
+                if let row = appendDelta(prefix.clientTextDto) { appendTextBoundaryActivity(messageID: row) }
+            }
         case let .assistantBlockIdentity(blockKey, messageUuid):
             guard let identity = UUID(uuidString: messageUuid), let rows = assistantRowsByBlock[blockKey] else { return }
             bindTranscriptUUID(identity, to: rows)
@@ -4934,32 +5428,19 @@ final class EngineConversationSource: ConversationSource {
             guard acceptTurnEvent(event) else { return }
             let rows = assistantRowsByIdentity.removeValue(forKey: messageId) ?? []
             let reasoning = assistantReasoningByIdentity.removeValue(forKey: messageId) ?? []
-            guard !rows.isEmpty || !reasoning.isEmpty else { return }
-            let liveID = streamingIndex.flatMap { model.messages.indices.contains($0) ? model.messages[$0].id : nil }
-            model.messages.removeAll { rows.contains($0.id) && $0.role == .ai }
-            model.items.removeAll {
-                if case let .message(message) = $0 { return rows.contains(message.id) && message.role == .ai }
-                return false
-            }
-            for id in rows { model.messageDetails.removeValue(forKey: id) }
-            for index in model.items.indices {
-                guard case var .run(run) = model.items[index] else { continue }
-                run.activities.removeAll {
-                    switch $0 {
-                    case let .textBoundary(_, messageID): return rows.contains(messageID)
-                    case let .reasoning(id, _): return reasoning.contains(id)
-                    default: return false
-                    }
-                }
-                run.reasoning = run.activities.compactMap {
-                    if case let .reasoning(_, text) = $0 { return text }
-                    return nil
-                }.joined()
-                model.items[index] = .run(run)
-            }
-            streamingIndex = liveID.flatMap { model.indexOfMessage(id: $0) }
-            streamingItemIndex = liveID.flatMap { model.indexOfMessageItem(id: $0) }
-            activeRunItemIndex = model.items.lastIndex { if case .run = $0 { return true }; return false }
+            removeAssistantRows(rows, reasoning: reasoning)
+
+        case let .tombstone(message, _):
+            guard acceptTurnEvent(event) else { return }
+            removeSupersededRows([message.uuid])
+
+        case let .refusalContinuation(_, salvageText, _, replaces, display):
+            guard acceptTurnEvent(event) else { return }
+            removeSupersededRows(replaces)
+            pendingContinuationText = display && !salvageText.isEmpty ? salvageText : nil
+            streamingIndex = nil
+            streamingItemIndex = nil
+            streamingTextBuffer = nil
 
         case let .visualizationBlock(status, reference):
             guard acceptTurnEvent(event) else { return }
@@ -5048,7 +5529,12 @@ final class EngineConversationSource: ConversationSource {
                 model.updateMainAgent(status: "cancelling", latestActivity: String(localized: "chat_stopping"))
                 return
             }
+            let apiFailed = failedAPITurn != nil && failedAPITurn == activeConversationTurnToken
             switch outcome {
+            case .endTurn where apiFailed:
+                model.notice = nil
+                finishActiveRun(.failed)
+                publishActiveTurnCompletion(.failed)
             case .endTurn:
                 model.notice = nil
                 finishActiveRun(.completed)
@@ -5070,8 +5556,8 @@ final class EngineConversationSource: ConversationSource {
                 publishActiveTurnCompletion(.failed)
             }
             model.updateMainAgent(
-                status: outcome == .cancelled ? "cancelled" : "idle",
-                latestActivity: model.notice?.text ?? String(localized: "chat_completed")
+                status: outcome == .cancelled ? "cancelled" : (apiFailed ? "failed" : "idle"),
+                latestActivity: model.notice?.text ?? (apiFailed ? String(localized: "voice_turn_failed") : String(localized: "chat_completed"))
             )
             clearTurnPointers(keepEpoch: false)
             requestSessionCatalogRefreshAfterSettledTurn()
@@ -5398,6 +5884,7 @@ final class EngineConversationSource: ConversationSource {
             }
 
         case let .modelChanged(model: newModel, modelSource: source):
+            model.creditsExhausted = false
             // Reflect the authoritative model, including slash-command changes.
             applyActiveModel(newModel, source: source)
 
@@ -5414,8 +5901,7 @@ final class EngineConversationSource: ConversationSource {
             // active model/provider/killswitch gate, and a rejected live
             // change must never leave the settings page claiming success.
             model.effectivePermissionMode = mode
-            // The following controls snapshot carries the requested value;
-            // do not infer it from this legacy effective-only event.
+            // Only the controls snapshot carries the requested value.
 
         case let .typescriptLspModeChanged(requested: requested, effective: effective, available: available):
             model.requestedTypescriptLspMode = requested
@@ -5430,8 +5916,7 @@ final class EngineConversationSource: ConversationSource {
         case let .sessionList(sessions):
             // Out-of-band session catalog: map each lowered `SessionRowDto`
             // to the UI model (uuid/title/count + RFC 3339 → relative time).
-            // Drives the drawer off REAL history; an empty list lets the
-            // drawer fall back to the mock lists.
+            // An empty list represents an empty session catalog.
             let times = RelativeTime.Batch(locale: LocalizationManager.shared.effectiveLocale())
             model.engineSessions = sessions.map {
                 let date = RelativeTime.parse($0.modifiedRfc3339)
@@ -5476,11 +5961,11 @@ final class EngineConversationSource: ConversationSource {
         case let .sessionAgentMessage(sessionId, agentId, row):
             guard sessionId == model.activeSessionId,
                   !model.sessionTransitionPending else { return }
-            appendAgentMessage(
-                agentId: agentId,
-                message: row.message,
-                messageIndex: row.messageIndex
-            )
+            appendAgentMessage(agentId: agentId, row: row)
+
+        case let .sessionAgentTombstone(sessionId, agentId, messageUuid, _):
+            guard sessionId == model.activeSessionId, !model.sessionTransitionPending else { return }
+            retractAgentMessage(agentId: agentId, uuid: messageUuid)
 
         case let .sessionStarted(sessionId, mode):
             if !isRemoteProjection, SessionMode(dto: mode) != config.sessionMode {
@@ -5536,6 +6021,12 @@ final class EngineConversationSource: ConversationSource {
             if adoptingInitialSession && !hadVisibleTranscript && !model.streaming {
                 model.isNew = true
             }
+            model.storagePaused = false
+            model.creditsExhausted = false
+            failedAPITurn = nil
+            model.pluginStatuses = []
+            model.pluginToast = nil
+            pluginToastTask?.cancel()
             model.activeSessionId = sessionId
             durableTurns?.bind(sessionID: sessionId)
             model.sessionMode = SessionMode(dto: mode)
@@ -5570,6 +6061,12 @@ final class EngineConversationSource: ConversationSource {
             // session-state sibling of `SessionList` / `SessionStarted`.
             guard admitSessionOwner(sessionId) else { return }
             invalidateTurnContext()
+            model.storagePaused = false
+            model.creditsExhausted = false
+            failedAPITurn = nil
+            model.pluginStatuses = []
+            model.pluginToast = nil
+            pluginToastTask?.cancel()
             replayProjectionState = nil
             model.clearAgentState()
             model.activeSessionId = sessionId
@@ -5586,8 +6083,8 @@ final class EngineConversationSource: ConversationSource {
             // bubble — and `MessageBubble`'s user branch draws only
             // `message.text`, never `detail`, so the payload was invisible
             // too. `restoredTranscript` interleaves instead: narrative
-            // blocks stay a `.message`, each tool call becomes its own
-            // `.toolCall` row with its result merged onto it.
+            // blocks stay a `.message`; tool calls and results are merged
+            // into the ordered activities of the owning run.
             let restored = Self.restoredTranscript(
                 from: messages,
                 sessionID: sessionId
@@ -5611,6 +6108,12 @@ final class EngineConversationSource: ConversationSource {
             prepareDurableSessionRecovery(sessionID: sessionId)
 
         case .sessionEnded:
+            model.storagePaused = false
+            model.creditsExhausted = false
+            failedAPITurn = nil
+            model.pluginStatuses = []
+            model.pluginToast = nil
+            pluginToastTask?.cancel()
             model.promptSuggestion = nil
             model.promptSuggestionSourceCodeUnits = nil
             model.promptSuggestionUuid = nil
@@ -5710,32 +6213,6 @@ final class EngineConversationSource: ConversationSource {
             model.slashCommands.append(ConversationSlashCommand(name: "side", description: String(localized: "side_chat_start_description"), aliases: [], argumentHint: "[input]", menuDescription: nil, source: "builtin", hidden: false))
         }
         model.slashCommandsLoaded = true
-
-        // Settings derives its skill rows from the same catalog rather
-        // than maintaining another command list.
-        model.skills = commands.map { command in
-            let source = command.source
-            let name = Self.displayText(command.name)
-            let description = Self.displayText(command.description)
-            let aliases = command.aliases.map(Self.displayText)
-            let author: String
-            switch source {
-            case "builtin", "bundled": author = String(localized: "skills_author_official")
-            case "user": author = String(localized: "skills_author_mine")
-            default: author = command.source
-            }
-            return Skill(
-                id: "skill:\(name)",
-                name: name,
-                author: author,
-                desc: description,
-                triggers: ["/\(name)"] + aliases.map { "/\($0)" },
-                enabled: true,
-                builtin: source == "builtin" || source == "bundled" || source == "managed",
-                source: source
-            )
-        }
-        model.skillsLoaded = true
     }
 
     func beginTurnForTesting(turnId: UInt64 = 1, sessionId: String = "test-session") {
@@ -5781,6 +6258,10 @@ final class EngineConversationSource: ConversationSource {
 
     func setTurnAdmissionQueryForTesting(_ query: ((String, [UInt64]) async throws -> [MobileTurnAdmissionDto])?) {
         testTurnAdmissionQuery = query
+    }
+
+    func setQueuedWithdrawalForTesting(_ withdraw: @escaping (String, UInt64) async throws -> Bool) {
+        testQueuedWithdrawal = withdraw
     }
 
     func cancelForTesting() {
@@ -5863,6 +6344,7 @@ final class EngineConversationSource: ConversationSource {
             var opened = Message(role: .ai, text: buffer.append(delta.codeUnits))
             if !allowInactiveReplay { opened.sentAtMs = Int64(Date().timeIntervalSince1970 * 1_000) }
             opened.streamed = true
+            opened.servedModel = serverFallbackModel
             appendMessage(opened)
             streamingIndex = model.messages.count - 1
             streamingTextBuffer = (opened.id, buffer)
@@ -5893,7 +6375,7 @@ final class EngineConversationSource: ConversationSource {
     }
 
     private func publishTurnSpeechDelta(_ delta: String) {
-        guard !delta.isEmpty, let token = activeConversationTurnToken else { return }
+        guard !delta.isEmpty, let token = activeConversationTurnToken, failedAPITurn != token else { return }
         turnSpeechSequence &+= 1
         model.turnSpeechUpdates.send(ConversationTurnSpeechUpdate(
             token: token,
@@ -5909,8 +6391,8 @@ final class EngineConversationSource: ConversationSource {
     ///
     /// The engine roles are `"user" | "assistant" | "system"`; the iOS
     /// `Message.role` is the binary user/AI split, so non-user roles render on
-    /// the AI side. `Message.text` remains a compatibility summary, while the
-    /// complete typed block list is retained in `ConversationMessageDetail`
+    /// the AI side. Voice consumes the plain-text summary. The complete typed
+    /// block list is retained in `ConversationMessageDetail`
     /// so restored reasoning, tool and compaction blocks keep their identity.
     fileprivate struct RenderedMessage {
         let message: Message
@@ -6258,8 +6740,6 @@ final class EngineConversationSource: ConversationSource {
         var items: [ConversationRenderItem] = []
         var details: [UUID: ConversationMessageDetail] = [:]
         var transcriptUUIDToolIDs: [UUID: String] = [:]
-        var wireSignatures: [String] = []
-        var wireIndices: [UInt64?] = []
     }
 
     /// Canonicalize the current ToolResultDisplayDto for restored-message
@@ -6375,8 +6855,7 @@ final class EngineConversationSource: ConversationSource {
         ].joined()
     }
 
-    /// Content signature for pending rows and live/history reconciliation.
-    /// Persisted transcript UUIDs take precedence for visible row identities.
+    /// Distinguish temporary main-session rows before a durable UUID exists.
     static func messageSignature(_ dto: MessageDto) -> String {
         func field(_ value: String) -> String { "\(value.utf8.count):\(value)" }
         func field(_ value: ClientTextDto) -> String {
@@ -6465,8 +6944,7 @@ final class EngineConversationSource: ConversationSource {
         from dtos: [MessageDto],
         sessionID: String,
         identityPrefix: String? = nil,
-        occurrenceOffsets: [String: Int] = [:],
-        wireIndices: [UInt64?] = [],
+        agentRows: [SessionAgentMessageRowDto]? = nil,
         finalizeOrphans: Bool = true,
         remoteFirstIndex: UInt64? = nil
     ) -> RestoredTranscript {
@@ -6539,21 +7017,23 @@ final class EngineConversationSource: ConversationSource {
 
         for (dtoIndex, dto) in dtos.enumerated() {
             let messageIdentity: String
-            if let remoteFirstIndex {
+            if let agentRows {
+                messageIdentity = "\(identityPrefix)|row|\(agentRows[dtoIndex].messageUuid)"
+            } else if let remoteFirstIndex {
                 // Absolute wire positions keep repeated, UUID-less rows stable
                 // when identical messages are loaded before the visible anchor.
                 let index = remoteFirstIndex &+ UInt64(dtoIndex)
                 messageIdentity = dto.transcriptUuid ?? "\(identityPrefix)|message-index|\(index)"
             } else {
-                let wireSignature = messageSignature(dto)
-                let occurrence = occurrenceCounts[wireSignature] ?? occurrenceOffsets[wireSignature] ?? 0
-                occurrenceCounts[wireSignature] = occurrence + 1
-                out.wireSignatures.append(wireSignature)
-                let wireIndex = wireIndices.indices.contains(dtoIndex) ? wireIndices[dtoIndex] : nil
-                out.wireIndices.append(wireIndex)
-                messageIdentity = dto.transcriptUuid ?? wireIndex.map {
-                    "\(identityPrefix)|message-index|\($0)"
-                } ?? "\(identityPrefix)|message|\(wireSignature)|occurrence|\(occurrence)"
+                if let uuid = dto.transcriptUuid {
+                    messageIdentity = uuid
+                } else {
+                    // Main-session transient projections have no durable row UUID.
+                    let signature = messageSignature(dto)
+                    let occurrence = occurrenceCounts[signature, default: 0]
+                    occurrenceCounts[signature] = occurrence + 1
+                    messageIdentity = "\(identityPrefix)|message|\(signature)|occurrence|\(occurrence)"
+                }
             }
             if let fire = dto.loopWakeup {
                 finishPendingRun(before: dtoIndex)
@@ -6697,7 +7177,6 @@ final class EngineConversationSource: ConversationSource {
                         merged.questionAnswers = isError ? nil : ConversationAnsweredQuestion.parse(tool: tool, json: resultJson)
                         merged.localApp = isError ? nil : PublishedLocalApp.parse(tool: tool, json: resultJson)
                         merged.images = status == .completed ? ToolImages.parse(tool: existing.tool, json: resultJson) : []
-                        merged.skillBody = isError ? nil : ConversationSkillInstructions.body(tool: tool, json: resultJson)
                         merged.spawnedAgentID = ConversationExecutionParsing.spawnedAgentID(tool: tool, resultJson: resultJson)
                         pendingRun?.tools[index] = merged
                     } else {
@@ -6712,7 +7191,6 @@ final class EngineConversationSource: ConversationSource {
                             spawnedAgentID: ConversationExecutionParsing.spawnedAgentID(tool: tool, resultJson: resultJson),
                             questionAnswers: isError ? nil : ConversationAnsweredQuestion.parse(tool: tool, json: resultJson),
                             localApp: isError ? nil : PublishedLocalApp.parse(tool: tool, json: resultJson),
-                            skillBody: isError ? nil : ConversationSkillInstructions.body(tool: tool, json: resultJson),
                             images: status == .completed ? ToolImages.parse(tool: tool, json: resultJson) : []
                         )
                         pendingRun?.tools.append(trace)
@@ -6782,11 +7260,10 @@ final class EngineConversationSource: ConversationSource {
                 return String(localized: "chat_redacted_thinking")
             case .compactBoundary:
                 return String(localized: "chat_compacted_label")
-            case let .toolUse(_, tool, _, header):
-                // Prefer the engine's derived title so the compatibility
-                // transcript (voice / setup surfaces) reads the same as the UI.
+            case let .toolUse(_, _, _, header):
+                // The voice summary uses the same structured title as the transcript.
                 return ToolDisplayText.title(header)
-            case let .toolResult(_, tool, isError, _, display):
+            case let .toolResult(_, _, isError, _, display):
                 let body = ToolDisplayText.headline(display)
                     ?? String(localized: isError ? "chat_tool_result_failed" : "chat_tool_result_completed")
                 return isError ? body : String(localized: "chat_tool_result_summary \(body)")
@@ -6883,18 +7360,16 @@ final class EngineConversationSource: ConversationSource {
     /// successful explicit switch in the shared engine owns persistence.
     private func applyActiveModel(_ id: String, source: ClientTextDto? = nil) {
         guard !id.isEmpty else { return }
+        if model.activeModelId != id { model.proactivity = nil }
         model.activeModelId = id
         model.activeModelSource = source.map(Self.displayText)
         refreshAudioSessionContext()
-        if let opt = MockData.models.first(where: { $0.id == id || $0.name == id }) {
-            model.model = opt
-        }
     }
 
     /// Keep the model chip on the confirmed selection until ModelChanged
     /// arrives. A failed control command must not terminate the active reply.
     func setModel(_ id: String) {
-        guard !id.isEmpty, id != model.activeModelId else { return }
+        guard !changingSessionAccount, !id.isEmpty, id != model.activeModelId else { return }
         model.controlsError = nil
         Task { [weak self] in
             guard let self else { return }
@@ -6902,6 +7377,38 @@ final class EngineConversationSource: ConversationSource {
                 try await self.submitCommand(.setModel(model: id.clientTextDto))
             } catch {
                 self.model.controlsError = String(localized: "chat_switch_model_failed \(error)")
+            }
+        }
+    }
+
+    func changeProactivity(_ action: ConversationProactivity.Action) {
+        guard let control = model.proactivity, !isSideChat, !model.planActive,
+              pendingPlanMode == nil, !model.controlsPending, !model.streaming,
+              !model.slashCommandPending, !model.sessionTransitionPending,
+              !hasActiveRealtimeAudio, isAvailableForPrompts else { return }
+        let command: ClientCommand
+        switch action {
+        case .enable(let enabled):
+            guard enabled != control.optedIn, !enabled || control.optInAvailable else { return }
+            command = .initializeProactivity(proactivity: enabled, reinitialize: nil)
+        case .select(let level):
+            guard control.optedIn, control.selectorGate, control.level != level,
+                  ["ask", "default", "proactive"].contains(level) else { return }
+            // A previous full-access confirmation must not elevate a later level change.
+            command = .setProactivityLevel(level: level, offerBypass: false)
+        }
+        let epoch = sessionEpoch
+        model.controlsPending = true
+        model.controlsError = nil
+        Task { [weak self] in
+            guard let self, self.sessionEpoch == epoch else { return }
+            defer { if self.sessionEpoch == epoch { self.model.controlsPending = false } }
+            guard self.model.proactivity == control, !self.model.sessionTransitionPending,
+                  !self.model.planActive, self.isAvailableForPrompts else { return }
+            do {
+                try await self.submitCommand(command, expectedSessionEpoch: epoch)
+            } catch {
+                if self.sessionEpoch == epoch { self.model.controlsError = error.localizedDescription }
             }
         }
     }
@@ -7023,7 +7530,7 @@ final class EngineConversationSource: ConversationSource {
     /// retaining the old transcript and correlator until the host confirms
     /// release. Only then is the transcript reset for the selected session.
     func openSession(_ session: SessionRef) {
-        guard !isSideChat, authoringOwner == nil, !model.authoringBindingPending else { return }
+        guard !isSideChat, authoringOwner == nil, !model.authoringBindingPending, model.withdrawingQueuedPrompt == nil else { return }
         guard unresolvedRecoveryTurnID == nil,
               pauseAcknowledgements.isEmpty
         else { return }
@@ -7048,6 +7555,41 @@ final class EngineConversationSource: ConversationSource {
         try beginWorkspaceMutation()
         defer { workspaceMutationsInFlight -= 1 }
         try await performWorkspaceChange(path, expectedSessionID: expectedSessionID)
+    }
+
+    var acceptsForegroundSurface: Bool {
+        handle != nil && listener != nil && !isSideChat && !isRemoteProjection && isAvailableForPrompts
+            && model.sessionModeKnown && !model.activeSessionId.isEmpty && !model.sessionTransitionPending
+    }
+
+    func attachForegroundSurface(_ surface: MobileUISurface) {
+        guard acceptsForegroundSurface, let handle else { return }
+        surface.attach { [weak self, weak handle] command in
+            guard let handle else { return }
+            if case .uiAttach = command {
+                guard let self, self.handle === handle, self.acceptsForegroundSurface else { return }
+            }
+            try await handle.submit(command: command)
+        }
+    }
+
+    func prepareSessionMetadata(sessionID: String, transcriptPath: String, mode: SessionMode) async throws -> SessionMetadataEdit {
+        let handle = try await ensureHandle()
+        guard !isRetiredForReconnect, isAvailableForPrompts, !model.sessionTransitionPending else {
+            throw SessionHost.OwnershipError.sourceIdentityMismatch
+        }
+        let receipt = try await handle.captureWorkspaceMetadata(sessionId: sessionID, transcriptPath: transcriptPath, mode: mode.dto)
+        return { [weak self] title in
+            guard let self, self.handle === handle, !self.isRetiredForReconnect,
+                  self.isAvailableForPrompts, !self.model.sessionTransitionPending else {
+                throw SessionHost.OwnershipError.sourceIdentityMismatch
+            }
+            if let title {
+                try await handle.renameWorkspaceSession(receipt: receipt, title: title)
+            } else {
+                try await handle.touchWorkspaceSession(receipt: receipt)
+            }
+        }
     }
 
     private func beginWorkspaceMutation() throws {
@@ -7109,7 +7651,7 @@ final class EngineConversationSource: ConversationSource {
     }
 
     func resumeSession(_ uuid: String) {
-        guard !isSideChat, authoringOwner == nil, !model.authoringBindingPending else { return }
+        guard !isSideChat, authoringOwner == nil, !model.authoringBindingPending, model.withdrawingQueuedPrompt == nil else { return }
         guard !uuid.isEmpty,
               unresolvedRecoveryTurnID == nil,
               pauseAcknowledgements.isEmpty
@@ -7186,6 +7728,7 @@ final class EngineConversationSource: ConversationSource {
             self.durableLookupPending = false
             self.durableCheckpointOwners[record.turnID] = owner
             self.acceptedQueuedTurns.removeValue(forKey: record.turnID)
+            self.removeQueuedEditor(record.turnID)
             self.unconfirmedQueuedTurnIDs.remove(record.turnID)
             self.currentTurnId = record.turnID
             self.activeTurnEpoch = epoch

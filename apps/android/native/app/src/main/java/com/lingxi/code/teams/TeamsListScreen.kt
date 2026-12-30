@@ -39,6 +39,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.key
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -100,10 +101,17 @@ internal fun TeamsListScreen(
     onReviewTask: (String) -> Unit = {},
     onDiscardCommand: (String) -> Unit = {},
     modifier: Modifier = Modifier,
-    projectedUnread: Map<String, ConversationUnread>? = null,
+    projectedUnread: Map<String, ConversationUnread> = emptyMap(),
     onLoadConversations: (all: Boolean) -> Unit = {},
+    reportModel: TeamMessagingModel? = null,
 ) {
     val team = teams.teams.firstOrNull { it.id == teams.selectedId }
+    var showingReport by remember(team?.id, team?.generation, uid) { mutableStateOf(false) }
+    if (showingReport && team != null && reportModel != null && !messaging.revoked) {
+        key(team.id, team.generation, uid, reportModel) {
+            TeamTaskReportExport(reportModel, team, uid, !messaging.offline) { showingReport = false }
+        }
+    }
     val members = teams.detail?.members.orEmpty()
     val strings = rememberTeamsListStrings()
     val conversations = messaging.cache?.conversations.orEmpty()
@@ -120,8 +128,7 @@ internal fun TeamsListScreen(
     val labels = remember(conversations, roster, uid, strings) { TeamsListLogic.conversationLabels(conversations, roster, uid, strings) }
     val visible = remember(conversations, labels, query) { conversations.filter { TeamsListLogic.conversationMatches(labels[it.id].orEmpty(), query) } }
     val groups = remember(visible, uid) { TeamsListLogic.groupConversations(visible, uid) }
-    val unreadOf = { c: TeamMessageConversation -> projectedUnread?.get(c.id)
-        ?: ConversationUnread(if (projectedUnread == null && messaging.readsReady) TeamsListLogic.unreadCount(c) else 0) }
+    val unreadOf = { c: TeamMessageConversation -> projectedUnread[c.id] ?: ConversationUnread(0) }
     val online = !messaging.offline
     val otherTeamsUnread = unreadByTeam.any { (id, unread) -> id != teams.selectedId && unread.active }
     val invalid = messaging.error == "INVALID_DATA" || messaging.error == "INVALID_MESSAGE_SNAPSHOT"
@@ -208,8 +215,15 @@ internal fun TeamsListScreen(
                             }
                         }
                     }
-                    if (query.isBlank() && messaging.tasks.isNotEmpty()) {
-                        item(key = "tasks") { Text(stringResource(R.string.teams_recent_tasks), Modifier.padding(16.dp).semantics { heading() }, style = MaterialTheme.typography.titleSmall) }
+                    if (query.isBlank() && (messaging.tasks.isNotEmpty() || reportModel != null)) {
+                        item(key = "tasks") {
+                            Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                                Text(stringResource(R.string.teams_recent_tasks), Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall)
+                                if (reportModel != null && team != null) TextButton(
+                                    onClick = { showingReport = true }, enabled = online && !messaging.revoked,
+                                ) { Text(stringResource(R.string.teams_report_export)) }
+                            }
+                        }
                         items(messaging.tasks, key = { "task-${it.taskId}" }) { task ->
                             val bot = roster.botsById[task.sharedBotId]
                             TeamTaskCard(
@@ -219,6 +233,11 @@ internal fun TeamsListScreen(
                                 // A card in the list has no message column around it: it takes the list's own 16 dp edge.
                                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                             )
+                            if (task.conversationId in labels && task.conversationId != openConversationId) {
+                                TextButton(onClick = { onOpenConversation(task.conversationId) }, modifier = Modifier.padding(horizontal = 12.dp)) {
+                                    Text(stringResource(R.string.inbox_open_conversation))
+                                }
+                            }
                         }
                     }
                     items(messaging.cache?.commands.orEmpty().filter { it.has("error") }, key = { "command-${it.getString("commandId")}" }) { command ->

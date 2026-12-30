@@ -47,16 +47,6 @@ struct Cron: Identifiable, Equatable {
     let enabled: Bool
 }
 
-struct ModelOption: Identifiable, Equatable {
-    let id: String
-    let name: String
-    let desc: String
-    let tag: String
-    let color: Color
-    /// Name with the "Lingxi-" prefix stripped (composer chip label).
-    var shortName: String { name.replacingOccurrences(of: "Lingxi-", with: "") }
-}
-
 struct ModelRuntimeDetails: Identifiable, Equatable {
     let reference: String
     let providerId: String
@@ -543,6 +533,8 @@ struct MessageImage: Identifiable, Equatable {
 
 struct Message: Identifiable, Equatable {
     let id: UUID
+    /// The model serving this block, independent of the user's picker selection.
+    var servedModel: String? = nil
     /// Persisted transcript record identity, shared by all its projected rows.
     var transcriptUUID: UUID? = nil
     var sentAtMs: Int64? = nil
@@ -740,13 +732,6 @@ enum MockData {
         .init(id: "cr2", wsId: "work", title: "周报自动生成", cron: "每周五 17:00", next: "周五 17:00",  desc: "git 提交 + 日历 → 周报草稿", enabled: true),
         .init(id: "cr3", wsId: "work", title: "客户反馈周聚合", cron: "每周一 09:00", next: "下周一 09:00", desc: "7 天工单聚类 + 情感分析", enabled: true),
         .init(id: "cr4", wsId: "work", title: "凌晨日志巡检", cron: "每日 03:00",   next: "— 已暂停",     desc: "错误日志分类 + 告警", enabled: false),
-    ]
-
-    static let models: [ModelOption] = [
-        .init(id: "lx-72b",   name: "Lingxi-72B",   desc: "主力", tag: "默认", color: Color(srgb: 0.4340, 0.5865, 1.0000)),
-        .init(id: "lx-72b-r", name: "Lingxi-72B-R", desc: "推理", tag: "慢",   color: Color(srgb: 0.8090, 0.4552, 0.8891)),
-        .init(id: "lx-32b",   name: "Lingxi-32B",   desc: "高速", tag: "快",   color: Color(srgb: 0.0000, 0.7601, 0.7664)),
-        .init(id: "lx-code",  name: "Lingxi-Code",  desc: "代码", tag: "编程", color: Color(srgb: 0.2085, 0.7571, 0.4656)),
     ]
 
     static let messagesDefault: [Message] = [

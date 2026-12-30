@@ -40,6 +40,8 @@ struct ModelPickerSheet: View {
     var showsFastMode = true
     var usesLocalAccountCatalog = true
     var accountUsage: [ChatAccountUsage]? = nil
+    var showEffortOptions = false
+    var sessionEngine: EngineConversationSource? = nil
     @State private var expandedAccounts = false
     @State private var showingAccountCode = false
 
@@ -66,20 +68,34 @@ struct ModelPickerSheet: View {
         return NavigationStack {
             List {
                 if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    if showEffortOptions { modelOptionsSection }
                     Section {
-                        NavigationLink {
-                            Form { modelOptionsSection }
-                                .navigationTitle("composer_model_options")
-                                .navigationBarTitleDisplayMode(.inline)
-                                .toolbar { closeToolbar }
-                        } label: {
-                            LabeledContent("composer_model_options") {
-                                Text(ModelDisplay.shortName(for: activeModelId))
-                                    .foregroundStyle(Color.secondary)
-                                    .multilineTextAlignment(.trailing)
+                        if !showEffortOptions {
+                            NavigationLink {
+                                Form { modelOptionsSection }
+                                    .navigationTitle("composer_model_options")
+                                    .navigationBarTitleDisplayMode(.inline)
+                                    .toolbar { closeToolbar }
+                            } label: {
+                                LabeledContent("composer_model_options") {
+                                    Text(ModelDisplay.shortName(for: activeModelId))
+                                        .foregroundStyle(Color.secondary)
+                                        .multilineTextAlignment(.trailing)
+                                }
                             }
+                            .accessibilityIdentifier("composer.model.options")
                         }
-                        .accessibilityIdentifier("composer.model.options")
+                        if usesLocalAccountCatalog, let sessionEngine, let owner = sessionEngine.sessionAccountOwner,
+                           owner.model == activeModelId {
+                            NavigationLink {
+                                SessionAccountPicker(engine: sessionEngine, owner: owner)
+                                    .id(owner)
+                            } label: {
+                                Label("composer_account_session", systemImage: "person.crop.circle")
+                            }
+                            .disabled(modelSwitchPending || controlsPending || fastModePending)
+                            .accessibilityIdentifier("composer.account.session")
+                        }
                         if usesLocalAccountCatalog, let accountUsage {
                             accountOverview(accountUsage)
                         }
@@ -315,6 +331,157 @@ struct ModelPickerSheet: View {
                 .accessibilityLabel(String(localized: "composer_model_details"))
                 .accessibilityValue(item.name)
                 .accessibilityIdentifier("composer.model.\(slot).info.\(reference)")
+            }
+        }
+    }
+}
+
+/// Session routing is separate from the existing account-management page.
+/// Choosing a row never edits account credentials or the global fallback order.
+private struct SessionAccountPicker: View {
+    struct Confirmation {
+        let action: SessionAccountDirectory.Action
+        let label: String
+        let reference: String
+    }
+
+    let engine: EngineConversationSource
+    let owner: EngineConversationSource.SessionAccountOwner
+    private let repository = ProviderAccountRepository.shared
+    @State private var selection: SessionAccountSelection?
+    @State private var ready = false
+    @State private var busy = false
+    @State private var failed = false
+    @State private var confirmation: Confirmation?
+
+    var body: some View {
+        let directory = ProviderRepository.shared.sessionAccounts(
+            model: owner.model, snapshot: repository.snapshot, selection: selection)
+        List {
+            if busy || (!ready && !failed) {
+                ProgressView("composer_model_updating")
+            }
+            if failed || repository.snapshotReadFailed {
+                Section {
+                    Label("composer_account_failed", systemImage: "exclamationmark.triangle")
+                        .font(.footnote).foregroundStyle(.secondary)
+                    Button("common_retry") { Task { await load(refresh: true) } }
+                }
+            }
+            if ready {
+                Section {
+                    Button { apply(.automatic) } label: {
+                        HStack {
+                            Text("composer_account_auto")
+                            Spacer()
+                            if selection == nil { Image(systemName: "checkmark") }
+                        }
+                    }
+                    .disabled(selection == nil)
+                    .accessibilityIdentifier("composer.account.auto")
+                }
+                if directory.rows.isEmpty {
+                    Text("composer_no_visible_models").foregroundStyle(.secondary)
+                }
+                ForEach(directory.rows) { row in
+                    accountSection(row, directory: directory)
+                }
+            }
+        }
+        .disabled(busy || repository.busy)
+        .navigationTitle("composer_account_session")
+        .navigationBarTitleDisplayMode(.inline)
+        .task(id: owner) { await load(refresh: false) }
+        .alert("composer_account_metered", isPresented: Binding(
+            get: { confirmation != nil }, set: { if !$0 { confirmation = nil } }
+        ), presenting: confirmation) { pending in
+            Button("common_cancel", role: .cancel) {}
+            Button("common_ok") { apply(pending.action, confirmed: true) }
+        } message: { pending in
+            Text(verbatim: pending.label + "\n" + pending.reference)
+        }
+    }
+
+    @ViewBuilder
+    private func accountSection(_ row: SessionAccountDirectory.Row, directory: SessionAccountDirectory) -> some View {
+        let pinned = directory.pinned?.id == row.id
+        Section {
+            if let target = row.models.first {
+                Button { choose(row, reference: target) } label: {
+                    VStack(alignment: .leading, spacing: 4) {
+                        if pinned {
+                            Label("composer_account_pinned", systemImage: "pin.fill")
+                        } else {
+                            Label("composer_account_pin", systemImage: "pin")
+                        }
+                        Text(verbatim: target).foregroundStyle(.secondary).font(.caption)
+                    }
+                }
+                .disabled(pinned)
+                .accessibilityIdentifier("composer.account.pin")
+            }
+            if directory.subscriptions.count > 1, directory.subscriptions.contains(where: { $0.id == row.id }) {
+                Button { apply(.prefer(row.id)) } label: {
+                    HStack {
+                        Text("composer_account_first")
+                        Spacer()
+                        if selection?.pinned == nil, selection?.order.first == row.id {
+                            Image(systemName: "checkmark")
+                        }
+                    }
+                }
+                .accessibilityIdentifier("composer.account.first")
+            }
+            DisclosureGroup("composer_account_models") {
+                ForEach(row.models, id: \.self) { reference in
+                    Button { choose(row, reference: reference) } label: {
+                        HStack {
+                            Text(verbatim: String(reference.drop(while: { $0 != "/" }).dropFirst()))
+                            Spacer()
+                            if pinned && reference == owner.model { Image(systemName: "checkmark") }
+                        }
+                    }
+                    .disabled(pinned && reference == owner.model)
+                }
+            }
+        } header: {
+            Text(verbatim: row.label + " · " + ModelDisplay.providerName(for: row.account.executionBindingId))
+                .textCase(nil)
+        }
+    }
+
+    private func choose(_ row: SessionAccountDirectory.Row, reference: String) {
+        let action = SessionAccountDirectory.Action.pin(row.id, reference)
+        if row.account.authKind == "api_key" {
+            confirmation = Confirmation(action: action, label: row.label, reference: reference)
+        } else {
+            apply(action)
+        }
+    }
+
+    private func load(refresh: Bool) async {
+        do {
+            if refresh { _ = await repository.refresh() }
+            let value = try await engine.sessionAccount(for: owner)
+            guard !Task.isCancelled, engine.sessionAccountOwner == owner else { return }
+            selection = value
+            ready = true
+            failed = false
+        } catch {
+            if !Task.isCancelled { failed = true }
+        }
+    }
+
+    private func apply(_ action: SessionAccountDirectory.Action, confirmed: Bool = false) {
+        guard ready, !busy, engine.sessionAccountOwner == owner else { return }
+        busy = true
+        Task {
+            defer { busy = false }
+            do {
+                try await engine.changeSessionAccount(action, owner: owner, previous: selection, confirmed: confirmed)
+                if engine.sessionAccountOwner == owner { await load(refresh: false) }
+            } catch {
+                if engine.sessionAccountOwner == owner { failed = true }
             }
         }
     }

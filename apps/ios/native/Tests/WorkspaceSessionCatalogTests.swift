@@ -50,6 +50,18 @@ final class WorkspaceSessionCatalogTests: XCTestCase {
         XCTAssertEqual(rows.map(\.id), ["visible"])
     }
 
+    func testArchivedAndPendingRowsRecognizeUUIDCase() {
+        let id = "11111111-aaaa-4333-8444-555555555555"
+        let alias = id.uppercased()
+        let old = EngineSession(id: alias, title: "Draft", mode: .chat, messageCount: 0,
+                                modifiedAt: nil, relativeTime: "")
+        XCTAssertTrue(WorkspaceGroupBuilder.mergedSessionRows(live: [old], cached: [cached(id, archived: true)]).isEmpty)
+        let pending = WorkspaceGroupBuilder.mergedSessionRows(live: [old], cached: [cached(id, pending: true)])
+        XCTAssertEqual(pending.map(\.title), ["First prompt"])
+        let confirmed = WorkspaceGroupBuilder.mergedSessionRows(live: [live(alias)], cached: [cached(id, pending: true)])
+        XCTAssertEqual(confirmed.map(\.title), ["Live"])
+    }
+
     func testRestoredPendingRowAppearsBeforeCatalogCatchesUp() {
         let rows = WorkspaceGroupBuilder.mergedSessionRows(
             live: [live("existing")],

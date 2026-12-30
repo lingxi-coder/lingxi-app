@@ -451,7 +451,7 @@ class AndroidConversationBackgroundExecution(context: Context) : ConversationBac
             }
             mainHandler.post {
                 com.lingxi.code.inbox.InboxController.get(appContext)
-                    .captureBackgroundAssistant(snapshot.sessionId.removePrefix("sess:"), spec, inboxKind,
+                    .captureBackgroundAssistant(snapshot.sessionId, spec, inboxKind,
                         if (kind == NotificationKind.IdlePrompt || kind == NotificationKind.PermissionPrompt) 0 else null)
             }
             return
@@ -1126,12 +1126,14 @@ internal object ConversationHeadlessRecovery {
         val activeTaskIds = ConcurrentHashMap.newKeySet<String>().apply {
             addAll(snapshot.activeTaskIds)
         }
+        val recoveryTaskList = if (resumeSession) TaskListRefresh(snapshot.sessionId) else null
         val job = scope.launch(start = CoroutineStart.UNDISPATCHED) {
             val collector = launch(start = CoroutineStart.UNDISPATCHED) {
                 var monitoredSnapshot = snapshot
                 var monitoredTurnId = turnId
                 var actionMinimum = minimumActionStateIndex
                 var terminalAwaitingQueuedWork = false
+                var pendingList = recoveryTaskList
                 source.clientEvents.collect { event ->
                     source.queuedOwnerFor(event)?.takeIf { it != monitoredTurnId }?.let { successor ->
                         monitoredTurnId = successor
@@ -1226,11 +1228,25 @@ internal object ConversationHeadlessRecovery {
                         }
                         return@collect
                     }
+                    if (event is ClientEvent.TaskListComplete) {
+                        val refresh = pendingList?.takeIf { it.requestId == event.requestId } ?: return@collect
+                        pendingList = null
+                        if (event.error == null && refresh.complete(event.activeCount)) {
+                            activeTaskIds.retainAll(refresh.listed.keys + refresh.changed)
+                            if (!owner.headlessExecutorActive &&
+                                canSettleConversationAfterTaskUpdate(activeTaskIds, monitoredTurnId, recoveryStateCount.get(), source)
+                            ) settle(spec.ownerKey, context)
+                        }
+                        return@collect
+                    }
                     val taskStatus = when (event) {
                         is ClientEvent.TaskStatusChanged -> event.taskId to event.status
                         is ClientEvent.TaskRow -> event.task.taskId to event.task.status
+                        is ClientEvent.TaskLifecycle -> taskLifecycleReceipt(event.eventJson)?.let { it.id to it.status }
                         else -> null
                     } ?: return@collect
+                    if (event is ClientEvent.TaskRow) pendingList?.listed?.put(taskStatus.first, taskStatus.second)
+                    else pendingList?.changed?.add(taskStatus.first)
                     if (taskStatus.first !in activeTaskIds) return@collect
                     observedRecoverySignal.set(true)
                     when (taskStatus.second) {
@@ -1262,7 +1278,7 @@ internal object ConversationHeadlessRecovery {
                         discard(spec.ownerKey, source, context)
                         return@launch
                     }
-                runCatching { source.refreshExecutionStatus() }
+                runCatching { source.refreshExecutionStatus(checkNotNull(recoveryTaskList).requestId) }
                 owner.recoveryReady.complete(Unit)
                 // A user-requested stop clears the client recovery record. If no
                 // Attach state arrives, do not leave an orphan ongoing notification.

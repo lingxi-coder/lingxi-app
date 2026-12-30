@@ -150,7 +150,7 @@ internal fun ToolCallView(
             } else if (hasImages) {
                 Icon(Icons.Outlined.Image, contentDescription = null, tint = t.text3, modifier = Modifier.size(18.dp))
             } else {
-                com.lingxi.code.components.LXIcon(if (denial != null) com.lingxi.code.components.LXIconName.ShieldTerminal else toolIconName(call.header?.verb, call.tool),
+                com.lingxi.code.components.LXIcon(if (denial != null) com.lingxi.code.components.LXIconName.ShieldTerminal else toolIconName(call.header, call.tool),
                     size = 18.dp, color = if (denial != null) (if (t.isDark) Color(0xFFE9A56B) else Color(0xFFA64212)) else if (call.status == AgentToolStatus.Failed) t.danger else t.text3)
             }
             Spacer(Modifier.width(9.dp))

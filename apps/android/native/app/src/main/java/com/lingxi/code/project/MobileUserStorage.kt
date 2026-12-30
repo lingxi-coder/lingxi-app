@@ -97,10 +97,9 @@ object MobileUserStorage {
 
     /** Only a present, validated per-session manifest can grant a task content root. */
     fun verifiedScheduledWorkspace(context: Context, sessionId: String): ProjectWorkspace? {
-        val id = sessionId.removePrefix("sess:")
-        if (!runCatching { java.util.UUID.fromString(id).toString() == id }.getOrDefault(false)) return null
+        if (!runCatching { java.util.UUID.fromString(sessionId).toString() == sessionId }.getOrDefault(false)) return null
         val brand = File(directories(context).configHome)
-        val candidate = runCatching { scheduledWorkspace(context, id) }.getOrNull() ?: return null
+        val candidate = runCatching { scheduledWorkspace(context, sessionId) }.getOrNull() ?: return null
         val expectedContainer = File(brand.canonicalFile.parentFile, brand.name + "-workspaces/cron").toPath().toAbsolutePath().normalize()
         val actual = File(candidate.hostPath).toPath().toAbsolutePath().normalize()
         return candidate.takeIf { actual != expectedContainer && actual.startsWith(expectedContainer) }
@@ -109,7 +108,7 @@ object MobileUserStorage {
     fun scheduledWorkspace(context: Context, sessionId: String? = null): ProjectWorkspace {
         val paths = directories(context)
         val brandHome = File(paths.configHome)
-        val relative = sessionId?.removePrefix("sess:")?.let { id ->
+        val relative = sessionId?.let { id ->
             require(runCatching { java.util.UUID.fromString(id).toString() == id }.getOrDefault(false))
             val data = readScheduledManifest(brandHome, id)
             if (data == null) null else {

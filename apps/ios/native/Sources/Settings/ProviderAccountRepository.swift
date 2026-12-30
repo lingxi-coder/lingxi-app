@@ -32,6 +32,9 @@ struct ProviderAccount: Codable, Equatable, Identifiable {
     let userPriority: UInt32
     let configRevision: UInt64
     let identityGeneration: UInt64
+    // Decode the scope only. Credential slot names never belong in a picker.
+    struct CredentialScope: Codable, Equatable { let storeScope: String }
+    let credentialRef: CredentialScope
     var id: String { accountId }
 }
 
@@ -617,9 +620,8 @@ final class ProviderAccountRepository {
     }
 
     func modelIsAvailable(reference: String, canonicalModelId: String? = nil) -> Bool {
-        guard !snapshot.storeScope.isEmpty else { return true }
-        let parts = reference.split(separator: "/", maxSplits: 1).map(String.init)
-        guard parts.count == 2 else { return false }
+        let parts = reference.split(separator: "/", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
+        guard !snapshot.storeScope.isEmpty, parts.count == 2, !parts[0].isEmpty, !parts[1].isEmpty else { return false }
         return modelAvailability(bindingId: parts[0], modelId: canonicalModelId ?? parts[1])?.eligibleAccountIds.isEmpty == false
     }
 
@@ -677,5 +679,197 @@ final class ProviderAccountRepository {
 
     private static func decode(_ json: String) throws -> ProviderAccountSnapshot {
         try JSONDecoder().decode(ProviderAccountSnapshot.self, from: Data(json.utf8))
+    }
+}
+
+/// The engine persists this projection per session. Do not put it into the
+/// global provider policy, preferences or credential store.
+struct SessionAccountSelection: Codable, Equatable {
+    struct Identity: Codable, Hashable {
+        let accountId: String
+        let identityGeneration: UInt64
+
+        init(_ account: ProviderAccount) {
+            accountId = account.accountId
+            identityGeneration = account.identityGeneration
+        }
+    }
+    let storeScope: String
+    let providerId: String
+    let executionBindingId: String
+    let pinned: Identity?
+    let order: [Identity]
+
+    enum CodingKeys: CodingKey { case storeScope, providerId, executionBindingId, pinned, order }
+
+    func encode(to encoder: Encoder) throws {
+        var result = encoder.container(keyedBy: CodingKeys.self)
+        try result.encode(storeScope, forKey: .storeScope)
+        try result.encode(providerId, forKey: .providerId)
+        try result.encode(executionBindingId, forKey: .executionBindingId)
+        try result.encode(pinned, forKey: .pinned)
+        try result.encode(order, forKey: .order)
+    }
+}
+
+extension SessionAccountSelection {
+    init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        storeScope = try fields.decode(String.self, forKey: .storeScope)
+        providerId = try fields.decode(String.self, forKey: .providerId)
+        executionBindingId = try fields.decode(String.self, forKey: .executionBindingId)
+        pinned = try fields.decode(Identity?.self, forKey: .pinned)
+        order = try fields.decode([Identity].self, forKey: .order)
+        guard !storeScope.isEmpty, !providerId.isEmpty, !executionBindingId.isEmpty,
+              pinned != nil || !order.isEmpty, order.count <= 64,
+              pinned?.accountId.isEmpty != true, order.allSatisfy({ !$0.accountId.isEmpty }),
+              Set(order.map(\.accountId)).count == order.count else {
+            throw ProviderAccountError.invalidResponse
+        }
+    }
+}
+
+struct SessionAccountRequest: Encodable, Equatable {
+    let action = "set_session_account"
+    let expectedRevision: UInt64
+    let storeScope: String
+    let expectedModel: String
+    let targetModel: String
+    let selection: SessionAccountSelection?
+    let confirmMetered: Bool
+
+    enum CodingKeys: CodingKey {
+        case action, expectedRevision, storeScope, expectedModel, targetModel, selection, confirmMetered
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var result = encoder.container(keyedBy: CodingKeys.self)
+        try result.encode(action, forKey: .action)
+        try result.encode(expectedRevision, forKey: .expectedRevision)
+        try result.encode(storeScope, forKey: .storeScope)
+        try result.encode(expectedModel, forKey: .expectedModel)
+        try result.encode(targetModel, forKey: .targetModel)
+        try result.encode(selection, forKey: .selection) // Explicit null clears a pin and the session order.
+        try result.encode(confirmMetered, forKey: .confirmMetered)
+    }
+}
+
+/// A model row is usable by an account only on that account's own binding.
+/// In particular, a subscription's API-key fallback is not a subscription.
+struct SessionAccountDirectory {
+    typealias Identity = SessionAccountSelection.Identity
+    enum Action: Equatable {
+        case automatic
+        case pin(Identity, String)
+        case prefer(Identity)
+    }
+    struct Row: Identifiable {
+        let account: ProviderAccount
+        let label: String
+        let models: [String]
+        var id: Identity { Identity(account) }
+        var subscription: Bool { account.executionBindingId == "openai-chatgpt" && account.authKind == "oauth" }
+    }
+
+    let current: String
+    let storeScope: String
+    let revision: UInt64
+    let rows: [Row]
+    let selection: SessionAccountSelection?
+
+    static func binding(_ model: String) -> String {
+        guard let slash = model.firstIndex(of: "/"), slash != model.startIndex, model.index(after: slash) < model.endIndex else { return "" }
+        let profile = String(model[..<slash])
+        return profile == "builtin" ? "anthropic" : profile
+    }
+
+    init(current: String, snapshot: ProviderAccountSnapshot, selection: SessionAccountSelection?,
+         visible: Set<String>, defaults: [String: String] = [:]) {
+        self.current = current
+        storeScope = snapshot.storeScope
+        revision = snapshot.configRevision
+        let active = Self.binding(current)
+        let wire = String(current.drop(while: { $0 != "/" }).dropFirst())
+        let accounts = snapshot.accounts.filter {
+            $0.enabled && !$0.accountId.isEmpty && !$0.executionBindingId.isEmpty &&
+                !$0.providerId.isEmpty && !snapshot.storeScope.isEmpty && $0.credentialRef.storeScope == snapshot.storeScope
+        }.sorted {
+            $0.userPriority == $1.userPriority ? $0.accountId < $1.accountId : $0.userPriority < $1.userPriority
+        }
+        let entries = accounts.compactMap { account -> Row? in
+            let binding = account.executionBindingId
+            guard accounts.filter({ $0.accountId == account.accountId }).count == 1 else { return nil }
+            var seen = Set<String>()
+            var models = snapshot.modelAvailability.compactMap { model -> String? in
+                guard model.executionBindingId == binding, model.providerId == account.providerId,
+                      !model.modelId.isEmpty, model.eligibleAccountIds.contains(account.accountId),
+                      !model.forbiddenAccountIds.contains(account.accountId), seen.insert(model.modelId).inserted else { return nil }
+                if binding == active, model.modelId == wire { return current }
+                let reference = binding + "/" + model.modelId
+                return visible.contains(reference) ? reference : nil
+            }
+            guard !models.isEmpty else { return nil }
+            let preferred = [wire, defaults[binding]].compactMap { $0 }.map { binding + "/" + $0 }
+            if let first = ([current] + preferred).first(where: { models.contains($0) }),
+               let index = models.firstIndex(of: first) { models.insert(models.remove(at: index), at: 0) }
+            let peers = accounts.filter { $0.executionBindingId == binding && $0.displayName == account.displayName }
+            let name = account.displayName.isEmpty ? binding : account.displayName
+            let label = peers.count > 1 ? name + " (\((peers.firstIndex(of: account) ?? 0) + 1))" : name
+            return Row(account: account, label: label, models: models)
+        }
+        let choice = selection.flatMap { choice -> SessionAccountSelection? in
+            guard choice.storeScope == snapshot.storeScope, choice.executionBindingId == active else { return nil }
+            return choice
+        }
+        self.selection = choice
+        let order = choice?.order ?? []
+        let provider = accounts.first { $0.executionBindingId == active }?.providerId ?? active
+        rows = entries.sorted { left, right in
+            let a = left.account.providerId == provider, b = right.account.providerId == provider
+            if a != b { return a }
+            if left.subscription != right.subscription { return left.subscription }
+            return (order.firstIndex(of: left.id) ?? order.count) < (order.firstIndex(of: right.id) ?? order.count)
+        }
+    }
+
+    var pinned: Row? {
+        rows.first { $0.id == selection?.pinned && $0.account.providerId == selection?.providerId && $0.models.contains(current) }
+    }
+
+    var subscriptions: [Row] { rows.filter { $0.subscription && $0.models.contains(current) } }
+
+    func request(_ action: Action, confirmed: Bool = false) throws -> SessionAccountRequest {
+        guard !storeScope.isEmpty, !Self.binding(current).isEmpty else { throw ProviderAccountError.invalidResponse }
+        let target: String
+        let next: SessionAccountSelection?
+        var metered = false
+        switch action {
+        case .automatic:
+            target = current
+            next = nil
+        case let .pin(id, model):
+            guard let row = rows.first(where: { $0.id == id }), row.models.contains(model) else {
+                throw ProviderAccountError.unavailable
+            }
+            metered = row.account.authKind == "api_key"
+            guard !metered || confirmed else { throw ProviderAccountError.unavailable }
+            target = model
+            let order = (selection?.order ?? []).filter { item in
+                rows.contains { $0.subscription && $0.id == item && $0.account.executionBindingId == row.account.executionBindingId }
+            }
+            next = .init(storeScope: storeScope, providerId: row.account.providerId,
+                         executionBindingId: row.account.executionBindingId, pinned: id, order: order)
+        case .prefer(let id):
+            let peers = subscriptions
+            guard let row = peers.first(where: { $0.id == id }), peers.count > 1, peers.count <= 64 else {
+                throw ProviderAccountError.unavailable
+            }
+            target = current
+            next = .init(storeScope: storeScope, providerId: row.account.providerId,
+                         executionBindingId: row.account.executionBindingId, pinned: nil,
+                         order: [id] + peers.map(\.id).filter { $0 != id })
+        }
+        return SessionAccountRequest(expectedRevision: revision, storeScope: storeScope, expectedModel: current,
+                                     targetModel: target, selection: next, confirmMetered: metered)
     }
 }

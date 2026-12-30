@@ -9,7 +9,6 @@ private struct LinuxRuntimeCommandFailure: Error, LocalizedError {
 private enum LinuxRuntimeBridge {
     actor HandleCache {
         private struct Key: Equatable {
-            let mode: String
             let managedRoot: String
             let workspaceHostPath: String
             let stableWorkspaceID: String
@@ -20,7 +19,6 @@ private enum LinuxRuntimeBridge {
             let authorizationDigest: String?
 
             init(_ config: IosMobileLinuxConfigFfi) {
-                mode = String(describing: config.mode)
                 managedRoot = config.managedRoot
                 workspaceHostPath = config.workspaceHostPath
                 stableWorkspaceID = config.stableWorkspaceId
@@ -56,7 +54,7 @@ private enum LinuxRuntimeBridge {
 
     private static let cache = HandleCache()
 
-    private static func config(for mode: LinuxRuntimeMode) throws -> IosMobileLinuxConfigFfi {
+    private static func config() throws -> IosMobileLinuxConfigFfi {
         LXISHRuntimeResourceBootstrap.prepare()
         let manifest = try LXISHRuntimeBundleMetadata.current()
         // The shared helpers, not local re-derivations: this page and the
@@ -91,69 +89,54 @@ private enum LinuxRuntimeBridge {
         )
     }
 
-    static func load(mode: LinuxRuntimeMode) async -> LinuxRuntimeState {
+    static func inspect(_ action: LinuxRuntimeAction) async -> LinuxRuntimeState {
         #if targetEnvironment(simulator)
-            return simulatorState(mode: mode, action: .refresh)
+        return simulatorState(action: action)
         #else
         let cfg: IosMobileLinuxConfigFfi
-        do { cfg = try config(for: mode) }
-        catch { return unavailableBundleState(mode: mode, action: .refresh, error: error) }
-        let handle = try? await cache.handle(for: cfg)
-        let capability: MobileLinuxCapabilityFfi
-        let status: MobileLinuxStatusFfi
-        let tasks: [MobileLinuxTaskFfi]
-        if let handle {
-            capability = await handle.capability()
-            status = (try? await handle.status()) ?? iosMobileLinuxStatus(config: cfg)
-            tasks = (try? await handle.listTasks()) ?? []
-        } else {
-            capability = probeIosMobileLinux(config: cfg)
-            status = iosMobileLinuxStatus(config: cfg)
-            tasks = []
+        do { cfg = try config() }
+        catch { return unavailableBundleState(action: action, error: error) }
+        do {
+            let handle = try await cache.handle(for: cfg)
+            let capability = try await handle.capability()
+            let status: MobileLinuxStatusFfi
+            if action == .verify { status = try await handle.verifyRootfs() }
+            else { status = try await handle.status() }
+            let tasks = capability.available && status.state == .ready ? try await handle.listTasks() : []
+            return map(capability: capability, status: status, action: action, tasks: tasks)
+        } catch {
+            var state = LinuxRuntimeState()
+            if let failure = error as? MobileLinuxOperationFfiError, case let .LicenseBlocked(message) = failure {
+                state.rootfsState = .blockedByLicense
+                state.summary = String(localized: "settings_linux_summary_blocked_license")
+                state.detail = message
+            } else {
+                state.rootfsState = .unsupported
+                state.summary = String(localized: "settings_linux_summary_unavailable")
+                state.detail = String(describing: error)
+            }
+            state.lastAction = action
+            state.lastActionMessage = state.detail
+            return state
         }
-        return map(mode: mode, capability: capability, status: status, action: .refresh, tasks: tasks)
         #endif
     }
 
-    static func verify(mode: LinuxRuntimeMode) async -> LinuxRuntimeState {
-        #if targetEnvironment(simulator)
-            return simulatorState(mode: mode, action: .verify)
-        #else
-        let cfg: IosMobileLinuxConfigFfi
-        do { cfg = try config(for: mode) }
-        catch { return unavailableBundleState(mode: mode, action: .verify, error: error) }
-        let handle = try? await cache.handle(for: cfg)
-        let capability: MobileLinuxCapabilityFfi
-        let status: MobileLinuxStatusFfi
-        let tasks: [MobileLinuxTaskFfi]
-        if let handle {
-            capability = await handle.capability()
-            status = (try? await handle.verifyRootfs()) ?? verifyIosMobileLinux(config: cfg)
-            tasks = (try? await handle.listTasks()) ?? []
-        } else {
-            capability = probeIosMobileLinux(config: cfg)
-            status = verifyIosMobileLinux(config: cfg)
-            tasks = []
-        }
-        return map(mode: mode, capability: capability, status: status, action: .verify, tasks: tasks)
-        #endif
+    static func repair() async throws -> LinuxRuntimeState {
+        try await maintain(action: .repair)
     }
 
-    static func repair(mode: LinuxRuntimeMode) async throws -> LinuxRuntimeState {
-        try await maintain(mode: mode, action: .repair)
+    static func reset() async throws -> LinuxRuntimeState {
+        try await maintain(action: .reset)
     }
 
-    static func reset(mode: LinuxRuntimeMode) async throws -> LinuxRuntimeState {
-        try await maintain(mode: mode, action: .reset)
-    }
-
-    private static func maintain(mode: LinuxRuntimeMode, action: LinuxRuntimeAction) async throws -> LinuxRuntimeState {
+    private static func maintain(action: LinuxRuntimeAction) async throws -> LinuxRuntimeState {
         #if targetEnvironment(simulator)
         throw LinuxRuntimeCommandFailure(message: String(localized: "settings_linux_simulator_unavailable"))
         #else
-        let cfg = try config(for: mode)
+        let cfg = try config()
         let handle = try await cache.handle(for: cfg)
-        let capability = await handle.capability()
+        let capability = try await handle.capability()
         let tasks = try await handle.listTasks()
         let running = tasks.filter { $0.state == .running }
         guard running.isEmpty else {
@@ -166,57 +149,16 @@ private enum LinuxRuntimeBridge {
         if action == .repair { status = try await handle.repairRootfs() }
         else { status = try await handle.resetRootfs() }
         let remaining = try await handle.listTasks()
-        return map(mode: mode, capability: capability, status: status, action: action, tasks: remaining)
+        return map(capability: capability, status: status, action: action, tasks: remaining)
         #endif
     }
 
-    static func runCommand(
-        mode: LinuxRuntimeMode,
-        command: String
-    ) async -> Result<LinuxTerminalLine, LinuxRuntimeCommandFailure> {
-        #if targetEnvironment(simulator)
-            return .failure(
-                LinuxRuntimeCommandFailure(message: String(localized: "settings_linux_simulator_unavailable"))
-            )
-        #else
-        do {
-            let cfg = try config(for: mode)
-            let handle = try await cache.handle(for: cfg)
-            let result = try await handle.runCommand(
-                request: MobileLinuxCommandRequestFfi(
-                    command: "/bin/sh",
-                    args: ["-lc", command],
-                    cwd: LXISHGuestPaths.workspace(cfg.stableWorkspaceId),
-                    env: [:],
-                    stdin: nil,
-                    timeoutMs: 30_000,
-                    network: .allowed,
-                    mounts: []
-                )
-            )
-            let combined = [result.stdout, result.stderr]
-                .filter { !$0.isEmpty }
-                .joined(separator: "\n")
-            return .success(
-                LinuxTerminalLine(
-                    streamID: "run-preview",
-                    source: "run",
-                    text: combined.isEmpty ? String(localized: "settings_linux_no_output") : combined,
-                    isError: result.exitCode != 0 || result.timedOut || result.cancelled
-                )
-            )
-        } catch {
-            return .failure(LinuxRuntimeCommandFailure(message: String(describing: error)))
-        }
-        #endif
-    }
-
-    static func refreshTasks(mode: LinuxRuntimeMode) async -> Result<LinuxRuntimeTaskOperationResult, LinuxRuntimeTaskOperationFailure> {
+    static func refreshTasks() async -> Result<LinuxRuntimeTaskOperationResult, LinuxRuntimeTaskOperationFailure> {
         #if targetEnvironment(simulator)
             return .failure(LinuxRuntimeTaskOperationFailure(message: String(localized: "settings_linux_simulator_unavailable")))
         #else
         do {
-            let cfg = try config(for: mode)
+            let cfg = try config()
             let handle = try await cache.handle(for: cfg)
             let tasks = try await handle.listTasks().map(mapTask)
             let message = tasks.isEmpty ? String(localized: "settings_linux_no_guest_tasks") : String(localized: "settings_linux_refresh_tasks")
@@ -228,14 +170,13 @@ private enum LinuxRuntimeBridge {
     }
 
     static func stopTask(
-        mode: LinuxRuntimeMode,
         taskID: String
     ) async -> Result<LinuxRuntimeTaskOperationResult, LinuxRuntimeTaskOperationFailure> {
         #if targetEnvironment(simulator)
             return .failure(LinuxRuntimeTaskOperationFailure(message: String(localized: "settings_linux_simulator_unavailable")))
         #else
         do {
-            let cfg = try config(for: mode)
+            let cfg = try config()
             let handle = try await cache.handle(for: cfg)
             let stopped = try await handle.killTask(taskId: taskID)
             let tasks = try await handle.listTasks().map(mapTask)
@@ -248,7 +189,6 @@ private enum LinuxRuntimeBridge {
     }
 
     private static func map(
-        mode: LinuxRuntimeMode,
         capability: MobileLinuxCapabilityFfi,
         status: MobileLinuxStatusFfi,
         action: LinuxRuntimeAction,
@@ -267,7 +207,6 @@ private enum LinuxRuntimeBridge {
             summary = String(localized: "settings_linux_summary_unavailable")
         }
         return LinuxRuntimeState(
-            selectedMode: mode,
             backend: status.backend,
             rootfsState: map(status.state),
             version: status.version,
@@ -327,8 +266,8 @@ private enum LinuxRuntimeBridge {
         )
     }
 
-    private static func simulatorState(mode: LinuxRuntimeMode, action: LinuxRuntimeAction) -> LinuxRuntimeState {
-        var state = LinuxRuntimeState(selectedMode: mode)
+    private static func simulatorState(action: LinuxRuntimeAction) -> LinuxRuntimeState {
+        var state = LinuxRuntimeState()
         state.backend = "ios-ish"
         state.rootfsState = .unsupported
         state.summary = String(localized: "settings_linux_simulator_unavailable")
@@ -338,8 +277,8 @@ private enum LinuxRuntimeBridge {
         return state
     }
 
-    private static func unavailableBundleState(mode: LinuxRuntimeMode, action: LinuxRuntimeAction, error: Error) -> LinuxRuntimeState {
-        var state = LinuxRuntimeState(selectedMode: mode)
+    private static func unavailableBundleState(action: LinuxRuntimeAction, error: Error) -> LinuxRuntimeState {
+        var state = LinuxRuntimeState()
         state.backend = "ios-ish"
         let missing = (error as? LXISHRuntimeBundleManifestError) == .missing
         state.rootfsState = missing ? .missing : .corrupt
@@ -352,8 +291,8 @@ private enum LinuxRuntimeBridge {
 }
 
 private struct LinuxRuntimeBridgeTaskOperator: LinuxRuntimeTaskOperating {
-    func refreshTasks(mode: LinuxRuntimeMode) async throws -> LinuxRuntimeTaskOperationResult {
-        switch await LinuxRuntimeBridge.refreshTasks(mode: mode) {
+    func refreshTasks() async throws -> LinuxRuntimeTaskOperationResult {
+        switch await LinuxRuntimeBridge.refreshTasks() {
         case .success(let result):
             return result
         case .failure(let error):
@@ -361,8 +300,8 @@ private struct LinuxRuntimeBridgeTaskOperator: LinuxRuntimeTaskOperating {
         }
     }
 
-    func stopTask(mode: LinuxRuntimeMode, taskID: String) async throws -> LinuxRuntimeTaskOperationResult {
-        switch await LinuxRuntimeBridge.stopTask(mode: mode, taskID: taskID) {
+    func stopTask(taskID: String) async throws -> LinuxRuntimeTaskOperationResult {
+        switch await LinuxRuntimeBridge.stopTask(taskID: taskID) {
         case .success(let result):
             return result
         case .failure(let error):
@@ -381,7 +320,6 @@ struct LinuxRuntimePage: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             blurb
-            modeSection
             statusSection
             maintenanceSection
             terminalSection
@@ -390,9 +328,9 @@ struct LinuxRuntimePage: View {
             workspaceSection
             safetySection
         }
-        .task(id: store.linuxRuntime.selectedMode) {
+        .task {
             await LocalApps.library.refresh()
-            await run(.refresh, mode: store.linuxRuntime.selectedMode)
+            await run(.refresh)
         }
         .onChange(of: taskOperations.errorMessage) { _, message in
             guard let message, !message.isEmpty else { return }
@@ -406,26 +344,6 @@ struct LinuxRuntimePage: View {
             .foregroundStyle(t.text3)
             .lineSpacing(4)
             .padding(.bottom, 14)
-    }
-
-    private var modeSection: some View {
-        SettingsSection(label: String(localized: "settings_linux_section_backend")) {
-            RadioList(
-                options: [
-                    .init(value: LinuxRuntimeMode.mobileLinux.rawValue, label: "Mobile Linux",
-                          sub: String(localized: "settings_linux_mobile_linux_sub")),
-                ],
-                value: Binding(
-                    get: { store.linuxRuntime.selectedMode.rawValue },
-                    set: { raw in
-                        guard let mode = LinuxRuntimeMode(rawValue: raw) else { return }
-                        guard mode != store.linuxRuntime.selectedMode else { return }
-                        store.linuxRuntime.selectedMode = mode
-                        store.linuxRuntime.busyAction = nil
-                    }
-                )
-            )
-        }
     }
 
     private var statusSection: some View {
@@ -681,7 +599,7 @@ struct LinuxRuntimePage: View {
                 ProgressView().controlSize(.small)
             } else if enabled {
                 Button(action.label) {
-                    Task { await run(action, mode: store.linuxRuntime.selectedMode) }
+                    Task { await run(action) }
                 }
                 .font(.caption.weight(.medium))
             } else {
@@ -691,22 +609,20 @@ struct LinuxRuntimePage: View {
     }
 
     @MainActor
-    private func run(_ action: LinuxRuntimeAction, mode: LinuxRuntimeMode) async {
-        guard store.linuxRuntime.selectedMode == mode,
-              store.linuxRuntime.busyAction == nil,
+    private func run(_ action: LinuxRuntimeAction) async {
+        guard store.linuxRuntime.busyAction == nil,
               !taskOperations.isBusy else { return }
         store.linuxRuntime.busyAction = action
         maintenanceError = nil
         let next: LinuxRuntimeState
         do {
             switch action {
-            case .refresh: next = await LinuxRuntimeBridge.load(mode: mode)
-            case .verify: next = await LinuxRuntimeBridge.verify(mode: mode)
-            case .repair: next = try await LinuxRuntimeBridge.repair(mode: mode)
-            case .reset: next = try await LinuxRuntimeBridge.reset(mode: mode)
+            case .refresh, .verify: next = await LinuxRuntimeBridge.inspect(action)
+            case .repair: next = try await LinuxRuntimeBridge.repair()
+            case .reset: next = try await LinuxRuntimeBridge.reset()
             }
         } catch {
-            guard store.linuxRuntime.selectedMode == mode, store.linuxRuntime.busyAction == action else { return }
+            guard store.linuxRuntime.busyAction == action else { return }
             store.linuxRuntime.busyAction = nil
             store.linuxRuntime.lastAction = action
             store.linuxRuntime.lastActionMessage = error.localizedDescription
@@ -715,19 +631,16 @@ struct LinuxRuntimePage: View {
             return
         }
         if Task.isCancelled {
-            if store.linuxRuntime.selectedMode == mode,
-               store.linuxRuntime.busyAction == action {
+            if store.linuxRuntime.busyAction == action {
                 store.linuxRuntime.busyAction = nil
             }
             return
         }
-        guard store.linuxRuntime.selectedMode == mode,
-              store.linuxRuntime.busyAction == action else { return }
+        guard store.linuxRuntime.busyAction == action else { return }
         // `next` is built entirely from the probe, so the user-input fields
         // (the 初始命令 draft) come back at their defaults. `applyProbe` owns
         // the preserve list — a raw `store.linuxRuntime = next` here once
-        // discarded whatever the user typed, and `TerminalRuntime.make` runs
-        // `terminal.draftCommand` as the next shell's initial command.
+        // discarded the draft shown in the next terminal.
         store.linuxRuntime.applyProbe(next)
     }
 
@@ -738,13 +651,13 @@ struct LinuxRuntimePage: View {
 
     @MainActor
     private func refreshTasks() async {
-        // Mutually exclusive with `run(_:mode:)`, not just with other task
+        // Mutually exclusive with `run(_:)`, not just with other task
         // operations: `run` replaces the whole `linuxRuntime` object when its
         // probe returns, so a task result written during that await was
         // silently overwritten by the pre-operation snapshot — the stopped
         // task came back as running and the confirmation message vanished.
         guard !taskOperations.isBusy, store.linuxRuntime.busyAction == nil else { return }
-        if let result = await taskOperations.refreshTasks(mode: store.linuxRuntime.selectedMode) {
+        if let result = await taskOperations.refreshTasks() {
             store.linuxRuntime.tasks = result.tasks
             store.linuxRuntime.lastActionMessage = result.message
         }
@@ -754,7 +667,7 @@ struct LinuxRuntimePage: View {
     private func stopTask(taskID: String) async {
         // Same exclusion as `refreshTasks()` — see the comment there.
         guard !taskOperations.isBusy, store.linuxRuntime.busyAction == nil else { return }
-        if let result = await taskOperations.stopTask(mode: store.linuxRuntime.selectedMode, taskID: taskID) {
+        if let result = await taskOperations.stopTask(taskID: taskID) {
             store.linuxRuntime.tasks = result.tasks
             store.linuxRuntime.lastActionMessage = result.message
         }

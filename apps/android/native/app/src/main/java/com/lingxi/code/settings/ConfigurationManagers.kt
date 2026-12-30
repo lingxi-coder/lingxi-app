@@ -15,8 +15,40 @@ import com.lingxi.code.theme.lingxiOutlinedColors
 
 internal fun mcpServersForScope(row: JSONObject): JSONObject {
     val root = JSONObject(row.optString("raw_json", "{}"))
-    return root.optJSONObject("mcpServers")
-        ?: if (row.optString("scope") == "project" && !root.has("mcpServers")) root else JSONObject()
+    return root.optJSONObject("mcpServers") ?: JSONObject()
+}
+
+internal fun mcpSavePayload(scope: String, name: String, selectedServer: String?, config: JSONObject): JSONObject {
+    val canonical = canonicalMcpName(name)
+    return JSONObject().put("scope", scope).put("name", canonical).put("config", config)
+        .put("create_only", selectedServer != canonical)
+}
+
+// Mirror mcp::server_gate::mcp_names_match, including exact plugin names.
+internal fun mcpApprovalName(name: String): String {
+    if (name.startsWith("plugin:")) return name
+    val normalized = name.replace(Regex("[^a-zA-Z0-9_-]"), "_")
+    return if (name.startsWith("claude.ai ")) normalized.replace(Regex("_+"), "_").trim('_') else normalized
+}
+
+internal data class McpProjectAccess(val allowed: Boolean, val automatic: Boolean, val collision: Boolean) {
+    // Clearing a denial under blanket approval would silently re-enable the server.
+    fun permits(decision: String): Boolean = !collision && when (decision) {
+        "approve", "reject" -> true
+        "clear", "approve_all" -> !automatic
+        else -> false
+    }
+}
+
+internal fun mcpProjectAccess(approval: JSONObject, name: String, names: List<String> = emptyList()): McpProjectAccess {
+    fun contains(key: String): Boolean {
+        val servers = approval.optJSONArray(key) ?: return false
+        return (0 until servers.length()).any { servers.optString(it) == name }
+    }
+    val automatic = approval.optBoolean("enable_all_project_servers")
+    val normalized = mcpApprovalName(name)
+    val collision = names.any { it != name && mcpApprovalName(it) == normalized }
+    return McpProjectAccess(!contains("disabled_servers") && (automatic || contains("enabled_servers")), automatic, collision)
 }
 
 @Composable
@@ -50,7 +82,6 @@ internal fun McpConfigurationPage(
     var name by remember(state.generation, initialName, initialScope, directoryConfigJson) { mutableStateOf(initialName.orEmpty()) }
     var config by remember(state.generation, initialName, initialScope, initialConfigJson, directoryConfigJson) { mutableStateOf(initialConfigJson ?: "{}") }
     var error by remember { mutableStateOf<String?>(null) }
-    var deleteRequested by remember { mutableStateOf(false) }
     val document = state.catalogs["mcp"]
     val snapshot = remember(state.generation, document) {
         runCatching { JSONObject(document ?: "{}") }.getOrDefault(JSONObject())
@@ -76,14 +107,19 @@ internal fun McpConfigurationPage(
         mutableStateOf(initialName == null || initialConfigJson != null)
     }
     var deepLinkMissing by remember(state.generation, initialName, initialScope, directoryConfigJson) { mutableStateOf(false) }
-    LaunchedEffect(state.catalogs["mcp"], initialName, initialScope, directoryConfigJson, scope) {
+    var selectedServer by remember(state.generation, scope, initialName, initialScope, initialConfigJson, directoryConfigJson) {
+        mutableStateOf<String?>(null)
+    }
+    LaunchedEffect(state.generation, document, initialName, initialScope, initialConfigJson, directoryConfigJson, scope) {
         if (!initialServerLoaded && initialConfigJson == null && initialName != null && state.catalogs["mcp"] != null) {
-            val destination = runCatching { resolveMcpDeepLinkScope(scopes, initialName, initialScope) }.getOrElse {
+            val destination = runCatching { resolveMcpDeepLinkSelection(scopes, initialName, initialScope) }.getOrElse {
+                selectedServer = null
                 error = it.message; deepLinkMissing = true; initialServerLoaded = true; return@LaunchedEffect
             }
-            if (scope != destination.optString("scope")) { scope = destination.optString("scope"); return@LaunchedEffect }
-            name = initialName
-            config = prettyJsonValue(mcpServersForScope(destination).get(initialName))
+            if (scope != destination.scope) { scope = destination.scope; return@LaunchedEffect }
+            selectedServer = destination.name
+            name = destination.name
+            config = destination.config
             initialServerLoaded = true
         }
     }
@@ -91,13 +127,19 @@ internal fun McpConfigurationPage(
     val dirty = (name.isNotBlank() || config != "{}") && !matchesStored
     ReportSettingsDraft("mcp/$scope", dirty)
     SideEffect { onDraftChanged(dirty) }
-    var selectedServer by remember(state.generation, scope, initialName) { mutableStateOf(initialName) }
+    var pendingCreation by remember(state.generation, scope) { mutableStateOf<String?>(null) }
+    val currentRevision = current?.optString("revision_sha256")?.takeIf(String::isNotBlank)
+    var deleteRequested by remember(state.generation, scope, name, selectedServer, currentRevision) {
+        mutableStateOf<McpRemoval?>(null)
+    }
     var pendingScope by remember(state.generation, scope, initialName, initialScope) { mutableStateOf<String?>(null) }
     fun switchScope(destination: String) {
+        selectedServer = null
+        pendingCreation = null
         initialServerLoaded = true
         name = ""
         config = "{}"
-        deleteRequested = false
+        deleteRequested = null
         error = null
         pendingScope = null
         scope = destination
@@ -110,15 +152,15 @@ internal fun McpConfigurationPage(
             dismissButton = { TextButton(onClick = { pendingScope = null }) { Text(settingsLabel("Cancel")) } },
         )
     }
-    var revisionAtEdit by remember(state.generation, scope) { mutableStateOf<String?>(null) }
-    val currentRevision = current?.optString("revision_sha256")?.takeIf(String::isNotBlank)
+    var revisionAtEdit by remember(state.generation, scope, initialName, initialScope, initialConfigJson) { mutableStateOf<String?>(null) }
     var pendingServer by remember(state.generation, scope) { mutableStateOf<String?>(null) }
     fun selectServer(server: String) {
+        pendingCreation = null
         selectedServer = server.takeIf { it.isNotEmpty() }
         name = server
         config = if (server.isEmpty()) "{}" else prettyJsonValue(servers.opt(server))
         revisionAtEdit = currentRevision
-        deleteRequested = false
+        deleteRequested = null
         pendingServer = null
         error = null
     }
@@ -136,15 +178,19 @@ internal fun McpConfigurationPage(
     LaunchedEffect(state.generation, scope, currentRevision) {
         val confirmedDraft = runCatching { jsonEquivalent(JSONObject(config), servers.optJSONObject(saveName)) }.getOrDefault(false)
         if (revisionAtEdit == null || confirmedDraft) revisionAtEdit = currentRevision
+        if (confirmedDraft && pendingCreation == saveName) {
+            selectedServer = saveName
+            pendingCreation = null
+        }
     }
     fun load() { coroutine.launch { runCatching { bridge.admin("mcp", "get_snapshot") }.onFailure { error = it.message } } }
-    LaunchedEffect(state.connected) { if (state.connected) runCatching { bridge.admin("mcp", "get_snapshot") } }
+    LaunchedEffect(state.generation, state.connected) { if (state.connected) runCatching { bridge.admin("mcp", "get_snapshot") } }
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text(settingsLabel("MCP storage scopes are independent of settings layers. Writes use the loaded revision to prevent overwriting external edits."))
         if (!state.connected) { Text(settingsLabel("Connect an engine to manage MCP servers.")); return@Column }
         if (deepLinkMissing) {
             Text(error?.let { settingsLabel(it) } ?: stringResource(R.string.settings_mcp_unavailable), color = MaterialTheme.colorScheme.error)
-            TextButton(onClick = { deepLinkMissing = false; name = ""; config = "{}"; scope = "user"; error = null }) { Text(settingsLabel("Back to servers")) }
+            TextButton(onClick = { deepLinkMissing = false; switchScope("user") }) { Text(settingsLabel("Back to servers")) }
             return@Column
         }
         TextButton(onClick = ::load) { Text(settingsLabel("Refresh servers")) }
@@ -166,117 +212,89 @@ internal fun McpConfigurationPage(
         if (publicNameCollision) Text(stringResource(R.string.extension_directory_mcp_name_conflict), color = MaterialTheme.colorScheme.error)
         Text(settingsLabel("Use command/args for stdio or url for a remote server. Runtime support and approval are checked by the engine."))
         Button(enabled = revisionAtEdit != null && name.isNotBlank() && !publicNameCollision && state.pending == null, onClick = {
+            val generation = state.generation
+            val destination = scope
+            val revision = revisionAtEdit
+            val selection = selectedServer
+            val submitted = config
             coroutine.launch {
+                if (generation != bridge.state.value.generation) return@launch
                 runCatching {
-                    val parsed = JSONObject(config)
+                    val parsed = JSONObject(submitted)
                     require(parsed.has("command") || parsed.has("url")) { "Provide command or url" }
-                    bridge.admin("mcp", "save_server", scope = scope, revision = revisionAtEdit,
-                        payload = JSONObject().put("scope",scope).put("name",saveName).put("config",parsed).toString())
-                }.onFailure { error = it.message }
+                    val payload = mcpSavePayload(destination, saveName, selection, parsed)
+                    pendingCreation = saveName.takeIf { payload.getBoolean("create_only") }
+                    bridge.admin("mcp", "save_server", scope = destination, revision = revision, payload = payload.toString())
+                }.onFailure { pendingCreation = null; error = it.message }
             }
         }) { Text(settingsLabel("Save server")) }
-        TextButton(enabled = servers.has(name) && state.pending == null, onClick = { deleteRequested = true }) { Text(settingsLabel("Remove server")) }
+        TextButton(enabled = selectedServer == name && servers.has(name) && state.pending == null &&
+            currentRevision != null && revisionAtEdit == currentRevision, onClick = {
+            currentRevision?.let { deleteRequested = McpRemoval(state.generation, scope, name, it) }
+        }) { Text(settingsLabel("Remove server")) }
         val approval = snapshot.optJSONObject("approval")
         if (scope == "project" && selectedServer == name && servers.has(name) && approval?.optString("revision_sha256")?.isNotBlank() == true) {
-            listOf("approve", "reject", "clear").forEach { decision ->
-                TextButton(onClick = { coroutine.launch {
-                    runCatching { bridge.admin("mcp", "set_approval", scope = "local", revision = approval.optString("revision_sha256"),
-                        payload = JSONObject().put("name",name).put("decision",decision).toString()) }.onFailure { error = it.message }
-                } }) { Text(settingsLabel("$decision project approval")) }
+            val serverName = name
+            val generation = state.generation
+            val revision = approval.optString("revision_sha256")
+            val access = mcpProjectAccess(approval, serverName, serverNames)
+            val allowed = access.allowed
+            val canChange = !dirty && state.canEditMcpApproval() && currentRevision != null && revisionAtEdit == currentRevision
+            val canDecide = canChange && !access.collision
+            fun stillWritable(): Boolean {
+                val latest = bridge.state.value
+                return latest.generation == generation && latest.catalogs["mcp"] == document && latest.canEditMcpApproval()
+            }
+            if (access.collision) Text(stringResource(R.string.settings_mcp_approval_collision), color = MaterialTheme.colorScheme.error)
+            fun decide(decision: String) {
+                if (!canChange || !access.permits(decision)) return
+                coroutine.launch {
+                    if (!stillWritable()) return@launch
+                    runCatching { bridge.admin("mcp", "set_approval", scope = "local", revision = revision,
+                        payload = JSONObject().put("name",serverName).put("decision",decision).toString()) }.onFailure { error = it.message }
+                }
+            }
+            TextButton(enabled = canDecide, onClick = { decide(if (allowed) "reject" else "approve") }) {
+                Text(stringResource(if (allowed) R.string.settings_mcp_approval_reject else R.string.settings_mcp_approval_allow))
+            }
+            if (access.automatic) {
+                TextButton(enabled = canChange, onClick = {
+                    coroutine.launch {
+                        if (!stillWritable()) return@launch
+                        runCatching { bridge.disableAutomaticMcpApproval() }.onFailure { error = it.message }
+                    }
+                }) { Text(stringResource(R.string.settings_mcp_approval_disable_all)) }
+            } else {
+                TextButton(enabled = canDecide, onClick = { decide("clear") }) { Text(stringResource(R.string.settings_mcp_approval_clear)) }
+                var confirmAll by remember(generation, serverName, document) { mutableStateOf(false) }
+                TextButton(enabled = canDecide, onClick = { confirmAll = true }) { Text(stringResource(R.string.settings_mcp_approval_all)) }
+                if (confirmAll) AlertDialog(
+                    onDismissRequest = { confirmAll = false },
+                    title = { Text(stringResource(R.string.settings_mcp_approval_all)) },
+                    text = { Text(stringResource(R.string.settings_mcp_approval_all_detail) + "\n" + current?.optString("path").orEmpty() + "\n" + serverNames.joinToString(", ")) },
+                    confirmButton = { TextButton(enabled = canDecide, onClick = { confirmAll = false; decide("approve_all") }) { Text(stringResource(R.string.settings_mcp_approval_all)) } },
+                    dismissButton = { TextButton(onClick = { confirmAll = false }) { Text(stringResource(R.string.common_cancel)) } },
+                )
             }
         }
         error?.let { Text(settingsLabel(it), color = MaterialTheme.colorScheme.error) }
         state.notice?.let { Text(it) }
     }
-    if (deleteRequested) AlertDialog(onDismissRequest = { deleteRequested = false }, title = { Text(stringResource(R.string.settings_mcp_remove_title_fmt, name)) },
-        text = { Text(stringResource(R.string.settings_mcp_remove_body_fmt, settingsLabel(scope))) },
-        confirmButton = { TextButton(onClick = {
-            deleteRequested = false
-            coroutine.launch { runCatching { bridge.admin("mcp", "remove_server", scope = scope, revision = revisionAtEdit,
-                payload = JSONObject().put("scope",scope).put("name",name).toString()) }.onFailure { error = it.message } }
-        }) { Text(settingsLabel("Remove")) } }, dismissButton = { TextButton(onClick = { deleteRequested = false }) { Text(settingsLabel("Cancel")) } })
-}
-
-@Composable
-internal fun SkillManager(bridge: SettingsEngineBridge, initialId: String? = null, onBrowseSkills: (() -> Unit)? = null) {
-    val state by bridge.state.collectAsState()
-    val coroutine = rememberCoroutineScope()
-    var selected by remember(state.generation, initialId) { mutableStateOf(initialId) }
-    var name by remember(state.generation) { mutableStateOf("") }
-    var markdown by remember(state.generation) { mutableStateOf("") }
-    var scope by remember(state.generation) { mutableStateOf("user") }
-    var error by remember { mutableStateOf<String?>(null) }
-    val catalog = runCatching { JSONObject(state.catalogs["skills"] ?: "{}") }.getOrDefault(JSONObject())
-    val document = runCatching { JSONObject(state.catalogs["document"] ?: "{}") }.getOrDefault(JSONObject())
-    val loaded = selected != null && document.optString("id") == selected
-    LaunchedEffect(state.connected) { if (state.connected) runCatching { bridge.admin("skills", "get_catalog") } }
-    LaunchedEffect(state.connected, initialId) {
-        if (state.connected && initialId != null) runCatching { bridge.admin("skills", "get_document", target = initialId) }.onFailure { error = it.message }
+    deleteRequested?.let { removal ->
+        AlertDialog(onDismissRequest = { deleteRequested = null },
+            title = { Text(stringResource(R.string.settings_mcp_remove_title_fmt, removal.name)) },
+            text = { Text(stringResource(R.string.settings_mcp_remove_body_fmt, settingsLabel(removal.scope))) },
+            confirmButton = { TextButton(onClick = {
+                deleteRequested = null
+                coroutine.launch {
+                    if (!removal.matches(bridge.state.value, scope, selectedServer) || name != removal.name) return@launch
+                    runCatching { bridge.admin("mcp", "remove_server", scope = removal.scope, revision = removal.revision,
+                        payload = JSONObject().put("scope", removal.scope).put("name", removal.name).toString()) }
+                        .onFailure { error = it.message }
+                }
+            }) { Text(settingsLabel("Remove")) } },
+            dismissButton = { TextButton(onClick = { deleteRequested = null }) { Text(settingsLabel("Cancel")) } })
     }
-    var loadedDocumentId by remember(state.generation) { mutableStateOf<String?>(null) }
-    var documentRevision by remember(state.generation) { mutableStateOf<String?>(null) }
-    var baselineMarkdown by remember(state.generation) { mutableStateOf("") }
-    var confirmBrowse by remember(state.generation) { mutableStateOf(false) }
-    LaunchedEffect(state.catalogs["document"], selected) {
-        if (loaded && (loadedDocumentId != selected || markdown == baselineMarkdown || markdown == document.optString("markdown"))) {
-            name = document.optString("name"); markdown = document.optString("markdown")
-            baselineMarkdown = markdown; loadedDocumentId = selected; documentRevision = document.optString("revision")
-        }
-    }
-    val hasSkillChanges = if (selected == null) name.isNotBlank() || markdown.isNotBlank() else loaded && (markdown != baselineMarkdown || name != document.optString("name"))
-    ReportSettingsDraft("skill-document", hasSkillChanges)
-    fun discardAndBrowse() {
-        name = if (loaded) document.optString("name") else ""
-        markdown = if (loaded) baselineMarkdown else ""
-        confirmBrowse = false
-        onBrowseSkills?.invoke()
-    }
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(settingsLabel("Skill documents"))
-        if (onBrowseSkills != null) TextButton(onClick = { if (hasSkillChanges) confirmBrowse = true else onBrowseSkills() }) { Text(stringResource(R.string.skills_browse_store)) }
-        TextButton(onClick = { coroutine.launch { runCatching { bridge.admin("skills", "get_catalog") } } }) { Text(settingsLabel("Refresh catalog")) }
-        catalog.optJSONArray("entries")?.records().orEmpty().forEach { entry ->
-            TextButton(onClick = { selected = entry.optString("id"); coroutine.launch { runCatching { bridge.admin("skills", "get_document", target = selected) }.onFailure { error = it.message } } }) {
-                Text("${entry.optString("name")} · ${settingsLabel(entry.optString("source"))}")
-            }
-        }
-        TextButton(onClick = { selected = null; name = ""; markdown = "" }) { Text(settingsLabel("Create skill")) }
-        if (selected == null) SingleChoiceRow(listOf("user", "project"), scope, { scope = it })
-        val writable = selected == null || (loaded && document.optBoolean("writable"))
-        if (loaded && !writable) Text(document.optString("readonlyReason").ifBlank { stringResource(R.string.chat_agent_read_only) })
-        OutlinedTextField(name, { name = it }, label = { Text(settingsLabel("Skill name")) }, readOnly = !writable, modifier = Modifier.fillMaxWidth(), colors = lingxiOutlinedColors())
-        OutlinedTextField(markdown, { markdown = it }, label = { Text(settingsLabel("SKILL.md")) }, readOnly = !writable, modifier = Modifier.fillMaxWidth(), colors = lingxiOutlinedColors())
-        Button(enabled = writable && name.isNotBlank() && state.pending == null, onClick = {
-            coroutine.launch { runCatching {
-                bridge.admin("skills", if (selected == null) "create_skill" else "save_document", target = selected,
-                    scope = if (selected == null) scope else document.optString("source"),
-                    revision = if (selected == null) "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" else documentRevision,
-                    payload = JSONObject().put("name",name.trim()).put("markdown",markdown).toString())
-            }.onFailure { error = it.message } }
-        }) { Text(settingsLabel("Save skill")) }
-        if (loaded && writable) {
-            TextButton(enabled = state.pending == null, onClick = { coroutine.launch {
-                runCatching { bridge.admin("skills", "trash_skill", target = selected, revision = documentRevision) }.onFailure { error = it.message }
-            } }) { Text(settingsLabel("Move skill to trash")) }
-            TextButton(enabled = state.pending == null, onClick = { coroutine.launch {
-                runCatching { bridge.admin("skills", "move_skill", target = selected, scope = if (document.optString("source") == "user") "project" else "user",
-                    revision = documentRevision, payload = JSONObject().put("name",name).toString()) }.onFailure { error = it.message }
-            } }) { Text(stringResource(R.string.settings_skill_move_fmt, settingsLabel(if (document.optString("source") == "user") "project" else "user"))) }
-        }
-        catalog.optJSONArray("trash")?.records().orEmpty().forEach { entry ->
-            TextButton(enabled = state.pending == null, onClick = { coroutine.launch {
-                runCatching { bridge.admin("skills", "restore_skill", target = entry.optString("trashId"), scope = scope,
-                    revision = entry.optString("revision"), payload = JSONObject().put("name",entry.optString("name")).toString()) }.onFailure { error = it.message }
-            } }) { Text(stringResource(R.string.settings_skill_restore_fmt, entry.optString("name"), settingsLabel(scope))) }
-        }
-        error?.let { Text(settingsLabel(it), color = MaterialTheme.colorScheme.error) }
-    }
-    if (confirmBrowse) AlertDialog(
-        onDismissRequest = { confirmBrowse = false },
-        title = { Text(stringResource(R.string.cron_discard_title)) },
-        confirmButton = { TextButton(onClick = ::discardAndBrowse) { Text(stringResource(R.string.cron_discard)) } },
-        dismissButton = { TextButton(onClick = { confirmBrowse = false }) { Text(stringResource(R.string.common_cancel)) } },
-    )
 }
 
 @Composable
@@ -384,6 +402,24 @@ internal fun HookManager(bridge: SettingsEngineBridge, layer: String) {
 }
 
 /** Never substitute a same-named definition from a different scope. */
+internal data class McpRemoval(val generation: Long, val scope: String, val name: String, val revision: String) {
+    fun matches(state: SettingsEngineBridge.State, currentScope: String, selection: String?): Boolean {
+        if (!state.connected || state.pending != null || state.generation != generation || currentScope != scope || selection != name) return false
+        return runCatching {
+            val rows = JSONObject(state.catalogs.getValue("mcp")).getJSONArray("scopes").records()
+            val row = rows.single { it.optString("scope") == scope }
+            row.optString("revision_sha256") == revision && mcpServersForScope(row).has(name)
+        }.getOrDefault(false)
+    }
+}
+
+internal data class McpDeepLinkSelection(val scope: String, val name: String, val config: String)
+
+internal fun resolveMcpDeepLinkSelection(scopes: List<JSONObject>, name: String, requestedScope: String?): McpDeepLinkSelection {
+    val row = resolveMcpDeepLinkScope(scopes, name, requestedScope)
+    return McpDeepLinkSelection(row.getString("scope"), name, prettyJsonValue(mcpServersForScope(row).getJSONObject(name)))
+}
+
 internal fun resolveMcpDeepLinkScope(scopes: List<JSONObject>, name: String, requestedScope: String?): JSONObject {
     require(requestedScope == null || requestedScope in setOf("user", "project", "local")) { "Unsupported MCP scope." }
     val candidates = scopes.filter { entry ->

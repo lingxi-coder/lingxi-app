@@ -18,7 +18,6 @@ export class NoticeDelivery {
   private running = false;
   private scan = false;
   private scanRetryAt = 0;
-  private batchSize = INBOX_PAGE_SIZE;
   private previous?: NotificationBadgeSnapshot;
   private pending = new Map<string, PendingAlert>();
   private foregroundUntil = new Map<string, number>();
@@ -112,28 +111,19 @@ export class NoticeDelivery {
         continue;
       }
       due.set(id, alert);
-      if (due.size === this.batchSize) break;
+      if (due.size === INBOX_PAGE_SIZE) break;
     }
     if (!due.size) return;
     const ids = [...due.keys()], deviceId = this.deviceId;
     let items: InboxNotice[];
     try {
-      if (ids.length === 1) {
-        const { item } = await this.post<{ item: InboxNotice }>(uid, epoch, { action: 'notice', id: ids[0], deviceId });
-        if (item?.id !== ids[0]) throw new Error('INVALID_NOTICE_RESPONSE');
-        items = [item];
-      } else {
-        const result = await this.post<NotificationItems>(uid, epoch, { action: 'notificationItems', ids, deviceId });
-        if (!Array.isArray(result.items)) throw new Error('INVALID_NOTICE_RESPONSE');
-        items = result.items;
-      }
+      const result = await this.post<NotificationItems>(uid, epoch, { action: 'notificationItems', ids, deviceId });
+      if (!Array.isArray(result.items) || result.items.some(item => !due.has(item?.id)) ||
+          new Set(result.items.map(item => item.id)).size !== result.items.length)
+        throw new Error('INVALID_NOTICE_RESPONSE');
+      items = result.items;
     } catch (error) {
       if (!current() || this.scan) return;
-      // A server predating device-aware batches rejects the extra field.
-      if (ids.length > 1 && error instanceof Error && error.message === 'INVALID_INPUT') {
-        this.batchSize = 1;
-        return;
-      }
       if (!(error instanceof Error && ['NOTICE_MISSING', 'SOURCE_ACCESS_REQUIRED', 'STALE_MEMBERSHIP'].includes(error.message))) {
         const retryAt = Date.now() + retryMs;
         for (const alert of due.values()) alert.at = retryAt;
@@ -200,7 +190,6 @@ export class NoticeDelivery {
     this.running = false;
     this.scan = false;
     this.scanRetryAt = 0;
-    this.batchSize = INBOX_PAGE_SIZE;
     this.previous = undefined;
     this.pending.clear();
     this.foregroundUntil.clear();

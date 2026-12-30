@@ -60,6 +60,13 @@ fun transcriptFromDtos(
     val builds = mutableListOf<MessageBuild>()
     val index = mutableMapOf<String, ToolBlockRef>()
     dtos.forEach { dto ->
+        // A result outside a retained window must never attach to an
+        // unanswered invocation from a previous user turn.
+        if (dto.loopWakeup != null || (dto.role.equals("user", ignoreCase = true) && dto.skillName == null &&
+                dto.blocks.none { it is MessageBlockDto.ToolResult } &&
+                (dto.images.isNotEmpty() || dto.blocks.any { it is MessageBlockDto.Text }))) {
+            index.clear()
+        }
         val build = MessageBuild(dto.role, dto.images, dto.loopWakeup, dto.visualizationContext, dto.transcriptUuid, dto.sentAtMs, dto.skillName)
         builds.add(build)
         dto.blocks.forEach { block ->
@@ -254,7 +261,6 @@ private class MessageBuild(
                             questionAnswers = if (!block.isError) parseQuestionAnswers(block.tool, block.resultJson) else null,
                             localApp = if (!block.isError) parseLocalAppResult(block.tool, block.resultJson) else null,
                             images = if (block.isError) emptyList() else toolImages(existing.call.tool, block.resultJson),
-                            skillBody = if (!block.isError) parseSkillBody(block.tool, block.resultJson) else null,
                             planMarkdown = existing.call.planMarkdown ?: toolPlanMarkdown(block.tool, block.resultJson)),
                     )
                 } else {
@@ -270,7 +276,6 @@ private class MessageBuild(
                                 questionAnswers = if (!block.isError) parseQuestionAnswers(block.tool, block.resultJson) else null,
                                 localApp = if (!block.isError) parseLocalAppResult(block.tool, block.resultJson) else null,
                                 images = if (block.isError) emptyList() else toolImages(block.tool, block.resultJson),
-                                skillBody = if (!block.isError) parseSkillBody(block.tool, block.resultJson) else null,
                                 spawnedAgentId = if (!block.isError) spawnResultAgentId(block.tool, block.resultJson) else null,
                                 display = display,
                                 status = status,

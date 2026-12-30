@@ -255,8 +255,8 @@ class BotsTabUiTest {
     }
 
     @Test fun anOldDesktopSaysItDoesNotSupportBots() {
-        showTree(tree(listOf(host("h1")), ready("h1"), RemoteBotsState("h1", RemoteBotsStateFfi.Unsupported)))
-        compose.onNodeWithText(text(R.string.mobile_bots_unsupported)).assertIsDisplayed()
+        showTree(tree(listOf(host("h1")), ready("h1"), RemoteBotsState("h1", RemoteBotsStateFfi.Unavailable)))
+        compose.onNodeWithText(text(R.string.mobile_bots_unavailable)).assertIsDisplayed()
     }
 
     @Test fun aComputerWithNoBotsSaysWhatIsEmptyHowABotGetsHereAndOffersToCheckAgain() {

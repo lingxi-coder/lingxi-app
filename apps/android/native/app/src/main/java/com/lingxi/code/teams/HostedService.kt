@@ -191,7 +191,7 @@ internal object HostedServiceCommands {
     }
     fun sync(serviceId: String, generation: Long, sessionId: String, after: Long): JSONObject {
         if (!HostedService.isServiceId(serviceId) || generation < 1 || after < 0) fail()
-        return JSONObject().put("action", "sync").put("serviceId", serviceId).put("generation", generation).put("conversationId", sessionId).put("after", after).put("limit", 50)
+        return JSONObject().put("action", "syncServiceSession").put("serviceId", serviceId).put("generation", generation).put("conversationId", sessionId).put("after", after).put("limit", 50)
     }
     fun history(serviceId: String, generation: Long, sessionId: String, before: Long? = null): JSONObject =
         JSONObject().put("action", "history").put("serviceId", serviceId).put("generation", generation)

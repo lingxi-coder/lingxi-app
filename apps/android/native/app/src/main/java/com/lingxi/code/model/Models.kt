@@ -224,6 +224,9 @@ data class CatalogModelDetails(
     val reasoningForced: Boolean,
     val reasoningDefault: String?,
     val metadata: ModelMetadata,
+    val supportsFastMode: Boolean = false,
+    // Keep the typed catalog for scheduled turns. Display options intentionally omit Automatic and Disabled.
+    val reasoningSpec: com.lingxi.code.bindings.client.ReasoningControlSpecDto? = null,
 ) {
     companion object {
         fun fromDto(dto: ModelDetailsDto): CatalogModelDetails =
@@ -283,6 +286,8 @@ data class CatalogModelDetails(
                 reasoningForced = dto.reasoning.forcedReasoning,
                 reasoningDefault = selectionLabel(dto.reasoning.providerDefault),
                 metadata = ModelMetadata.fromDetails(dto),
+                supportsFastMode = dto.supportsFastMode,
+                reasoningSpec = dto.reasoning,
             )
 
         private fun buildCapabilities(dto: ModelDetailsDto): List<String> = buildList {
@@ -338,6 +343,7 @@ data class ModelProviderStatus(
     val catalogModelIds: List<String>? = null,
     val showInModelPicker: Boolean = true,
     val visibleModelIds: List<String>? = null,
+    val preferredModel: String? = null,
 ) {
     val canSelect: Boolean
         get() = enabled && (status == ConnStatus.Configured || status == ConnStatus.Connected)
@@ -486,6 +492,8 @@ data class Message(
     val originLabel: String? = null,
     /** Live replies keep their open disclosure after completion, like Desktop. */
     val streamed: Boolean = false,
+    /** Runtime receipt for this answer only, never the user's selected model. */
+    val servedModel: String? = null,
     /** Local commands and status notices share AI alignment but cannot be rated as answers. */
     val isNotice: Boolean = false,
 )
@@ -522,6 +530,9 @@ data class EngineModelState(
     val reasoning: ReasoningControl? = null,
     /** Plan mode reported by the engine, unknown before the first controls snapshot. */
     val planActive: Boolean? = null,
+    /** The preference is unknown until the engine's controls snapshot arrives. */
+    val fastMode: Boolean? = null,
+    val proactivity: com.lingxi.code.bindings.client.NativeProactivityControlStateDto? = null,
     /** Confirmed by this engine. An activity preference cannot describe a retained session. */
     val effectivePermissionMode: String? = null,
 ) {

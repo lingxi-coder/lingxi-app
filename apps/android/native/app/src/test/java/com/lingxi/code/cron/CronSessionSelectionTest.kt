@@ -40,7 +40,7 @@ class CronSessionSelectionTest {
         assertEquals(setOf(a, c), targets.map { it.sessionId }.toSet())
         val global = targets.single { it.sessionId == a }
         assertEquals("global", global.scopeKey)
-        val saved = CronAutomation().withTarget(global)
+        val saved = CronAutomation.defaults("provider/model").withTarget(global)
         assertTrue(saved.matchesTarget(global, GLOBAL_CRON_SCOPE_ID, SessionMode.Chat))
         assertFalse(saved.matchesTarget(global.copy(transcriptPath = "/replacement"), GLOBAL_CRON_SCOPE_ID, SessionMode.Chat))
         assertFalse(saved.matchesTarget(global.copy(scopeKey = "scheduled"), GLOBAL_CRON_SCOPE_ID, SessionMode.Chat))
@@ -50,7 +50,7 @@ class CronSessionSelectionTest {
 
     @Test fun `catalog changes and invalid owners fence selection and submission`() {
         val before = cronSessionTargets(state(), emptyList(), owners(), SessionMode.Chat).first { it.sessionId == a }
-        val config = CronAutomation().withTarget(before)
+        val config = CronAutomation.defaults("provider/model").withTarget(before)
         val replaced = state().copy(globalSessions = listOf(row(a, SessionMode.Chat, "/other.jsonl")))
         val after = cronSessionTargets(replaced, emptyList(), owners(), SessionMode.Chat).single { it.sessionId == a }
         assertFalse(config.matchesTarget(after, GLOBAL_CRON_SCOPE_ID, SessionMode.Chat))

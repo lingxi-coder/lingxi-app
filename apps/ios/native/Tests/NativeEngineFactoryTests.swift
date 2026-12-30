@@ -21,7 +21,6 @@ final class NativeEngineFactoryTests: XCTestCase {
 
     func testInteractiveConfigurationPreservesProjectMountsAndSandbox() throws {
         let runtime = TerminalRuntimeConfig(
-            mode: .mobileLinux,
             managedRoot: "/runtime",
             workspaceHostPath: "/workspace",
             stableWorkspaceId: "project",
@@ -109,7 +108,7 @@ final class NativeEngineFactoryTests: XCTestCase {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let runtimeRoot = root.appendingPathComponent("runtime").path
         let paths = MobileUserStorage.directories(managedRoot: runtimeRoot)
-        let runtime = TerminalRuntimeConfig(mode: .mobileLinux, managedRoot: runtimeRoot,
+        let runtime = TerminalRuntimeConfig(managedRoot: runtimeRoot,
             workspaceHostPath: paths.projects, stableWorkspaceId: "projects", abi: "arm64",
             rootfsVersion: "test", archiveSha256: nil, authorizationFile: nil)
         let launch = try NativeEngineFactory.prepare(.scheduled(appSandboxRoot: root.path,
@@ -286,7 +285,7 @@ final class NativeEngineFactoryTests: XCTestCase {
             }, confirm: { _, _, _ in XCTFail("Rejected owner must not be confirmed") },
             blockAdmission: { _ in XCTFail("A busy owner is not catalog corruption") })
         let admission = MobileCronAdmission(owner: callback)
-        let result = await handle.runCronTaskNow(taskId: task.id, ownerAdmission: admission)
+        let result = await handle.runCronTaskNowAt(taskId: task.id, scheduledAtMs: UInt64(Date.now.timeIntervalSince1970 * 1000), ownerAdmission: admission)
         await admission.cancelAndWait()
         XCTAssertEqual(beginCount, 1)
         let outcome = try XCTUnwrap(result)
@@ -324,7 +323,7 @@ final class NativeEngineFactoryTests: XCTestCase {
         automation.sessionMode = .chat
         automation.sessionScopeKey = ConversationScope.project(project.id).workspaceKey
         let task = try await firstStore.createConfigured(cronExpr: "0 9 * * *", prompt: "Test", recurring: true,
-            automationJson: String(decoding: JSONEncoder().encode(automation), as: UTF8.self))
+            automationJson: String(decoding: JSONEncoder().encode(automation), as: UTF8.self), expiresAtMs: nil)
         let secondStore = try buildIosCronStore(appSandboxRoot: root.path, managedRoot: managedRoot, projectCwd: after.projectCwd)
         let tasks = try await secondStore.listStrict()
         XCTAssertEqual(tasks.map(\.id), [task.id])
@@ -339,7 +338,7 @@ final class NativeEngineFactoryTests: XCTestCase {
         fixture.track(handle)
         let callback = BeginOnlyCronOwnerAdmission()
         let admission = MobileCronAdmission(owner: callback)
-        _ = await handle.runCronTaskNow(taskId: task.id, ownerAdmission: admission)
+        _ = await handle.runCronTaskNowAt(taskId: task.id, scheduledAtMs: UInt64(Date.now.timeIntervalSince1970 * 1000), ownerAdmission: admission)
         await admission.cancelAndWait()
         let beginCount = await callback.beginCount
         XCTAssertEqual(beginCount, 1)
@@ -358,7 +357,7 @@ final class NativeEngineFactoryTests: XCTestCase {
         let started = expectation(description: "Swift owner callback started")
         let callback = PausingCronOwnerAdmission(started: started)
         let admission = MobileCronAdmission(owner: callback)
-        let fire = Task { await handle.runCronTaskNow(taskId: task.id, ownerAdmission: admission) }
+        let fire = Task { await handle.runCronTaskNowAt(taskId: task.id, scheduledAtMs: UInt64(Date.now.timeIntervalSince1970 * 1000), ownerAdmission: admission) }
         await fulfillment(of: [started], timeout: 10)
         guard await callback.didStart else {
             fire.cancel()
@@ -394,7 +393,7 @@ final class NativeEngineFactoryTests: XCTestCase {
         automation.sessionMode = .chat
         automation.sessionScopeKey = "scheduled"
         let created = try await store.createConfigured(cronExpr: "0 9 * * *", prompt: "Test", recurring: true,
-            automationJson: String(decoding: JSONEncoder().encode(automation), as: UTF8.self))
+            automationJson: String(decoding: JSONEncoder().encode(automation), as: UTF8.self), expiresAtMs: nil)
         let launch = try fixture.launchConfiguration(apiBase: "http://127.0.0.1:9", model: "",
                                                                 schedulerController: true, projectCwd: directories.scheduledCwd)
         let mediaHost = try IOSNativeMediaHostComposition(

@@ -91,6 +91,26 @@ struct CronReasoning: Codable, Hashable, Sendable {
             type = "level"; id = selection
         }
     }
+
+    init(_ selection: ReasoningSelectionDto) {
+        switch selection {
+        case .automatic: type = "automatic"
+        case .disabled: type = "disabled"
+        case .enabled: type = "enabled"
+        case .level(let id): type = "level"; self.id = id
+        case .tokenBudget(let tokens): type = "token_budget"; self.tokens = tokens
+        }
+    }
+
+    var dto: ReasoningSelectionDto {
+        switch type {
+        case "disabled": return .disabled
+        case "enabled": return .enabled
+        case "level": return .level(id: id ?? "")
+        case "token_budget": return .tokenBudget(tokens: tokens ?? 0)
+        default: return .automatic
+        }
+    }
 }
 
 struct CronAutomationRun: Codable, Hashable, Sendable {
@@ -111,6 +131,14 @@ struct CronAutomationRun: Codable, Hashable, Sendable {
     var error: String?
     var claimGeneration: UInt64?
     var manualOccurrenceAt: UInt64?
+
+    /// A manual run can share a millisecond with the next scheduled occurrence.
+    /// A manual receipt without its required occurrence marker cannot claim a scheduled run.
+    func matches(_ run: CronRunRecord) -> Bool {
+        guard taskId == run.taskID else { return false }
+        if run.manual { return manualOccurrenceAt == run.scheduledAtMs }
+        return manualOccurrenceAt == nil && !id.hasPrefix("\(taskId)-manual-") && scheduledAt == run.scheduledAtMs
+    }
 }
 
 struct CronAutomation: Codable, Hashable, Sendable {
@@ -140,14 +168,15 @@ struct CronAutomation: Codable, Hashable, Sendable {
     init() {}
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        version = try c.decodeIfPresent(Int.self, forKey: .version) ?? 2
-        runs = try c.decodeIfPresent([CronAutomationRun].self, forKey: .runs) ?? []
-        status = try c.decodeIfPresent(CronTaskStatus.self, forKey: .status) ?? .active
+        version = try c.decode(Int.self, forKey: .version)
+        guard version == 2 else { throw ProjectRepositoryError.unsupportedVersion }
+        runs = try c.decode([CronAutomationRun].self, forKey: .runs)
+        status = try c.decode(CronTaskStatus.self, forKey: .status)
         statusReason = try c.decodeIfPresent(String.self, forKey: .statusReason)
         name = try c.decodeIfPresent(String.self, forKey: .name)
         model = try c.decodeIfPresent(String.self, forKey: .model)
-        reasoning = try c.decodeIfPresent(CronReasoning.self, forKey: .reasoning) ?? CronReasoning()
-        runMode = try c.decodeIfPresent(CronRunMode.self, forKey: .runMode) ?? .newSession
+        reasoning = try c.decode(CronReasoning.self, forKey: .reasoning)
+        runMode = try c.decode(CronRunMode.self, forKey: .runMode)
         sessionMode = try c.decodeIfPresent(SessionMode.self, forKey: .sessionMode)
         sessionScopeKey = try c.decodeIfPresent(String.self, forKey: .sessionScopeKey)
         targetSessionId = try c.decodeIfPresent(String.self, forKey: .targetSessionId)
@@ -158,7 +187,7 @@ struct CronAutomation: Codable, Hashable, Sendable {
         ownedSessionTranscriptPath = try c.decodeIfPresent(String.self, forKey: .ownedSessionTranscriptPath)
         ownedSessionMode = try c.decodeIfPresent(SessionMode.self, forKey: .ownedSessionMode)
         ownedSessionScopeKey = try c.decodeIfPresent(String.self, forKey: .ownedSessionScopeKey)
-        notificationPolicy = try c.decodeIfPresent(CronNotificationPolicy.self, forKey: .notificationPolicy) ?? .all
+        notificationPolicy = try c.decode(CronNotificationPolicy.self, forKey: .notificationPolicy)
     }
 
     func shouldNotify(_ status: CronRunStatus) -> Bool {
@@ -170,6 +199,15 @@ struct CronAutomation: Codable, Hashable, Sendable {
         ownedSessionTranscriptPath = nil
         ownedSessionMode = nil
         ownedSessionScopeKey = nil
+    }
+
+    mutating func selectModel(_ reference: String, supported: [ReasoningSelectionDto],
+                              providerDefault: ReasoningSelectionDto) -> Bool {
+        guard reference != model else { return false }
+        model = reference
+        guard !supported.contains(reasoning.dto), providerDefault != reasoning.dto else { return false }
+        reasoning = CronReasoning(providerDefault)
+        return true
     }
 }
 
@@ -200,7 +238,7 @@ struct CronOwnerCandidate: Equatable, Sendable {
 func cronCandidateMatchesTask(_ candidate: CronOwnerCandidate, task: CronTaskRecord) -> Bool {
     let id = canonicalSessionID(candidate.sessionId)
     guard UUID(uuidString: id) != nil else { return false }
-    let config = task.configuration
+    let config = task.automation
     switch config.runMode {
     case .selectedSession:
         return canonicalSessionID(config.targetSessionId ?? "") == id &&
@@ -218,7 +256,7 @@ func cronCandidateMatchesTask(_ candidate: CronOwnerCandidate, task: CronTaskRec
 }
 
 func cronReservationMatchesTask(_ reservation: CronOwnerReservation, task: CronTaskRecord) -> Bool {
-    let config = task.configuration
+    let config = task.automation
     switch config.runMode {
     case .selectedSession:
         return canonicalSessionID(config.targetSessionId ?? "") == canonicalSessionID(reservation.sessionId) &&
@@ -378,9 +416,12 @@ struct CronTaskRecord: Identifiable, Hashable, Codable, Sendable {
     /// recurring interval under 15 minutes). `nil` means the task is runnable.
     var unsupportedReason: String? = nil
 
-    var automation: CronAutomation? = nil
-    var configuration: CronAutomation { automation ?? CronAutomation() }
-    var status: CronTaskStatus { configuration.status }
+    var automation = CronAutomation()
+    var expiresAtMs: UInt64? = nil
+
+    func isExpired(at now: UInt64) -> Bool { expiresAtMs.map { $0 <= now } ?? false }
+
+    var status: CronTaskStatus { automation.status }
     var mobileSupported: Bool { unsupportedReason == nil && status == .active }
 }
 
@@ -466,7 +507,7 @@ struct CronRunRecord: Identifiable, Hashable, Codable, Sendable {
     var sessionMode: SessionMode? = nil
     var sessionScopeKey: String? = nil
     var actualModel: String? = nil
-    var notificationPolicy: CronNotificationPolicy? = nil
+    var notificationPolicy: CronNotificationPolicy = .none
 
     var id: String { runID }
 }
@@ -520,6 +561,13 @@ struct CronScopedTask: Identifiable, Hashable, Sendable {
     let lastRun: CronRunRecord?
 
     var id: String { "\(scope.scopeID):\(task.id)" }
+
+    func matches(filter: String, query: String) -> Bool {
+        guard filter == "all" || task.status.rawValue == filter else { return false }
+        let search = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        return search.isEmpty || [task.automation.name ?? "", task.prompt, task.cron, scope.displayName]
+            .joined(separator: " ").localizedCaseInsensitiveContains(search)
+    }
 }
 
 struct CronGeneratedSession: Identifiable, Codable, Equatable, Sendable {
@@ -599,19 +647,139 @@ struct CronDiagnosticsSnapshot: Equatable, Sendable {
     let activeRunSummary: String
 }
 
+struct CronProjectCatalog: Sendable {
+    let models: [String]
+    let current: String?
+    let details: [String: ModelRuntimeDetails]
+
+    init(models: [String], current: String, details: [String: ModelRuntimeDetails], eligible: [String]?) {
+        let available = eligible ?? models
+        self.models = available
+        self.current = available.contains(current) ? current : nil
+        let allowed = Set(available)
+        self.details = details.filter { allowed.contains($0.key) }
+    }
+}
+
+/// A missing directory allows offline draft editing. An explicit empty availability
+/// list must not be replaced by the active conversation's (different) accounts.
+func cronProjectModels(_ snapshot: ProviderAccountSnapshot) -> [String]? {
+    guard !snapshot.accounts.isEmpty else { return nil }
+    var seen = Set<String>()
+    return snapshot.modelAvailability.compactMap { row in
+        guard !row.eligibleAccountIds.isEmpty,
+              !row.executionBindingId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !row.modelId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        let reference = "\(row.executionBindingId)/\(row.modelId)"
+        return seen.insert(reference).inserted ? reference : nil
+    }
+}
+
+struct CronTemplate: Identifiable {
+    let id: String
+    let title: String
+    let instructions: String
+    let cron: String
+
+    static var all: [CronTemplate] {
+        [
+            .init(id: "prices", title: String(localized: "cron_prices_title"),
+                  instructions: String(localized: "cron_prices_description"), cron: "0 9 * * *"),
+            .init(id: "concerts", title: String(localized: "cron_concerts_title"),
+                  instructions: String(localized: "cron_concerts_description"), cron: "0 9 * * 5"),
+            .init(id: "weekend", title: String(localized: "cron_weekend_title"),
+                  instructions: String(localized: "cron_weekend_description"), cron: "0 9 * * 4"),
+            .init(id: "finances", title: String(localized: "cron_finances_title"),
+                  instructions: String(localized: "cron_finances_description"), cron: "0 16 * * 5"),
+            .init(id: "meals", title: String(localized: "cron_meals_title"),
+                  instructions: String(localized: "cron_meals_description"), cron: "0 10 * * 0"),
+            .init(id: "flights", title: String(localized: "cron_flights_title"),
+                  instructions: String(localized: "cron_flights_description"), cron: "0 9 * * *"),
+        ]
+    }
+}
+
+/// The simple controls only edit five-field schedules they can represent losslessly.
+struct CronEditorSchedule: Equatable, Sendable {
+    enum Frequency: CaseIterable, Sendable {
+        case daily, weekdays, weekly, custom
+        var label: String {
+            switch self {
+            case .daily: String(localized: "cron_daily")
+            case .weekdays: String(localized: "cron_weekdays")
+            case .weekly: String(localized: "cron_weekly")
+            case .custom: String(localized: "cron_custom")
+            }
+        }
+    }
+
+    var frequency = Frequency.custom
+    var hour = 9
+    var minute = 0
+    var weekday = 1
+
+    init(_ cron: String) {
+        let fields = cron.split(whereSeparator: \.isWhitespace)
+        guard fields.count == 5, fields[2] == "*", fields[3] == "*",
+              fields[0].allSatisfy({ $0 >= "0" && $0 <= "9" }),
+              fields[1].allSatisfy({ $0 >= "0" && $0 <= "9" }),
+              let m = Int(fields[0]), (0...59).contains(m),
+              let h = Int(fields[1]), (0...23).contains(h) else { return }
+        switch fields[4] {
+        case "*": frequency = .daily
+        case "1-5": frequency = .weekdays
+        default:
+            guard fields[4].count == 1, let day = Int(fields[4]), (0...6).contains(day) else { return }
+            weekday = day
+            frequency = .weekly
+        }
+        minute = m
+        hour = h
+    }
+
+    var expression: String? {
+        let days: String
+        switch frequency {
+        case .daily: days = "*"
+        case .weekdays: days = "1-5"
+        case .weekly: days = String(weekday)
+        case .custom: return nil
+        }
+        return "\(minute) \(hour) * * \(days)"
+    }
+}
+
+func validateCronExpiry(_ end: UInt64?, status: CronTaskStatus, now: UInt64) throws {
+    if let end, end == 0 || (status == .active && end <= now) {
+        throw CronExecutionError(kind: .validation, message: String(localized: "cron_invalid_expiry"), statusOverride: .failed)
+    }
+}
+
 struct CronTaskDraft: Equatable, Sendable {
     var scopeID = globalCronScopeID
     var taskID: String?
     var prompt = ""
-    var cron = "0 9 * * *"
+    var cron = "0 8 * * 1-5"
     var recurring = true
+    var timeZoneIdentifier = TimeZone.current.identifier
 
     var automation = CronAutomation()
+    var expiresAtMs: UInt64?
+
+    func validateExpiry(now: UInt64) throws {
+        try validateCronExpiry(expiresAtMs, status: automation.status, now: now)
+    }
 
     var isEditing: Bool { taskID != nil }
 
     static func create(scopeID: String = globalCronScopeID) -> CronTaskDraft {
-        CronTaskDraft(scopeID: scopeID, taskID: nil, prompt: "", cron: "0 9 * * *", recurring: true)
+        CronTaskDraft(scopeID: scopeID)
+    }
+
+    func validateTimeZone() throws {
+        guard timeZoneIdentifier == TimeZone.current.identifier else {
+            throw CronExecutionError(kind: .validation, message: String(localized: "cron_timezone_changed"), statusOverride: .failed)
+        }
     }
 
     static func edit(scopeID: String, task: CronTaskRecord) -> CronTaskDraft {
@@ -621,7 +789,8 @@ struct CronTaskDraft: Equatable, Sendable {
             prompt: task.prompt,
             cron: task.cron,
             recurring: task.recurring,
-            automation: task.configuration
+            automation: task.automation,
+            expiresAtMs: task.expiresAtMs
         )
     }
 }
@@ -677,7 +846,7 @@ extension CronStoreProviding {
 
 protocol CronTaskExecuting: Sendable {
     @MainActor func requestSharing(model: String?) async throws
-    func runTaskNow(scope: CronScope, task: CronTaskRecord) async throws -> CronExecutionOutcome
+    func projectModels(scope: CronScope) async throws -> CronProjectCatalog?
     func runTaskNow(scope: CronScope, task: CronTaskRecord, scheduledAtMs: UInt64) async throws -> CronExecutionOutcome
     func runTaskIfDue(
         scope: CronScope,
@@ -688,10 +857,7 @@ protocol CronTaskExecuting: Sendable {
 
 extension CronTaskExecuting {
     @MainActor func requestSharing(model: String?) async throws {}
-
-    func runTaskNow(scope: CronScope, task: CronTaskRecord, scheduledAtMs: UInt64) async throws -> CronExecutionOutcome {
-        try await runTaskNow(scope: scope, task: task)
-    }
+    func projectModels(scope: CronScope) async throws -> CronProjectCatalog? { nil }
 }
 
 protocol CronNotificationDelivering: Sendable {
@@ -722,7 +888,7 @@ struct DefaultCronScopeProvider: CronScopeProviding {
 }
 
 struct UnavailableCronExecutor: CronTaskExecuting {
-    func runTaskNow(scope: CronScope, task: CronTaskRecord) async throws -> CronExecutionOutcome {
+    func runTaskNow(scope: CronScope, task: CronTaskRecord, scheduledAtMs: UInt64) async throws -> CronExecutionOutcome {
         throw CronExecutionError(
             kind: .missingCredentials,
             message: String(localized: "cron_executor_unavailable"),
@@ -735,7 +901,7 @@ struct UnavailableCronExecutor: CronTaskExecuting {
         task: CronTaskRecord,
         scheduledAtMs: UInt64
     ) async throws -> CronExecutionOutcome? {
-        try await runTaskNow(scope: scope, task: task)
+        try await runTaskNow(scope: scope, task: task, scheduledAtMs: scheduledAtMs)
     }
 }
 
@@ -886,14 +1052,4 @@ func formatCronEpoch(_ epochMs: UInt64) -> String {
             .hour(.twoDigits(amPM: .omitted))
             .minute(.twoDigits)
     )
-}
-
-extension CronStoreClient {
-    func saveConfigured(draft: CronTaskDraft) async throws -> CronTaskRecord {
-        throw CronExecutionError(kind: .validation, message: "This task store must be upgraded before saving task settings.", statusOverride: .failed)
-    }
-
-    func updateAutomation(taskID: String, automation: CronAutomation) async throws -> CronTaskRecord {
-        throw CronExecutionError(kind: .validation, message: "This task store must be upgraded before saving task settings.", statusOverride: .failed)
-    }
 }

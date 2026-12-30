@@ -126,6 +126,14 @@ final class ProviderRepositoryTests: XCTestCase {
         XCTAssertNil(object["visibleModelIDs"])
     }
 
+    func testPickerDoesNotOfferUnqualifiedReferencesBeforeAccountLoad() {
+        let accounts = ProviderAccountRepository()
+        let repository = providerConfigurationTestRepository(persistenceURL: persistenceURL, accounts: accounts)
+        let projection = repository.pickerModels(["bare", "provider/", "/missing", "provider/nested/id"])
+        XCTAssertEqual(projection.visible, ["provider/nested/id"])
+        XCTAssertFalse(accounts.modelIsAvailable(reference: "provider/nested/id"))
+    }
+
     func testPickerPreservesIndependentApiAndSubscriptionVisibility() throws {
         let repository = providerConfigurationTestRepository(persistenceURL: persistenceURL)
         let api = repository.addProfile(presetID: "openai")
@@ -306,7 +314,7 @@ final class ProviderRepositoryTests: XCTestCase {
         let accounts = ProviderAccountRepository()
         let oauth = ProviderAccount(accountId: "oauth-only", providerId: "openai", displayName: "Subscription",
             authKind: "oauth", executionBindingId: "openai-chatgpt", enabled: true, userPriority: 0,
-            configRevision: 1, identityGeneration: 1)
+            configRevision: 1, identityGeneration: 1, credentialRef: .init(storeScope: "fixture"))
         let snapshot = ProviderAccountSnapshot(storeScope: "fixture", configRevision: 1, accounts: [oauth], health: [])
         let json = String(decoding: try JSONEncoder().encode(snapshot), as: UTF8.self)
         var accountWrites = 0
@@ -528,6 +536,7 @@ final class ProviderRepositoryTests: XCTestCase {
                 "storeScope": "catalog-test", "configRevision": 1,
                 "accounts": [["accountId": "primary", "providerId": "openai", "displayName": "Primary",
                     "authKind": "api_key", "executionBindingId": "openai", "enabled": true,
+                    "credentialRef": ["storeScope": "catalog-test"],
                     "userPriority": 0, "configRevision": 1, "identityGeneration": 1]],
                 "health": [["accountId": "primary", "identityGeneration": 1, "status": "ready", "healthRevision": 1]],
                 "modelEntitlements": [], "modelAvailability": availability, "scopedHealth": [],

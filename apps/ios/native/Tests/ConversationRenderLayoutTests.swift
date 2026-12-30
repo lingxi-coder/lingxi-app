@@ -70,7 +70,7 @@ final class ConversationRenderLayoutTests: XCTestCase {
         XCTAssertNil(ConversationRenderLayout.pinnedRun(items))
     }
 
-    func testTerminalAgentRunWithAsyncWorkersIsStillPinnedForLegacySurface() {
+    func testTerminalAgentRunWithAsyncWorkersIsStillPinned() {
         let message = Message(role: .ai, text: "delegated")
         var delegated = run(id: "delegated", status: .completed)
         delegated.activeWorkers = 1
@@ -85,6 +85,10 @@ final class ConversationRenderLayoutTests: XCTestCase {
         active.reasoning = "inspect workspace"
         active.tools = [tool(id: "read-1", name: "Read"), tool(id: "read-2", name: "Read")]
         active.notices = [ConversationExecutionNotice(id: "notice-1", kind: .info, text: "waiting")]
+        active.activities = [
+            .reasoning(id: "run:run-1:reasoning", text: active.reasoning),
+            .tool(id: "read-1"), .tool(id: "read-2"), .notice(id: "notice-1"),
+        ]
         let items: [ConversationRenderItem] = [
             .message(Message(role: .ai, text: "before")),
             .run(active),
@@ -115,10 +119,8 @@ final class ConversationRenderLayoutTests: XCTestCase {
         let notice = ConversationExecutionNotice(id: "n", kind: .info, text: "first")
         active.tools = tools + [tool(id: "t0", name: "Edit")]
         active.notices = [notice, .init(id: "n", kind: .info, text: "second")]
-        let legacy = ConversationRenderLayout.timelineGroups([.run(active)])
-        XCTAssertEqual(legacy[0].rows.count, 1001)
-        XCTAssertEqual(legacy[0].rows.last, .tool(runID: "many", trace: tools[0]))
-        XCTAssertEqual(legacy[2].rows, [.notice(runID: "many", notice: notice)])
+        XCTAssertTrue(ConversationRenderLayout.timelineGroups([.run(active)]).isEmpty,
+                      "Payloads without an ordered activity must not add timeline rows")
 
         active.activities = [.tool(id: "t999"), .tool(id: "missing"), .notice(id: "unknown"),
                              .tool(id: "t0"), .notice(id: "n")]
@@ -155,22 +157,20 @@ final class ConversationRenderLayoutTests: XCTestCase {
         XCTAssertEqual(first.map(\.id), second.dropFirst().map(\.id))
     }
 
-    func testToolIconUsesHeaderVerbAndLegacyRawToolFallback() {
-        XCTAssertEqual(ConversationToolIcon.resolve(verb: .update, tool: "unknown"), .edit)
-        XCTAssertEqual(ConversationToolIcon.resolve(verb: .generic, tool: "bash"), .terminal)
-        XCTAssertEqual(ConversationToolIcon.resolve(verb: nil, tool: "WebSearch"), .globe)
-        XCTAssertEqual(ConversationToolIcon.resolve(verb: nil, tool: "unknown"), .wrench)
-        XCTAssertEqual(ConversationToolIcon.resolve(verb: .read, tool: "Read"), .read)
-        XCTAssertEqual(ConversationToolIcon.resolve(verb: .search, tool: "Search"), .search)
-        XCTAssertEqual(ConversationToolIcon.resolve(verb: .task, tool: "Task"), .agent)
-        XCTAssertEqual(ConversationToolIcon.resolve(verb: .todo, tool: "Todo"), .listChecks)
-        XCTAssertEqual(ConversationToolIcon.resolve(verb: .skill, tool: "Skill"), .sparkles)
-        XCTAssertEqual(ConversationToolIcon.resolve(verb: .output, tool: "Output"), .output)
-        XCTAssertEqual(ConversationToolIcon.resolve(verb: .kill, tool: "Kill"), .stop)
-        let browserHeader = ConversationToolHeader(verb: .generic, icon: .wrench, label: "browser",
-            primary: nil, qualifier: nil, count: nil, subLine: nil, title: "browser")
-        XCTAssertEqual(browserHeader.icon(for: "browser"), .globe)
-        XCTAssertEqual(ToolDisplayText.icon(header: browserHeader, tool: "browser"), .globe)
+    func testToolIconUsesOnlyExplicitIconAndStructuredVerb() {
+        XCTAssertEqual(ConversationToolIcon.resolve(verb: .update), .edit)
+        XCTAssertEqual(ConversationToolIcon.resolve(verb: .generic), .wrench)
+        XCTAssertEqual(ConversationToolIcon.resolve(verb: .read), .read)
+        XCTAssertEqual(ConversationToolIcon.resolve(verb: .search), .search)
+        XCTAssertEqual(ConversationToolIcon.resolve(verb: .task), .agent)
+        XCTAssertEqual(ConversationToolIcon.resolve(verb: .todo), .listChecks)
+        XCTAssertEqual(ConversationToolIcon.resolve(verb: .skill), .sparkles)
+        XCTAssertEqual(ConversationToolIcon.resolve(verb: .output), .output)
+        XCTAssertEqual(ConversationToolIcon.resolve(verb: .kill), .stop)
+        let header = ConversationToolHeader(verb: .generic, icon: .globe, label: "custom",
+            primary: nil, qualifier: nil, count: nil, subLine: nil, title: "custom")
+        XCTAssertEqual(header.resolvedIcon, .globe)
+        XCTAssertEqual(ToolDisplayText.icon(header: header, tool: "Write"), .globe)
     }
 
     func testTimelineActivityLedgerPreservesTextBoundaries() {

@@ -3,7 +3,6 @@
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MobileLinuxRuntimeModeFfi {
-    Legacy,
     MobileLinux,
 }
 

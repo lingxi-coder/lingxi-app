@@ -21,6 +21,8 @@ final class AudioSetupGuidanceTests: XCTestCase {
     }
 
     func testScopedAndMixedAudioFailures() {
+        XCTAssertNil(AudioAccountIssue.failure(["message": "quota exhausted HTTP 429"]))
+        XCTAssertNil(AudioAccountIssue.displayedIssue("401 authentication"))
         var error: [String: Any] = ["kind": "all_accounts_unavailable", "accounts": [
             ["accountId": "A", "reasonCode": "quota_exhausted"], ["accountId": "B", "reasonCode": "rate_limited"]]]
         XCTAssertEqual(AudioAccountIssue.failure(error, selected: "A"), .quota)
@@ -58,7 +60,8 @@ final class AudioSetupGuidanceTests: XCTestCase {
             baseURL: "", modelID: "", enabled: true, isDefault: false, apiKeyEnv: "", connections: [])
         func row(_ id: String, enabled: Bool = true) -> ProviderAccount {
             ProviderAccount(accountId: id, providerId: "openai", displayName: "same", authKind: "api_key",
-                executionBindingId: "openai", enabled: enabled, userPriority: 0, configRevision: 1, identityGeneration: 1)
+                executionBindingId: "openai", enabled: enabled, userPriority: 0, configRevision: 1, identityGeneration: 1,
+                credentialRef: .init(storeScope: "home"))
         }
         let rows = VoiceProfileOption.choices([profile], accounts: [row("a"), row("b"), row("c", enabled: false)])
         XCTAssertEqual(rows.map(\.id), ["openai", "account.a", "account.b"])

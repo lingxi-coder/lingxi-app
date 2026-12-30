@@ -31,7 +31,6 @@ final class AppNotificationDelegate: NSObject, UIApplicationDelegate, UNUserNoti
     ) -> Bool {
         UNUserNotificationCenter.current().delegate = self
         if !IsolatedSimulatorTesting.enabled {
-            LegacyNotificationCleanup.remove()
             PushRegistration.shared.start()
         }
         // Isolated tests may supply their own bridge and registrar. Never
@@ -72,7 +71,6 @@ final class AppNotificationDelegate: NSObject, UIApplicationDelegate, UNUserNoti
             Task { await InboxStore.shared.receiveNotification(target.id, recipient: target.uid) }
             return []
         }
-        if LegacyNotificationCleanup.isLegacy(payload) { return [] }
         if PushMessagePolicy.isRemote(payload) {
             return await MainActor.run {
                 let allowed = NotificationPreferencesStore.load().allowsCloudNotification(payload["eventKind"] as? String)
@@ -101,7 +99,6 @@ final class AppNotificationDelegate: NSObject, UIApplicationDelegate, UNUserNoti
             }
             return
         }
-        if LegacyNotificationCleanup.isLegacy(userInfo) { return }
         if PushMessagePolicy.isRemote(userInfo) {
             let action = await MainActor.run {
                 PushMessagePolicy.remoteControlAction(userInfo, uid: Auth.auth().currentUser?.uid,
@@ -129,61 +126,5 @@ final class AppNotificationDelegate: NSObject, UIApplicationDelegate, UNUserNoti
 
     private func conversationAction(from userInfo: [AnyHashable: Any]) -> LingxiAppAction? {
         ConversationNotificationRoute.appAction(from: userInfo)
-    }
-}
-
-
-private enum LegacyNotificationCleanup {
-    static func isLegacy(_ payload: [AnyHashable: Any]) -> Bool {
-        guard let kind = payload["kind"] as? String else { return false }
-        return ["inbox", "team_message", "friend_message", "friend_offer", "reply_approval"].contains(kind)
-    }
-
-    @MainActor
-    static func remove() {
-        let defaults = UserDefaults.standard, completed = "notificationCenter.legacyRemoved.v2"
-        guard !defaults.bool(forKey: completed) else { return }
-        for key in defaults.dictionaryRepresentation().keys where key.hasPrefix("notifications.") {
-            defaults.removeObject(forKey: key)
-        }
-        defaults.removeObject(forKey: "notificationCenter.legacyRemoved")
-        let root = URL.applicationSupportDirectory.appending(path: "UnifiedInbox")
-        Task { @MainActor in
-            let center = UNUserNotificationCenter.current()
-            let delivered = await center.deliveredNotifications()
-            let pending = await center.pendingNotificationRequests()
-            center.removeDeliveredNotifications(withIdentifiers: delivered.filter { isLegacy($0.request.content.userInfo) }.map { $0.request.identifier })
-            center.removePendingNotificationRequests(withIdentifiers: pending.filter { isLegacy($0.content.userInfo) }.map(\.identifier))
-            while !Task.isCancelled {
-                do {
-                    try removeLegacyDeliveryState(root: root)
-                    defaults.set(true, forKey: completed)
-                    return
-                } catch {
-                    do { try await Task.sleep(for: .seconds(5)) } catch { return }
-                }
-            }
-        }
-    }
-
-    private nonisolated static func removeLegacyDeliveryState(root: URL) throws {
-        let fs = FileManager.default
-        let properties: [URLResourceKey] = [.isDirectoryKey, .isSymbolicLinkKey]
-        let accounts: [URL]
-        do { accounts = try fs.contentsOfDirectory(at: root, includingPropertiesForKeys: properties) }
-        catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile { return }
-        for account in accounts where NotificationRow.validID(account.lastPathComponent) {
-            do {
-                let values = try account.resourceValues(forKeys: Set(properties))
-                guard values.isDirectory == true, values.isSymbolicLink != true else { continue }
-                let file = account.appending(path: "state.json")
-                let data = try Data(contentsOf: file)
-                guard var state = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                    throw CocoaError(.fileReadCorruptFile)
-                }
-                guard state.removeValue(forKey: "delivered") != nil else { continue }
-                try InboxFiles.write(JSONSerialization.data(withJSONObject: state), to: file)
-            } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile { continue }
-        }
     }
 }

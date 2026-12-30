@@ -112,8 +112,6 @@ struct TeamTriagePage: Decodable, Equatable, Sendable {
 enum TeamTriageRules {
     /// How many rows a page of the log has: the service gives at most `TeamExecutionContract.triageLimit`.
     static let page = 20
-    /// How many pages of 50 rows are read to find the verdict of a task before it is given up.
-    static let findPages = 4
     static let actions: Set<String> = ["decline", "run", "run_may_decline"]
     static let sources: Set<String> = ["quiet", "cooldown", "rule", "decision", "fallback"]
     static let reasons: Set<String> = ["quiet_hours", "cooldown", "keyword", "addressed", "below_threshold", "between_thresholds", "above_threshold", "decision_unavailable", "message_unavailable"]
@@ -288,23 +286,4 @@ final class TeamTriageReader {
         }
     }
     private func set(_ next: TeamTriageList) { list = next; changed(next) }
-}
-
-enum TeamTriageSearch {
-    /// The rows of the log for these tasks, read from the newest verdict down until every task has its row, the log ends, or `pages` pages were read. A task that
-    /// has no row is not in the answer. A read that fails ends the search with what it has found: the reason of a silence is a courtesy, never an error.
-    static func find(_ taskIds: [String], pages: Int = TeamTriageRules.findPages, read: TeamTriageRead) async -> [String: TeamTriageItem] {
-        var found: [String: TeamTriageItem] = [:], missing = Set(taskIds)
-        var cursor: String?
-        do {
-            var index = 0
-            while index < pages, !missing.isEmpty {
-                let page = try await read(cursor, TeamExecutionContract.triageLimit)
-                for item in page.items where missing.remove(item.taskId) != nil { found[item.taskId] = item }
-                guard let next = page.nextCursor, next != cursor else { break }
-                cursor = next; index += 1
-            }
-        } catch {}
-        return found
-    }
 }

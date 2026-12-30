@@ -40,9 +40,6 @@ internal object TeamsListLogic {
         return "dm_" + java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(hash)
     }
 
-    /** Edits and recalls never advance `lastSeq`, so this is the number of messages written since the watermark. */
-    fun unreadCount(conversation: TeamMessageConversation): Int = (conversation.lastSeq - conversation.lastReadSeq).coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
-
     /** Newest `lastMessage.at` first; rows without a time follow by `lastSeq`, then numeric-collated title, then id. */
     fun compareConversations(a: TeamMessageConversation, b: TeamMessageConversation): Int {
         val x = a.lastMessage?.atMs

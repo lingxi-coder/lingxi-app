@@ -264,6 +264,16 @@ class CronRunHistoryPersistenceTest {
     }
 
     @Test
+    fun unchecksummedHistoryIsRejectedWithoutRewritingFiles() {
+        val index = File(root, "index.json")
+        val content = """{"version":1,"runs":[]}"""
+        index.writeText(content)
+        assertTrue(runCatching { store.records() }.isFailure)
+        assertTrue(runCatching { store.validatedOwnerReceipts() }.isFailure)
+        assertEquals(content, index.readText())
+    }
+
+    @Test
     fun checksumFailurePreservesBothFilesAndRejectsOwnerValidation() {
         val scope = CronScope("global", null, "全局", root.path, "/home/lingxi/lingxi/global")
         val run = store.enqueue(scope, "task", "prompt", 900L)!!
@@ -323,8 +333,8 @@ class CronRunHistoryPersistenceTest {
     @Test
     fun executionIdentityAndNotificationClaimSurviveReload() {
         val scope = CronScope("global", null, "None", root.path, "/home/lingxi/lingxi/global")
-        val run = store.enqueue(scope, "task", "prompt", 900L)!!
-        store.attachExecution(run.runId, "19587a33-0725-48db-abca-8a2aed345f6b", "provider/model", "failed",
+        val run = store.enqueue(scope, "task", "prompt", 900L, notificationPolicy = "failed")!!
+        store.attachExecution(run.runId, "19587a33-0725-48db-abca-8a2aed345f6b", "provider/model",
             sessionTranscriptPath = "/guest/session.jsonl", sessionMode = "chat", sessionScopeKey = "scheduled")
         store.markTerminal(run.runId, CronRunStatus.Failed, errorMessage = "failed")
         assertTrue(store.claimNotification(run.runId))
@@ -339,8 +349,7 @@ class CronRunHistoryPersistenceTest {
     fun restartRecoversSavedTerminalNotificationsOnceUsingPersistedPolicy() {
         val scope = CronScope("global", null, "None", root.path, "/home/lingxi/lingxi/global")
         fun terminal(task: String, policy: String, status: CronRunStatus): String {
-            val run = store.enqueue(scope, task, "saved prompt", 900L)!!
-            store.attachExecution(run.runId, notificationPolicy = policy)
+            val run = store.enqueue(scope, task, "saved prompt", 900L, notificationPolicy = policy)!!
             store.markTerminal(run.runId, status, resultText = "saved result")
             return run.runId
         }
@@ -365,9 +374,35 @@ class CronRunHistoryPersistenceTest {
     }
 
     @Test
+    fun recoveryOnlyNotifiesConfirmedInterruptionsWithAnExplicitPolicy() {
+        val scope = CronScope("global", null, "None", root.path, "/guest/scheduled")
+        val silent = store.enqueue(scope, "silent", "prompt", 900L)!!
+        store.markTerminal(silent.runId, CronRunStatus.Succeeded)
+        val pending = store.enqueue(scope, "parked", "prompt", 900L, notificationPolicy = "all")!!
+        store.markInterruptedWithoutReceipt(pending.runId)
+        assertEquals(CronRunStatus.Queued, store.record(pending.runId)?.status)
+        for (manual in listOf(false, true)) {
+            val run = store.enqueue(scope, "unconfirmed-$manual", "prompt", 900L,
+                manual = manual, notificationPolicy = "all")!!
+            store.markRunning(run.runId, 1)
+            store.markInterruptedWithoutReceipt(run.runId)
+            assertEquals(CronRunStatus.Interrupted, store.record(run.runId)?.status)
+            assertEquals("none", store.record(run.runId)?.notificationPolicy)
+            assertTrue(!store.claimNotification(run.runId))
+        }
+        val confirmed = store.enqueue(scope, "confirmed", "prompt", 900L, notificationPolicy = "failed")!!
+        store.markRunning(confirmed.runId, 1)
+        store.markTerminal(confirmed.runId, CronRunStatus.Interrupted)
+        store.markInterruptedWithoutReceipt(confirmed.runId)
+        val posted = mutableListOf<String>()
+        repeat(2) { CronRunHistoryStore(root).postPendingNotifications { posted += it.runId } }
+        assertEquals(listOf(confirmed.runId), posted)
+    }
+
+    @Test
     fun failedNotificationClaimWriteRemainsRecoverable() {
         val scope = CronScope("global", null, "None", root.path, "/home/lingxi/lingxi/global")
-        val run = store.enqueue(scope, "task", "prompt", 900L)!!
+        val run = store.enqueue(scope, "task", "prompt", 900L, notificationPolicy = "all")!!
         store.markTerminal(run.runId, CronRunStatus.Succeeded)
         // Block the write the CLAIM depends on, which lives in index.json.
         //
@@ -398,8 +433,7 @@ class CronRunHistoryPersistenceTest {
     fun deliveredSnapshotDoesNotInterfereWithConcurrentRecoveryOrFailedPostRetry() {
         val scope = CronScope("global", null, "None", root.path, "/home/lingxi/lingxi/global")
         fun terminal(id: String): String {
-            val run = checkNotNull(store.enqueue(scope, id, "prompt", 900L))
-            store.attachExecution(run.runId, notificationPolicy = "all")
+            val run = checkNotNull(store.enqueue(scope, id, "prompt", 900L, notificationPolicy = "all"))
             store.markTerminal(run.runId, CronRunStatus.Succeeded)
             return run.runId
         }
@@ -426,7 +460,7 @@ class CronRunHistoryPersistenceTest {
     @Test
     fun workerTerminalRedeliveryAndRecoveryShareDurableClaim() {
         val scope = CronScope("global", null, "None", root.path, "/home/lingxi/lingxi/global")
-        val run = store.enqueue(scope, "task", "prompt", 900L)!!
+        val run = store.enqueue(scope, "task", "prompt", 900L, notificationPolicy = "all")!!
         store.markTerminal(run.runId, CronRunStatus.Succeeded)
         var posts = 0
         store.postPendingNotifications(run.runId) { posts++ }

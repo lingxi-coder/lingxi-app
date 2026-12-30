@@ -28,7 +28,7 @@ final class GoalNativeLifecycleTests: XCTestCase {
         var engine: MobileEngineHandle?
         var pending: [ClientEvent] = []
 
-        func open(sessionID: String? = nil, transcript: String? = nil) throws {
+        func open(sessionID: String? = nil, transcript: String? = nil) async throws {
             let config = try fixture.launchConfiguration(
                 apiBase: oracle.absoluteString, model: "anthropic/claude-sonnet-4-6",
                 initialSessionId: sessionID, initialSessionTranscriptPath: transcript,
@@ -36,7 +36,8 @@ final class GoalNativeLifecycleTests: XCTestCase {
                     providerProfilesJson: "{}", routingJson: #"{"mobileEnabledProfiles":["anthropic"]}"#
                 )
             )
-            let capability = probeIosMobileLinux(config: try XCTUnwrap(config.mobileLinux))
+            let runtime = try createIosMobileLinuxRuntime(config: XCTUnwrap(config.mobileLinux))
+            let capability = try await runtime.capability()
             guard capability.bindMounts else {
                 throw FixtureFailure(message: "Goal workspace requires host-backed mounts: \(capability.reason ?? "unavailable")")
             }
@@ -127,7 +128,7 @@ final class GoalNativeLifecycleTests: XCTestCase {
             return String(decoding: message.codeUnits, as: UTF16.self)
         }
 
-        try open()
+        try await open()
         _ = try await XCTUnwrap(engine).providerAccountCommand(
             requestJson: #"{"action":"add","expectedRevision":0,"accountId":"\#(UUID().uuidString.lowercased())","providerId":"anthropic","displayName":"Goal loopback","executionBindingId":"anthropic","authKind":"api_key"}"#,
             credential: "test-only-local"
@@ -178,7 +179,7 @@ final class GoalNativeLifecycleTests: XCTestCase {
         XCTAssertTrue(paused.contains("Goal paused"))
 
         let state = await (try XCTUnwrap(engine)).workspaceState()
-        let sessionID = state.sessionId.replacingOccurrences(of: "sess:", with: "", options: .anchored)
+        let sessionID = state.sessionId
         let projects = URL(fileURLWithPath: fixture.directories.configHome).appendingPathComponent("projects")
         let transcript = try XCTUnwrap(FileManager.default.enumerator(
             at: projects, includingPropertiesForKeys: nil
@@ -188,7 +189,7 @@ final class GoalNativeLifecycleTests: XCTestCase {
             lingxiHome: fixture.directories.configHome, sessionId: sessionID, timeoutMs: 8_000
         )
         XCTAssertTrue(released)
-        try open(sessionID: sessionID, transcript: transcript.path)
+        try await open(sessionID: sessionID, transcript: transcript.path)
         try await slash("/goal", 10)
         let restored = try await result(10)
         XCTAssertTrue(restored.hasPrefix("Goal active\nrunning ") && restored.contains("Goal: mobile-goal-pause"), restored)

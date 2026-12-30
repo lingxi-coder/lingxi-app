@@ -1,6 +1,12 @@
 package com.lingxi.code.drawer
 
 import androidx.compose.ui.graphics.Color
+import com.lingxi.code.conversation.ConversationLaunchRequest
+import com.lingxi.code.inbox.AssistantCatalogEntry
+import com.lingxi.code.inbox.InboxAssistantRoute
+import com.lingxi.code.inbox.InboxItem
+import com.lingxi.code.inbox.InboxRef
+import com.lingxi.code.inbox.InboxState
 import com.lingxi.code.model.ConversationScope
 import com.lingxi.code.model.Project
 import com.lingxi.code.model.ProjectSession
@@ -232,6 +238,72 @@ class RecentSessionsTest {
         )
 
         assertEquals(1, groups.sumOf { it.sessions.size })
+    }
+
+    @Test fun modeSelectionPrecedesCanonicalUuidDeduplication() {
+        val id = "11111111-aaaa-4333-8444-555555555555"
+        val groups = build(
+            globalSessions = listOf(row(id, mode = SessionMode.Chat)),
+            projects = listOf(project("p", "Alpha", projectSession(id), projectSession(id.uppercase()))),
+        )
+        val row = groups.single().sessions.single()
+        assertEquals(id, row.uuid)
+        assertEquals(ConversationScope.Project("p"), row.scope)
+    }
+
+    @Test fun previewIncludesActiveAndUnreadSessionsWithoutDuplicatingRows() {
+        val sessions = build((1..7).map { row("s$it", modified = now - it) }).single().sessions
+        val preview = projectSessionPreview(sessions, "s7") { it.uuid in setOf("s2", "s5", "s7") }
+        assertEquals(listOf("s1", "s2", "s3", "s5", "s7"), preview.map { it.uuid })
+    }
+
+    @Test fun standaloneDragSpansDaysKeepsHiddenRowsAndIgnoresOtherOwners() {
+        val rows = build(
+            globalSessions = (0..4).map { row("s$it", mode = SessionMode.Chat, modified = now - day * it) },
+            projects = listOf(project("p", "Alpha", projectSession("p1", SessionMode.Chat, now - day / 2))),
+            mode = SessionMode.Chat,
+        ).flatMap { it.sessions }
+        val shown = rows.filter { it.uuid in setOf("s0", "s2", "s4", "p1") }
+        val choice = rows.sessionOrdersFor(shown).getValue("chat:global")
+        val moved = checkNotNull(choice.reorderedIds(listOf(choice.visible[1], choice.visible[2], choice.visible[0])))
+        assertEquals(listOf("s2", "s1", "s4", "s3", "s0"), moved)
+        val preferences = mapOf("chat:global" to moved, "code:global" to listOf("s4", "s2"))
+        assertEquals(listOf("s2", "p1", "s1", "s4", "s3", "s0"), rows.orderedInScopes(preferences).map { it.uuid })
+        assertEquals(null, SessionOrder(rows, shown).reorderedIds(shown.reversed()))
+        assertEquals(null, choice.reorderedIds(choice.visible.reversed().map { it.copy(transcriptPath = "/stale") }))
+    }
+
+    @Test fun manualOrderingPreservesHiddenSlotsAndKeepsNewRowsFirst() {
+        val rows = build((1..6).map { row("s$it", modified = now - it) }).single().sessions
+        val visible = projectSessionPreview(rows, "") { it.uuid == "s6" }
+        val order = reorderedSessionIds(rows, visible, 3, 2)
+        assertEquals(listOf("s1", "s2", "s6", "s4", "s5", "s3"), order)
+        val newRows = listOf(rows.first().copy(uuid = "new"), rows.first().copy(uuid = "another"))
+        assertEquals(listOf("new", "another") + checkNotNull(order),
+            (newRows + rows).inSessionOrder(order).map { it.uuid })
+        assertEquals(null, reorderedSessionIds(rows, visible, 0, -1))
+        assertEquals(null, reorderedSessionIds(rows, visible, 3, 3))
+        assertEquals(null, reorderedSessionIds(rows, visible.reversed(), 1, 0))
+    }
+
+    @Test fun unreadActionsStayWithTheExactLocalSourceAndTranscript() {
+        val path = "/sessions/local.jsonl"
+        val session = build(listOf(row("s").copy(transcriptPath = path))).single().sessions.single()
+        val local = InboxItem(InboxRef("assistant", "local", "s", 0), "assistant", "Local", manualUnread = true)
+        val remote = local.copy(ref = local.ref.copy(sourceId = "remote"), remoteHostId = "host", manualUnread = false)
+        val route = ConversationLaunchRequest("s", null, "global", SessionMode.Code, transcriptPath = path)
+        val entry = AssistantCatalogEntry(local, InboxAssistantRoute(local = route, sessionId = "s"), false)
+        val actions = mutableListOf<InboxItem>()
+        val lookup = sessionReadLookup(listOf(entry), InboxState(rows = listOf(remote, local))) { actions += it }
+        val result = checkNotNull(lookup(session))
+        assertTrue(result.unread)
+        result.toggle()
+        assertEquals(listOf(local), actions)
+        assertEquals(null, lookup(session.copy(scope = ConversationScope.Project("other"))))
+        assertEquals(null, lookup(session.copy(mode = SessionMode.Chat)))
+        assertEquals(null, lookup(session.copy(transcriptPath = "/sessions/other.jsonl")))
+        assertEquals(null, sessionReadLookup(listOf(entry), InboxState(rows = listOf(remote))) {}(session))
+        assertEquals(null, sessionReadLookup(listOf(entry), InboxState(rows = listOf(local.copy(archived = true)))) {}(session))
     }
 
     @Test

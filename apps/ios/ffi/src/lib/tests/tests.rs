@@ -124,21 +124,14 @@ fn ios_project_mount_grants_reject_unregistered_and_private_config_paths() {
             .contains("not registered")
     );
 
-    let mut legacy_mode = launch_config_with_project_mounts(
-        linux.clone(),
-        Some(paths.projects.clone()),
-        Vec::new(),
-        vec![format!("{}/unregistered", paths.apps_guest_path)],
+    let mut missing_runtime = unregistered.clone();
+    missing_runtime.mobile_linux = None;
+    assert!(
+        super::configuration::ios_project_mount_grants(&missing_runtime)
+            .unwrap_err()
+            .to_string()
+            .contains("require Mobile Linux")
     );
-    legacy_mode
-        .mobile_linux
-        .as_mut()
-        .expect("Mobile Linux config")
-        .mode = super::MobileLinuxRuntimeModeFfi::Legacy;
-    assert!(super::configuration::ios_project_mount_grants(&legacy_mode)
-        .unwrap_err()
-        .to_string()
-        .contains("Mobile Linux mode"));
 
     let outside_guest = "/tmp/outside-project".to_string();
     let outside_home = launch_config_with_project_mounts(
@@ -326,23 +319,27 @@ fn the_runtime_sandbox_root_is_the_engine_data_root_not_the_container() {
 
 #[test]
 fn ios_runtime_status_uses_the_selected_brand_writable_guest_paths() {
-    let config = super::IosMobileLinuxConfigFfi {
-        mode: super::MobileLinuxRuntimeModeFfi::Legacy,
-        brand_id: "atlas".to_string(),
-        linux_user: "atlas_guest".to_string(),
-        config_dir_name: ".atlas".to_string(),
-        managed_root: "/tmp/mobile-linux-atlas".to_string(),
-        workspace_host_path: "/tmp/mobile-linux-atlas-projects".to_string(),
-        stable_workspace_id: "projects".to_string(),
-        abi: "arm64".to_string(),
-        rootfs_version: "test".to_string(),
-        archive_sha256: None,
-        authorization_file: None,
-        app_sandbox_root: "/tmp/mobile-linux-atlas-sandbox".to_string(),
-    };
-
-    let status = super::ios_mobile_linux_status_from_config(Some(&config));
-
+    use mobile_linux_api::MobileLinuxRuntime;
+    let profile = mobile_linux_api::BrandRuntimeProfile::new("atlas", "atlas_guest", ".atlas");
+    let runtime = mobile_linux_api::UnavailableMobileLinuxRuntime::blocked(
+        mobile_linux_api::SandboxBackend::IosIsh,
+        mobile_linux_api::MobileLinuxRuntimeMode::MobileLinux,
+        "ios",
+        "arm64",
+        "authorization required",
+    );
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let mut status = rt.block_on(runtime.rootfs_status()).unwrap();
+    status.writable_guest_paths =
+        mobile_linux_api::guest_paths::writable_roots_for_profile(&profile);
+    let status = super::linux_conversion::status_to_ffi(status).unwrap();
+    assert!(matches!(
+        status.state,
+        super::MobileLinuxRootfsStateFfi::BlockedByLicense
+    ));
     assert!(status
         .writable_guest_paths
         .contains(&"/home/atlas_guest".to_string()));
@@ -547,28 +544,13 @@ fn create_session_no_longer_stubbed() {
 }
 
 #[test]
-fn mobile_linux_legacy_status_reports_the_posix_stub_backend() {
-    let status =
-        super::ios_mobile_linux_status_from_config(Some(&super::IosMobileLinuxConfigFfi {
-            mode: super::MobileLinuxRuntimeModeFfi::Legacy,
-            brand_id: "lingxi".to_string(),
-            linux_user: "lingxi".to_string(),
-            config_dir_name: ".lingxi".to_string(),
-            managed_root: "/tmp/mobile-linux".to_string(),
-            workspace_host_path: "/tmp/workspaces/default".to_string(),
-            stable_workspace_id: "default".to_string(),
-            abi: "arm64".to_string(),
-            rootfs_version: "v1".to_string(),
-            archive_sha256: None,
-            authorization_file: None,
-            app_sandbox_root: "/tmp".to_string(),
-        }));
-
+fn unsupported_sdk_mode_is_rejected_at_the_ffi_boundary() {
     assert!(matches!(
-        status.mode,
-        super::MobileLinuxRuntimeModeFfi::Legacy
+        super::linux_conversion::require_mobile_linux(
+            mobile_linux_api::MobileLinuxRuntimeMode::Legacy
+        ),
+        Err(super::MobileLinuxOperationFfiError::Unsupported)
     ));
-    assert_eq!(status.backend, "ios-posix");
 }
 
 #[test]
@@ -608,6 +590,7 @@ fn mobile_linux_command_api_reports_unavailable_on_host_without_device_bridge() 
     assert!(matches!(
         err,
         super::MobileLinuxOperationFfiError::Unavailable { .. }
+            | super::MobileLinuxOperationFfiError::LicenseBlocked { .. }
     ));
 }
 
@@ -654,6 +637,7 @@ fn mobile_linux_handle_reuses_one_runtime_instance_for_multiple_calls() {
     assert!(matches!(
         err,
         super::MobileLinuxOperationFfiError::Unavailable { .. }
+            | super::MobileLinuxOperationFfiError::LicenseBlocked { .. }
     ));
 }
 
@@ -1195,6 +1179,7 @@ async fn build_ios_cron_store_round_trips_without_engine() {
             "hello".to_string(),
             false,
             automation.clone(),
+            None,
         )
         .await
         .expect("one-shot creation");
@@ -1205,6 +1190,7 @@ async fn build_ios_cron_store_round_trips_without_engine() {
             "updated".to_string(),
             true,
             automation,
+            None,
         )
         .await
         .expect("recurring update");

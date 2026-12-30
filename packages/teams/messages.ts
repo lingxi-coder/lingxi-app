@@ -207,7 +207,7 @@ export const sameReadState = (a: ConversationReadState, b: ConversationReadState
   a.personalConfirmed === b.personalConfirmed && a.manualUnreadRevision === b.manualUnreadRevision && a.pendingActionRevision === b.pendingActionRevision &&
   a.failureRevision === b.failureRevision && a.unreadSourceRevision === b.unreadSourceRevision && a.unreadStateRevision === b.unreadStateRevision;
 
-function mergeReadState(old: TeamConversation, next: ConversationReadState, source = old): ConversationReadState {
+function mergeReadState(old: TeamConversation, next: ConversationReadState): ConversationReadState {
   // The read document and the Inbox projection arrive independently. Only the Inbox knows which
   // messages counted for this recipient. Source folds and user actions each have their own revision.
   const stale = (next.unreadSourceRevision ?? -1) < (old.unreadSourceRevision ?? -1)
@@ -215,16 +215,13 @@ function mergeReadState(old: TeamConversation, next: ConversationReadState, sour
     || (next.manualUnreadRevision ?? -1) < (old.manualUnreadRevision ?? -1)
     || (next.unreadSourceRevision === undefined && next.unreadStateRevision === undefined &&
       (old.personalMissing || next.lastReadSeq < old.lastReadSeq));
-  const personal = next.personalMissing || (next.unreadCount !== undefined && !stale) ? next : old;
+  const personal = next.unreadCount !== undefined && !stale ? next : old;
   // A queue admission is not a receipt. Only a confirmed source read can supersede
   // the entire counted range. For partial reads only the recipient projection knows the count.
   const confirmedReadSeq = Math.max(old.confirmedReadSeq ?? 0, next.confirmedReadSeq ?? 0) || undefined;
-  // Edits and recalls advance the change revision without advancing message sequence numbers.
-  // A legacy projection without a cursor can only be bounded by a directory at least as new.
-  const upper = personal.unreadSourceCursor ?? ((personal.unreadSourceRevision ?? 0) <= Math.max(old.lastChangeSeq, source.lastChangeSeq)
-    ? Math.max(old.lastSeq, source.lastSeq) : undefined);
+  const upper = personal.unreadSourceCursor;
   const covered = old.kind === 'bot_dm' && confirmedReadSeq !== undefined && personal.unreadCount !== undefined &&
-    upper !== undefined && confirmedReadSeq >= upper;
+    upper !== undefined && upper > 0 && confirmedReadSeq >= upper;
   return {
     confirmedReadSeq,
     unreadSourceCursor: personal.unreadSourceCursor,

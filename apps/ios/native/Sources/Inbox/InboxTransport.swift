@@ -328,19 +328,16 @@ final class InboxDrafts {
     }
 }
 
-/// One account, one serialized connection. The old JSON file is imported
-/// inside the first transaction. Until commit succeeds it remains authoritative.
 final class InboxOperationJournal: @unchecked Sendable {
     private let lock = NSLock()
-    private let legacyURL: URL
+    private let directory: URL
     private var connection: OpaquePointer?
     private var revision: Int64 = -1
-    init(legacyURL: URL) { self.legacyURL = legacyURL }
+    init(directory: URL) { self.directory = directory }
     deinit { if let connection { sqlite3_close(connection) } }
 
     private func open() throws {
         if connection != nil { return }
-        let directory = legacyURL.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         var db: OpaquePointer?
         var flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE
@@ -429,7 +426,6 @@ final class InboxOperationJournal: @unchecked Sendable {
     func load() throws -> InboxAccountState {
         lock.lock(); defer { lock.unlock() }
         var version: Int64 = -1
-        var importedBytes: Data?
         let state: InboxAccountState = try transaction {
             try execute("SELECT version FROM generation WHERE id = 1") { version = sqlite3_column_int64($0, 0) }
             guard version >= 0 else { throw InboxStorageError.invalidJournal }
@@ -449,24 +445,11 @@ final class InboxOperationJournal: @unchecked Sendable {
                 return loaded
             }
             guard version == 0 else { throw InboxStorageError.invalidJournal }
-            var imported: InboxAccountState
-            do {
-                let bytes = try Data(contentsOf: legacyURL)
-                imported = try decoder.decode(InboxAccountState.self, from: bytes)
-                importedBytes = bytes
-            } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
-                imported = InboxAccountState()
-            }
-            try write(imported, replacing: nil)
-            imported.queue.markPersisted()
-            return imported
+            let initial = InboxAccountState()
+            try write(initial, replacing: nil)
+            return initial
         }
         revision = version
-        // Only retire the bytes this transaction actually imported. A later
-        // launch can find a separate state.json restored by a backup or downgrade.
-        if let importedBytes, (try? Data(contentsOf: legacyURL)) == importedBytes {
-            _ = unlink(legacyURL.path)
-        }
         return state
     }
 
@@ -489,7 +472,7 @@ struct InboxFiles: Sendable {
 
     init(uid: String?) {
         let component = Self.accountKey(uid ?? "guest")
-        journal = InboxOperationJournal(legacyURL: URL.applicationSupportDirectory.appending(path: "UnifiedInbox/" + component + "/state.json"))
+        journal = InboxOperationJournal(directory: URL.applicationSupportDirectory.appending(path: "UnifiedInbox/" + component, directoryHint: .isDirectory))
         cacheURL = URL.cachesDirectory.appending(path: "UnifiedInbox/" + component + "/rows.json")
     }
 

@@ -9,6 +9,7 @@ import com.lingxi.code.bindings.client.PlanTaskStateDto
 import com.lingxi.code.bindings.client.StructuredDiffDto
 import com.lingxi.code.bindings.client.SyntaxClassDto
 import com.lingxi.code.bindings.client.ToolHeaderDto
+import com.lingxi.code.bindings.client.ToolIconDto
 import com.lingxi.code.bindings.client.ToolResultDisplayDto
 import com.lingxi.code.bindings.client.ToolSubLineDto
 import com.lingxi.code.bindings.client.ToolVerbDto
@@ -34,7 +35,7 @@ class ToolCallStateTest {
     fun toolHeaderDto_lowersEveryField_includingTheCountedShellVerb() {
         val header = ToolHeaderDto(
             verb = ToolVerbDto.SHELL,
-            icon = null,
+            icon = ToolIconDto.TERMINAL,
             label = "Running shell command",
             primary = null,
             qualifier = null,
@@ -44,6 +45,9 @@ class ToolCallStateTest {
         ).toUi()
 
         assertEquals(ToolVerbUi.Shell, header.verb)
+        assertEquals(ToolIconDto.TERMINAL, header.icon)
+        assertEquals(com.lingxi.code.components.LXIconName.Globe, toolIconName(header.copy(icon = ToolIconDto.GLOBE), "bash"))
+        assertEquals(com.lingxi.code.components.LXIconName.Plug, toolIconName(null, "bash"))
         assertEquals("Running shell command", header.label)
         assertEquals(3, header.count)
         assertEquals("$", header.subLine?.prefix)

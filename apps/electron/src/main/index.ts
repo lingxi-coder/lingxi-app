@@ -415,12 +415,11 @@ function createWindow(): BrowserWindow | undefined {
   return mainWindow;
 }
 
-function makeImChannels(userData: string, owner: () => string, epoch?: () => number, legacyUid?: () => string | undefined): ImChannels {
+function makeImChannels(userData: string, owner: () => string, epoch?: () => number): ImChannels {
   const suffix = process.platform === 'win32' ? '.exe' : '';
   const imBin = join(process.resourcesPath, 'bin');
   return new ImChannels({
     root: join(userData, 'im-channels', 'v2'), vault: safeStorage, account: owner, epoch,
-    legacy: legacyUid ? { root: join(userData, 'im-channels'), uid: legacyUid } : undefined,
     openLocal: url => shell.openExternal(url),
     bun: app.isPackaged ? join(imBin, 'bun' + suffix) : 'bun',
     cli: app.isPackaged ? join(imBin, 'lingxi-cli' + suffix) : process.env.LINGXI_IM_CLI || 'lingxi-cli',
@@ -1097,7 +1096,6 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
     localSessions: async () => {
       const spaces = settings.conversationSpaces.snapshot();
       const { sessions } = await sessionCatalog.listComplete(spaces.globalWorkspaces.chat, 'all');
-      const archived = settings.getPublic().archivedSessions ?? [];
       return sessions.flatMap(row => {
         const owner = settings.conversationSpaces.findBySessionId(row.uuid);
         const projectPath = owner?.projectPath ?? row.workspace_path;
@@ -1110,7 +1108,7 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
           : pending && pending.questions.length > 0 ? 'waiting_for_input' as const : runtime?.turnActive ? 'running' as const : undefined;
         const remoteHostId = remotePolicy?.find(row.uuid) ? remoteControl?.status().host_id : undefined;
         return [{ row, ref, state, remoteHostId, cloudTitle: row.user_title ?? undefined,
-          sourceLabel: inboxSourceName(), archived: archived.some(item => item.sessionId === row.uuid && item.projectPath === projectPath) }];
+          sourceLabel: inboxSourceName() }];
       });
     },
     activityPage: async (ref, after) => {
@@ -1367,10 +1365,9 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
     }
     return paths;
   } });
-  const connectUid = () => account.snapshot().user?.uid;
   const channels = makeImChannels(userData,
-    () => connectOwner(accountConfig.projectId, diagnosticAccountScope, connectUid()),
-    () => account.sessionEpoch(), staged || diagnosticAccountScope ? undefined : connectUid);
+    () => connectOwner(accountConfig.projectId, diagnosticAccountScope, account.snapshot().user?.uid),
+    () => account.sessionEpoch());
   imChannels = channels;
   account.onChanged(() => channels.accountChanged());
   host.imApi = command => channels.execute(command);
@@ -1433,6 +1430,10 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
       });
       // A phone or a browser gives a Bot only what the desktop already lists as a project, and answers what the Bots ask for.
       remoteBotFolders = {
+        routines: async (workspace) => {
+          if (!scheduled || !bots?.routineBotFor(workspace)) throw new Error('Bot schedules unavailable');
+          return scheduled.manage(workspace, { action: 'list' });
+        },
         projects: () => settings.getPublic().projects,
         requests: (botId) => workspaceRequests.pending(botId),
         decide: (botId, requestId, decision) => workspaceRequests.decide(botId, requestId, decision),
@@ -1652,7 +1653,7 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
         try {
           const ice = parseRtcIceServers(process.env.LINGXI_LOCAL_APP_ICE_SERVERS
             ? JSON.parse(process.env.LINGXI_LOCAL_APP_ICE_SERVERS)
-            : [...DEFAULT_STUN_URLS]);
+            : DEFAULT_STUN_URLS.map(url => ({ urls: [url] })));
           if (!ice) throw new Error('Invalid ICE configuration');
           const appHost = localApps;
           const peers = new PeerHost({

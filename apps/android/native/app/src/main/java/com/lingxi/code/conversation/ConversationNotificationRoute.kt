@@ -58,7 +58,7 @@ object ConversationNotificationRoute {
     ): Uri = Uri.parse(canonicalUrl(sessionId, recoverySpec, turnId))
 
     internal fun canonicalUrl(sessionId: String, recoverySpec: ConversationRecoverySpec, turnId: Long? = null): String =
-        com.lingxi.code.navigation.DeepLink.build("session/${sessionId.removePrefix("sess:")}", buildMap {
+        com.lingxi.code.navigation.DeepLink.build("session/$sessionId", buildMap {
             put("workspace", requireNotNull(recoverySpec.workspaceKey) { "Notification owner has no workspace" })
             put("mode", recoverySpec.sessionMode.wireValue)
             put("generation", recoverySpec.runtimeGeneration)

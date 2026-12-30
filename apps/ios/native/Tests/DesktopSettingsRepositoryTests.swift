@@ -3,6 +3,172 @@ import XCTest
 
 @MainActor
 final class DesktopSettingsRepositoryTests: XCTestCase {
+    func testAgentsAndDiagnosticsFollowTheCurrentEngineOnly() async {
+        let repository = DesktopSettingsRepository()
+        var listings = [[ListingKindDto]]()
+        repository.configure { command in
+            if case let .refreshListings(which) = command { listings.append(which) }
+        }
+        await repository.refreshAgents()
+        await repository.refreshDiagnostics()
+        XCTAssertTrue(listings.contains([.agents]))
+        XCTAssertTrue(listings.contains([.status, .doctor, .settings]))
+        let agent = AgentDto(name: "reviewer", description: "Review changes", toolsAllowed: ["Read", "Grep"])
+        let status = StatusSnapshotDto(sessionId: "session", model: "model", modelSource: nil, nMessages: 3,
+                                       totalCostUsd: 0.25, inputTokens: 11, outputTokens: 4, nMcpConnected: 1,
+                                       nMcpTotal: 2, nHooks: 4, nAgents: 1, startedAt: "start", cwd: "/project",
+                                       statusLine: "OK", activeWorkers: nil)
+        let doctor = DoctorReportDto(checks: [.init(name: "config", status: .warn, detail: "check")],
+                                     summary: .init(passed: 0, warnings: 1, failed: 0))
+        XCTAssertNil(repository.agents)
+        repository.consume(.agents(agents: [agent, .init(name: "Fusion", description: "", toolsAllowed: [])]))
+        repository.consume(.statusSnapshot(snapshot: status))
+        repository.consume(.doctorReport(report: doctor))
+        XCTAssertEqual(repository.agents, [agent])
+        XCTAssertEqual(repository.status, status)
+        XCTAssertEqual(repository.doctor, doctor)
+        repository.consume(.agents(agents: []))
+        XCTAssertEqual(repository.agents, [])
+        repository.configure { _ in }
+        XCTAssertNil(repository.status)
+        XCTAssertNil(repository.doctor)
+        XCTAssertNil(repository.agents)
+    }
+
+    func testDesktopToolListsAndBlankOutputStyle() {
+        XCTAssertEqual(ToolSettingsInput.tools(" Read, Edit,\r\nGrep,\nRead "), ["Read", "Edit", "Grep"])
+        XCTAssertEqual(ToolSettingsInput.outputStyle(" concise ") as? String, "concise")
+        XCTAssertTrue(ToolSettingsInput.outputStyle(" \n ") is NSNull)
+    }
+
+    func testRetryDraftReadsTheEditedLayerAndClearingInherits() throws {
+        let routing: [String: Any] = ["aliases": ["fast": "openai/model"], "retry": ["maxAttempts": 5, "backoffMs": 250]]
+        var retry = ProviderRoutingRetry(routing: routing)
+        XCTAssertEqual(retry.attempts, "5")
+        XCTAssertEqual(retry.backoff, "250")
+        retry.attempts = "0"
+        XCTAssertNil(retry.applying(to: routing))
+        retry.attempts = "2.5"
+        XCTAssertNil(retry.applying(to: routing))
+        retry.attempts = ""
+        retry.backoff = "-1"
+        XCTAssertNil(retry.applying(to: routing))
+        retry.backoff = "0"
+        let edited = try XCTUnwrap(retry.applying(to: routing))
+        XCTAssertEqual((edited["retry"] as? [String: UInt64])?["backoffMs"], 0)
+        retry.backoff = " "
+        let cleared = try XCTUnwrap(retry.applying(to: routing))
+        XCTAssertNil(cleared["retry"])
+        XCTAssertEqual((cleared["aliases"] as? [String: String])?["fast"], "openai/model")
+    }
+
+    func testDesktopConfigurationKeysFindTheRightPage() {
+        for (key, page) in [
+            "baseUrl": "custom-providers", "maxAttempts": "custom-providers",
+            "additionalDirectories": "permissions", "disableArtifact": "tools-agent",
+            "mcpServers": "mcp", "pluginConfigs": "plugins", "ConfigChange": "hooks", "doctor": "diagnostics",
+        ] {
+            XCTAssertTrue(DesktopSettingsEntry.search(key).contains { $0.id == page }, key)
+        }
+    }
+
+    func testPermissionDefaultsAndRulesUseOnlyTheSelectedLayer() async {
+        let repository = DesktopSettingsRepository()
+        var submitted = [ClientCommand]()
+        repository.configure { command in
+            if case .refreshListings = command { return }
+            submitted.append(command)
+        }
+        func consume(_ project: String) {
+            repository.consume(.settingsSnapshot(
+                effectiveJson: #"{"permissions":{"allow":["Read","Grep"]}}"#, provenanceJson: "{}", filesJson: nil,
+                activeJson: nil, locked: [], layersJson: #"{"user":{"permissions":{"allow":["Read"]}},"project":\#(project)}"#,
+                mergedKeys: ["permissions"]))
+        }
+        consume(#"{"permissions":{"allow":["Grep"]}}"#)
+        await repository.savePermission(field: "defaultMode", value: "bypassPermissions", layer: .project)
+        XCTAssertTrue(submitted.isEmpty)
+        XCTAssertNotNil(repository.errorMessage)
+        await repository.savePermission(field: "defaultMode", value: "auto", layer: .project)
+        XCTAssertEqual(submitted, [.setDefaultPermissionMode(destination: .project, mode: "auto")])
+        consume(#"{"permissions":{"allow":["Grep"],"defaultMode":"auto"}}"#)
+        XCTAssertNil(repository.errorMessage)
+        await repository.savePermission(field: "allow", value: ["Glob"], layer: .project)
+        XCTAssertEqual(submitted.last, .updatePermissionRules(destination: .project, behavior: .allow,
+                                                            add: ["Glob"], remove: ["Grep"]))
+        consume(#"{"permissions":{"allow":["Glob"],"defaultMode":"auto"}}"#)
+        XCTAssertNil(repository.errorMessage)
+        XCTAssertFalse(repository.saving)
+    }
+
+    func testMcpNewServersNeverReplaceExistingEntriesAndExplicitRejectionWins() {
+        let config = ["command": "demo"]
+        XCTAssertEqual(MCPServerEdit.payload(scope: "project", name: " demo ", selected: nil, config: config)["create_only"] as? Bool, true)
+        XCTAssertEqual(MCPServerEdit.payload(scope: "project", name: "demo", selected: "other", config: config)["create_only"] as? Bool, true)
+        XCTAssertEqual(MCPServerEdit.payload(scope: "project", name: "demo", selected: "demo", config: config)["create_only"] as? Bool, false)
+        let snapshot: [String: Any] = ["approval": ["revision_sha256": "r1", "enable_all_project_servers": true, "disabled_servers": ["demo"]] as [String: Any]]
+        XCTAssertEqual(MCPProjectAccess(snapshot: snapshot, name: "demo")?.allowed, false)
+        XCTAssertEqual(MCPProjectAccess(snapshot: snapshot, name: "other")?.allowed, true)
+        XCTAssertEqual(MCPProjectAccess(snapshot: snapshot, name: "other")?.revision, "r1")
+        XCTAssertNil(MCPProjectAccess(snapshot: [:], name: "other"))
+    }
+
+    func testMcpApprovalCannotClearADenialUnderAutomaticAccessOrCollidingNames() throws {
+        let snapshot: [String: Any] = ["approval": ["revision_sha256": "r1", "enable_all_project_servers": true, "disabled_servers": ["demo"]] as [String: Any]]
+        let denied = try XCTUnwrap(MCPProjectAccess(snapshot: snapshot, name: "demo"))
+        XCTAssertFalse(denied.allowed)
+        XCTAssertFalse(denied.permits("clear"))
+        XCTAssertFalse(denied.permits("approve_all"))
+        XCTAssertTrue(denied.permits("approve"))
+        XCTAssertTrue(denied.permits("reject"))
+        let separate = try XCTUnwrap(MCPProjectAccess(snapshot: ["approval": ["revision_sha256": "r2"]], name: "demo"))
+        XCTAssertTrue(separate.permits("clear"))
+        let colliding = try XCTUnwrap(MCPProjectAccess(snapshot: snapshot, name: "my.server", names: ["my.server", "my_server"]))
+        for decision in ["approve", "reject", "clear", "approve_all"] { XCTAssertFalse(colliding.permits(decision)) }
+        XCTAssertEqual(MCPProjectAccess(snapshot: snapshot, name: "plugin:x", names: ["plugin:x", "plugin_x"])?.collision, false)
+        XCTAssertEqual(MCPProjectAccess.approvalName("claude.ai  name___"), "claude_ai_name")
+        XCTAssertEqual(MCPProjectAccess.approvalName("a😀b"), "a_b")
+    }
+
+    func testMcpTemplateReviewNeverTurnsDraftDiscardIntoReplacement() {
+        let review = MCPTemplateReview(generation: 3, scope: "project", revision: "r1", name: "demo", replacing: false)
+        XCTAssertTrue(review.stillMatches(generation: 3, scope: "project", revision: "r1", name: "demo", match: .notConfigured))
+        XCTAssertFalse(review.stillMatches(generation: 3, scope: "project", revision: "r1", name: "demo", match: .nameConflict))
+        XCTAssertFalse(review.stillMatches(generation: 4, scope: "project", revision: "r1", name: "demo", match: .notConfigured))
+        XCTAssertFalse(review.stillMatches(generation: 3, scope: "user", revision: "r1", name: "demo", match: .notConfigured))
+        XCTAssertFalse(review.stillMatches(generation: 3, scope: "project", revision: "r2", name: "demo", match: .notConfigured))
+        XCTAssertFalse(review.stillMatches(generation: 3, scope: "project", revision: "r1", name: "other", match: .notConfigured))
+        let explicit = MCPTemplateReview(generation: 3, scope: "project", revision: "r1", name: "demo", replacing: true)
+        XCTAssertTrue(explicit.stillMatches(generation: 3, scope: "project", revision: "r1", name: "demo", match: .nameConflict))
+    }
+
+    func testMcpAutomaticApprovalIsRevokedWithOnlyTheLocalFlag() async {
+        let repository = DesktopSettingsRepository()
+        var writes = [ClientCommand]()
+        var refreshed = false
+        repository.configure { command in
+            if case let .mcpAdmin(admin) = command, admin.action == "get_snapshot" { refreshed = true }
+            if case .updateSettings = command {
+                writes.append(command)
+                repository.consume(.settingsSnapshot(effectiveJson: "{}", provenanceJson: "{}", filesJson: nil, activeJson: nil,
+                    locked: [], layersJson: #"{"local":{"enableAllProjectMcpServers":false,"disabledMcpjsonServers":["demo"]}}"#, mergedKeys: []))
+            }
+        }
+        XCTAssertFalse(repository.canEditMCPApproval)
+        repository.consume(.settingsSnapshot(effectiveJson: "{}", provenanceJson: "{}", filesJson: nil, activeJson: nil,
+            locked: ["enabledMcpjsonServers"], layersJson: #"{"local":{}}"#, mergedKeys: []))
+        XCTAssertFalse(repository.canEditMCPApproval)
+        await repository.disableAutomaticMCPApproval()
+        XCTAssertTrue(writes.isEmpty)
+        repository.consume(.settingsSnapshot(effectiveJson: "{}", provenanceJson: "{}", filesJson: nil, activeJson: nil,
+            locked: [], layersJson: #"{"local":{"enableAllProjectMcpServers":true,"disabledMcpjsonServers":["demo"]}}"#, mergedKeys: []))
+        XCTAssertTrue(repository.canEditMCPApproval)
+        await repository.disableAutomaticMCPApproval()
+        XCTAssertEqual(writes, [.updateSettings(destination: .local, patchJson: DesktopSettingsRepository.json(["enableAllProjectMcpServers": false]))])
+        XCTAssertTrue(refreshed)
+        repository.configure(submitter: nil)
+    }
+
     func testOwnLayerNeverCopiesMergedProviders() throws {
         let repository = DesktopSettingsRepository()
         repository.consume(.settingsSnapshot(effectiveJson: #"{"providers":{"user":{},"project":{}}}"#, provenanceJson: #"{"providers":"project"}"#, filesJson: nil, activeJson: nil, locked: [], layersJson: #"{"user":{"providers":{"user":{}}},"project":{"providers":{"project":{}}}}"#, mergedKeys: ["providers"]))
@@ -125,6 +291,8 @@ final class DesktopSettingsRepositoryTests: XCTestCase {
         let lone = try XCTUnwrap(catalog.entries.first { $0.name.codeUnits == [0x0072, 0x0065, 0xd800, 0x0076, 0x0069, 0x0065, 0x0077] })
         let replacement = try XCTUnwrap(catalog.entries.first { $0.identity.codeUnits == Array("command:re�view".utf16) })
         XCTAssertNotEqual(lone.identity, replacement.identity)
+        XCTAssertEqual(catalog.matching(link: "re�view", scope: "plugin").map(\.identity), [replacement.identity])
+        XCTAssertTrue(catalog.matching(link: lone.identity.id, scope: nil).isEmpty)
         XCTAssertEqual(lone.name.codeUnits, [0x0072, 0x0065, 0xd800, 0x0076, 0x0069, 0x0065, 0x0077])
         XCTAssertEqual(lone.name.displayValue, "re�view")
         XCTAssertNil(lone.revision)
@@ -185,6 +353,43 @@ final class DesktopSettingsRepositoryTests: XCTestCase {
         XCTAssertEqual(mutations, 0)
         XCTAssertNotNil(repository.errorMessage)
         XCTAssertFalse(repository.errorMessage?.contains("test-only") == true)
+    }
+
+    func testProviderReferencesRoundTripButInlineConnectionSecretsStayOut() async {
+        let repository = DesktopSettingsRepository()
+        var patches = [String]()
+        repository.configure { command in
+            if case let .updateSettings(_, patch) = command { patches.append(patch) }
+        }
+        repository.consume(snapshot(own: "{}"))
+        for invalid in [
+            #"{"bad/name":{"type":"openai"}}"#,
+            #"{"constructor":{"type":"openai"}}"#,
+            #"{"p":{"connections":[{"id":"regional"},{"id":" regional "}]}}"#,
+            #"{"p":{"connections":[{"id":3}]}}"#,
+            #"{"p":{"connections":[{"id":" "}]}}"#,
+            #"{"p":{"connections":[{"id":"other:regional"}]}}"#,
+            #"{"p":{"connections":[{"id":"other/regional"}]}}"#,
+            #"{"p":{"connections":[{"id":"other#regional"}]}}"#,
+            #"{"p":{"connections":[{"id":"regional","apiToken":"fixture-hidden"}]}}"#,
+            #"{"p":{"connections":[{"id":"regional","headers":{"Authorization":"fixture-hidden"}}]}}"#,
+            #"{"p":{"connections":[{"id":"regional","credentialIds":["acct1"," acct1 "]}]}}"#,
+            #"{"p":{"connections":[{"id":"regional","apiKeyEnv":"not an env reference"}]}}"#,
+            #"{"p":{"custom":{"apiKeyEnv":"MISPLACED"}}}"#,
+            #"{"p":{"baseUrl":"https://user:fixture-hidden@example.test/v1"}}"#,
+        ] {
+            await repository.save(key: "providers", json: invalid, layer: .user)
+            XCTAssertNotNil(repository.errorMessage)
+            XCTAssertFalse(repository.errorMessage?.contains("fixture-hidden") == true)
+        }
+        XCTAssertTrue(patches.isEmpty)
+        let valid = #"{"p":{"type":"openai","baseUrl":"https://example.test/v1","models":[{"id":"m"}],"apiKeyEnv":"PROVIDER_KEY","credentialIds":["acct1","acct2"],"connections":[{"id":"regional","credentialIds":["acct3"],"apiKeyEnv":"REGIONAL_KEY"}]}}"#
+        await repository.save(key: "providers", json: valid, layer: .user)
+        XCTAssertEqual(patches.count, 1)
+        XCTAssertTrue(patches.first?.contains("REGIONAL_KEY") == true)
+        repository.consume(snapshot(own: #"{"providers":\#(valid)}"#))
+        XCTAssertFalse(repository.saving)
+        XCTAssertNil(repository.errorMessage)
     }
 
     func testSavedFileDifferencesRequireReconnectButManagedOverlayDoesNot() {

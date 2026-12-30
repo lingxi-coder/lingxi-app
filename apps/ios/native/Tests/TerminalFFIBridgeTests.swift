@@ -4,11 +4,28 @@ import XCTest
 
 @MainActor
 final class TerminalFFIBridgeTests: XCTestCase {
+    func testMissingConfigurationCannotOpenOrProbeAnotherBackend() async {
+        let bridge = FakeTerminalRuntimeBridge()
+        let client = FfiTerminalRuntimeClient(bridge: bridge)
+        do {
+            _ = try await client.probe(config: nil)
+            XCTFail("A terminal without a verified runtime cannot report a capability")
+        } catch {
+            guard case .unavailable = TerminalRuntimeError(error) else { return XCTFail("Expected unavailable") }
+        }
+        do {
+            _ = try await client.status(config: nil)
+            XCTFail("A missing configuration cannot report a rootfs")
+        } catch {
+            guard case .unavailable = TerminalRuntimeError(error) else { return XCTFail("Expected unavailable") }
+        }
+        XCTAssertEqual(bridge.snapshot().createCount, 0)
+    }
+
     func testFfiClientReusesOneHandleAcrossPtyLifecycle() async throws {
         let bridge = FakeTerminalRuntimeBridge()
         let client = FfiTerminalRuntimeClient(bridge: bridge)
         let config = TerminalRuntimeConfig(
-            mode: .mobileLinux,
             managedRoot: "/managed",
             workspaceHostPath: "/home/lingxi/lingxi-host",
             stableWorkspaceId: "project",
@@ -27,8 +44,8 @@ final class TerminalFFIBridgeTests: XCTestCase {
             mounts: []
         )
 
-        _ = await client.probe(config: config)
-        _ = await client.status(config: config)
+        _ = try await client.probe(config: config)
+        _ = try await client.status(config: config)
         _ = try await client.openPty(config: config, request: request)
         _ = try await client.readEvents(config: config, afterSequence: nil, limit: nil)
         try await client.writePty(config: config, sessionId: "pty-1", data: Data("pwd\n".utf8))
@@ -61,11 +78,9 @@ final class TerminalFFIBridgeTests: XCTestCase {
             ),
             sessions: []
         )
-        var runtime = LinuxRuntimeState()
-        runtime.selectedMode = .mobileLinux
+        let runtime = LinuxRuntimeState()
 
         let descriptor = TerminalRuntimeDescriptor.make(
-            appSandboxRoot: "/tmp/app",
             project: project,
             linuxRuntime: runtime,
             requestedCwd: .guestPath("/tmp")
@@ -81,14 +96,13 @@ final class TerminalFFIBridgeTests: XCTestCase {
             record: ProjectRecord(id: id, name: "Project", storageKind: .internal,
                                   createdAt: .distantPast, updatedAt: .distantPast),
             workspace: ProjectWorkspace(projectId: id, hostURL: URL(fileURLWithPath: "/tmp/project")), sessions: [])
-        var runtime = LinuxRuntimeState()
-        runtime.selectedMode = .mobileLinux
-        let descriptor = TerminalRuntimeDescriptor.make(appSandboxRoot: "/tmp/app", project: project,
+        let runtime = LinuxRuntimeState()
+        let descriptor = TerminalRuntimeDescriptor.make(project: project,
             linuxRuntime: runtime, requestedCwd: .guestPath("/workspace/\(id)/src"))
         XCTAssertNil(descriptor.launchCwd)
         XCTAssertNotNil(descriptor.invalidRequestedCwdMessage)
         let current = project.workspace.guestPath + "/src"
-        let valid = TerminalRuntimeDescriptor.make(appSandboxRoot: "/tmp/app", project: project,
+        let valid = TerminalRuntimeDescriptor.make(project: project,
             linuxRuntime: runtime, requestedCwd: .guestPath(current))
         XCTAssertEqual(valid.launchCwd, current)
         XCTAssertNil(valid.invalidRequestedCwdMessage)
@@ -110,11 +124,9 @@ final class TerminalFFIBridgeTests: XCTestCase {
             sessions: []
         )
         var runtime = LinuxRuntimeState()
-        runtime.selectedMode = .mobileLinux
         runtime.terminal.draftCommand = "python3 --version"
 
         let descriptor = TerminalRuntimeDescriptor.make(
-            appSandboxRoot: "/tmp/app",
             project: project,
             linuxRuntime: runtime,
             initialCommand: nil,
@@ -134,38 +146,6 @@ private final class FakeTerminalRuntimeBridge: TerminalRuntimeFFIBridge, @unchec
     func createRuntime(config: TerminalRuntimeConfig) throws -> any TerminalRuntimeHandle {
         createCount += 1
         return handle
-    }
-
-    func probe(config: TerminalRuntimeConfig?) -> MobileLinuxCapabilityFfi {
-        MobileLinuxCapabilityFfi(
-            available: true,
-            backend: "ios-ish",
-            mode: .mobileLinux,
-            reason: nil,
-            streamingOutput: true,
-            backgroundProcesses: true,
-            pty: true,
-            bindMounts: true,
-            rootfsIntegrity: true
-        )
-    }
-
-    func status(config: TerminalRuntimeConfig?) -> MobileLinuxStatusFfi {
-        MobileLinuxStatusFfi(
-            state: .ready,
-            backend: "ios-ish",
-            mode: .mobileLinux,
-            platform: "ios",
-            abi: "arm64",
-            version: "1.0.0",
-            managedRoot: "/managed",
-            activeRoot: nil,
-            stagedRoot: nil,
-            archiveSha256: nil,
-            installedSizeBytes: nil,
-            writableGuestPaths: ["/home/lingxi/lingxi/project"],
-            lastError: nil
-        )
     }
 
     func snapshot() -> BridgeSnapshot {

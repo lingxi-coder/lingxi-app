@@ -529,6 +529,21 @@ export interface RemoteBotWorkspaceRequest {
   created_at: number;
 }
 
+/** A scheduled task with a selectable folder. Host paths, prompts and run data stay on the desktop. */
+export interface RemoteBotRoutine {
+  routine_id: string;
+  name: string;
+  cron: string;
+  workspace_id: string | null;
+}
+
+export interface BotRoutineSetWorkspaceParams {
+  bot_id: string;
+  routine_id: string;
+  expected_workspace_id: string | null;
+  workspace_id: string | null;
+}
+
 /** `bot.workspaces.list` (request). */
 export interface BotWorkspacesListParams {
   bot_id: string;
@@ -607,6 +622,8 @@ export interface ViewerRequests {
   'bots.watch': { params: BotsWatchParams; result: BotsWatchResult };
   'bot.threads.list': { params: BotThreadsListParams; result: BotThreadsListResult };
   'bot.thread.create': { params: BotThreadCreateParams; result: BotThreadCreateResult };
+  'bot.routines.list': { params: BotWorkspacesListParams; result: RemoteBotRoutine[] };
+  'bot.routine.set_workspace': { params: BotRoutineSetWorkspaceParams; result: RemoteBotRoutine[] };
   'bot.workspaces.list': { params: BotWorkspacesListParams; result: BotWorkspacesResult };
   'bot.workspace.add': { params: BotWorkspaceAddParams; result: BotWorkspacesResult };
   'bot.workspace.set_mode': { params: BotWorkspaceSetModeParams; result: BotWorkspacesResult };

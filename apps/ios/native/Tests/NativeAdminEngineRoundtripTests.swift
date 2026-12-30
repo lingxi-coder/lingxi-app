@@ -70,6 +70,49 @@ final class NativeAdminEngineRoundtripTests: XCTestCase {
             throw NSError(domain: "Timed out waiting for typed native admin reply", code: 2)
         }
 
+        let current = await handle.workspaceState()
+        let owner = current.sessionId
+        XCTAssertFalse(owner.isEmpty)
+        let account = try await handle.sessionAccount(expectedSessionId: owner)
+        let withdrawn = try await handle.withdrawQueuedPrompt(expectedSessionId: owner, turnId: 782)
+        let snapshots = await handle.turnFileSnapshots(expectedSessionId: owner)
+        XCTAssertEqual(account, "null")
+        XCTAssertFalse(withdrawn)
+        XCTAssertTrue(snapshots.isEmpty)
+        let invalidToken = await handle.applyTurnFileAction(expectedSessionId: owner, token: "invalid", undo: true)
+        XCTAssertEqual(invalidToken, "unavailable")
+        do {
+            try await handle.setSessionAccount(expectedSessionId: owner,
+                requestJson: #"{"action":"set_session_account","selection":null}"#)
+            XCTFail("Missing account identity and revision must be rejected")
+        } catch is MobileEngineError {}
+        let unchanged = try await handle.sessionAccount(expectedSessionId: owner)
+        XCTAssertEqual(unchanged, "null")
+
+        func rejectMetadataEdit(_ action: () async throws -> Void) async throws {
+            do {
+                try await action()
+                XCTFail("Stale transcript or unissued receipt was accepted")
+            } catch is ClientError {}
+        }
+        try await rejectMetadataEdit {
+            _ = try await handle.captureWorkspaceMetadata(sessionId: owner, transcriptPath: current.transcriptPath + ".wrong", mode: .code)
+        }
+        try await rejectMetadataEdit { try await handle.renameWorkspaceSession(receipt: "unissued", title: "Unrelated") }
+        try await rejectMetadataEdit { try await handle.touchWorkspaceSession(receipt: "unissued") }
+        let sameOwner = await handle.workspaceState().sessionId
+        XCTAssertEqual(sameOwner, owner)
+        guard case .modelList = await handle.scheduledModelCatalog() else { return XCTFail("Expected project catalog") }
+        _ = try await response(.refreshListings(which: [.skills])) {
+            if case .skills = $0 { return true }; return false
+        }
+        let tasks = try await response(.taskList(statusFilter: nil, requestId: "native-empty")) {
+            if case .taskListComplete("native-empty", _, _) = $0 { return true }; return false
+        }
+        guard case let .taskListComplete(_, active, failure) = tasks else { return XCTFail("Missing task list receipt") }
+        XCTAssertNil(failure)
+        XCTAssertEqual(active, 0)
+
         let mcp = try await response(.mcpAdmin(command: McpAdminCommandDto(
             action: "get_snapshot", operationId: nil, target: nil, scope: nil, revision: nil, payloadJson: nil))) {
             if case .mcpConfigurationSnapshot = $0 { return true }; return false

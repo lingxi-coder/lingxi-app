@@ -81,7 +81,7 @@ test('neither participant can create a private chat in an ordinary team', option
   await assert.rejects(execute(reserved, alice), { status: 400 });
 });
 
-test('directory readStates batches only current member conversations and falls back to this generation’s read mark', options, async () => {
+test('directory readStates uses only the current membership’s recipient projection', options, async () => {
   const key = 'team:' + teamId + ':' + conversationId;
   const inbox = db.doc('users/alice/inbox/' + key);
   const projection = { ref: { kind: 'team', sourceId: teamId, conversationId, generation: 1 }, unreadCount: 4,
@@ -103,8 +103,8 @@ test('directory readStates batches only current member conversations and falls b
   await assert.rejects(execute({ ...request, conversationIds: Array(52).fill(conversationId) }, alice));
   await inbox.update({ 'ref.generation': 2 });
   await conversationRef().collection('reads').doc('alice').set({ generation: 1, lastReadSeq: 5 });
-  assert.deepEqual((await execute(request, alice)).states, [{ id: conversationId, shard: states[0].shard, personalMissing: true, lastReadSeq: 5 }]);
-  await conversationRef().collection('reads').doc('alice').update({ generation: 2 });
+  assert.deepEqual((await execute(request, alice)).states, [{ id: conversationId, shard: states[0].shard, personalMissing: true, lastReadSeq: 0, unreadCount: 0 }]);
+  await inbox.delete();
   assert.deepEqual((await execute(request, alice)).states, [{ id: conversationId, shard: states[0].shard, personalMissing: true, lastReadSeq: 0, unreadCount: 0 }]);
 });
 

@@ -276,7 +276,7 @@ internal fun RemoteSessionScreen(
     val remoteSessions by manager.sessions.collectAsState()
     val assistantActivity = remember(remoteSessions, hostId, sessionId) {
         remoteSessions.sessions?.firstOrNull { it.sessionId == sessionId && remoteSessions.hostId == hostId }?.let {
-            com.lingxi.code.inbox.AssistantActivity.parse(com.lingxi.code.inbox.AssistantActivityBinding.activity(it))
+            com.lingxi.code.inbox.AssistantActivity.parse(it.activityJson)
         }
     }
     val draft = remote.savedDraft

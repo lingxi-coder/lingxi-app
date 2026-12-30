@@ -8,6 +8,28 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ProviderAccountsReadOnlyTest {
+    @Test fun onlyTheCurrentDirectoryMaySupplyAnAccountCredentialScope() = runBlocking {
+        var reference = """{"storeScope":"different"}"""
+        val source = object : ConversationSource {
+            override suspend fun providerAccountsSnapshot() = """{
+                "storeScope":"test-scope","configRevision":1,"accounts":[{
+                    "accountId":"id","providerId":"p","authKind":"api_key","displayName":"Fixture",
+                    "executionBindingId":"p","userPriority":0,"identityGeneration":1,"enabled":true,
+                    "credentialRef":$reference
+                }]
+            }"""
+        }
+        val repository = ProviderAccountsRepository()
+        repository.bindSource(source)
+        repository.refresh()
+        assertTrue(repository.state.value.error != null)
+        assertTrue(repository.state.value.accounts.isEmpty())
+        reference = """{"storeScope":"test-scope","secretRef":"acct.id"}"""
+        repository.refresh()
+        assertEquals("id", repository.state.value.accounts.single().accountId)
+        assertTrue(repository.state.value.error == null)
+    }
+
     @Test fun repeatedSnapshotsNeverDispatchAnAccountMutation() = runBlocking {
         var reads = 0
         val source = object : ConversationSource {

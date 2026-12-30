@@ -93,8 +93,6 @@ internal data class TeamTriageChat(val id: String, val title: String)
 internal object TeamTriageRules {
     /** How many rows a page of the log has: the service gives at most [TeamExecutionContract.TRIAGE_LIMIT]. */
     const val PAGE = 20
-    /** How many pages of 50 rows are read to find the verdict of a task before it is given up. */
-    const val FIND_PAGES = 4
     val actions = setOf("decline", "run", "run_may_decline")
     val sources = setOf("quiet", "cooldown", "rule", "decision", "fallback")
     val reasons = setOf("quiet_hours", "cooldown", "keyword", "addressed", "below_threshold", "between_thresholds", "above_threshold", "decision_unavailable", "message_unavailable")
@@ -265,48 +263,22 @@ internal class TeamTriageReader(private val limit: Int = TeamTriageRules.PAGE, p
 
 internal object TeamTriageSearch {
     suspend fun lookup(
+        conversationId: String,
         taskIds: Collection<String>,
         byId: suspend (List<String>) -> TeamTriagePage,
-        legacy: TeamTriageRead,
     ): Map<String, TeamTriageItem> {
         val found = linkedMapOf<String, TeamTriageItem>()
-        val wanted = taskIds.toSet()
-        for (ids in wanted.chunked(TeamExecutionContract.TRIAGE_LIMIT)) {
+        for (ids in taskIds.distinct().chunked(TeamExecutionContract.TRIAGE_LIMIT)) {
             try {
-                for (item in byId(ids).items) if (item.taskId in ids) found.putIfAbsent(item.taskId, item)
+                for (item in byId(ids).items) {
+                    if (item.conversationId == conversationId && item.taskId in ids) found.putIfAbsent(item.taskId, item)
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (failure: Exception) {
-                if (failure is TeamMessageFailure && failure.code == "INVALID_INPUT")
-                    found.putAll(find(wanted - found.keys, read = legacy))
+            } catch (_: Exception) {
+                // Keep verdicts from completed batches. A failed lookup never broadens the search.
                 break
             }
-        }
-        return found
-    }
-
-
-    /**
-     * The rows of the log for these tasks, read from the newest verdict down until every task has its row, the log ends, or [pages] pages were read. A task that
-     * has no row is not in the answer. A read that fails ends the search with what it has found: the reason of a silence is a courtesy, never an error. Being
-     * cancelled is not a failure and is passed on.
-     */
-    suspend fun find(taskIds: Collection<String>, pages: Int = TeamTriageRules.FIND_PAGES, read: TeamTriageRead): Map<String, TeamTriageItem> {
-        val found = linkedMapOf<String, TeamTriageItem>()
-        val missing = taskIds.toMutableSet()
-        var cursor: String? = null
-        try {
-            var index = 0
-            while (index < pages && missing.isNotEmpty()) {
-                val page = read(cursor, TeamExecutionContract.TRIAGE_LIMIT)
-                for (item in page.items) if (missing.remove(item.taskId)) found[item.taskId] = item
-                val next = page.nextCursor ?: break
-                if (next == cursor) break
-                cursor = next; index += 1
-            }
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
         }
         return found
     }

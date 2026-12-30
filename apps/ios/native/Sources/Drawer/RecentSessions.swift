@@ -35,6 +35,21 @@ struct RecentSession: Identifiable, Equatable, Sendable {
     let transcriptPath: String?
 
     var workspaceKey: String { scope.workspaceKey }
+    var orderKey: String { "\(mode.rawValue):\(workspaceKey)" }
+
+    func matchesSearch(_ needle: String) -> Bool {
+        needle.isEmpty || title.localizedStandardContains(needle) || relativeTime.localizedStandardContains(needle)
+            || workspaceName.localizedStandardContains(needle)
+    }
+
+    /// A paired computer can expose the same UUID. Only the exact local catalog entry owns this row.
+    func matchesInboxEntry(_ entry: InboxLocalSession, row: InboxRow) -> Bool {
+        guard let path = transcriptPath, !path.isEmpty, let ref = entry.ref else { return false }
+        return entry.sessionID == canonicalSessionID(id) && entry.scope == scope && entry.session.mode == mode
+            && entry.session.transcriptPath == path && !entry.session.isArchived
+            && ref.kind == .assistant && ref.conversationId == entry.sessionID && ref.key == row.ref.key
+            && row.remoteHostId == nil && !row.archived
+    }
 }
 
 struct RecentGroup: Identifiable, Equatable, Sendable {
@@ -68,7 +83,75 @@ struct CodeHome: Equatable, Sendable {
     var sessions: [String: [RecentSession]] = [:]
 }
 
+struct SessionOrder: Identifiable {
+    let rows: [RecentSession]
+    let visible: [RecentSession]
+    var id: String { rows.first?.orderKey ?? "" }
+
+    func reorderedIDs(_ sorted: [RecentSession]) -> [String]? {
+        guard visible != sorted, !visible.isEmpty, visible.count == sorted.count else { return nil }
+        let shown = Set(visible.map(\.id))
+        guard shown.count == visible.count, Set(sorted.map(\.id)) == shown,
+              rows.allSatisfy({ $0.orderKey == id }), rows.filter({ shown.contains($0.id) }) == visible else { return nil }
+        let original = Dictionary(uniqueKeysWithValues: visible.map { ($0.id, $0) })
+        guard sorted.allSatisfy({ original[$0.id] == $0 }) else { return nil }
+        var index = 0
+        return rows.map { row in
+            guard shown.contains(row.id) else { return row.id }
+            defer { index += 1 }
+            return sorted[index].id
+        }
+    }
+}
+
 enum RecentSessionsBuilder {
+    /// Unranked rows stay ahead in their existing newest-first order.
+    static func ordered(_ rows: [RecentSession], by saved: [String]?) -> [RecentSession] {
+        guard let saved, !saved.isEmpty, rows.count > 1 else { return rows }
+        var ranks: [String: Int] = [:]
+        for (index, id) in saved.enumerated() { ranks[id] = index }
+        return rows.sorted { (ranks[$0.id] ?? -1) < (ranks[$1.id] ?? -1) }
+    }
+
+    /// A mixed Chat or search list keeps the slots belonging to other workspaces.
+    static func orderedInScopes(_ rows: [RecentSession], orders: [String: [String]]) -> [RecentSession] {
+        let grouped = Dictionary(grouping: rows, by: \.orderKey)
+        var sorted = [String: [RecentSession]]()
+        for (key, group) in grouped {
+            sorted[key] = ordered(group, by: orders[key])
+        }
+        var indices = [String: Int]()
+        return rows.map { row in
+            let index = indices[row.orderKey, default: 0]
+            indices[row.orderKey] = index + 1
+            return sorted[row.orderKey]?[index] ?? row
+        }
+    }
+
+    static func ordersForRows(_ rows: [RecentSession], visible: [RecentSession]) -> [String: SessionOrder] {
+        let shown = Dictionary(grouping: visible, by: \.orderKey)
+        return Dictionary(grouping: rows, by: \.orderKey).mapValues { group in
+            SessionOrder(rows: group, visible: shown[group.first?.orderKey ?? ""] ?? [])
+        }
+    }
+
+    /// Search and collapsed project previews leave hidden rows in their original slots.
+    static func reorderedSessionIDs(_ rows: [RecentSession], visible: [RecentSession], from: Int, to: Int) -> [String]? {
+        guard from != to, visible.indices.contains(from), visible.indices.contains(to) else { return nil }
+        var sorted = visible
+        let moved = sorted.remove(at: from)
+        sorted.insert(moved, at: to)
+        return SessionOrder(rows: rows, visible: visible).reorderedIDs(sorted)
+    }
+
+    /// Keep the active conversation and unread replies visible even outside the short preview.
+    static func projectSessionPreview(_ sessions: [RecentSession], activeSession: String,
+                                      unread: (RecentSession) -> Bool) -> [RecentSession] {
+        sessions.enumerated().compactMap { index, row in
+            index < 3 || row.id == activeSession || unread(row) ? row : nil
+        }
+    }
+
     /// Arrange `groups` (one mode's sessions) and `projects` for the Code page. Pins are ordered together, the latest first.
     static func codeHome(groups: [RecentGroup], projects: [ProjectSnapshot], projectPinnedAt: [String: Date]) -> CodeHome {
         var home = CodeHome()
@@ -95,7 +178,7 @@ enum RecentSessionsBuilder {
     /// Pure — the clock and calendar are parameters — so the bucket boundaries
     /// are unit-testable.
     ///
-    /// - Parameter query: matches title and workspace name (localized,
+    /// - Parameter query: matches title, workspace name and relative time (localized,
     ///   case-insensitive); blank means no filtering.
     /// - Parameter pinnedAt: pin time per session id.
     /// - Parameter statusFor: live state per session id.
@@ -113,9 +196,10 @@ enum RecentSessionsBuilder {
         var rows: [RecentSession] = []
         for seed in seeds {
             for row in seed.sessions {
-                guard seen.insert(row.id).inserted, row.mode == mode else { continue }
+                guard row.mode == mode, seen.insert(canonicalSessionID(row.id)).inserted else { continue }
                 if !needle.isEmpty,
                    !row.title.localizedStandardContains(needle),
+                   !row.relativeTime.localizedStandardContains(needle),
                    !seed.title.localizedStandardContains(needle) {
                     continue
                 }

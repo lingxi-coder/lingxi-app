@@ -448,7 +448,8 @@ final class ConversationQueuedTurnLedgerTests: XCTestCase {
     }
 
     func testMalformedQueueOrAnchorRemainsFailClosed() async throws {
-        for damage in ["anchor", "duplicate", "inactive_duplicate", "active_in_queue", "empty_inactive", "null_queue", "invalid_active", "null_anchor"] {
+        for damage in ["anchor", "duplicate", "inactive_duplicate", "active_in_queue", "empty_inactive", "null_queue", "invalid_active", "null_anchor",
+                       "anchorTurnID", "isActive", "queuedTurnIDs"] {
             let directory = try root(), url = ledgerURL(directory), ledger = DurableConversationTurnLedger()
             try await ledger.begin(url: url, sessionID: a, turnID: 11, scope: "/a")
             let marker = try Data(contentsOf: witnessURL(directory))
@@ -463,6 +464,7 @@ final class ConversationQueuedTurnLedgerTests: XCTestCase {
             case "empty_inactive": records[0]["isActive"] = false
             case "null_queue": records[0]["queuedTurnIDs"] = NSNull()
             case "invalid_active": records[0]["isActive"] = "false"
+            case "anchorTurnID", "isActive", "queuedTurnIDs": records[0].removeValue(forKey: damage)
             default: records[0]["anchorTurnID"] = NSNull()
             }
             let contents = try JSONSerialization.data(withJSONObject: records)
@@ -474,18 +476,6 @@ final class ConversationQueuedTurnLedgerTests: XCTestCase {
             XCTAssertEqual(try Data(contentsOf: url), contents)
             XCTAssertEqual(try Data(contentsOf: witnessURL(directory)), marker)
         }
-    }
-
-    func testExistingActiveRecordDefaultsRemainReadable() async throws {
-        let directory = try root(), url = ledgerURL(directory), ledger = DurableConversationTurnLedger()
-        try await ledger.begin(url: url, sessionID: a, turnID: 11, scope: "/a")
-        let oldFields: [[String: Any]] = [["scope": "/a", "sessionID": a, "turnID": 11, "lastSequence": 0]]
-        try JSONSerialization.data(withJSONObject: oldFields).write(to: url, options: .atomic)
-        let current = try await record(DurableConversationTurnLedger(), url: url, sessionID: a)
-        XCTAssertEqual(current, .init(scope: "/a", sessionID: a, turnID: 11, lastSequence: 0))
-        XCTAssertEqual(current.anchorTurnID, 11)
-        XCTAssertTrue(current.isActive)
-        XCTAssertTrue(current.queuedTurnIDs.isEmpty)
     }
 
     #if canImport(harness_runtimeFFI)

@@ -116,6 +116,7 @@ internal fun SideChatSheet(
                         onSendPreflight = { text, attachment -> entry.viewModel.admitComposerSend(text, attachment != null) },
                         onNewChat = { manager.visible.value = false },
                         onSelectModel = entry.viewModel::selectModel,
+                        onSelectReasoning = entry.viewModel::selectReasoning,
                         modelProviderStatuses = modelProviderStatuses,
                         onOpenProviderSettings = { id -> manager.visible.value = false; onOpenProviderSettings(id) },
                         accountRepository = accountRepository,

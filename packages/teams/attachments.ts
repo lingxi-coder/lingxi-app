@@ -205,34 +205,21 @@ export async function uploadAttachment(api: Api, scope: ExecutionScope, conversa
 
 interface TextPreview {
   attachmentId: string; sha256: string; byteLength: number;
-  preview: { sha256: string; data: string } | null;
+  preview: { sha256: string; data: string };
 }
 
-/** Read a verified UTF-8 prefix. A legacy file has no prefix digest and needs whole-file verification. */
+/** Large text previews use only a verified, bounded UTF-8 prefix. */
 export async function previewAttachment(api: Api, scope: ExecutionScope, file: MessageAttachment, signal?: AbortSignal): Promise<Uint8Array<ArrayBuffer>> {
   signal?.throwIfAborted();
   if (file.revoked) throw new Error('ATTACHMENT_REVOKED');
   if (file.mime !== 'text/plain') throw new Error('ATTACHMENT_TYPE');
   if (file.byteLength <= ATTACHMENT_PREVIEW_BYTES) return downloadAttachment(api, scope, file, signal);
   if (!Number.isSafeInteger(file.byteLength) || file.byteLength > ATTACHMENT_FILE_BYTES) throw new Error('ATTACHMENT_DAMAGED');
-  const legacy = async () => {
-    const bytes = await downloadAttachment(api, scope, file, signal);
-    let end = ATTACHMENT_PREVIEW_BYTES;
-    while (end && (bytes[end]! & 0xc0) === 0x80) end--;
-    return bytes.subarray(0, end);
-  };
-  let result: TextPreview;
-  try {
-    result = await api.messages<TextPreview>(
-      executionCommand(scope, 'readAttachmentParts', { attachmentId: file.attachmentId, index: 0, previewOnly: true }), signal);
-  } catch (error) {
-    if (error instanceof Error && error.message === 'INVALID_INPUT') return legacy(); // Pre-preview server.
-    throw error;
-  }
+  const result = await api.messages<TextPreview>(
+    executionCommand(scope, 'readAttachmentParts', { attachmentId: file.attachmentId, index: 0, previewOnly: true }), signal);
   signal?.throwIfAborted();
   if (result?.attachmentId !== file.attachmentId || result.sha256 !== file.sha256 || result.byteLength !== file.byteLength)
     throw new Error('ATTACHMENT_DAMAGED');
-  if (result.preview === null) return legacy();
   const data = result.preview?.data;
   if (typeof data !== 'string' || data.length > 4 * Math.ceil(ATTACHMENT_PREVIEW_BYTES / 3)) throw new Error('ATTACHMENT_DAMAGED');
   let bytes: Uint8Array<ArrayBuffer>;

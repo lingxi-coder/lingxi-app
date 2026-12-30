@@ -45,12 +45,12 @@ private struct LocalAppCardContent: View {
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(t.text)
                         .lineLimit(1)
-                    Text(exists == false
-                        ? String(localized: "chat_local_app_deleted")
-                        : "\(String(localized: "chat_local_app_kind")) · \(String(localized: "apps_version \(app.revision)"))")
-                        .font(.footnote)
-                        .foregroundStyle(t.text3)
-                        .lineLimit(1)
+                    if exists == false {
+                        Text("chat_local_app_deleted").font(.footnote).foregroundStyle(t.text3)
+                    } else if let summary = app.summary {
+                        Text(verbatim: summary).font(.footnote).foregroundStyle(t.text3)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
                 Spacer(minLength: 8)
                 if openable {

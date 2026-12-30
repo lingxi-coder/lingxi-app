@@ -101,6 +101,9 @@ class ProviderAccountsNativeRoundtripTest {
                 assertFalse(initial.toString().contains(keyA))
                 assertFalse(initial.toString().contains(keyB))
                 assertEquals(listOf(first, second), rows(initial).map { it.getString("accountId") })
+                assertTrue(rows(initial).all {
+                    it.getJSONObject("credentialRef").getString("storeScope") == initial.getString("storeScope")
+                })
                 assertNotEquals(rows(initial)[0].getJSONObject("credentialRef").getString("secretRef"), rows(initial)[1].getJSONObject("credentialRef").getString("secretRef"))
                 val secondGeneration = rows(initial)[1].getLong("identityGeneration")
                 val firstGeneration = rows(initial)[0].getLong("identityGeneration")

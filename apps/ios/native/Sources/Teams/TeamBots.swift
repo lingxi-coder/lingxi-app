@@ -220,6 +220,7 @@ struct TeamTask: Decodable, Equatable, Identifiable, Sendable {
     var hostWait: Bool? = nil
     var mediaUnsupported: Bool? = nil
     var fileInputLimited: Bool? = nil
+    var activeSpentMs: Int64? = nil
     /// Another Bot asked for this task (Bot v3 B8).
     var delegation: TeamTaskDelegation? = nil
     var id: String { taskId }
@@ -230,7 +231,73 @@ struct TeamTask: Decodable, Equatable, Identifiable, Sendable {
     var cancelling: Bool { state == "running" && cancelRequestedAt != nil }
     /// Queued for a Desktop that was off when the message was sent (rule 6): the card says the Bot answers when it is back online. Once the day is over the task reads Expired.
     var waitsForHost: Bool { state == "queued" && hostWait == true }
+    /// Desktop visibleTaskMessageIds: the requester's current membership owns this notice.
+    func noticeMessageID(viewer: TeamMemberRef) -> String? {
+        guard requester == viewer else { return nil }
+        if state == "completed", let replyId, !replyId.isEmpty { return replyId }
+        if state == "waiting", let wait, wait.kind != "delegation", wait.recipient == viewer { return wait.messageId }
+        return nil
+    }
 }
+/// Run cards in one visible conversation window. Standalone cards never advance a read watermark.
+struct TeamTaskPlacement {
+    private(set) var inlineIDs: [String: [String]] = [:]
+    private(set) var head: [TeamTask] = []
+    private(set) var after: [String: [TeamTask]] = [:]
+    private(set) var tail: [TeamTask] = []
+
+    init(conversationID: String, visible: ArraySlice<TeamMessage>, tasks: [TeamTask],
+         olderHidden: Bool, includeStandalone: Bool) {
+        // A request, a question and its final reply can all reference one task. Prefer the
+        // actual reply, otherwise keep the newest explicit reference (including refresh links).
+        var links: [String: String] = [:]
+        var orderedIDs: [String] = []
+        var messageIDs = Set<String>()
+        for message in visible {
+            messageIDs.insert(message.id)
+            for id in message.taskId.map({ [$0] }) ?? message.taskIds ?? [] {
+                if links.updateValue(message.id, forKey: id) == nil { orderedIDs.append(id) }
+            }
+        }
+        var unlinked: [TeamTask] = []
+        var seen = Set<String>()
+        for task in tasks where seen.insert(task.taskId).inserted {
+            guard task.conversationId == conversationID else {
+                links[task.taskId] = nil
+                continue
+            }
+            if let reply = task.replyId, !reply.isEmpty {
+                if messageIDs.contains(reply), links.updateValue(reply, forKey: task.taskId) == nil {
+                    orderedIDs.append(task.taskId)
+                }
+            } else if includeStandalone, links[task.taskId] == nil {
+                unlinked.append(task)
+            }
+        }
+        for id in orderedIDs {
+            if let messageID = links[id] { inlineIDs[messageID, default: []].append(id) }
+        }
+
+        // Match Desktop stream.ts even if the next timestamp goes backwards. Sorting the
+        // tasks lets us stop on the first newer message and scan the window only once.
+        var cursor = visible.startIndex
+        var anchor: String?
+        for task in unlinked.sorted(by: { $0.createdAt < $1.createdAt }) {
+            while cursor < visible.endIndex {
+                let message = visible[cursor]
+                if let time = message.createdAtMs {
+                    if Double(time) > task.createdAt { break }
+                    anchor = message.id
+                }
+                cursor += 1
+            }
+            if let anchor { after[anchor, default: []].append(task) }
+            else if !olderHidden { head.append(task) }
+            else if !task.terminal || task.state == "authorization_required" { tail.append(task) }
+        }
+    }
+}
+
 /// The identity of one decision on a request. Made once and sent again unchanged on a retry.
 struct TeamDecisionIds: Equatable, Sendable {
     var commandId = UUID().uuidString
@@ -633,4 +700,80 @@ enum TeamAutoReply {
     static func hasRounds(_ conversation: TeamMessageConversation) -> Bool { conversation.kind == "group" || conversation.kind == "channel" }
     static func maxReplies(_ conversation: TeamMessageConversation) -> Int { min(max(conversation.autoReply?.maxReplies ?? 1, 1), TeamExecutionContract.maxRepliesLimit) }
     static func judgesHumanMentions(_ conversation: TeamMessageConversation) -> Bool { conversation.autoReply?.humanMentions == "judge" }
+}
+
+/// Desktop packages/teams/task-report.ts. Only the allowlisted summary leaves this builder.
+struct TeamTaskReport: Sendable {
+    let viewer: TeamMemberRef
+    let generatedAt: Int64
+    private var cursors = Set<String>()
+    private var tasks: [String: TeamTask] = [:]
+
+    init(viewer: TeamMemberRef, generatedAt: Int64) {
+        self.viewer = viewer
+        self.generatedAt = generatedAt
+    }
+
+    mutating func add(_ page: [TeamTask], next: String?) throws {
+        if let next, next.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !cursors.insert(next).inserted {
+            throw TeamMessageFailure(code: "TASK_REPORT_CURSOR_LOOP")
+        }
+        for task in page where task.requester == viewer { tasks[task.taskId] = task }
+    }
+
+    private static func cell(_ value: String) -> String {
+        let first = value.first { !$0.isWhitespace }
+        let prefix = first.map { "=+@-".contains($0) } == true ? "'" : ""
+        return "\"" + prefix + value.replacingOccurrences(of: "\"", with: "\"\"") + "\""
+    }
+
+    func bytes(csv: Bool) throws -> Data {
+        var table = "\u{FEFF}"
+        if csv {
+            table += ["taskId", "state", "createdAt", "deadline", "activeSpentMs", "hasReply", "hasArtifact",
+                      "usageStatus", "inputTokens", "outputTokens", "costMicros", "currency"].map(Self.cell).joined(separator: ",")
+        }
+        var rows: [[String: Any]] = []
+        var costs: [String: Double] = [:]
+        var missing = 0, partial = 0, complete = 0, unpriced = 0
+        let ordered = tasks.values.sorted { $0.createdAt == $1.createdAt ? $0.taskId < $1.taskId : $0.createdAt > $1.createdAt }
+        for task in ordered {
+            let usage = task.usage.flatMap { ["complete", "partial"].contains($0.status) ? $0 : nil }
+            let status = usage?.status ?? "missing"
+            let currency = usage?.currency.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
+            let cost = usage?.costMicros.flatMap { $0.isFinite ? $0 : nil }
+            let hasReply = task.replyId?.isEmpty == false, hasArtifact = task.artifactId?.isEmpty == false
+            if csv {
+                var cells = [task.taskId, task.state, NSNumber(value: task.createdAt).stringValue, NSNumber(value: task.deadline).stringValue]
+                cells += [task.activeSpentMs.map(String.init) ?? "", String(hasReply), String(hasArtifact), status]
+                cells += [usage?.inputTokens.map(String.init) ?? "", usage?.outputTokens.map(String.init) ?? ""]
+                cells += [cost.map { NSNumber(value: $0).stringValue } ?? "", currency ?? ""]
+                table += "\r\n" + cells.map(Self.cell).joined(separator: ",")
+                continue
+            }
+            switch status {
+            case "complete": complete += 1
+            case "partial": partial += 1
+            default: missing += 1
+            }
+            if let cost, let currency {
+                if status == "complete" { costs[currency, default: 0] += cost }
+            } else { unpriced += 1 }
+            var usageJSON: [String: Any] = ["status": status]
+            usageJSON["inputTokens"] = usage?.inputTokens
+            usageJSON["outputTokens"] = usage?.outputTokens
+            usageJSON["costMicros"] = cost
+            usageJSON["currency"] = currency
+            var row: [String: Any] = ["taskId": task.taskId, "state": task.state, "createdAt": task.createdAt,
+                                      "deadline": task.deadline, "hasReply": hasReply, "hasArtifact": hasArtifact, "usage": usageJSON]
+            row["activeSpentMs"] = task.activeSpentMs
+            rows.append(row)
+        }
+        if csv { return Data(table.utf8) }
+        let totals: [String: Any] = ["tasks": rows.count, "missingUsage": missing, "partialUsage": partial,
+                                     "completeUsage": complete, "unpricedUsage": unpriced, "completeCostMicrosByCurrency": costs]
+        let report: [String: Any] = ["schemaVersion": 1, "scope": "own-current-membership", "generatedAt": generatedAt,
+                                     "tasks": rows, "totals": totals]
+        return try JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys])
+    }
 }

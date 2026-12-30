@@ -42,7 +42,7 @@ struct DreamPage: View {
             .padding(.top, 12).padding(.bottom, 22)
 
             SettingsSection {
-                SettingsRow(label: String(localized: "dream_enable"), sub: store.dream.lastRun, chevron: false, isLast: true) {
+                SettingsRow(label: String(localized: "dream_enable"), chevron: false, isLast: true) {
                     LXToggle(isOn: $store.dream.enabled)
                 }
             }

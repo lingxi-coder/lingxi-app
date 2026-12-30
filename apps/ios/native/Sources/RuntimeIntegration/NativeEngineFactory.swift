@@ -121,8 +121,8 @@ enum NativeEngineFactory {
         case let .scheduled(appSandboxRoot, scope, task, snapshot, runtime):
             let mode: SessionMode
             if let task {
-                guard let fixedMode = task.configuration.runMode == .selectedSession
-                    ? task.configuration.targetSessionMode : task.configuration.sessionMode else {
+                guard let fixedMode = task.automation.runMode == .selectedSession
+                    ? task.automation.targetSessionMode : task.automation.sessionMode else {
                     throw ProjectRepositoryError.conflictingSessionMode
                 }
                 mode = fixedMode
@@ -134,7 +134,7 @@ enum NativeEngineFactory {
                 apiBase: "https://api.anthropic.com",
                 // Scheduled execution resolves persisted credentials through
                 // native secure storage, never a scalar Keychain override.
-                model: task?.configuration.model ?? snapshot.defaultModelID ?? "",
+                model: task?.automation.model ?? snapshot.defaultModelID ?? "",
                 sessionMode: mode.dto,
                 visionDelegationEnabled: snapshot.visionDelegationEnabled,
                 appSandboxRoot: appSandboxRoot,
@@ -308,7 +308,7 @@ enum NativeEngineFactory {
         LXISHRuntimeResourceBootstrap.prepare()
         let directories = MobileUserStorage.directories(managedRoot: config.managedRoot)
         return IosMobileLinuxConfigFfi(
-            mode: config.mode == .legacy ? .legacy : .mobileLinux,
+            mode: .mobileLinux,
             brandId: directories.brandId,
             linuxUser: directories.linuxUser,
             configDirName: directories.configDirName,

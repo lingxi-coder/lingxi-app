@@ -89,7 +89,6 @@ function isolatedBots(t: TestContext) {
   const panel = (botId: string) => {
     const controller = new BotSkillsController({
       catalog: (id, folders, accountOnly) => service.skillCatalog(id, folders, accountOnly), list: id => content.listSkills(id),
-      listImportable: () => content.listImportableSkills(),
       inventory: () => content.importOptions(),
       create: (id, skill) => handlers[CH_BOTS_SKILL_CREATE]!(id, skill) as ReturnType<BotContent['createSkill']>,
       importFromUser: (id, name) => handlers[CH_BOTS_SKILL_IMPORT]!(id, name) as ReturnType<BotContent['importUserSkill']>,
@@ -721,6 +720,7 @@ test('skill preview, workspace labels, live startup, reload and close stay synch
   const reportSkills = view().entries.filter(row => row.name === 'release-report');
   const first = reportSkills[0]!.id;
   assert.equal(view().sessions, 0);
+  await assert.rejects(f.save(id, { mode: 'custom', enabled: ['project/release-report'] }), /invalid skill profile/);
   await f.save(id, { mode: 'custom', enabled: reportSkills.map(row => row.id) });
   const refs = [];
   for (const folder of bot.workspaces) refs.push(await f.service.openSession(id, undefined, undefined, true, folder.id));
@@ -842,7 +842,7 @@ test('command-only entries match actual Skill rejection without changing the Des
   assert.match(requests[1]!, /built-in CLI command/);
 });
 
-test('large custom selections persist beyond both legacy limits and start the right process', { timeout: 150_000 }, async t => {
+test('large custom selections persist with over 1024 workspace IDs and start the right process', { timeout: 150_000 }, async t => {
   const f = isolatedBots(t);
   const workspaces = Array.from({ length: 16 }, (_, i) => ({ path: f.folder('workspace-' + i), mode: 'read' as const }));
   const idFor = (i: number) => 'a-long-personal-skill-for-testing-the-profile-' + i;

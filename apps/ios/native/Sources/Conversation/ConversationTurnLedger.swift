@@ -19,21 +19,6 @@ struct DurableConversationTurnRecord: Codable, Equatable, Sendable {
         self.isActive = isActive
         self.queuedTurnIDs = queuedTurnIDs
     }
-
-    private enum CodingKeys: String, CodingKey {
-        case scope, sessionID, turnID, lastSequence, anchorTurnID, isActive, queuedTurnIDs
-    }
-
-    init(from decoder: any Decoder) throws {
-        let fields = try decoder.container(keyedBy: CodingKeys.self)
-        scope = try fields.decode(String.self, forKey: .scope)
-        sessionID = try fields.decode(String.self, forKey: .sessionID)
-        turnID = try fields.decode(UInt64.self, forKey: .turnID)
-        lastSequence = try fields.decode(UInt64.self, forKey: .lastSequence)
-        anchorTurnID = fields.contains(.anchorTurnID) ? try fields.decode(UInt64.self, forKey: .anchorTurnID) : turnID
-        isActive = fields.contains(.isActive) ? try fields.decode(Bool.self, forKey: .isActive) : true
-        queuedTurnIDs = fields.contains(.queuedTurnIDs) ? try fields.decode([UInt64].self, forKey: .queuedTurnIDs) : []
-    }
 }
 
 private struct DurableConversationTurnWitness: Codable, Equatable {

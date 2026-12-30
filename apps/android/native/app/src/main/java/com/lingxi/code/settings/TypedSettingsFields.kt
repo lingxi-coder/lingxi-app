@@ -23,6 +23,7 @@ internal fun TypedSettingField(key: String, value: String, onChange: (String) ->
             TextButton(enabled = !readOnly, onClick = { onChange("null") }) { Text(settingsLabel("Inherit")) }
         }
         key == "enabledTools" || key == "trustedDirectories" -> StringListField(key, value, onChange, readOnly)
+        key == "modelOverrides" -> ModelOverridesField(value, onChange, readOnly)
         key == "outputStyle" -> {
             val text = runCatching { JSONObject("{\"v\":$value}").optString("v", "") }.getOrDefault("")
             OutlinedTextField(if (value == "null") "" else text, { onChange(JSONObject.quote(it)) }, label = { Text(settingsLabel("Output style")) }, enabled = !readOnly, colors = lingxiOutlinedColors())
@@ -44,13 +45,57 @@ internal fun TypedSettingField(key: String, value: String, onChange: (String) ->
     }
 }
 
+internal fun settingListEntries(key: String, text: String): List<String> {
+    val entries = if (key == "enabledTools") text.split(',', '\n', '\r') else text.lines()
+    return entries.map(String::trim).filter(String::isNotEmpty).distinct()
+}
+
 @Composable
 private fun StringListField(label: String, value: String, onChange: (String) -> Unit, readOnly: Boolean) {
     val array = runCatching { JSONArray(value) }.getOrDefault(JSONArray())
-    val lines = (0 until array.length()).joinToString("\n") { array.optString(it) }
-    OutlinedTextField(lines, { text -> onChange(JSONArray(text.lines().map(String::trim).filter(String::isNotBlank).distinct()).toString()) },
-        label = { Text(stringResource(R.string.settings_list_one_per_line_fmt, settingsLabel(label))) }, readOnly = readOnly, modifier = Modifier.fillMaxWidth(),
-        colors = lingxiOutlinedColors())
+    val entries = (0 until array.length()).map { array.optString(it) }
+    // Keep trailing newlines and spaces while typing. Only the JSON draft is normalized.
+    var text by remember(label) { mutableStateOf(entries.joinToString("\n")) }
+    LaunchedEffect(value) {
+        if (settingListEntries(label, text) != entries) text = entries.joinToString("\n")
+    }
+    OutlinedTextField(text, { next ->
+        text = next
+        onChange(JSONArray(settingListEntries(label, next)).toString())
+    }, label = { Text(stringResource(R.string.settings_list_one_per_line_fmt,
+        if (label == "enabledTools") stringResource(R.string.settings_tools_enabled) else settingsLabel(label))) },
+        readOnly = readOnly, modifier = Modifier.fillMaxWidth(), colors = lingxiOutlinedColors())
+    if (label == "enabledTools") Text(stringResource(R.string.settings_tools_merge_hint))
+}
+
+@Composable
+private fun ModelOverridesField(value: String, onChange: (String) -> Unit, readOnly: Boolean) {
+    val mappings = runCatching { JSONObject(value) }.getOrDefault(JSONObject())
+    var from by remember { mutableStateOf("") }
+    var to by remember { mutableStateOf("") }
+    ReportSettingsDraft("modelOverrides/new", from.isNotBlank() || to.isNotBlank())
+    mappings.keys().asSequence().toList().sorted().forEach { key ->
+        Row {
+            Text("$key → ${mappings.optString(key)}", modifier = Modifier.weight(1f))
+            TextButton(enabled = !readOnly, onClick = {
+                val next = mappings.shallowCopy()
+                next.remove(key)
+                onChange(next.toString())
+            }) { Text(stringResource(R.string.settings_parity_remove)) }
+        }
+    }
+    OutlinedTextField(from, { from = it }, label = { Text(stringResource(R.string.settings_model_original_id)) },
+        singleLine = true, readOnly = readOnly, modifier = Modifier.fillMaxWidth(), colors = lingxiOutlinedColors())
+    OutlinedTextField(to, { to = it }, label = { Text(stringResource(R.string.settings_model_replacement_id)) },
+        singleLine = true, readOnly = readOnly, modifier = Modifier.fillMaxWidth(), colors = lingxiOutlinedColors())
+    TextButton(enabled = !readOnly && from.isNotBlank() && to.isNotBlank(), onClick = {
+        onChange(mappings.shallowCopy().put(from.trim(), to.trim()).toString())
+        from = ""
+        to = ""
+    }) { Text(stringResource(R.string.settings_model_add_override)) }
+    TextButton(enabled = !readOnly && value != "null", onClick = { onChange("null") }) {
+        Text(stringResource(R.string.settings_parity_inherit))
+    }
 }
 
 @Composable
@@ -62,7 +107,11 @@ private fun PermissionFields(value: String, onChange: (String) -> Unit, readOnly
             StringListField(key, permissions.optJSONArray(key)?.toString() ?: "[]", { set(key, JSONArray(it)) }, readOnly)
         }
         Text(settingsLabel("Default permission mode"))
-        PermissionModeOptions.values.toList().forEach { mode ->
+        val mode = permissions.optString("defaultMode", "default")
+        if (mode !in PermissionModeOptions.persistable) {
+            Text(com.lingxi.code.conversation.permissionModeLabel(mode) ?: mode)
+        }
+        PermissionModeOptions.persistable.forEach { mode ->
             Row {
                 RadioButton(permissions.optString("defaultMode", "default") == mode, onClick = { set("defaultMode",mode) }, enabled = !readOnly)
                 Text(com.lingxi.code.conversation.permissionModeLabel(mode) ?: mode)
@@ -138,6 +187,20 @@ internal fun ProviderFields(providers: JSONObject, onChange: (String, JSONObject
     }
 }
 
+internal fun routingWithRetryInput(routing: JSONObject, key: String, input: String): JSONObject? {
+    val range = when (key) {
+        "maxAttempts" -> 1L..4_294_967_295L
+        "backoffMs" -> 0L..9_007_199_254_740_991L
+        else -> return null
+    }
+    val result = routing.shallowCopy()
+    val retry = routing.optJSONObject("retry")?.shallowCopy() ?: JSONObject()
+    if (input.isBlank()) retry.remove(key)
+    else retry.put(key, input.trim().toLongOrNull()?.takeIf { it in range } ?: return null)
+    if (retry.length() == 0) result.remove("retry") else result.put("retry", retry)
+    return result
+}
+
 @Composable
 private fun RoutingFields(value: String, onChange: (String) -> Unit, readOnly: Boolean) {
     val routing = runCatching { JSONObject(value) }.getOrDefault(JSONObject())
@@ -152,13 +215,11 @@ private fun RoutingFields(value: String, onChange: (String) -> Unit, readOnly: B
         }
         OutlinedTextField(alias, { alias = it }, label = { Text(settingsLabel("Alias")) }, enabled = !readOnly, colors = lingxiOutlinedColors())
         OutlinedTextField(target, { target = it }, label = { Text(settingsLabel("Target profile/model")) }, enabled = !readOnly, colors = lingxiOutlinedColors())
-        TextButton(enabled = !readOnly && alias.isNotBlank() && target.contains('/'), onClick = { set("aliases",JSONObject(aliases.toString()).put(alias.trim(),target.trim())); alias = ""; target = "" }) { Text(settingsLabel("Add alias")) }
+        TextButton(enabled = !readOnly && alias.isNotBlank() && target.isNotBlank(), onClick = { set("aliases",JSONObject(aliases.toString()).put(alias.trim(),target.trim())); alias = ""; target = "" }) { Text(settingsLabel("Add alias")) }
         val retry = routing.optJSONObject("retry") ?: JSONObject()
         listOf("maxAttempts", "backoffMs").forEach { key ->
-            OutlinedTextField(if (retry.has(key)) retry.optInt(key).toString() else "", { text ->
-                val next = JSONObject(retry.toString())
-                if (text.isBlank()) next.remove(key) else text.toIntOrNull()?.takeIf { it >= 0 }?.let { next.put(key,it) }
-                set("retry",next)
+            OutlinedTextField(if (retry.has(key)) retry.optString(key) else "", { text ->
+                routingWithRetryInput(routing, key, text)?.let { onChange(it.toString()) }
             }, label = { Text(stringResource(if (key == "maxAttempts") R.string.settings_retry_max_attempts else R.string.settings_retry_backoff_ms)) }, enabled = !readOnly,
             colors = lingxiOutlinedColors())
         }

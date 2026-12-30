@@ -227,9 +227,7 @@ struct ProjectPage: View {
                     let needsReimport = project.record.sourceBookmark?.pendingReimport == true
                     Text(project.record.syncState.label).font(.footnote).foregroundStyle(t.text3)
                     if project.record.syncState == .conflict {
-                        if let error = projectStore.conflictReviewError(projectID: projectID) {
-                            Text(verbatim: error).font(.footnote).foregroundStyle(t.text2)
-                        } else if let conflicts = projectStore.conflictDetails(for: project) {
+                        if let conflicts = projectStore.conflictDetails(for: project) {
                             DisclosureGroup {
                                 ForEach(conflicts) { conflict in
                                     Text(verbatim: conflict.relativePath)
@@ -240,8 +238,7 @@ struct ProjectPage: View {
                             }
                             .accessibilityIdentifier("project.syncConflicts")
                         } else {
-                            ProgressView("project_loading_message")
-                                .task(id: projectID) { await projectStore.reviewMissingConflicts(for: project) }
+                            Text("project_incomplete_reimport").font(.footnote).foregroundStyle(t.text2)
                         }
                     }
                     if needsReimport {

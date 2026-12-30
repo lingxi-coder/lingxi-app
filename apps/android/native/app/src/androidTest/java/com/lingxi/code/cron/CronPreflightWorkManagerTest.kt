@@ -46,9 +46,8 @@ class CronPreflightWorkManagerTest {
         val history = CronRunHistoryStore(File(root, "history"))
         val scope = CronScope.global(context)
         val queued = history.enqueue(scope, "read-error", "fixture", 1000, manual = true)!!
-        val started = history.enqueue(scope, "started-error", "fixture", 1001, manual = true)!!
+        val started = history.enqueue(scope, "started-error", "fixture", 1001, manual = true, notificationPolicy = "failed")!!
         history.markRunning(started.runId, 1)
-        history.attachExecution(started.runId, notificationPolicy = "none")
         val other = history.enqueue(scope, "other", "fixture", 1002, manual = true)!!
         val cancelled = history.enqueue(scope, "cancelled", "fixture", 1003, manual = true)!!
         val tasks = listOf("read-error", "started-error", "other", "cancelled", "unknown", "throws-after-start").map(::task)
@@ -125,6 +124,8 @@ class CronPreflightWorkManagerTest {
                 .filter { candidate -> originals.none { it.id == candidate.id } }
                 .forEach { driver.setAllConstraintsMet(it.id) }
             eventually { history.record(queued.runId)?.status == CronRunStatus.Succeeded && history.record(started.runId)?.status == CronRunStatus.Interrupted }
+            assertEquals("none", history.record(started.runId)?.notificationPolicy)
+            assertEquals(false, history.record(started.runId)?.notificationDelivered)
             assertEquals(1, calls[queued.taskId]?.get())
             assertEquals(0, calls[started.taskId]?.get() ?: 0)
             assertEquals(0, acknowledgements.get())
@@ -160,7 +161,7 @@ class CronPreflightWorkManagerTest {
     private fun task(id: String) = CronTaskDto(
         CronAutomation.defaults("fixture/model").change("notificationPolicy", "none")
             .change("sessionMode", "code").change("sessionScopeKey", "scheduled").json,
-        id, "0 9 * * *", "fixture", 1uL, null, true, null, "Daily", true, null,
+        id, "0 9 * * *", "fixture", 1uL, null, true, null, "Daily", true, null, null,
     )
 
     private class FixtureGateway(
@@ -185,8 +186,9 @@ class CronPreflightWorkManagerTest {
         }
         override suspend fun runTaskIfDue(scope: CronScope, taskId: String, scheduledAtMs: Long) = error("No scheduled execution in fixture")
         override suspend fun acknowledgeOccurrence(scope: CronScope, taskId: String, scheduledAtMs: Long): Boolean { acknowledgements.incrementAndGet(); return true }
-        override suspend fun create(scope: CronScope, cron: String, prompt: String, recurring: Boolean, automation: CronAutomation): CronTaskDto = error("No mutation in fixture")
-        override suspend fun update(scope: CronScope, taskId: String, cron: String, prompt: String, recurring: Boolean, automation: CronAutomation): CronTaskDto = error("No mutation in fixture")
+        override suspend fun create(scope: CronScope, cron: String, prompt: String, recurring: Boolean, automation: CronAutomation, expiresAtMs: Long?): CronTaskDto = error("No mutation in fixture")
+        override suspend fun update(scope: CronScope, taskId: String, cron: String, prompt: String, recurring: Boolean, automation: CronAutomation, expiresAtMs: Long?): CronTaskDto = error("No mutation in fixture")
+        override suspend fun updateAutomation(scope: CronScope, taskId: String, automation: CronAutomation): CronTaskDto = error("No mutation in fixture")
         override suspend fun delete(scope: CronScope, taskId: String): Boolean = error("No mutation in fixture")
     }
 

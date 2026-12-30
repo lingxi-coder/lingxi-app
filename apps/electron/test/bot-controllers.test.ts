@@ -155,6 +155,18 @@ test('market changes reload both revision and persona and preserve an unsaved dr
   assert.equal(editor.getSnapshot().save.kind, 'conflict');
 });
 
+test('renaming a Bot copy moves its own switch only', async () => {
+  for (const enabled of [['user/daily'], ['plugin/daily'], ['daily']]) {
+    const { api } = editorApi(bot());
+    const editor = new BotEditorController(api, 'b1', () => {});
+    await editor.load();
+    editor.setDraft({ skillProfile: { mode: 'custom', enabled } });
+    editor.addSkill({ name: 'my-daily', renameFrom: 'daily' });
+    const updated = editor.getSnapshot().draft.skillProfile;
+    assert.deepEqual(updated, { mode: 'custom', enabled: enabled[0] === 'user/daily' ? ['user/my-daily'] : enabled });
+  }
+});
+
 test('a same-tick save includes the chosen skill and its switch, without waiting for a catalog refresh', async () => {
   const { api, state } = editorApi(bot());
   const editor = new BotEditorController(api, 'b1', () => {});
@@ -464,7 +476,7 @@ function skillsApi(present: BotSkillUi[], importable: BotSkillUi[], options: { i
     async create(_botId, { name, description }) { return { name, description }; },
     async catalog() { return { entries: [], sessions: 0, incomplete: false }; },
     async list() { return present.map((skill) => ({ ...skill })); },
-    async listImportable() { return importable.map((skill) => ({ ...skill })); },
+    async inventory() { return { skills: importable.map((skill) => ({ ...skill })), pluginsUnavailable: false }; },
     async importFromUser(_botId, name) {
       calls.imports.push(name);
       if (options.importError) throw options.importError;

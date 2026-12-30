@@ -12,15 +12,12 @@ import kotlinx.coroutines.flow.collect
 import com.lingxi.code.conversation.ConversationSource
 import com.lingxi.code.model.CatalogModelDetails
 import com.lingxi.code.model.ConnStatus
-import com.lingxi.code.model.DreamConfig
 import com.lingxi.code.model.GenericProvider
 import com.lingxi.code.model.MCPServer
 import com.lingxi.code.model.NotifConfig
 import com.lingxi.code.model.ProviderKind
 import com.lingxi.code.model.ProviderPreset
 import com.lingxi.code.model.LlmProviderCatalogEntry
-import com.lingxi.code.model.SettingsMock
-import com.lingxi.code.model.Skill
 import com.lingxi.code.voice.audio.AudioConfigurationNormalizer
 import com.lingxi.code.voice.audio.AudioConfigurationV4
 import android.content.Context
@@ -36,17 +33,8 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
 /**
- * Mutable settings state — the Android analog of the iOS `SettingsStore`
- * (`ObservableObject`). Holds the mock provider / skill / MCP / Dream / voice
- * data plus the simple toggles (language, notifications, privacy switches) and
- * exposes them as a single [StateFlow]. Provider launch-affecting edits are
- * persisted immediately but remain explicitly pending until the user applies
- * them and the host rebuilds the mobile engine.
- *
- * A6 reads [SettingsUiState] for the main-list counts and drives the simple
- * pages' toggles/radios; A7/A8 build the provider / skills / MCP / Dream editors
- * on the same state. Appearance is *not* held here — it lives in the
- * DataStore-backed `AppearanceStore` so theme + accent persist and stay live.
+ * Provider changes persist immediately and stay pending until the
+ * user applies them and the host rebuilds the mobile engine.
  */
 data class SettingsUiState(
     val llmProviders: List<GenericProvider> = emptyList(),
@@ -60,9 +48,7 @@ data class SettingsUiState(
     val voiceSaving: Boolean = false,
     val voiceSaveError: String? = null,
     val linuxRuntime: LinuxRuntimeUiState = LinuxRuntimeUiState(),
-    val skills: List<Skill> = emptyList(),
-    val mcpServers: List<MCPServer> = SettingsMock.mcpServers(),
-    val dream: DreamConfig = DreamConfig(),
+    val mcpServers: List<MCPServer> = emptyList(),
     val language: String = "zh-CN",
     val notifs: NotifConfig = NotifConfig(),
     val pendingLlmProviderChanges: Set<String> = emptySet(),
@@ -96,22 +82,7 @@ class SettingsStore(
     private val notifRepo: NotificationPrefsStore? = null,
     private val permissionModeRepo: PermissionModeSettingsRepository? = null,
     private val onVoiceConfigurationSaved: (AudioConfigurationV4) -> Unit = {},
-    /**
-     * Resolves a string resource id to its localized text. The production
-     * factory wires the application context's `getString`; unit tests keep the
-     * empty default (they never assert on these user-facing messages).
-     */
-    private val resolveString: (Int) -> String = { _ -> "" },
 ) : ViewModel() {
-    /**
-     * Adapts [resolveString] (empty-string in tests, real `Context.getString`
-     * in production — see the factory below) to [SettingsMock.mcpServers]'s (id, fallback) shape: falls back to the
-     * literal zh-Hans copy whenever [resolveString] has nothing (i.e. every
-     * JVM test that constructs [SettingsStore] with no [Context] at all).
-     */
-    private fun resolveWithFallback(id: Int, fallback: String): String =
-        resolveString(id).ifEmpty { fallback }
-
     private val initialPermissionMode: String = permissionModeRepo?.load() ?: "auto"
     private val initialAudioConfiguration = voiceRepo?.load()
 
@@ -128,13 +99,6 @@ class SettingsStore(
                 voiceRevision = initialAudioConfiguration?.snapshot?.revision ?: 0,
                 voiceSaveError = initialAudioConfiguration?.persistenceError,
                 notifs = notifRepo?.load() ?: NotifConfig(),
-                mcpServers = SettingsMock.mcpServers(::resolveWithFallback),
-                dream = DreamConfig(
-                    lastRun = resolveWithFallback(
-                        R.string.settings_dream_last_run_seed,
-                        "今早 03:24 · 整理 7 条记忆 / 草拟今日计划",
-                    ),
-                ),
             )
         } ?: SettingsUiState(
             visionDelegationEnabled = providerRepo?.visionDelegationEnabled() ?: true,
@@ -144,13 +108,6 @@ class SettingsStore(
             notifs = notifRepo?.load() ?: NotifConfig(),
             permissionMode = initialPermissionMode,
             effectivePermissionMode = initialPermissionMode,
-            mcpServers = SettingsMock.mcpServers(::resolveWithFallback),
-            dream = DreamConfig(
-                lastRun = resolveWithFallback(
-                    R.string.settings_dream_last_run_seed,
-                    "今早 03:24 · 整理 7 条记忆 / 草拟今日计划",
-                ),
-            ),
         )
     )
     val state: StateFlow<SettingsUiState> = _state.asStateFlow()
@@ -181,7 +138,7 @@ class SettingsStore(
     fun setAutoUpdate(on: Boolean) = _state.update { it.copy(autoUpdate = on) }
     private val permissionModeUpdates = Mutex()
 
-    fun setPermissionMode(mode: String, onApply: (suspend (String) -> Unit)? = null) {
+    fun setPermissionMode(mode: String, onApply: suspend (String) -> Unit) {
         if (mode !in PermissionModeOptions.values) return
         viewModelScope.launch {
             permissionModeUpdates.withLock {
@@ -189,12 +146,7 @@ class SettingsStore(
                     // Only a successfully applied explicit selection becomes the
                     // preference. Engine snapshots (including EnterPlan) remain
                     // separate, effective state and never overwrite this value.
-                    if (onApply != null) {
-                        // The engine persists the acknowledged user selection.
-                        onApply(mode)
-                    } else {
-                        permissionModeRepo?.save(mode)
-                    }
+                    onApply(mode)
                     _state.update { it.copy(permissionMode = mode, permissionModeError = null) }
                 } catch (error: CancellationException) {
                     throw error
@@ -533,45 +485,10 @@ class SettingsStore(
         }
     }
 
-    // --- skills / mcp / dream (A8) ------------------------------------------
-
-    fun setSkillEnabled(id: String, on: Boolean) =
-        _state.update { s -> s.copy(skills = s.skills.map { if (it.id == id) it.copy(enabled = on) else it }) }
-
-    fun updateMcp(id: String, mutate: (MCPServer) -> MCPServer) =
-        _state.update { s ->
-            s.copy(
-                mcpServers = s.mcpServers.map { server ->
-                    if (server.id != id) server else mutate(server)
-                },
-            )
-        }
-
-    fun setMcpStatus(id: String, status: ConnStatus) = updateMcp(id) { it.copy(status = status) }
-    /** Replace the whole MCP list — used to mirror the engine's REAL listing in. */
-    fun setMcpServers(servers: List<MCPServer>) = _state.update { state ->
-        val existing = state.mcpServers.associateBy { it.id }
-        state.copy(
-            mcpServers = servers.map { incoming ->
-                existing[incoming.id]?.let { prior ->
-                    incoming.copy(
-                        url = incoming.url.ifBlank { prior.url },
-                        tools = if (incoming.tools == 0) prior.tools else incoming.tools,
-                        auth = incoming.auth ?: prior.auth,
-                    )
-                } ?: incoming
-            },
-        )
+    /** Each engine listing replaces the prior snapshot, including cleared tools and auth. */
+    fun setMcpServers(servers: List<MCPServer>) {
+        _state.update { it.copy(mcpServers = servers.toList()) }
     }
-
-    fun removeMcp(id: String) =
-        _state.update { s ->
-            s.copy(
-                mcpServers = s.mcpServers.filterNot { it.id == id },
-            )
-        }
-
-    fun setDream(dream: DreamConfig) = _state.update { it.copy(dream = dream) }
 
     override fun onCleared() {
         providerAccounts.bindSource(null)
@@ -595,7 +512,6 @@ class SettingsStore(
                             com.lingxi.code.voice.audio.AndroidNativeMediaHostProvider
                                 .updateAudioSettings(configuration)
                         },
-                        resolveString = { id -> com.lingxi.code.theme.LocaleWrapper.getString(appContext, id) },
                     ) as T
                 }
             }

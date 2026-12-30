@@ -898,7 +898,6 @@ export class InboxService {
             .filter((b) => b.enabled)
             .map((b) => [b.source, b.generation]),
         );
-        this.store.observeArchives(scope, entries.values());
         const personal = this.store.personalRows(scope);
         const publication = uid && bindings.size ? this.store.publications(uid) : new Map<string, number>();
         const disabled = uid ? this.store.privateChatKeys(uid) : new Set<string>();

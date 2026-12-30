@@ -10,23 +10,25 @@ import Foundation
 struct StreamMessage: Equatable, Sendable {
     let id: String
     let seq: Int
-    /// `user` or `bot`.
+    /// The user, shared Bot or scheduled task that wrote the message.
     let authorKind: String
     let authorUid: String
     let authorSharedBotId: String?
+    let authorTaskId: String?
     /// `nil` = no usable time (a write the server has not stamped yet, or an unparsable one).
     let createdAtMs: Int64?
     let recalled: Bool
 
-    init(id: String, seq: Int, authorKind: String, authorUid: String, authorSharedBotId: String? = nil, createdAtMs: Int64? = nil, recalled: Bool = false) {
+    init(id: String, seq: Int, authorKind: String, authorUid: String, authorSharedBotId: String? = nil, createdAtMs: Int64? = nil, recalled: Bool = false, authorTaskId: String? = nil) {
         self.id = id; self.seq = seq; self.authorKind = authorKind; self.authorUid = authorUid
+        self.authorTaskId = authorTaskId
         self.authorSharedBotId = authorSharedBotId; self.createdAtMs = createdAtMs; self.recalled = recalled
     }
 
     init(_ message: TeamMessage) {
         self.init(id: message.id, seq: message.seq, authorKind: message.author.kind, authorUid: message.author.uid,
                   authorSharedBotId: message.author.kind == "shared_bot" ? message.author.sharedBotId : nil,
-                  createdAtMs: message.createdAtMs, recalled: message.recalled == true)
+                  createdAtMs: message.createdAtMs, recalled: message.recalled == true, authorTaskId: message.author.taskId)
     }
 }
 
@@ -243,7 +245,12 @@ enum TeamsStreamLogic {
     }
 
     private static func sameAuthor(_ a: StreamMessage, _ b: StreamMessage) -> Bool {
-        a.authorKind == b.authorKind && a.authorUid == b.authorUid && (a.authorSharedBotId ?? "") == (b.authorSharedBotId ?? "")
+        guard a.authorKind == b.authorKind else { return false }
+        switch a.authorKind {
+        case "task": return a.authorTaskId != nil && a.authorTaskId == b.authorTaskId
+        case "shared_bot": return a.authorSharedBotId == b.authorSharedBotId
+        default: return a.authorUid == b.authorUid && (a.authorSharedBotId ?? "") == (b.authorSharedBotId ?? "")
+        }
     }
 }
 

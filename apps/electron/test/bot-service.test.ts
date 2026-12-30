@@ -1018,7 +1018,7 @@ test('skill changes restart only the owning Bot and preserve the transcript mode
   const other = s.service.create({ name: 'Other' });
   const another = s.store.workspaceDir(other.bot_id);
   s.open(OTHER_SESSION, another, { botSkillCatalog: async () => { throw new Error('wrong Bot'); } });
-  const profile = { mode: 'custom' as const, enabled: ['simplify'] };
+  const profile = { mode: 'custom' as const, enabled: ['bundled/simplify'] };
   await s.service.update(bot.bot_id, bot.revision, { skillProfile: profile });
   await s.service.settled();
   assert.deepEqual(s.asked('restart'), [['restart', { projectPath: own, sessionId: SESSION, mode: 'code' }]]);

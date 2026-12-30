@@ -81,14 +81,12 @@ private struct CronListView: View {
     @State private var filter = "all"
     @State private var query = ""
     @State private var pendingRoute: CronRoute?
+    @State private var pendingTemplate: CronTemplate?
+    @State private var pendingDelete: CronScopedTask?
     @State private var discardAlert = false
 
     private var visibleTasks: [CronScopedTask] {
-        repository.state.tasks.filter {
-            (filter == "all" || $0.task.status.rawValue == filter) &&
-            (query.isEmpty || ($0.task.configuration.name ?? "").localizedCaseInsensitiveContains(query) ||
-                $0.task.prompt.localizedCaseInsensitiveContains(query) || $0.scope.displayName.localizedCaseInsensitiveContains(query))
-        }
+        repository.state.tasks.filter { $0.matches(filter: filter, query: query) }
     }
 
     var body: some View {
@@ -100,6 +98,19 @@ private struct CronListView: View {
                 }
                 .pickerStyle(.segmented)
                 .listRowSeparator(.hidden)
+                DisclosureGroup("cron_templates") {
+                    ForEach(CronTemplate.all) { template in
+                        Button {
+                            select(.task(scopeID: repository.state.activeScopeID, taskID: nil), template: template)
+                        } label: {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(template.title).foregroundStyle(.primary)
+                                Text(template.instructions).font(.footnote).foregroundStyle(.secondary)
+                            }
+                        }
+                        .accessibilityIdentifier("cron.template.\(template.id)")
+                    }
+                }
             }
             Section {
                 ForEach(visibleTasks) { scoped in
@@ -110,10 +121,15 @@ private struct CronListView: View {
                             Image(systemName: scoped.task.status == .completed ? "checkmark.circle" : scoped.task.status == .paused ? "pause.circle" : "circle")
                                 .foregroundStyle(scoped.task.status == .active ? Color.accentColor : Color.secondary)
                             VStack(alignment: .leading, spacing: 6) {
-                                Text(scoped.task.configuration.name ?? scoped.task.prompt.firstCronLine ?? scoped.task.id)
+                                Text(scoped.task.automation.name ?? scoped.task.prompt.firstCronLine ?? scoped.task.id)
                                     .foregroundStyle(.primary).lineLimit(2)
                                 Text("\(scoped.task.human) · \(scoped.scope.displayName)").font(.subheadline).foregroundStyle(.secondary)
-                                if let reason = scoped.task.configuration.statusReason ?? scoped.task.unsupportedReason {
+                                if let end = scoped.task.expiresAtMs {
+                                    let label = scoped.task.isExpired(at: UInt64(Date.now.timeIntervalSince1970 * 1000))
+                                        ? String(localized: "cron_expired") : String(localized: "cron_expires")
+                                    Text("\(label) · \(formatCronEpoch(end))").font(.caption).foregroundStyle(.secondary)
+                                }
+                                if let reason = scoped.task.automation.statusReason ?? scoped.task.unsupportedReason {
                                     Text(reason).font(.caption).foregroundStyle(.orange)
                                 } else if let next = scoped.task.nextFireMs, scoped.task.status == .active {
                                     Text(String(localized: "cron_run_summary_next \(formatCronEpoch(next))")).font(.caption).foregroundStyle(.secondary)
@@ -126,14 +142,12 @@ private struct CronListView: View {
                         .padding(.vertical, 8)
                     }
                     .swipeActions(allowsFullSwipe: false) {
-                        if scoped.task.status != .completed {
+                        if scoped.task.status != .completed && !(scoped.task.status == .paused && scoped.task.isExpired(at: UInt64(Date.now.timeIntervalSince1970 * 1000))) {
                             Button(scoped.task.status == .active ? String(localized: "cron_pause") : String(localized: "cron_resume")) {
                                 Task { await repository.setStatus(scopeID: scoped.scope.scopeID, taskID: scoped.task.id, status: scoped.task.status == .active ? .paused : .active) }
                             }.tint(.orange)
                         }
-                        Button(String(localized: "common_delete"), role: .destructive) {
-                            Task { await repository.deleteTask(scopeID: scoped.scope.scopeID, taskID: scoped.task.id) }
-                        }
+                        Button(String(localized: "common_delete")) { pendingDelete = scoped }.tint(.red)
                     }
                 }
                 if visibleTasks.isEmpty && repository.state.errorMessage == nil {
@@ -145,7 +159,7 @@ private struct CronListView: View {
                         } actions: {
                             Button("drawer_filter_all") { filter = "all"; query = "" }
                         }
-                    } else if query.isEmpty {
+                    } else if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                         ContentUnavailableView(String(localized: "cron_no_tasks_yet"), systemImage: "clock", description: Text(String(localized: "cron_empty_help")))
                     } else { ContentUnavailableView.search(text: query) }
                 }
@@ -156,8 +170,22 @@ private struct CronListView: View {
             }
         }
         .alert(String(localized: "cron_discard_title"), isPresented: $discardAlert) {
-            Button(String(localized: "cron_discard"), role: .destructive) { if let route = pendingRoute { open(route) }; pendingRoute = nil }
-            Button(String(localized: "cron_keep_editing"), role: .cancel) { pendingRoute = nil }
+            Button(String(localized: "cron_discard"), role: .destructive) {
+                if let route = pendingRoute { open(route, template: pendingTemplate) }
+                pendingRoute = nil
+                pendingTemplate = nil
+            }
+            Button(String(localized: "cron_keep_editing"), role: .cancel) { pendingRoute = nil; pendingTemplate = nil }
+        }
+        .alert(String(localized: "cron_confirm_delete"), isPresented: Binding(
+            get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }
+        ), presenting: pendingDelete) { scoped in
+            Button(String(localized: "common_delete"), role: .destructive) {
+                Task { await repository.deleteTask(scopeID: scoped.scope.scopeID, taskID: scoped.task.id) }
+            }
+            Button("common_cancel", role: .cancel) {}
+        } message: { scoped in
+            Text(scoped.task.automation.name ?? scoped.task.prompt.firstCronLine ?? scoped.task.id)
         }
         .searchable(text: $query, prompt: String(localized: "cron_search_tasks"))
         .refreshable { await repository.refresh() }
@@ -172,21 +200,64 @@ private struct CronListView: View {
         }
     }
 
-    private func select(_ route: CronRoute) {
+    private func select(_ route: CronRoute, template: CronTemplate? = nil) {
         if repository.hasUnsavedChanges && !repository.routePath.isEmpty {
             pendingRoute = route
+            pendingTemplate = template
             discardAlert = true
-        } else { open(route) }
+        } else { open(route, template: template) }
     }
 
-    private func open(_ route: CronRoute) {
+    private func open(_ route: CronRoute, template: CronTemplate?) {
         if case .task(let scope, let id) = route {
             repository.resetRoutes()
             if let id { repository.beginEdit(scopeID: scope, taskID: id) }
-            else { repository.beginCreate(scopeID: scope) }
+            else { repository.beginCreate(scopeID: scope, template: template) }
         }
     }
 
+}
+
+private struct CronExpiryFields: View {
+    @Binding var expiresAtMs: UInt64?
+    @Binding var expression: String
+    let recurring: Bool
+
+    private var expiration: Binding<Date> {
+        Binding(get: {
+            Date(timeIntervalSince1970: Double(expiresAtMs ?? 0) / 1000)
+        }, set: { date in
+            expiresAtMs = UInt64(max(0, date.timeIntervalSince1970 * 1000))
+        })
+    }
+
+    var body: some View {
+        let advice = CronTimingAdvice(expression, recurring: recurring)
+        Picker(String(localized: "cron_expires"), selection: Binding(
+            get: { expiresAtMs != nil },
+            set: { enabled in
+                if !enabled { expiresAtMs = nil }
+                else if expiresAtMs == nil {
+                    let date = Calendar.current.date(byAdding: .day, value: advice?.days ?? 30, to: .now) ?? .now
+                    expiresAtMs = UInt64(date.timeIntervalSince1970 * 1000)
+                }
+            }
+        )) {
+            Text("cron_no_expiry").tag(false)
+            Text("cron_end_date").tag(true)
+        }
+        if expiresAtMs != nil {
+            DatePicker(String(localized: "cron_end_date"), selection: expiration, displayedComponents: [.date, .hourAndMinute])
+        }
+        if let advice {
+            Button(advice.days == 1 ? String(localized: "cron_expiry_one_day") : String(localized: "cron_expiry_seven_days")) {
+                expiresAtMs = UInt64(Date.now.timeIntervalSince1970 * 1000) + UInt64(advice.days) * 86_400_000
+            }
+            if let slower = advice.slower {
+                Button("cron_use_15_minute_interval") { expression = slower }
+            }
+        }
+    }
 }
 
 private struct CronTaskEditorView: View {
@@ -195,16 +266,50 @@ private struct CronTaskEditorView: View {
     @State private var discardAlert = false
     @State private var modelPicker = false
     @State private var saving = false
+    @State private var reasoningReset = false
+    @State private var loadedScope: CronScope?
+    @State private var projectModels: CronProjectCatalog?
+    @State private var authorizationTask: Task<Void, Never>?
+
+    private var projectScope: CronScope? {
+        repository.state.scopes.first { $0.scopeID == repository.draft.scopeID }
+    }
+    private var scopedCatalog: CronProjectCatalog? {
+        guard let projectScope, loadedScope == projectScope else { return nil }
+        return projectModels
+    }
+    private var scopedModels: [String]? { scopedCatalog?.models }
+    private var modelDetails: [String: ModelRuntimeDetails] { scopedCatalog?.details ?? [:] }
+
+    private func installCatalog(_ catalog: CronProjectCatalog?, for scope: CronScope) {
+        projectModels = catalog
+        loadedScope = scope
+        if let catalog { repository.applyProjectDefault(catalog, for: scope) }
+    }
+
+    private func authorizeProjectModels(_ scope: CronScope) {
+        guard authorizationTask == nil, scope == projectScope else { return }
+        loadedScope = nil
+        authorizationTask = Task { @MainActor in
+            let models = await repository.projectModels(for: scope, requestingAuthorization: true)
+            guard !Task.isCancelled, scope == projectScope else { return }
+            installCatalog(models, for: scope)
+            authorizationTask = nil
+        }
+    }
 
     private var reasoningOptions: [ReasoningSelectionDto] {
-        (repository.modelDetails[repository.draft.automation.model ?? ""]?.reasoning.options ?? [])
+        let options = (modelDetails[repository.draft.automation.model ?? ""]?.reasoning.options ?? [])
             .filter { option in
+                guard option.persistable else { return false }
                 switch option.selection {
                 case .automatic, .disabled: return false
                 default: return true
                 }
             }
             .map(\.selection)
+        let current = repository.draft.automation.reasoning.dto
+        return options.contains(current) ? options : [current] + options
     }
     private var taskHistory: [CronRunRecord] {
         repository.state.history.filter { $0.scopeID == repository.draft.scopeID && $0.taskID == repository.draft.taskID }
@@ -217,8 +322,11 @@ private struct CronTaskEditorView: View {
             repository.selectTarget(id)
         })
     }
-    private var reasoning: Binding<String> {
-        Binding(get: { repository.draft.automation.reasoning.selection }, set: { repository.draft.automation.reasoning = CronReasoning(selection: $0) })
+    private var reasoning: Binding<ReasoningSelectionDto> {
+        Binding(get: { repository.draft.automation.reasoning.dto }, set: {
+            reasoningReset = false
+            repository.draft.automation.reasoning = CronReasoning($0)
+        })
     }
 
     var body: some View {
@@ -229,9 +337,11 @@ private struct CronTaskEditorView: View {
             }
             detailsSection
             Section(String(localized: "cron_frequency")) {
-                TextField(String(localized: "cron_expression_field_label"), text: $repository.draft.cron).textInputAutocapitalization(.never).autocorrectionDisabled()
+                CronTimingFields(expression: $repository.draft.cron)
                 Toggle(String(localized: "cron_recurring_toggle"), isOn: $repository.draft.recurring)
-                LabeledContent(String(localized: "cron_time_zone"), value: TimeZone.current.identifier)
+                CronExpiryFields(expiresAtMs: $repository.draft.expiresAtMs, expression: $repository.draft.cron,
+                                 recurring: repository.draft.recurring)
+                LabeledContent(String(localized: "cron_time_zone"), value: repository.draft.timeZoneIdentifier)
                 Picker(String(localized: "settings_notifications"), selection: $repository.draft.automation.notificationPolicy) {
                     ForEach(CronNotificationPolicy.allCases, id: \.self) { Text($0.label).tag($0) }
                 }
@@ -240,7 +350,7 @@ private struct CronTaskEditorView: View {
             if let taskID = repository.draft.taskID, repository.draft.automation.status == .active {
                 Section {
                     Button(String(localized: "cron_run_now_button")) { Task { await repository.runNow(scopeID: repository.draft.scopeID, taskID: taskID) } }
-                        .disabled(repository.hasUnsavedChanges)
+                        .disabled(repository.hasUnsavedChanges || (repository.draft.expiresAtMs.map { $0 <= UInt64(Date.now.timeIntervalSince1970 * 1000) } ?? false))
                 }
             }
             if !taskHistory.isEmpty {
@@ -267,30 +377,45 @@ private struct CronTaskEditorView: View {
                 Button(String(localized: "settings_save")) {
                     saving = true
                     Task { await repository.saveDraft(); saving = false }
-                }.disabled(saving || repository.draft.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || repository.draft.automation.model == nil)
+                }.disabled(saving || authorizationTask != nil || (projectScope != nil && projectScope != loadedScope) || repository.draft.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || repository.draft.automation.model == nil)
             }
         }
         .alert(String(localized: "cron_discard_title"), isPresented: $discardAlert) {
             Button(String(localized: "cron_discard"), role: .destructive) { repository.discardDraft() }
             Button(String(localized: "cron_keep_editing"), role: .cancel) {}
         }
+        .task(id: projectScope) {
+            authorizationTask?.cancel()
+            authorizationTask = nil
+            loadedScope = nil
+            projectModels = nil
+            guard let scope = projectScope else { return }
+            do { try await Task.sleep(for: .milliseconds(200)) } catch { return }
+            let models = await repository.projectModels(for: scope)
+            guard !Task.isCancelled, scope == projectScope else { return }
+            installCatalog(models, for: scope)
+        }
+        .onDisappear {
+            authorizationTask?.cancel()
+            authorizationTask = nil
+        }
         .sheet(isPresented: $modelPicker) {
-            ModelPickerSheet(availableModels: repository.modelChoices, detailsByReference: repository.modelDetails,
+            ModelPickerSheet(availableModels: scopedModels ?? [], detailsByReference: modelDetails,
                              activeModelId: repository.draft.automation.model ?? "", recentModels: [], onSelect: { model in
-                repository.draft.automation.model = model
-                let supported = reasoningOptions.map(reasoningID)
-                if !supported.contains(reasoning.wrappedValue) {
-                    let fallback = repository.modelDetails[model]?.reasoning.providerDefault ?? .automatic
-                    repository.draft.automation.reasoning = CronReasoning(selection: reasoningID(fallback))
-                }
+                let spec = modelDetails[model]?.reasoning
+                reasoningReset = repository.draft.automation.selectModel(model,
+                    supported: spec?.options.map(\.selection) ?? [], providerDefault: spec?.providerDefault ?? .automatic)
                 modelPicker = false
-            }, onDismiss: { modelPicker = false })
+            }, onDismiss: { modelPicker = false }, showsFastMode: false, usesLocalAccountCatalog: false)
         }
     }
 
     private var detailsSection: some View {
             Section(String(localized: "session_details_button")) {
-                Picker(String(localized: "settings_linux_section_status"), selection: $repository.draft.automation.status) {
+                Picker(String(localized: "settings_linux_section_status"), selection: Binding(
+                    get: { repository.draft.automation.status },
+                    set: { repository.draft.automation.status = $0; repository.draft.automation.statusReason = nil }
+                )) {
                     ForEach(CronTaskStatus.allCases, id: \.self) { Text($0.label).tag($0) }
                 }
                 Picker(String(localized: "cron_runs_in"), selection: $repository.draft.automation.runMode) {
@@ -302,19 +427,36 @@ private struct CronTaskEditorView: View {
                         ForEach(repository.sessionChoices.filter { !repository.draft.isEditing || $0.scopeID == repository.draft.scopeID }) { Text($0.title).tag($0.id) }
                     }
                 }
-                Picker(String(localized: "cron_run_project_label"), selection: $repository.draft.scopeID) {
+                Picker(String(localized: "cron_run_project_label"), selection: Binding(
+                    get: { repository.draft.scopeID }, set: { repository.selectProject($0) }
+                )) {
                     ForEach(repository.state.scopes) { scope in Text(scope.displayName).tag(scope.scopeID) }
                 }.disabled(repository.draft.isEditing || repository.draft.automation.runMode == .selectedSession)
                 Button { modelPicker = true } label: {
-                    LabeledContent(String(localized: "session_details_model"), value: repository.modelDetails[repository.draft.automation.model ?? ""]?.displayName ?? repository.draft.automation.model ?? String(localized: "composer_select_model"))
+                    LabeledContent(String(localized: "session_details_model"), value: modelDetails[repository.draft.automation.model ?? ""]?.displayName ?? repository.draft.automation.model ?? String(localized: "composer_select_model"))
+                }.disabled(scopedModels?.isEmpty != false)
+                if let scope = projectScope {
+                    if loadedScope != scope {
+                        ProgressView("remote_loading")
+                    } else if let scopedModels {
+                        if scopedModels.isEmpty || repository.draft.automation.model.map({ !scopedModels.contains($0) }) == true {
+                            Text("provider_account_model_no_eligible").font(.footnote).foregroundStyle(.secondary)
+                        }
+                    } else {
+                        Text("cron_project_models_unavailable").font(.footnote).foregroundStyle(.secondary)
+                        Button("cron_authorize_project_models") { authorizeProjectModels(scope) }
+                            .disabled(saving || authorizationTask != nil)
+                            .accessibilityIdentifier("cron.projectModels.authorize")
+                    }
                 }
                 Picker(String(localized: "model_detail_reasoning"), selection: reasoning) {
                     ForEach(reasoningOptions, id: \.self) { option in
-                        Text(ModelDetailFormat.reasoningSelectionLabel(option)).tag(reasoningID(option))
+                        Text(ModelDetailFormat.reasoningSelectionLabel(option)).tag(option)
                     }
                 }
+                if reasoningReset { Text("cron_reasoning_reset").font(.footnote).foregroundStyle(.secondary) }
                 if repository.draft.automation.reasoning.type == "token_budget",
-                   let range = repository.modelDetails[repository.draft.automation.model ?? ""]?.reasoning.budgetRange {
+                   let range = modelDetails[repository.draft.automation.model ?? ""]?.reasoning.budgetRange {
                     TextField(String(localized: "cron_token_budget"), value: Binding(
                         get: { repository.draft.automation.reasoning.tokens ?? range.minTokens },
                         set: { repository.draft.automation.reasoning.tokens = min(range.maxTokens, max(range.minTokens, $0)) }
@@ -327,13 +469,66 @@ private struct CronTaskEditorView: View {
             }
     }
 
-    private func reasoningID(_ selection: ReasoningSelectionDto) -> String {
-        switch selection {
-        case .automatic: return "automatic"
-        case .disabled: return "disabled"
-        case .enabled: return "enabled"
-        case .level(let id): return id
-        case .tokenBudget(let tokens): return "budget:\(tokens)"
+}
+
+private struct CronTimingFields: View {
+    @Binding var expression: String
+    @State private var custom = false
+    @Environment(\.locale) private var locale
+
+    private var schedule: CronEditorSchedule { CronEditorSchedule(expression) }
+    private var weekdayNames: [String] {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.locale = locale
+        return calendar.weekdaySymbols
+    }
+
+    private func update(_ edit: (inout CronEditorSchedule) -> Void) {
+        var value = schedule
+        edit(&value)
+        if let cron = value.expression { expression = cron }
+    }
+
+    private var frequency: Binding<CronEditorSchedule.Frequency> {
+        Binding(get: { custom ? .custom : schedule.frequency }, set: { choice in
+            custom = choice == .custom
+            if choice != schedule.frequency { update { $0.frequency = choice } }
+        })
+    }
+
+    // Keep the picker's reference day in UTC so today's daylight-saving
+    // transition cannot silently change a future local hour.
+    private var time: Binding<Date> {
+        Binding(get: {
+            Date(timeIntervalSinceReferenceDate: TimeInterval(schedule.hour * 3600 + schedule.minute * 60))
+        }, set: { date in
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+            update {
+                $0.hour = calendar.component(.hour, from: date)
+                $0.minute = calendar.component(.minute, from: date)
+            }
+        })
+    }
+
+    var body: some View {
+        Picker(String(localized: "cron_frequency"), selection: frequency) {
+            ForEach(CronEditorSchedule.Frequency.allCases, id: \.self) { Text($0.label).tag($0) }
+        }
+        if frequency.wrappedValue == .weekly {
+            let names = weekdayNames
+            Picker(String(localized: "cron_weekday"), selection: Binding(
+                get: { schedule.weekday }, set: { day in update { $0.weekday = day } }
+            )) {
+                ForEach([1, 2, 3, 4, 5, 6, 0], id: \.self) { Text(names[$0]).tag($0) }
+            }
+        }
+        if frequency.wrappedValue == .custom {
+            TextField(String(localized: "cron_expression_field_label"), text: $expression)
+                .textInputAutocapitalization(.never).autocorrectionDisabled()
+        } else {
+            DatePicker(String(localized: "cron_time"), selection: time, displayedComponents: .hourAndMinute)
+                .environment(\.timeZone, TimeZone(secondsFromGMT: 0)!)
         }
     }
 }

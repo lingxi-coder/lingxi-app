@@ -74,7 +74,7 @@ export const CH_BOTS_SKILL_DELETE = 'lingxi:bots:skills:delete';
 /** Invoke(`botId: string, name: string`) → `BotSkillUi`. Copies `~/.lingxi/skills/<name>` into the Bot once; the copy is not kept in step. */
 export const CH_BOTS_SKILL_IMPORT = 'lingxi:bots:skills:import';
 export const CH_BOTS_SKILL_CREATE = 'lingxi:bots:skills:create';
-/** Invoke → `BotSkillUi[]`. The skills of the owner's own configuration that can be copied into a Bot. */
+/** Invoke → `BotSkillInventory`. Includes reserved names and plugin availability. */
 export const CH_BOTS_SKILLS_IMPORTABLE = 'lingxi:bots:skills:importable';
 /** Invoke(`botId: string`) → `BotTasksUi`. The tasks the Bot was given and the ones it handed to other Bots. */
 export const CH_BOTS_TASKS_LIST = 'lingxi:bots:tasks:list';
@@ -247,6 +247,8 @@ export interface BotUi {
   acceptFrom?: string[];
   /** Whether the owner's approved devices can reach this Bot through Remote Control. Absent: they cannot. */
   remote?: boolean;
+  /** Separate desktop opt-in for an approved device to manage routine folders. */
+  remoteRoutineFolders?: boolean;
   /** The folders of the owner's that the Bot may work in, besides its own. */
   workspaces: BotWorkspaceUi[];
   sandbox: BotSandboxUi;
@@ -287,6 +289,8 @@ export interface BotUpdateRequest {
   acceptFrom?: string[];
   /** Whether the owner's approved devices can reach this Bot through Remote Control. */
   remote?: boolean;
+  /** Separate desktop opt-in for an approved device to manage routine folders. */
+  remoteRoutineFolders?: boolean;
   /** Replaces the whole list. A folder that is in it already keeps its id; one that is left out is removed, and its chats end. */
   workspaces?: BotWorkspaceInputUi[];
   /** Each replaces the whole of what it names. */
@@ -377,6 +381,18 @@ export interface BotSkillInventory {
 /** Chat and Code are skill templates only. The conversation keeps its own fixed mode. */
 export type BotSkillProfile = { mode: 'chat' | 'code' } | { mode: 'custom'; enabled: string[] };
 
+/** Persist only source identities. Workspace grants name a specific file,
+ * account grants include the owner scope that the host checks before launch. */
+export function isBotSkillSelectionId(id: string): boolean {
+  const separator = id.indexOf('/');
+  if (separator < 1 || separator === id.length - 1) return false;
+  const source = id.slice(0, separator);
+  const key = id.slice(separator + 1);
+  if (source === 'project' || source === 'local') return /^[a-f0-9]{24}\/[^/]+$/u.test(key);
+  if (source === 'account') return /^[^/]+\/lingxi-skills:[^/]+$/u.test(key);
+  return ['builtin', 'bundled', 'user', 'user-command', 'plugin', 'managed', 'mcp'].includes(source);
+}
+
 // Keep the profile below the 2 MiB launch-envelope budget and independent
 // of the ordinary 64 KiB Bot metadata limit. Measure the stored representation.
 export const BOT_SKILL_PROFILE_MAX_BYTES = 1024 * 1024;
@@ -389,8 +405,6 @@ export interface BotSkillEntry extends BotSkillUi {
   /** Opaque, stable source identity supplied by the bridge. */
   id: string;
   workspace?: string;
-  previousId?: string;
-  previousIds?: string[];
   commandOnly?: boolean;
   source: string;
   chat: boolean;
@@ -509,8 +523,7 @@ export interface BotsApi {
     delete(botId: string, name: string): Promise<void>;
     importFromUser(botId: string, name: string): Promise<BotSkillUi>;
     /** What `importFromUser` can copy: the skills of the owner's configuration, whatever the Bot has. */
-    listImportable(): Promise<BotSkillUi[]>;
-    inventory?(): Promise<BotSkillInventory>;
+    inventory(): Promise<BotSkillInventory>;
   };
   tasks: {
     list(botId: string): Promise<BotTasksUi>;

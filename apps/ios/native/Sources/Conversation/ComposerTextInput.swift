@@ -13,10 +13,15 @@ struct ComposerTextInput: UIViewRepresentable {
     let onSubmit: () -> Void
     let onAcceptSuggestion: (() -> Void)?
     var onDismissCommandSurface: (() -> Void)? = nil
+    var onNavigateSlash: ((Int) -> Void)? = nil
+    var onCompleteSlash: (() -> Void)? = nil
+    var onRecallHistory: ((String) -> Void)? = nil
     var historySessionKey: String = ""
     var historyMessages: [String] = []
     var selection: Binding<NSRange?>? = nil
     var onEdit: ((String, NSRange?, Int) -> Void)? = nil
+    var onComposerSelection: ((String, NSRange?) -> Void)? = nil
+    var completionAtCaret = false
     var styledText: ((String, UIFont, UIColor) -> NSAttributedString)? = nil
     var submitsOnReturn = true
     var maxLines = 5
@@ -46,6 +51,10 @@ struct ComposerTextInput: UIViewRepresentable {
         view.textView.accessibilityIdentifier = accessibilityIdentifier
         view.textView.acceptSuggestion = onAcceptSuggestion
         view.textView.dismissCommandSurface = onDismissCommandSurface
+        view.textView.navigateSlash = onNavigateSlash
+        view.textView.completeSlash = onCompleteSlash
+        view.textView.completionAtCaret = completionAtCaret
+        view.textView.onRecallHistory = onRecallHistory
         view.textView.configureHistory(sessionKey: historySessionKey, messages: historyMessages)
         view.textView.accessibilityLabel = onEdit == nil ? String(localized: "composer_placeholder") : placeholder
 
@@ -162,6 +171,7 @@ struct ComposerTextInput: UIViewRepresentable {
                 onEdit(text, range, NSMaxRange(textView.selectedRange))
             } else {
                 parent.text = text
+                parent.onComposerSelection?(text, textView.markedTextRange == nil ? textView.selectedRange : nil)
             }
             refreshHint()
             view?.invalidateIntrinsicContentSize()
@@ -170,6 +180,7 @@ struct ComposerTextInput: UIViewRepresentable {
         func textViewDidChangeSelection(_ textView: UITextView) {
             if !updating {
                 parent.selection?.wrappedValue = textView.selectedRange
+                parent.onComposerSelection?(textView.text ?? "", textView.markedTextRange == nil ? textView.selectedRange : nil)
                 refreshHint()
             }
         }
@@ -296,6 +307,10 @@ final class ComposerInputView: UIView {
 final class ComposerEditingTextView: UITextView {
     var allowsShiftReturn = true
     var acceptSuggestion: (() -> Void)?
+    var navigateSlash: ((Int) -> Void)?
+    var completeSlash: (() -> Void)?
+    var completionAtCaret = false
+    var onRecallHistory: ((String) -> Void)?
     var promptHistory = ComposerPromptHistory()
     private var historySessionKey = ""
     private var historyMessages: [String] = []
@@ -321,6 +336,7 @@ final class ComposerEditingTextView: UITextView {
                                                     cursor: selectedRange.location, older: older) else { return }
         recallingHistory = true
         text = recalled
+        onRecallHistory?(recalled)
         selectedRange = NSRange(location: recalled.utf16.count, length: 0)
         delegate?.textViewDidChange?(self)
         recallingHistory = false
@@ -341,7 +357,16 @@ final class ComposerEditingTextView: UITextView {
             commands.append(command)
         }
         if allowsShiftReturn { commands.append(UIKeyCommand(input: "\r", modifierFlags: .shift, action: #selector(insertLineBreak))) }
-        if acceptSuggestion != nil {
+        if completeSlash != nil, navigateSlash != nil, markedTextRange == nil, selectedRange.length == 0,
+           completionAtCaret || selectedRange.location == (text ?? "").utf16.count {
+            for input in [UIKeyCommand.inputUpArrow, UIKeyCommand.inputDownArrow, "\t", "\r"] {
+                let command = UIKeyCommand(input: input, modifierFlags: [], action: #selector(slashKey(_:)))
+                command.wantsPriorityOverSystemBehavior = true
+                commands.append(command)
+            }
+            return commands
+        }
+        if acceptSuggestion != nil, markedTextRange == nil {
             for input in ["\t", UIKeyCommand.inputRightArrow] {
                 let command = UIKeyCommand(input: input, modifierFlags: [], action: #selector(useSuggestion))
                 command.wantsPriorityOverSystemBehavior = true
@@ -365,6 +390,15 @@ final class ComposerEditingTextView: UITextView {
     }
 
     @objc private func closeCommandSurface() { dismissCommandSurface?() }
+    @objc private func slashKey(_ key: UIKeyCommand) {
+        guard markedTextRange == nil else { return }
+        switch key.input {
+        case UIKeyCommand.inputUpArrow: navigateSlash?(-1)
+        case UIKeyCommand.inputDownArrow: navigateSlash?(1)
+        case "\t", "\r": completeSlash?()
+        default: break
+        }
+    }
     @objc private func useSuggestion() { acceptSuggestion?() }
 
     @objc private func insertLineBreak() {

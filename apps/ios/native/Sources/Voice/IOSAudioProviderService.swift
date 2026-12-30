@@ -378,6 +378,13 @@ final class IOSAudioProviderService {
     func installSessionHostBuilderForTesting(_ builder: @escaping (MobileEngineHandle) -> any IOSAudioProviderHostDriving) {
         sessionHostBuilder = builder
     }
+
+    private var sharingDecisionForTesting: ((AISharingRoute) -> Bool)?
+
+    func installSharingDecisionForTesting(_ decision: @escaping (AISharingRoute) -> Bool) {
+        precondition(self !== Self.shared)
+        sharingDecisionForTesting = decision
+    }
     #endif
 
     func claimSessionContext(ownerID: String) {
@@ -674,6 +681,13 @@ final class IOSAudioProviderService {
         }
     }
 
+    private func requestAudioSharing(_ sharing: AISharingRoute) async -> Bool {
+        #if DEBUG
+        if let sharingDecisionForTesting { return sharingDecisionForTesting(sharing) }
+        #endif
+        return await SafetyConsent.shared.request(sharing)
+    }
+
     private func authorizeAudio(_ route: Route, kind: String, profile: String, model: String?,
                                 provider: String, revision: Int) async throws -> Route {
         guard revision == ProviderRepository.shared.syncRevision else { throw CancellationError() }
@@ -689,7 +703,7 @@ final class IOSAudioProviderService {
         let sharing = AISharingRoute(audioKind: kind, profile: binding, model: model,
                                      provider: account?.providerId ?? provider, endpoints: endpoints,
                                      region: region ?? "", account: AISharingRoute.hash(identity))
-        guard await SafetyConsent.shared.request(sharing) else { throw CancellationError() }
+        guard await requestAudioSharing(sharing) else { throw CancellationError() }
         var approved = route
         approved.sharing = SharingApproval(owner: FirebaseAccount.shared.user?.uid, revocation: SafetyConsent.shared.revocation,
                                            providerRevision: revision, region: region)
@@ -770,7 +784,7 @@ final class IOSAudioProviderService {
         } catch let failure as AudioServiceFailure where source == .automatic {
             try Task.checkCancellation()
             switch failure {
-            case .nativeFailure(let message) where AudioAccountIssue.legacy(message) == .quota:
+            case .nativeFailure(let message) where AudioAccountIssue.displayedIssue(message) == .quota:
                 throw failure
             case .unsupported, .unavailable, .nativeFailure, .modelMissing: return nil
             default: throw failure
@@ -1200,8 +1214,8 @@ final class IOSAudioProviderService {
         guard let data = json.data(using: .utf8), let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw AudioServiceFailure.nativeFailure("The audio host returned an invalid response.")
         }
-        if let error = object["error"] as? String {
-            throw AudioServiceFailure.nativeFailure(AudioAccountIssue.legacy(error)?.message ?? "The audio provider failed.")
+        if let value = object["error"], !(value is NSNull), !(value is [String: Any]) {
+            throw AudioServiceFailure.nativeFailure("The audio host returned an invalid response.")
         }
         if let error = object["error"] as? [String: Any] {
             let kind = error["kind"] as? String

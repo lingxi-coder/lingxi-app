@@ -21,10 +21,8 @@ struct Composer: View {
     @Environment(\.theme) private var t
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Binding var inputFocused: Bool
-    @Binding var model: ModelOption
     // The picker is driven exclusively by the engine's curated, provider-qualified
     // refs. Empty means the catalog is still loading; no mock rows are invented.
-    // `model` remains in the view API for compatibility with its existing owner.
     var availableModels: [String] = []
     var availableModelDetails: [String: ModelRuntimeDetails] = [:]
     var usesLocalAccountCatalog = true
@@ -43,6 +41,8 @@ struct Composer: View {
     var permissionMode: String = "auto"
     var effectivePermissionMode: String = "auto"
     var permissionOptions: [ConversationPermissionOption] = []
+    var proactivity: ConversationProactivity?
+    var onChangeProactivity: (ConversationProactivity.Action) -> Void
     var planMode: Binding<Bool>?
     var fastModeEnabled: Bool = false
     var fastModePending: Bool = false
@@ -66,6 +66,8 @@ struct Composer: View {
     @Binding var draftSourceCodeUnits: [UInt16]?
     let onSend: (String, [UInt16]?, ConversationSlashCommand?) -> Bool
     @State private var selectedSlashCommand: ConversationSlashCommand? = nil
+    @State private var highlightedSlashID: String?
+    @State private var showEffortOptions = false
     var clearsDraftOnSend = true
     var promptSuggestion: String? = nil
     var promptSuggestionSourceCodeUnits: [UInt16]? = nil
@@ -74,6 +76,8 @@ struct Composer: View {
     var historySessionKey: String = ""
     var historyMessages: [String] = []
     var onSuggestionFeedback: (String) -> Void = { _ in }
+    var onLocalCommandSubmission: (String) -> Void = { _ in }
+    var onRunUtility: ((SlashCommandMatcher.ControlCommand, String) -> Bool)?
     @State private var shownSuggestionKey: String?
     @State private var rejectedSuggestionKey: String?
     @State private var draftSourceDisplayCodeUnits: [UInt16]?
@@ -134,9 +138,16 @@ struct Composer: View {
     @State private var cancellingHold = false
     @State private var suppressMicTap = false
     @State private var dismissedSlashDraft: String?
+    @State private var selectionDraft: DraftDisplayText?
+    @State private var composerSelection: NSRange?
+    @State private var highlightedMentionID: String?
+    @State private var mentionFilesOnly = false
+    @State private var menuMention: (owner: ComposerMentionOwner, draft: DraftDisplayText, trigger: ActiveComposerMention)?
+    @State private var mentionSearch = ""
+    @State private var mentionCatalog: (owner: ComposerMentionOwner, entries: [ComposerMention])?
+    @State private var mentionFiles: (owner: ComposerMentionOwner, query: String, entries: [ComposerMention])?
 
     init(
-        model: Binding<ModelOption>,
         availableModels: [String] = [],
         availableModelDetails: [String: ModelRuntimeDetails] = [:],
         usesLocalAccountCatalog: Bool = true,
@@ -155,6 +166,8 @@ struct Composer: View {
         permissionMode: String = "auto",
         effectivePermissionMode: String = "auto",
         permissionOptions: [ConversationPermissionOption] = [],
+        proactivity: ConversationProactivity? = nil,
+        onChangeProactivity: @escaping (ConversationProactivity.Action) -> Void = { _ in },
         planMode: Binding<Bool>? = nil,
         fastModeEnabled: Bool = false,
         fastModePending: Bool = false,
@@ -178,6 +191,8 @@ struct Composer: View {
         historySessionKey: String = "",
         historyMessages: [String] = [],
         onSuggestionFeedback: @escaping (String) -> Void = { _ in },
+        onLocalCommandSubmission: @escaping (String) -> Void = { _ in },
+        onRunUtility: ((SlashCommandMatcher.ControlCommand, String) -> Bool)? = nil,
         slashCommands: [ConversationSlashCommand] = [],
         slashCommandsLoaded: Bool = false,
         slashCommandPending: Bool = false,
@@ -207,7 +222,6 @@ struct Composer: View {
         controlsOpen: Binding<Bool>,
         showsPermissionChip: Bool = true
     ) {
-        self._model = model
         self.availableModels = availableModels
         self.availableModelDetails = availableModelDetails
         self.usesLocalAccountCatalog = usesLocalAccountCatalog
@@ -226,6 +240,8 @@ struct Composer: View {
         self.permissionMode = permissionMode
         self.effectivePermissionMode = effectivePermissionMode
         self.permissionOptions = permissionOptions
+        self.proactivity = proactivity
+        self.onChangeProactivity = onChangeProactivity
         self.planMode = planMode
         self.fastModeEnabled = fastModeEnabled
         self.fastModePending = fastModePending
@@ -249,6 +265,8 @@ struct Composer: View {
         self.historySessionKey = historySessionKey
         self.historyMessages = historyMessages
         self.onSuggestionFeedback = onSuggestionFeedback
+        self.onLocalCommandSubmission = onLocalCommandSubmission
+        self.onRunUtility = onRunUtility
         self.slashCommands = slashCommands
         self.slashCommandsLoaded = slashCommandsLoaded
         self.slashCommandPending = slashCommandPending
@@ -280,12 +298,18 @@ struct Composer: View {
     }
 
     var body: some View {
+        let suggestions = slashSuggestions
+        let showCommands = dismissedSlashDraft != draft && (isWaitingForSlashCatalog || !suggestions.isEmpty)
+        let mention = activeMention
+        let navigateCommands = mention != nil || (showCommands && !suggestions.isEmpty)
         VStack(spacing: 0) {
-            if shouldShowSlashPanel {
+            if let mention {
+                mentionPanel(mention).layoutPriority(1)
+            } else if showCommands {
                 SlashCommandSuggestionPanel(
-                    suggestions: slashSuggestions,
+                    suggestions: suggestions,
                     isLoading: !slashCommandsLoaded,
-                    selectedID: slashSuggestions.first?.id,
+                    selectedID: highlightedSlash(in: suggestions)?.id,
                     onSelect: acceptSlashCommand
                 )
                 .padding(.horizontal, 14)
@@ -318,17 +342,26 @@ struct Composer: View {
                     },
                     onSubmit: send,
                     onAcceptSuggestion: visibleSuggestion == nil ? nil : acceptSuggestion,
-                    onDismissCommandSurface: commandResult != nil || shouldShowSlashPanel ? {
+                    onDismissCommandSurface: commandResult != nil || showCommands || mention != nil ? {
+                        menuMention = nil
                         onDismissCommandResult()
                         dismissedSlashDraft = draft
                     } : nil,
+                    onNavigateSlash: navigateCommands ? moveCompletionHighlight : nil,
+                    onCompleteSlash: navigateCommands ? completeHighlightedEntry : nil,
+                    onRecallHistory: { dismissedSlashDraft = $0 },
                     historySessionKey: historySessionKey,
-                    historyMessages: historyMessages
+                    historyMessages: historyMessages,
+                    selection: .constant(currentSelection),
+                    onComposerSelection: recordComposerSelection,
+                    completionAtCaret: mention != nil
                 )
                     .padding(.horizontal, 6).padding(.vertical, 2)
                     .onChange(of: DraftDisplayText(text: draft)) { _, display in
                         updateDraftSourceCodeUnits(for: display.text)
-                        onDismissCommandResult()
+                        highlightedSlashID = nil
+                        highlightedMentionID = nil
+                        if !display.text.isEmpty { onDismissCommandResult() }
                         if dismissedSlashDraft != draft {
                             dismissedSlashDraft = nil
                         }
@@ -400,12 +433,12 @@ struct Composer: View {
         // of the card when Dynamic Type increases the editor and model row.
         .fixedSize(horizontal: false, vertical: true)
         .layoutPriority(1)
-        .animation(reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 1), value: shouldShowSlashPanel)
+        .animation(reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 1), value: showCommands)
         // A sheet, not a popover anchored to the chip: the picker's search field
         // raises the keyboard over exactly the space a popover above the
         // composer would occupy, and the system sizes a sheet against the
         // keyboard for us.
-        .sheet(isPresented: $modelOpen) {
+        .sheet(isPresented: $modelOpen, onDismiss: { showEffortOptions = false }) {
             ModelPickerSheet(
                 availableModels: availableModels,
                 detailsByReference: availableModelDetails,
@@ -431,7 +464,8 @@ struct Composer: View {
                 fastModeError: fastModeError,
                 onSetFastMode: onSetFastMode,
                 showsFastMode: showsFastMode,
-                usesLocalAccountCatalog: usesLocalAccountCatalog, accountUsage: accountUsage)
+                usesLocalAccountCatalog: usesLocalAccountCatalog, accountUsage: accountUsage,
+                showEffortOptions: showEffortOptions, sessionEngine: usesLocalAccountCatalog ? recordingEngine : nil)
 
         }
         .sheet(isPresented: $controlsOpen) {
@@ -439,6 +473,8 @@ struct Composer: View {
                 permissionMode: permissionMode,
                 effectivePermissionMode: effectivePermissionMode,
                 permissionOptions: permissionOptions,
+                proactivity: proactivity,
+                onChangeProactivity: onChangeProactivity,
                 planMode: planMode,
                 planModeDisabled: streaming || !sendEnabled,
                 controlsPending: controlsPending,
@@ -605,7 +641,20 @@ struct Composer: View {
     }
 
     private var attachmentButton: some View {
-        Button(action: onCameraClick) {
+        Button {
+            guard sendEnabled, let owner = recordingEngine?.composerMentionOwner else {
+                onCameraClick()
+                return
+            }
+            if menuMention != nil {
+                menuMention = nil
+                dismissedSlashDraft = draft
+            } else {
+                let caret = currentSelection.map(NSMaxRange) ?? draft.utf16.count
+                let anchor = activeMention ?? ActiveComposerMention(start: caret, end: caret, query: "")
+                openMentionSearch(anchor, owner: owner, query: anchor.query)
+            }
+        } label: {
             Image(systemName: "plus")
                 .font(.system(size: 18, weight: .regular))
                 .foregroundStyle(t.text2)
@@ -613,7 +662,11 @@ struct Composer: View {
                 .background(t.surfaceHover, in: Circle())
         }
         .buttonStyle(ComposerActionButtonStyle())
-        .accessibilityLabel("composer_add_attachment")
+        .contextMenu {
+            Button(String(localized: "composer_add_attachment"), action: onCameraClick)
+        }
+        .accessibilityLabel(recordingEngine?.composerMentionOwner == nil
+            ? String(localized: "composer_add_attachment") : String(localized: "composer_mentions_title"))
         .accessibilityIdentifier("composer.attachment")
     }
 
@@ -761,18 +814,169 @@ struct Composer: View {
         ModelDetailFormat.permissionModeLabel(effectivePermissionMode)
     }
 
+    private var currentSelection: NSRange? {
+        guard selectionDraft == DraftDisplayText(text: draft) else { return nil }
+        return composerSelection
+    }
+
+    private func recordComposerSelection(_ text: String, _ range: NSRange?) {
+        selectionDraft = DraftDisplayText(text: text)
+        composerSelection = range
+    }
+
+    private func openMentionSearch(_ trigger: ActiveComposerMention, owner: ComposerMentionOwner, query: String) {
+        menuMention = (owner, DraftDisplayText(text: draft), trigger)
+        mentionSearch = query
+        highlightedMentionID = nil
+        inputFocused = false
+    }
+
+    private var activeMention: ActiveComposerMention? {
+        guard sendEnabled, let owner = recordingEngine?.composerMentionOwner else { return nil }
+        if let menuMention, menuMention.owner == owner, menuMention.draft == DraftDisplayText(text: draft) {
+            return ActiveComposerMention(start: menuMention.trigger.start, end: menuMention.trigger.end, query: mentionSearch)
+        }
+        guard inputFocused, dismissedSlashDraft != draft, draft.contains("@"),
+              let range = currentSelection, range.length == 0 else { return nil }
+        return ActiveComposerMention.find(in: draft, caret: range.location)
+    }
+
+    private func mentionEntries(_ mention: ActiveComposerMention, owner: ComposerMentionOwner) -> [ComposerMention] {
+        let query = mention.query.trimmingCharacters(in: .whitespacesAndNewlines)
+        var entries = [ComposerMention]()
+        if !mentionFilesOnly {
+            entries.append(.init(kind: .files, name: String(localized: "composer_mentions_files")))
+            entries.append(.init(kind: .attach, name: String(localized: "composer_add_attachment")))
+            if slashCommands.contains(where: { $0.name == "goal" && !$0.hidden }) {
+                let prefix = (draft as NSString).substring(to: mention.start)
+                let allowed = !streaming && attachment == nil && visualizationChip == nil
+                    && !prefix.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("@")
+                entries.append(.init(kind: .goal, name: String(localized: "composer_mentions_goal"),
+                                     detail: "/goal", enabled: allowed))
+            }
+            if let planMode {
+                entries.append(.init(kind: .plan, name: String(localized: "composer_mentions_plan"), detail: "/plan",
+                                     enabled: !streaming && !controlsPending && !planMode.wrappedValue))
+            }
+            if mentionCatalog?.owner == owner { entries += mentionCatalog?.entries ?? [] }
+            entries = entries.filter { $0.matches(query) }
+        }
+        if (mentionFilesOnly || !query.isEmpty), mentionFiles?.owner == owner, mentionFiles?.query == query {
+            entries += mentionFiles?.entries ?? []
+        }
+        return entries
+    }
+
+    @ViewBuilder
+    private func mentionPanel(_ mention: ActiveComposerMention) -> some View {
+        if let engine = recordingEngine, let owner = engine.composerMentionOwner {
+            let query = mention.query.trimmingCharacters(in: .whitespacesAndNewlines)
+            let filesQuery: String? = mentionFilesOnly || !query.isEmpty ? query : nil
+            let entries = mentionEntries(mention, owner: owner)
+            let selected = entries.first { $0.id == highlightedMentionID } ?? entries.first
+            let loading = (!mentionFilesOnly && mentionCatalog?.owner != owner)
+                || (filesQuery != nil && (mentionFiles?.owner != owner || mentionFiles?.query != query))
+            ComposerMentionPanel(entries: entries, selectedID: selected?.id, loading: loading,
+                                 onSelect: { acceptMention($0, mention: mention, owner: owner) },
+                                 onDismiss: { menuMention = nil; dismissedSlashDraft = draft },
+                                 search: menuMention == nil ? nil : $mentionSearch)
+                .task(id: owner) {
+                    let items = await engine.composerMentionCatalog(for: owner)
+                    guard !Task.isCancelled, engine.composerMentionOwner == owner else { return }
+                    mentionCatalog = (owner, items)
+                }
+                .task(id: MentionFileSearch(owner: owner, query: filesQuery)) {
+                    guard let filesQuery else { mentionFiles = nil; return }
+                    do { try await Task.sleep(for: .milliseconds(120)) } catch { return }
+                    let files = WorkspaceDirectoryRepository()
+                    let items = try? await files.mentionFiles(cwd: owner.workspace.cwd, query: filesQuery)
+                    guard !Task.isCancelled, engine.composerMentionOwner == owner else { return }
+                    mentionFiles = (owner, filesQuery, items ?? [])
+                }
+                .onChange(of: mention.start) { _, _ in mentionFilesOnly = false }
+                .onDisappear {
+                    menuMention = nil
+                    mentionFilesOnly = false
+                    mentionCatalog = nil
+                    mentionFiles = nil
+                    highlightedMentionID = nil
+                }
+        }
+    }
+
+    private struct MentionFileSearch: Equatable {
+        let owner: ComposerMentionOwner
+        let query: String?
+    }
+
+    private func acceptMention(_ entry: ComposerMention, mention: ActiveComposerMention, owner: ComposerMentionOwner) {
+        guard recordingEngine?.composerMentionOwner == owner, activeMention == mention, entry.enabled,
+              mentionEntries(mention, owner: owner).contains(entry) else { return }
+        if entry.kind == .files {
+            mentionFilesOnly = true
+            openMentionSearch(mention, owner: owner, query: "")
+            return
+        }
+        menuMention = nil
+        let source = draftSourceCodeUnits.flatMap {
+            PromptSuggestionDraftSource.displayCodeUnits(for: $0) == Array(draft.utf16) ? $0 : nil
+        }
+        let edited = mention.insert(entry, in: source ?? Array(draft.utf16))
+        let display = String(decoding: edited.units, as: UTF16.self)
+        selectedSlashCommand = nil
+        dismissedSlashDraft = display
+        draft = display
+        recordComposerSelection(display, NSRange(location: edited.caret, length: 0))
+        if source != nil {
+            draftSourceCodeUnits = edited.units
+            draftSourceDisplayCodeUnits = Array(display.utf16)
+        } else { clearDraftSourceCodeUnits() }
+        onDismissCommandResult()
+        switch entry.kind {
+        case .attach: onCameraClick()
+        case .plan: planMode?.wrappedValue = true
+        default: inputFocused = true
+        }
+    }
+
+    private func moveCompletionHighlight(_ delta: Int) {
+        guard let mention = activeMention, let owner = recordingEngine?.composerMentionOwner else {
+            return moveSlashHighlight(delta)
+        }
+        let entries = mentionEntries(mention, owner: owner)
+        guard !entries.isEmpty else { return }
+        let index = entries.firstIndex { $0.id == highlightedMentionID } ?? 0
+        highlightedMentionID = entries[min(entries.count - 1, max(0, index + delta))].id
+    }
+
+    private func completeHighlightedEntry() {
+        guard let mention = activeMention, let owner = recordingEngine?.composerMentionOwner else {
+            return completeHighlightedSlash()
+        }
+        let entries = mentionEntries(mention, owner: owner)
+        if let entry = entries.first(where: { $0.id == highlightedMentionID }) ?? entries.first {
+            acceptMention(entry, mention: mention, owner: owner)
+        }
+    }
+
     private var slashSuggestions: [SlashCommandSuggestion] {
         guard slashCommandsLoaded else { return [] }
         return SlashCommandMatcher.suggestions(for: draft, catalog: slashCommands)
     }
 
-    private var shouldShowSlashPanel: Bool {
-        guard dismissedSlashDraft != draft else { return false }
-        if isWaitingForSlashCatalog { return true }
-        guard draft.hasPrefix("/"), !draft.dropFirst().contains(where: \.isWhitespace) else {
-            return false
-        }
-        return !slashSuggestions.isEmpty
+    private func highlightedSlash(in suggestions: [SlashCommandSuggestion]) -> SlashCommandSuggestion? {
+        return suggestions.first { $0.id == highlightedSlashID } ?? suggestions.first
+    }
+
+    private func moveSlashHighlight(_ delta: Int) {
+        let suggestions = slashSuggestions
+        guard !suggestions.isEmpty else { return }
+        let index = suggestions.firstIndex { $0.id == highlightedSlashID } ?? 0
+        highlightedSlashID = suggestions[min(suggestions.count - 1, max(0, index + delta))].id
+    }
+
+    private func completeHighlightedSlash() {
+        if let suggestion = highlightedSlash(in: slashSuggestions) { acceptSlashCommand(suggestion.command) }
     }
 
     private var isWaitingForSlashCatalog: Bool {
@@ -783,7 +987,11 @@ struct Composer: View {
     }
 
     private var canSubmitDraft: Bool {
-        sendEnabled
+        let command = SlashCommandMatcher.controlCommand(for: draft, catalog: slashCommands)
+        if command != nil, attachment != nil || visualizationChip != nil { return false }
+        if case .fast = command, fastModePending { return false }
+        if command != nil && streaming { return false }
+        return sendEnabled
             && !isWaitingForSlashCatalog
             && !(streaming
                 && !draft.drop(while: { $0.isWhitespace }).prefix(while: { !$0.isWhitespace })
@@ -800,6 +1008,7 @@ struct Composer: View {
 
     private var selectedSlashCommandForDraft: ConversationSlashCommand? {
         guard let selectedSlashCommand,
+              slashCommands.contains(where: { $0.id == selectedSlashCommand.id }),
               let token = SlashCommandMatcher.commandToken(in: draft),
               selectedSlashCommand.matchesExactToken(token)
         else { return nil }
@@ -902,11 +1111,25 @@ struct Composer: View {
               !slashCommandPending,
               canSubmitDraft
         else { return }
-        if slashCommandsLoaded,
+        if slashCommandsLoaded, dismissedSlashDraft != draft,
            SlashCommandMatcher.shouldAcceptSuggestion(for: draft, catalog: slashCommands),
-           let suggestion = slashSuggestions.first {
+           let suggestion = highlightedSlash(in: slashSuggestions) {
             acceptSlashCommand(suggestion.command)
             return
+        }
+        if !streaming, attachment == nil, visualizationChip == nil,
+           let command = SlashCommandMatcher.controlCommand(for: draft, catalog: slashCommands) {
+            switch applyControlCommand(command) {
+            case .engine: break
+            case .blocked: return
+            case .handled:
+                onLocalCommandSubmission(draft)
+                selectedSlashCommand = nil
+                clearDraftSourceCodeUnits()
+                draft = ""
+                dismissedSlashDraft = nil
+                return
+            }
         }
         let sourceCodeUnits = draftSourceCodeUnits
         guard onSend(draft, sourceCodeUnits, selectedSlashCommandForDraft) else { return }
@@ -916,6 +1139,35 @@ struct Composer: View {
             draft = ""
         }
         dismissedSlashDraft = nil
+    }
+
+    private enum CommandDisposition { case engine, blocked, handled }
+
+    private func applyControlCommand(_ command: SlashCommandMatcher.ControlCommand) -> CommandDisposition {
+        onDismissCommandResult()
+        switch command {
+        case .model, .effort:
+            inputFocused = false
+            showEffortOptions = command == .effort
+            modelOpen = true
+        case .permissions:
+            guard showsPermissionChip else { return .engine }
+            inputFocused = false
+            controlsOpen = true
+        case .fast(let requested):
+            guard showsFastMode, supportsFastMode, !fastModePending else { return .engine }
+            onSetFastMode(requested ?? !fastModeEnabled)
+        case .help, .copy, .settings, .plugins, .appearance, .theme, .usage:
+            guard let onRunUtility else { return .engine }
+            let submitted = onRunUtility(command, draft)
+            if case .usage = command {
+                // Preserve all source units and show the error even after a multiline slash token.
+                dismissedSlashDraft = draft
+                return .blocked
+            }
+            guard submitted else { return .blocked }
+        }
+        return .handled
     }
 }
 
@@ -1153,7 +1405,7 @@ struct AudioPromptBinding: Decodable, Equatable {
             switch failure {
             case .cancelled: return nil
             case .nativeFailure(let message):
-                if let issue = AudioAccountIssue.legacy(message) { return issue.message }
+                if let issue = AudioAccountIssue.displayedIssue(message) { return issue.message }
             default: break
             }
         }

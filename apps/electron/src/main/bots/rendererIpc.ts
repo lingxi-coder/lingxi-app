@@ -200,13 +200,15 @@ function parsePersonaEdit(value: unknown) {
 }
 
 function updateRequest(value: unknown): BotUpdateRequest {
-  const request = plainObject(value, ['name', 'description', 'model', 'permissionMode', 'acceptFrom', 'remote', 'workspaces', 'sandbox', 'scope', 'voice', 'autoReply', 'skillProfile', 'skillAdditions', 'personaEdit']);
+  const request = plainObject(value, ['name', 'description', 'model', 'permissionMode', 'acceptFrom', 'remote', 'remoteRoutineFolders', 'workspaces', 'sandbox', 'scope', 'voice', 'autoReply', 'skillProfile', 'skillAdditions', 'personaEdit']);
   const name = optionalText(request['name'], 'name');
   const description = optionalText(request['description'], 'description');
   const model = request['model'] === null ? null : optionalText(request['model'], 'model');
   const mode = request['permissionMode'] === null ? null : permissionMode(request['permissionMode']);
   const accepted = acceptFrom(request['acceptFrom']);
   const remote = request['remote'] === undefined ? undefined : flag(request['remote'], 'Remote Control setting');
+  const remoteRoutineFolders = request['remoteRoutineFolders'] === undefined
+    ? undefined : flag(request['remoteRoutineFolders'], 'remote routine folder setting');
   const bound = workspaces(request['workspaces']);
   const sandbox = configuration<BotSandbox>(request['sandbox'], 'sandbox');
   const scope = configuration<BotScope>(request['scope'], 'scope');
@@ -219,6 +221,7 @@ function updateRequest(value: unknown): BotUpdateRequest {
     ...(mode !== undefined ? { permissionMode: mode } : {}),
     ...(accepted !== undefined ? { acceptFrom: accepted } : {}),
     ...(remote !== undefined ? { remote } : {}),
+    ...(remoteRoutineFolders !== undefined ? { remoteRoutineFolders } : {}),
     ...(request['skillProfile'] !== undefined ? { skillProfile: parseSkillProfile(request['skillProfile']) } : {}),
     ...(request['personaEdit'] !== undefined ? { personaEdit: parsePersonaEdit(request['personaEdit']) } : {}),
     ...(request['skillAdditions'] !== undefined ? { skillAdditions: skillAdditions(request['skillAdditions']) } : {}),
@@ -253,6 +256,7 @@ export function botUi(record: BotRecord, lastActivityAt?: number): BotUi {
     ...(record.permission_mode !== undefined ? { permissionMode: record.permission_mode } : {}),
     ...(record.accept_from !== undefined ? { acceptFrom: [...record.accept_from] } : {}),
     ...(record.remote === true ? { remote: true } : {}),
+    ...(record.remote && record.remote_routine_folders ? { remoteRoutineFolders: true } : {}),
     ...(record.skillProfile ? { skillProfile: structuredClone(record.skillProfile) } : {}),
     workspaces: record.workspaces.map((workspace) => ({
       id: workspace.id,
@@ -364,11 +368,11 @@ export class BotsUi {
         if (!skillAdditions) return present(await service.update(owner, expected, changes, publish()));
         const batch = await content.prepareSkills(owner, skillAdditions, changes.workspaces, true);
         try {
-          // Older editors omit an unchanged selection. Rebase it onto final
-          // import names under the same revision check as the staged files.
-          const profile = changes.skillProfile ?? structuredClone(service.get(owner).skillProfile);
+          const profile = changes.skillProfile;
+          if (!profile && service.get(owner).skillProfile?.mode === 'custom') {
+            throw new Error('A custom skill profile must include the selection when adding skills.');
+          }
           if (profile?.mode === 'custom') {
-            changes.skillProfile = profile;
             // Compute every toggle before moving any name. A stale missing ID
             // must never turn an explicitly disabled addition back on.
             const enabled = new Set(profile.enabled);
@@ -420,7 +424,7 @@ export class BotsUi {
         service.skillFilesChanged(owner);
         return imported;
       },
-      [CH_BOTS_SKILLS_IMPORTABLE]: detailed => detailed === true ? content.importOptions() : content.listImportableSkills(),
+      [CH_BOTS_SKILLS_IMPORTABLE]: () => content.importOptions(),
       [CH_BOTS_TASKS_LIST]: (id): BotTasksUi => tasks.forOwner(botId(id)),
       [CH_BOTS_TASK_CANCEL]: (id, task): void => { tasks.cancelForOwner(botId(id), taskId(task)); },
       [CH_BOTS_WORKSPACE_REQUESTS_LIST]: (id): BotWorkspaceRequestUi[] => this.workspaceRequests(id),

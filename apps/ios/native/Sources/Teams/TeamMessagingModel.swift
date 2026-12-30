@@ -1221,6 +1221,30 @@ final class TeamMessagingModel {
         }
     }
 
+    /// Scope is the requesting member, even when a conversation is open in another pane.
+    func taskReport(team: TeamSummary, viewer: String, csv: Bool) async throws -> Data {
+        let life = lifecycle
+        func checkOwner() throws {
+            try checkSession(life)
+            guard viewing, membershipReady, !revoked, !listenersFailed, uid == viewer,
+                  teamId == team.id, generation == team.generation else { throw TeamMessageFailure(code: "STALE_MEMBERSHIP") }
+        }
+        var report = TeamTaskReport(viewer: .init(uid: viewer, generation: team.generation),
+                                    generatedAt: Int64(Date().timeIntervalSince1970 * 1000))
+        var after: String?
+        repeat {
+            try checkOwner()
+            let payload: [String: Any] = after.map { ["after": $0] } ?? [:]
+            let page: TeamTaskList = try await execute("listTasks", payload: payload, life: life)
+            try checkOwner()
+            try report.add(page.tasks, next: page.next)
+            after = page.next
+        } while after != nil
+        let bytes = try await Task.detached(priority: .userInitiated) { [report] in try report.bytes(csv: csv) }.value
+        try checkOwner()
+        return bytes
+    }
+
     private func observeTasks(conversationId: String?, life: Int) async throws {
         let payload: [String: Any] = conversationId.map { ["conversationId": $0] } ?? [:]
         let selection = selected
@@ -1431,9 +1455,7 @@ final class TeamMessagingModel {
     }
     /// A page of a Bot's auto-reply log, newest verdict first, for the person who maintains the Bot (anyone else is refused: `MAINTAINER_REQUIRED`). `conversationId`
     /// asks for one Chat; `cursor` is the `nextCursor` of the page before; the service gives at most `TeamExecutionContract.triageLimit` rows.
-    func listTriage(_ sharedBotId: String, conversationId: String? = nil, cursor: String? = nil, limit: Int = TeamTriageRules.page,
-                    expectedLife: Int? = nil) async throws -> TeamTriagePage {
-        if let expectedLife, expectedLife != lifecycle || !active { throw CancellationError() }
+    func listTriage(_ sharedBotId: String, conversationId: String? = nil, cursor: String? = nil, limit: Int = TeamTriageRules.page) async throws -> TeamTriagePage {
         var payload: [String: Any] = ["sharedBotId": sharedBotId, "limit": limit]
         if let conversationId { payload["conversationId"] = conversationId }
         if let cursor { payload["cursor"] = cursor }
@@ -1461,13 +1483,6 @@ final class TeamMessagingModel {
                 for item in page.items where item.conversationId == conversationId && requested.contains(item.taskId) {
                     found[item.taskId] = item
                 }
-            }
-        } catch let error as TeamMessageFailure where error.code == "INVALID_INPUT" {
-            guard life == lifecycle, active else { return }
-            found = await TeamTriageSearch.find(fresh) { [self] cursor, limit in
-                try Task.checkCancellation()
-                return try await listTriage(sharedBotId, conversationId: conversationId, cursor: cursor, limit: limit,
-                                            expectedLife: life)
             }
         } catch {
             // Lookup is best effort. Keep any batches that already arrived.

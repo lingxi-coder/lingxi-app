@@ -29,7 +29,8 @@ final class ConversationTimelineCacheTests: XCTestCase {
         spawn.spawnedAgentID = "agent:child"
         var later = ConversationToolTrace(id: "later", tool: "Agent", status: .completed)
         later.spawnedAgentID = "child"
-        model.items += [.toolCall(spawn), .toolCall(later)]
+        model.items += [.run(ConversationExecutionRun(id: "launch", sessionId: "session", turnId: nil,
+            status: .restored, tools: [spawn, later], activities: [.tool(id: spawn.id), .tool(id: later.id)]))]
         XCTAssertEqual(model.transcriptAgentAnchors["child"], "first")
         model.items = [.message(message)]
         XCTAssertEqual(model.transcriptAgentAnchors["child"], anchor)

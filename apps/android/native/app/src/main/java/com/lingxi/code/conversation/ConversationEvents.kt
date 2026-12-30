@@ -43,6 +43,7 @@ sealed interface ReplyEvent {
 
     /** An incremental assistant-text delta (the engine's streamed tokens). */
     data class Delta(val text: String) : ReplyEvent
+    data class QueryModelChange(val toModel: String) : ReplyEvent
 
     /** Correlated tool activity surfaced in both the status row and run trace. */
     data class ToolActivity(
@@ -55,7 +56,6 @@ sealed interface ReplyEvent {
         val planMarkdown: String? = null,
         val questionAnswers: List<AnsweredQuestion>? = null,
         val localApp: PublishedLocalApp? = null,
-        val skillBody: String? = null,
         val spawnedAgentId: String? = null,
         val elapsedMs: Long? = null,
         /**
@@ -119,10 +119,16 @@ sealed interface ReplyEvent {
     /** A terminal error to surface (engine `Error`, or a build/submit failure). */
     data class Error(val message: String) : ReplyEvent
 
+    /** The preceding synthetic assistant text is diagnostic. TurnEnded still owns completion. */
+    data class TerminalApiError(val status: Int?) : ReplyEvent
+
     /** One assistant API-response boundary; the enclosing turn can continue. */
     data class MessageComplete(val message: Message?) : ReplyEvent
     data class MessageIdentity(val messageId: String) : ReplyEvent
     data class MessageRetracted(val messageId: String) : ReplyEvent
+    data class Tombstone(val uuid: String) : ReplyEvent
+    data class Continuation(val replaces: List<String>, val prefix: String?) : ReplyEvent
+    data object AssistantBlockStart : ReplyEvent
 
     /** A visualization slot in the assistant stream started, resolved or was discarded. */
     data class Visualization(
@@ -290,6 +296,8 @@ fun clientEventToReply(
     strings: ConversationStrings = DefaultConversationStrings,
 ): ReplyEvent? = when (event) {
     is ClientEvent.TurnStarted -> ReplyEvent.Thinking
+    is ClientEvent.TerminalApiError -> ReplyEvent.TerminalApiError(event.apiErrorStatus?.toInt())
+    is ClientEvent.QueryModelChange -> ReplyEvent.QueryModelChange(event.toModel)
     // Kotlin strings retain exact UTF-16. Decode only after assembling the
     // live text; a surrogate pair can span two engine events.
     is ClientEvent.TextDelta -> ReplyEvent.Delta(event.text.sourceText())
@@ -299,6 +307,13 @@ fun clientEventToReply(
     // Reduced on the session-level raw event stream, including before TurnStarted.
     is ClientEvent.ScheduledTaskFire -> null
     is ClientEvent.SystemNotice -> ReplyEvent.Notice(event.message.displayText(), event.isError)
+    is ClientEvent.UiLog -> ReplyEvent.Notice("[${event.plugin}] ${event.text.displayText()}", false)
+    is ClientEvent.PageBlock -> when (event.status) {
+        com.lingxi.code.bindings.client.PageBlockStatusDto.READY,
+        com.lingxi.code.bindings.client.PageBlockStatusDto.UNAVAILABLE ->
+            ReplyEvent.Notice(strings.resolve(R.string.private_page_unavailable, "打不开这个本机页面。"), false)
+        else -> null
+    }
     is ClientEvent.SlashCommandResult -> ReplyEvent.CommandOutput(
         display = event.display.displayText(),
         isError = event.isError,
@@ -354,7 +369,6 @@ fun clientEventToReply(
                 questionAnswers = if (!event.isError) parseQuestionAnswers(event.tool, event.resultJson) else null,
                 localApp = if (!event.isError) parseLocalAppResult(event.tool, event.resultJson) else null,
                 images = if (event.isError) emptyList() else toolImages(event.tool, event.resultJson),
-                skillBody = if (!event.isError) parseSkillBody(event.tool, event.resultJson) else null,
                 spawnedAgentId = if (!event.isError) spawnResultAgentId(event.tool, event.resultJson) else null,
             )
         }
@@ -384,6 +398,10 @@ fun clientEventToReply(
         ReplyEvent.MessageComplete(event.message?.let { messageDtoToMessage(it, strings) })
     is ClientEvent.MessageIdentity -> ReplyEvent.MessageIdentity(event.messageId)
     is ClientEvent.MessageRetracted -> ReplyEvent.MessageRetracted(event.messageId)
+    is ClientEvent.Tombstone -> ReplyEvent.Tombstone(event.message.uuid)
+    is ClientEvent.RefusalContinuation -> ReplyEvent.Continuation(event.replacesUuids,
+        event.salvageText.takeIf { event.displaySalvageText && it.isNotEmpty() })
+    is ClientEvent.AssistantBlockStart -> ReplyEvent.AssistantBlockStart
     is ClientEvent.TurnEnded -> ReplyEvent.End
     is ClientEvent.Error -> if (isCompactTurnRejection(event.message.displayText())) null else ReplyEvent.Error(
         userFacingEngineError(event.kind, event.message, strings),
@@ -405,7 +423,9 @@ internal fun retainedTurnEventToReply(
     val event = JSONObject(eventJson)
     when (event.optString("type")) {
         "turn_started" -> ReplyEvent.Thinking
+        "terminal_api_error" -> ReplyEvent.TerminalApiError(event.optInt("api_error_status", -1).takeIf { it >= 0 })
         "text_delta" -> ReplyEvent.Delta(event.optString("text"))
+        "query_model_change" -> event.optionalString("to_model")?.let(ReplyEvent::QueryModelChange)
         "visualization_block" -> visualizationBlockStatus(event.optString("status"))?.let { status ->
             val reference = event.optJSONObject("reference")?.let { ref ->
                 val id = ref.optString("id")
@@ -525,6 +545,7 @@ private fun retainedMessageDto(value: JSONObject): MessageDto? {
     }.orEmpty()
     return MessageDto(
         transcriptUuid = value.optionalString("transcript_uuid"), role = role, blocks = parsedBlocks, images = images,
+        skillName = value.optionalString("skill_name"),
         sentAtMs = if (value.has("sent_at_ms") && !value.isNull("sent_at_ms")) value.optLong("sent_at_ms") else null,
     )
 }

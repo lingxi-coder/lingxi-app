@@ -650,6 +650,8 @@
   "bots_login_item_failed": "システムが変更を受け付けませんでした。「システム設定 → 一般 → ログイン項目」を確認してください。",
   "bots_remote_title": "スマートフォンやブラウザからこの Bot を使う",
   "bots_remote_hint": "承認済みのデバイスから、この Bot のチャットの表示、新しいチャットの開始、質問への回答、実行中の応答の停止ができます。",
+  "bots_remote_routine_folders": "スケジュールタスクの実行フォルダのリモート変更を許可",
+  "bots_remote_routine_folders_hint": "承認済みのデバイスで、フォルダを変更できるタスクの名前とスケジュールを確認し、この Bot に許可されたフォルダを選べます。Bot のリモートアクセスをオフにすると、この権限も取り消されます。",
   "bots_remote_computer_off": "このコンピュータではリモート操作がオフです。先に「設定」でオンにしてください。",
   "bots_sidebar_new_chat_named": "%1$sと新しいチャット",
   "bots_sidebar_settings": "Bot の設定",

@@ -311,56 +311,19 @@ enum ToolDisplayText {
             headline: display.headline, body: display.body, fallback: body)
     }
 
-    /// Maps the engine's stable tool verb to a compact action glyph. An orphan
-    /// or synthetic row without a start header uses the raw tool name.
+    /// Product-specific tools have dedicated glyphs. For other calls only the
+    /// structured header determines the icon, including on restored rows.
     static func icon(header: ConversationToolHeader?, tool: String) -> LXIconName {
         if tool.lowercased() == "computer" { return .computer }
         if tool == "LocalApp" { return .localApp }
+        if tool.caseInsensitiveCompare("browser") == .orderedSame { return .globe }
         if ConversationToolTrace.isTaskProgressTool(tool) { return .listChecks }
         if ["sendmessage", "send_message"].contains(tool.lowercased()) || tool.lowercased().hasSuffix("__send_message") { return .send }
         if tool == "ToolSearch" { return .search }
         if tool.lowercased().hasPrefix("mcp__"),
            (header == nil || header?.verb == .generic),
            (header?.icon == nil || header?.icon == .wrench) { return .mcpFallback }
-        if let header {
-            return iconName(for: header.icon(for: tool))
-        }
-
-        let normalized = tool.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if normalized.contains("shell") || normalized.contains("bash") || normalized.contains("terminal") {
-            return .terminal
-        }
-        if normalized.contains("fetch") || normalized.contains("web") || normalized.contains("url") || normalized.contains("browser") {
-            return .globe
-        }
-        if normalized.contains("ls") || normalized.contains("list") {
-            return .listFiles
-        }
-        if normalized.contains("read") || normalized.contains("file") {
-            return .bookOpen
-        }
-        if normalized.contains("search") || normalized.contains("grep") || normalized.contains("glob") || normalized.contains("documentation") || normalized.contains("docs") {
-            return .search
-        }
-        if normalized.contains("write") || normalized.contains("create") || normalized.contains("edit") || normalized.contains("update") {
-            return .pencil
-        }
-        if normalized.contains("task") || normalized.contains("agent") {
-            return .branch
-        }
-        if normalized.contains("skill") {
-            return .sparkles
-        }
-        if normalized.contains("todo") || normalized.contains("plan") {
-            return .listChecks
-        }
-        if normalized.contains("mcp") || normalized.contains("plugin") {
-            return .plug
-        }
-        if normalized.contains("kill") || normalized.contains("stop") || normalized.contains("cancel") {
-            return .squareStop
-        }
-        return .wrench
+        return iconName(for: header?.resolvedIcon ?? .wrench)
     }
 
     private static func iconName(for icon: ConversationToolIcon) -> LXIconName {

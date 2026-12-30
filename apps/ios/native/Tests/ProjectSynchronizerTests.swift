@@ -596,20 +596,17 @@ final class ProjectSynchronizerTests: XCTestCase {
         let repository = ProjectRepository(projectsRoot: root)
         let resolver = TestBookmarkResolver()
         let project = try repository.createImported(name: "Repo", sourceBookmark: try resolver.makeBookmark(for: externalRoot))
-        try repository.writeBaseline(
-            projectId: project.record.id,
-            baseline: ProjectSyncBaseline(files: [
-                "linked/escaped.txt": ProjectSyncFile(relativePath: "linked/escaped.txt", sha256: "base", sizeBytes: 7)
-            ])
-        )
-        let linked = externalRoot.appendingPathComponent("linked", isDirectory: true)
-        try FileManager.default.createSymbolicLink(at: linked, withDestinationURL: outsideRoot)
-
         let synchronizer = makeSynchronizer(
             repository: repository,
             bookmarkResolver: resolver,
             coordinator: PassthroughCoordinator()
         )
+        _ = try synchronizer.importInitial(projectId: project.id)
+        var baseline = try repository.readBaseline(projectId: project.id)
+        baseline.files["linked/escaped.txt"] = ProjectSyncFile(relativePath: "linked/escaped.txt", sha256: "base", sizeBytes: 7)
+        try repository.writeBaseline(projectId: project.id, baseline: baseline)
+        let linked = externalRoot.appendingPathComponent("linked", isDirectory: true)
+        try FileManager.default.createSymbolicLink(at: linked, withDestinationURL: outsideRoot)
 
         XCTAssertThrowsError(try synchronizer.export(projectId: project.record.id))
         XCTAssertEqual("outside", try String(contentsOf: outsideFile, encoding: .utf8))
@@ -845,32 +842,6 @@ final class ProjectSynchronizerTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: externalRoot.appendingPathComponent("a.txt")), Data("unchanged".utf8))
     }
 
-    func testLegacyRenewalRejectsMissingFilesAndUpgradesVerifiedDirectory() throws {
-        try writeExternal("a", "old")
-        let resolver = TestBookmarkResolver()
-        let repository = ProjectRepository(projectsRoot: root)
-        let project = try repository.createImported(name: "Repo", sourceBookmark: resolver.makeBookmark(for: externalRoot))
-        let id = project.record.id
-        let sync = makeSynchronizer(repository: repository, bookmarkResolver: resolver, coordinator: PassthroughCoordinator())
-        _ = try sync.importInitial(projectId: id)
-        var baseline = try repository.readBaseline(projectId: id)
-        baseline.directoryIdentity = nil
-        try repository.writeBaseline(projectId: id, baseline: baseline)
-        let mirror = project.workspace.hostURL.appendingPathComponent("a")
-        try FileManager.default.removeItem(at: mirror)
-        for _ in 0..<2 {
-            XCTAssertEqual(try sync.export(projectId: id).conflicts.map(\.relativePath), ["a"])
-            XCTAssertEqual(try Data(contentsOf: externalRoot.appendingPathComponent("a")), Data("old".utf8))
-        }
-        try Data("old".utf8).write(to: mirror)
-        try FileManager.default.removeItem(at: externalRoot.appendingPathComponent("a"))
-        XCTAssertThrowsError(try sync.reauthorize(projectId: id, directoryURL: externalRoot))
-        XCTAssertEqual(try Data(contentsOf: project.workspace.hostURL.appendingPathComponent("a")), Data("old".utf8))
-        try writeExternal("a", "old")
-        _ = try sync.reauthorize(projectId: id, directoryURL: externalRoot)
-        XCTAssertNotNil(try repository.readBaseline(projectId: id).directoryIdentity)
-    }
-
     func testOmittedLinksCannotPropagateDeletionEvenWithConflictResolution() throws {
         try writeExternal("a", "external")
         try writeExternal("b", "device")
@@ -1060,25 +1031,6 @@ final class ProjectSynchronizerTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: externalRoot.appendingPathComponent("DOC")), Data("base".utf8))
     }
 
-    func testLegacyWorkspaceIdentityCannotBindADeletionByRetryingExport() throws {
-        let repo = ProjectRepository(projectsRoot: root)
-        let resolver = TestBookmarkResolver()
-        let project = try repo.createImported(name: "Legacy", sourceBookmark: resolver.makeBookmark(for: externalRoot))
-        let sync = makeSynchronizer(repository: repo, bookmarkResolver: resolver, coordinator: PassthroughCoordinator())
-        try writeExternal("a", "external copy")
-        _ = try sync.importInitial(projectId: project.id)
-        var legacy = try repo.readBaseline(projectId: project.id)
-        legacy.workspaceIdentity = nil
-        try repo.writeBaseline(projectId: project.id, baseline: legacy)
-        let local = project.sourceWorkspace.hostURL.appendingPathComponent("a")
-        try FileManager.default.removeItem(at: local)
-        XCTAssertEqual(try sync.export(projectId: project.id).conflicts.count, 1)
-        XCTAssertEqual(try sync.export(projectId: project.id).conflicts.count, 1)
-        XCTAssertEqual(try repo.readBaseline(projectId: project.id), legacy)
-        XCTAssertEqual(try sync.reimport(projectId: project.id).copiedFiles, 1)
-        XCTAssertEqual(try Data(contentsOf: local), Data("external copy".utf8))
-    }
-
     func testReplacedWorkspaceCannotPropagateMissingFilesUntilExplicitReimport() throws {
         let repo = ProjectRepository(projectsRoot: root)
         let resolver = TestBookmarkResolver()
@@ -1228,32 +1180,6 @@ final class ProjectSynchronizerTests: XCTestCase {
         await reopened.resolveConflictsAsync(projectId: ids[0], resolution: .keepExternal)
         XCTAssertNil(reopened.errorMessage)
         XCTAssertEqual(openStore().conflicts, saved.filter { $0.projectId == ids[1] })
-    }
-
-    @MainActor
-    func testLegacyConflictReviewDoesNotSynchronizeOrChangeTheManifest() async throws {
-        let repo = ProjectRepository(projectsRoot: root)
-        let resolver = TestBookmarkResolver()
-        let sync = makeSynchronizer(repository: repo, bookmarkResolver: resolver, coordinator: PassthroughCoordinator())
-        try writeExternal("doc", "base")
-        let project = try repo.createImported(name: "Legacy", sourceBookmark: resolver.makeBookmark(for: externalRoot))
-        _ = try sync.importInitial(projectId: project.id)
-        let local = project.sourceWorkspace.hostURL
-        try writeExternal("doc", "external")
-        try writeExternal("new", "unreviewed")
-        try Data("local".utf8).write(to: local.appendingPathComponent("doc"))
-        var legacy = try repo.project(projectId: project.id).record
-        legacy.syncState = .conflict
-        legacy.syncConflicts = nil
-        let expected = try repo.updateProject(legacy)
-        let baseline = try repo.readBaseline(projectId: project.id)
-        let store = ProjectStore(repository: repo, synchronizer: sync, bookmarkResolver: resolver)
-        XCTAssertNil(store.conflictDetails(for: expected))
-        await store.reviewMissingConflicts(for: expected)
-        XCTAssertEqual(store.conflicts.map(\.relativePath), ["doc"])
-        XCTAssertFalse(FileManager.default.fileExists(atPath: local.appendingPathComponent("new").path))
-        XCTAssertEqual(try repo.project(projectId: project.id), expected)
-        XCTAssertEqual(try repo.readBaseline(projectId: project.id), baseline)
     }
 
     @MainActor

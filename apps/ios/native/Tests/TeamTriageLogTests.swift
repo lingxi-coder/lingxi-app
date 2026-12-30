@@ -277,54 +277,8 @@ final class TeamTriageLogTests: XCTestCase {
         XCTAssertEqual(seen.all.count, shown, "nothing was shown after it was closed")
         XCTAssertEqual(reader.list.items.map(\.taskId), [], "what the closed read would have brought is not there; the list is the one the newest read left (loading)")
     }
-
-    // MARK: Why a Bot stayed silent
-
-    func testTheReasonOfASilenceIsLookedForFromTheNewestVerdictDownOnlyAsFarAsItMust() async throws {
-        let all = try (1...260).reversed().map { try item($0) }
-        let box = Box()
-        let read: TeamTriageRead = { cursor, limit in
-            await box.add(limit)
-            let from = cursor.flatMap { id in all.firstIndex { $0.taskId == id } }.map { $0 + 1 } ?? 0
-            let rows = Array(all[from..<min(all.count, from + limit)])
-            return TeamTriagePage(items: rows, nextCursor: from + limit < all.count ? rows.last?.taskId : nil)
-        }
-        let near = await TeamTriageSearch.find(["task-0260", "task-0220"], read: read)
-        XCTAssertEqual(Set(near.keys), ["task-0260", "task-0220"]); let nearReads = await box.limits
-        XCTAssertEqual(nearReads, [50], "both are on the first page: one read of 50")
-        await box.reset()
-        let far = await TeamTriageSearch.find(["task-0260", "task-0150"], read: read)
-        XCTAssertEqual(Set(far.keys), ["task-0260", "task-0150"]); let farReads = await box.limits.count
-        XCTAssertEqual(farReads, 3)
-        await box.reset()
-        let lost = await TeamTriageSearch.find(["task-0150", "task-9999"], read: read)
-        XCTAssertEqual(Set(lost.keys), ["task-0150"], "a task with no row is not in the answer"); let lostReads = await box.limits.count
-        XCTAssertEqual(lostReads, TeamTriageRules.findPages, "and the search is not endless"); XCTAssertEqual(TeamTriageRules.findPages, 4)
-        await box.reset()
-        let capped = await TeamTriageSearch.find(["task-0001"], pages: 2, read: read); let cappedReads = await box.limits.count
-        XCTAssertTrue(capped.isEmpty); XCTAssertEqual(cappedReads, 2, "the cap of pages is a parameter")
-        await box.reset()
-        let nothing = await TeamTriageSearch.find([], read: read); let none = await box.limits.count
-        XCTAssertTrue(nothing.isEmpty); XCTAssertEqual(none, 0, "nothing wanted, nothing read")
-        // A cursor that does not move ends the search; a read that fails ends it with what it has.
-        let stuck = Box()
-        let still = await TeamTriageSearch.find(["x"], read: { _, _ in await stuck.add(1); return TeamTriagePage(items: [], nextCursor: "task-0001") })
-        let stuckReads = await stuck.limits.count
-        XCTAssertTrue(still.isEmpty); XCTAssertEqual(stuckReads, 2)
-        let two = try item(2)
-        let partial = await TeamTriageSearch.find(["task-0002", "task-0001"], read: { cursor, _ in
-            if cursor != nil { throw TeamMessageFailure(code: "SERVICE_UNAVAILABLE") }
-            return TeamTriagePage(items: [two], nextCursor: "task-0002")
-        })
-        XCTAssertEqual(Set(partial.keys), ["task-0002"])
-    }
 }
 
-private actor Box {
-    private(set) var limits: [Int] = []
-    func add(_ limit: Int) { limits.append(limit) }
-    func reset() { limits = [] }
-}
 private actor Counter {
     private(set) var count = 0
     func next() -> Int { defer { count += 1 }; return count }

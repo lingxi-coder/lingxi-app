@@ -344,7 +344,7 @@ class RemoteConversationSourceTest {
             "team-approval:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef-",
             "team-approval:ABCDEFGHIJKLMNOPQRSTUVWXYZabcde!",
             "TEAM-approval:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef",
-            "sess:$valid",
+            "other:$valid",
             "$valid\n",
             "team-approval:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdeé",
         )) assertFalse(invalid, isTeamApprovalSessionId(invalid))

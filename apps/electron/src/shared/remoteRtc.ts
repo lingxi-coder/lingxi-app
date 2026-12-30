@@ -14,9 +14,9 @@ export type RtcPeerState = 'connected' | 'failed' | 'closed';
 
 /** main → page. `ice` is the STUN list the peer connection is built with. */
 export type MainToPage =
-  | { t: 'offer'; conn: string; ice: (string | RtcIceServer)[] }
+  | { t: 'offer'; conn: string; ice: RtcIceServer[] }
   | { t: 'accept'; conn: string; sdp: string }
-  | { t: 'answer'; conn: string; sdp: string; ice: (string | RtcIceServer)[] }
+  | { t: 'answer'; conn: string; sdp: string; ice: RtcIceServer[] }
   | { t: 'send'; conn: string; data: ArrayBuffer; lane?: 'files' }
   | { t: 'close'; conn: string }
   | { t: 'close_files'; conn: string };
@@ -73,15 +73,14 @@ function sdp(value: unknown): value is string {
   return typeof value === 'string' && value.length >= 1 && value.length <= SDP_MAX_CHARS;
 }
 
-/** Validate explicitly configured ICE servers. Legacy STUN URL arrays remain accepted. */
+/** Validate explicitly configured ICE servers. */
 export function parseRtcIceServers(value: unknown): RtcIceServer[] | undefined {
   if (!Array.isArray(value) || value.length > MAX_ICE_URLS) return undefined;
   const result: RtcIceServer[] = [];
   let count = 0;
-  for (const entry of value) {
-    const server = typeof entry === 'string' ? { urls: [entry] } : entry;
+  for (const server of value) {
     if (!isObject(server)) return undefined;
-    const urls = typeof server['urls'] === 'string' ? [server['urls']] : server['urls'];
+    const urls = server['urls'];
     if (!Array.isArray(urls) || urls.length === 0 || (count += urls.length) > MAX_ICE_URLS) return undefined;
     if (!urls.every(url => {
       if (typeof url !== 'string' || url.length > 280 || !ICE_URL.test(url)) return false;
@@ -114,7 +113,7 @@ export function parseMainToPage(value: unknown): MainToPage | undefined {
     case 'answer': {
       const ice = parseRtcIceServers(value['ice']);
       if (!sdp(value['sdp']) || !ice) return undefined;
-      return { t: 'answer', conn, sdp: value['sdp'], ice: (value['ice'] as unknown[]).every(item => typeof item === 'string') ? [...value['ice'] as string[]] : ice };
+      return { t: 'answer', conn, sdp: value['sdp'], ice };
     }
     case 'send': {
       const data = fragment(value['data']);

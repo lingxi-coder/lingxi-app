@@ -313,10 +313,6 @@ export class BotContent {
     return { skills: choices, pluginsUnavailable, reserved: [...reserved] };
   }
 
-  async listImportableSkills(): Promise<BotSkillUi[]> {
-    return (await this.importOptions()).skills;
-  }
-
   private newSkill(input: BotSkillCreate, reserved: ReadonlySet<string>) {
     const name = skillName(input.name);
     if (typeof input.description !== 'string' || !input.description.trim() || input.description.length > 300

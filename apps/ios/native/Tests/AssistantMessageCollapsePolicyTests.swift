@@ -335,11 +335,10 @@ final class AssistantMessageCollapsePolicyTests: XCTestCase {
         )
     }
 
-    func testLegacyToolNamesStillGetSpecificIcons() {
-        XCTAssertEqual(ToolDisplayText.icon(header: nil, tool: "WebSearch"), .globe)
-        XCTAssertEqual(ToolDisplayText.icon(header: nil, tool: "bash"), .terminal)
-        XCTAssertEqual(ToolDisplayText.icon(header: nil, tool: "Write"), .pencil)
-        XCTAssertEqual(ToolDisplayText.icon(header: nil, tool: "Search documentation"), .search)
+    func testMissingToolHeaderDoesNotGuessFromToolName() {
+        for tool in ["WebSearch", "bash", "Write", "Search documentation"] {
+            XCTAssertEqual(ToolDisplayText.icon(header: nil, tool: tool), .wrench)
+        }
     }
 
     func testStructuredToolExpansionKeysAreScopedToTheirMessage() {

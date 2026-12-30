@@ -59,7 +59,7 @@ final class ProjectStoreOwnershipTests: XCTestCase {
                 XCTAssertEqual(index.allows(row.sessionId, in: .global), global)
                 XCTAssertEqual(index.allows(row.sessionId, in: projectScope), !global)
             }
-            XCTAssertTrue(index.allows("sess:" + claimed.uppercased(), in: projectScope))
+            XCTAssertTrue(index.allows(claimed.uppercased(), in: projectScope))
             XCTAssertFalse(index.allows(claimed, in: .global))
             XCTAssertTrue(index.allows("live-only", in: .global))
             XCTAssertFalse(index.allows("  ", in: .global))
@@ -80,7 +80,7 @@ final class ProjectStoreOwnershipTests: XCTestCase {
                                                 mode: .chat, authoritativeTranscriptPath: path)
         let store = ProjectStore(repository: repository, synchronizer: ProjectWorkspaceSynchronizer(repository: repository))
         var duplicate = try XCTUnwrap(store.globalSessions.first)
-        duplicate.sessionId = "sess:" + id.uppercased()
+        duplicate.sessionId = id.uppercased()
         duplicate.isArchived = true
         store.projects[0].sessions = [duplicate]
         let index = try XCTUnwrap(store.sessionListingIndex())

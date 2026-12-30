@@ -119,7 +119,7 @@ internal data class TeamTask(val taskId: String, val conversationId: String, val
     val hostWait: Boolean = false,
     /** Another Bot asked for this task (Bot v3 B8). */
     val delegation: TeamTaskDelegation? = null,
-    val mediaUnsupported: Boolean = false, val fileInputLimited: Boolean = false) {
+    val mediaUnsupported: Boolean = false, val fileInputLimited: Boolean = false, val activeSpentMs: Long? = null) {
     val terminal get() = state !in setOf("queued", "running", "waiting", "awaiting_approval")
     /** A worker has it or is about to: its state changes within seconds. A waiting task changes only with its answer or its expiry, and one whose reply awaits approval with the maintainer's decision or the end of their time. */
     val busy get() = state == "queued" || state == "running"
@@ -127,11 +127,74 @@ internal data class TeamTask(val taskId: String, val conversationId: String, val
     val cancelling get() = state == "running" && cancelRequestedAt != null
     /** Queued for a Desktop that was off when the message was sent (rule 6): the card says the Bot answers when it is back online. Once the day is over the task reads Expired. */
     val waitsForHost get() = state == "queued" && hostWait
+    /** Desktop visibleTaskMessageIds: the requester's current membership owns this notice. */
+    fun noticeMessageId(viewer: TeamMemberRef): String? {
+        if (requester != viewer) return null
+        return when (state) {
+            "completed" -> replyId?.takeIf { it.isNotEmpty() }
+            "waiting" -> wait?.takeIf { it.kind != "delegation" && it.recipient == viewer }?.messageId
+            else -> null
+        }
+    }
     companion object { fun parse(v: JSONObject) = TeamTask(v.getString("taskId"), v.getString("conversationId"), v.getString("sharedBotId"),
         TeamMemberRef.parse(v.getJSONObject("requester")), v.getString("state"), v.getLong("createdAt"), v.getLong("deadline"), v.stringOrNull("replyId"), v.stringOrNull("artifactId"), v.optJSONObject("usage")?.let(TeamTaskUsage::parse),
         if (v.has("cancelRequestedAt") && !v.isNull("cancelRequestedAt")) v.getLong("cancelRequestedAt") else null, v.optJSONObject("wait")?.let(TeamTaskWait::parse),
-        v.optBoolean("hostWait", false), TeamTaskDelegation.parse(v.optJSONObject("delegation")), v.optBoolean("mediaUnsupported"), v.optBoolean("fileInputLimited")) }
+        v.optBoolean("hostWait", false), TeamTaskDelegation.parse(v.optJSONObject("delegation")), v.optBoolean("mediaUnsupported"), v.optBoolean("fileInputLimited"),
+        if (v.isNull("activeSpentMs")) null else v.getLong("activeSpentMs")) }
 }
+/** Run cards in one visible conversation window. Standalone cards never advance a read watermark. */
+internal class TeamTaskPlacement(
+    conversationId: String, visible: List<TeamMessage>, tasks: List<TeamTask>,
+    olderHidden: Boolean, includeStandalone: Boolean,
+) {
+    val inlineIds = mutableMapOf<String, MutableList<String>>()
+    val head = mutableListOf<TeamTask>()
+    val after = mutableMapOf<String, MutableList<TeamTask>>()
+    val tail = mutableListOf<TeamTask>()
+
+    init {
+        // A request, a question and its final reply can all reference one task. Prefer the
+        // actual reply, otherwise keep the newest explicit reference (including refresh links).
+        val links = linkedMapOf<String, String>()
+        val messageIds = mutableSetOf<String>()
+        for (message in visible) {
+            messageIds.add(message.id)
+            for (id in message.taskId?.let { listOf(it) } ?: message.taskIds) links[id] = message.id
+        }
+        val unlinked = mutableListOf<TeamTask>()
+        for (task in tasks.distinctBy { it.taskId }) {
+            if (task.conversationId != conversationId) {
+                links.remove(task.taskId)
+                continue
+            }
+            val reply = task.replyId
+            if (!reply.isNullOrEmpty()) {
+                if (reply in messageIds) links[task.taskId] = reply
+            } else if (includeStandalone && task.taskId !in links) unlinked.add(task)
+        }
+        for ((id, messageId) in links) inlineIds.getOrPut(messageId) { mutableListOf() }.add(id)
+
+        // As in Desktop stream.ts, the first newer timestamp stops a run even if a later
+        // message has an earlier clock. Sorting the tasks lets us scan the window once.
+        var cursor = 0
+        var anchor: String? = null
+        for (task in unlinked.sortedBy { it.createdAt }) {
+            while (cursor < visible.size) {
+                val message = visible[cursor]
+                val time = message.createdAtMs
+                if (time != null && time > task.createdAt) break
+                if (time != null) anchor = message.id
+                cursor++
+            }
+            when {
+                anchor != null -> after.getOrPut(anchor) { mutableListOf() }.add(task)
+                !olderHidden -> head.add(task)
+                !task.terminal || task.state == "authorization_required" -> tail.add(task)
+            }
+        }
+    }
+}
+
 /** The identity of one decision on a request. Made once and sent again unchanged on a retry, so a lost answer cannot post the reply twice. */
 internal data class TeamDecisionIds(val commandId: String = java.util.UUID.randomUUID().toString(), val messageId: String = java.util.UUID.randomUUID().toString(),
     val changeId: String = java.util.UUID.randomUUID().toString())

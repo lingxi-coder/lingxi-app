@@ -22,7 +22,7 @@ internal fun permissionSettingsCommands(layer: String, before: JSONObject, after
         }
         if (after.has("defaultMode") && before.optString("defaultMode") != after.optString("defaultMode")) {
             val mode = after.getString("defaultMode")
-            require(mode != "bypassPermissions") { "Bypass cannot be persisted as a default permission mode. Use the session permission control." }
+            require(mode in PermissionModeOptions.persistable) { "Permission mode cannot be persisted as a default" }
             add(ClientCommand.SetDefaultPermissionMode(destination,mode))
         }
         val oldDirs = strings(before,"additionalDirectories")

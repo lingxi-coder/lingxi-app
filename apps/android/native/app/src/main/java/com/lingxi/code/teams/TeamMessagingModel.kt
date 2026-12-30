@@ -1188,6 +1188,29 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
             }
         }
     }
+    fun canSaveTaskReport(team: TeamSummary, viewer: String, life: Long) =
+        teamWatchCurrent(life) && !mutable.value.revoked && uid == viewer && teamId == team.id && generation == team.generation
+
+    /** Scope is the requesting member, even when a conversation is open in another pane. */
+    suspend fun taskReport(team: TeamSummary, viewer: String, csv: Boolean): Pair<Long, ByteArray> {
+        val life = lifecycle
+        fun checkOwner() {
+            if (!canSaveTaskReport(team, viewer, life)) throw TeamMessageFailure("STALE_MEMBERSHIP")
+        }
+        val report = TeamTaskReport(TeamMemberRef(viewer, team.generation), System.currentTimeMillis())
+        var after: String? = null
+        do {
+            checkOwner()
+            val page = execute("listTasks", JSONObject().apply { after?.let { put("after", it) } }, life)
+            checkOwner()
+            after = if (page.isNull("next")) null else page.getString("next")
+            report.add(page.getJSONArray("tasks").objects().map(TeamTask::parse), after)
+        } while (after != null)
+        val bytes = withContext(Dispatchers.Default) { report.bytes(csv) }
+        checkOwner()
+        return life to bytes
+    }
+
     private suspend fun observeTasks(conversationId: String?, life: Long) {
         val payload = JSONObject(); conversationId?.let { payload.put("conversationId", it) }
         val selection = mutable.value.selected
@@ -1336,12 +1359,12 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
             triageLooked += fresh
             val life = lifecycle
             val found = try {
-                TeamTriageSearch.lookup(fresh, byId = { ids ->
+                TeamTriageSearch.lookup(conversationId, fresh) { ids ->
                     if (!active || life != lifecycle) throw CancellationException()
                     val payload = JSONObject().put("sharedBotId", sharedBotId)
                         .put("conversationId", conversationId).put("taskIds", JSONArray(ids))
                     TeamTriagePage.parse(execute("listTriage", payload, life))
-                }) { cursor, limit -> listTriage(sharedBotId, conversationId, cursor, limit) }
+                }
             }
                 // A search that was cut short by the screen asking again is not a look: the next one looks for these.
                 catch (cancelled: CancellationException) { triageLooked -= fresh.toSet(); throw cancelled }

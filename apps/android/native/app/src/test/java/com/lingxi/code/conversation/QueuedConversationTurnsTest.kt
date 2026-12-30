@@ -39,6 +39,16 @@ class QueuedConversationTurnsTest {
         fun endA(state: TurnRecoveryStateDto = TurnRecoveryStateDto.COMPLETED) { facts[41] = fact(41, settled = true, state = state) }
     }
 
+    @Test fun incompleteOwnerCannotAuthorizeRecoveryOrInferSessionMode() {
+        val h = Harness()
+        val queue = h.prefs.all.keys.single { it.endsWith(".queued") }
+        h.prefs.edit().remove(queue).commit()
+        val retained = h.prefs.all
+        assertNull(h.store.load())
+        assertNull(DurableConversationTurnClientStore.ownerModeForSession(h.prefs, "global", h.session))
+        assertEquals(retained, h.prefs.all)
+    }
+
     @Test fun queuedIdsAreOrderedDeduplicatedAndSurviveActiveTerminalAndColdStore() = runTest {
         val h = Harness()
         h.send(42); h.send(43)
@@ -49,6 +59,24 @@ class QueuedConversationTurnsTest {
         assertNull(cold.load())
         assertEquals(listOf(42L, 43L), cold.state(h.session).queuedTurnIds)
         assertEquals(listOf(42L, 43L), h.sent)
+    }
+
+    @Test fun withdrawalRequiresAnExactNativeReceiptAndPreservesOwnerAndSibling() = runTest {
+        val h = Harness()
+        h.send(42) {
+            assertFalse(h.turns.withdraw(h.session, 42) { error("still submitting") })
+        }
+        h.send(43)
+        assertFalse(h.turns.withdraw("session-b", 42) { error("wrong session") })
+        assertFalse(h.turns.withdraw(h.session, 41) { error("active owner") })
+        assertFalse(h.turns.withdraw(h.session, 42) { false })
+        assertEquals(listOf(42L, 43L), h.store.state(h.session).queuedTurnIds)
+        assertTrue(h.turns.withdraw(h.session, 42) { true })
+        assertFalse(h.turns.withdraw(h.session, 42) { error("already retired") })
+        val cold = DurableConversationTurnClientStore(h.prefs, "global#chat", initialSessionId = h.session)
+        assertEquals(listOf(43L), cold.state(h.session).queuedTurnIds)
+        assertEquals(41L, cold.load()?.turnId)
+        assertEquals(0, h.rejected)
     }
 
     @Test fun midTurnAppendAckRetiresOnlyItsMemberWithoutReplacingA() = runTest {

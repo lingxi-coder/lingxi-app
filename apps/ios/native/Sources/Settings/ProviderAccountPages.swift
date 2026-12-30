@@ -758,6 +758,7 @@ struct ProviderAccountComponentTestFixture: View {
         if let accountID {
             rows = [["accountId": accountID, "providerId": "openai", "displayName": accountName,
                      "authKind": "oauth", "executionBindingId": "openai-chatgpt", "enabled": true,
+                     "credentialRef": ["storeScope": "component-test"],
                      "userPriority": 0, "configRevision": 2, "identityGeneration": identityGeneration]]
         }
         return try json(["storeScope": "component-test", "configRevision": accountID == nil ? 1 : 2,

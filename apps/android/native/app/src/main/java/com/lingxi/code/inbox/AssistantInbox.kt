@@ -8,7 +8,6 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.security.SecureRandom
 import java.util.Base64
-import java.util.concurrent.ConcurrentHashMap
 
 internal data class InboxAssistantRoute(val local: ConversationLaunchRequest? = null, val hostId: String? = null, val sessionId: String)
 
@@ -46,16 +45,6 @@ internal fun AssistantCatalogEntry.publicationCommand(
     return command
 }
 
-/** Typed catalog descriptors are optional on legacy native SDKs. The JSON payload is the stable wire boundary. */
-internal object AssistantActivityBinding {
-    private val getters = ConcurrentHashMap<Class<*>, Result<java.lang.reflect.Method>>()
-
-    fun activity(dto: Any): String? = runCatching {
-        getters.computeIfAbsent(dto.javaClass) { type -> runCatching { type.getMethod("getActivityJson") } }
-            .getOrNull()?.invoke(dto) as? String
-    }.getOrNull()
-}
-
 internal fun assistantEntry(
     route: InboxAssistantRoute,
     title: String,
@@ -66,7 +55,7 @@ internal fun assistantEntry(
     offline: Boolean,
 ): AssistantCatalogEntry? {
     val activity = AssistantActivity.parse(activityJson)
-    val ref = InboxRef("assistant", activity?.sourceId ?: catalogSource, route.sessionId.removePrefix("sess:"), 0)
+    val ref = InboxRef("assistant", activity?.sourceId ?: catalogSource, route.sessionId, 0)
     if (!ref.isValid()) return null
     return AssistantCatalogEntry(
         item = InboxItem(

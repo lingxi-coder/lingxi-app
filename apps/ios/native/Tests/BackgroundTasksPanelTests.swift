@@ -32,12 +32,13 @@ visionDelegationEnabled: true
         private func row(
             id: String,
             status: TaskStatusDto,
+            taskType: String = "local_bash",
             description: String = "build project",
             error: String? = nil
         ) -> TaskRowDto {
             TaskRowDto(
                 taskId: id,
-                taskType: "local_bash",
+                taskType: taskType,
                 status: status,
                 description: description.clientTextDto,
                 startedAtMs: nil,
@@ -46,7 +47,131 @@ visionDelegationEnabled: true
             )
         }
 
-        /// `TaskRow` replies arrive outside any turn and must seed the panel.
+        func testTaskOutputMergesPartialLinesAndResetsAfterGaps() {
+            let first = TaskOutputSnapshot(content: "one\ntw", totalLines: 2, truncated: false)
+            XCTAssertEqual(first.nextOffset, 1)
+            let next = TaskOutputSnapshot(content: "two\nthree", totalLines: 3, truncated: false, previous: first)
+            XCTAssertEqual(next.content, "one\ntwo\nthree")
+            XCTAssertEqual(TaskOutputSnapshot(content: "three", totalLines: 3, truncated: false, previous: next), next)
+            let missing = TaskOutputSnapshot(content: "unknown", totalLines: 9, truncated: false, previous: next)
+            XCTAssertTrue(missing.truncated)
+            XCTAssertEqual(missing.nextOffset, 0)
+            XCTAssertEqual(missing.content, "unknown")
+            let suffix = String(repeating: "a", count: 256 * 1024 - 1)
+            let bounded = TaskOutputSnapshot(content: "🙂" + suffix, totalLines: 1, truncated: false)
+            XCTAssertTrue(bounded.truncated)
+            XCTAssertEqual(bounded.content, suffix)
+        }
+
+        func testReopeningInspectorDrainsCancelledReadBeforeStartingNewOffset() async {
+            let source = makeSource()
+            source.applyForTesting(.taskRow(task: row(id: "a", status: .running)))
+            var offsets: [UInt64] = []
+            source.setCommandSubmitterForTesting { command in
+                if case .taskOutput(_, let offset) = command { offsets.append(offset) }
+            }
+            let prior = TaskOutputSnapshot(content: "one\ntw", totalLines: 2, truncated: false)
+            let closed = Task { await source.readTaskOutput("a", previous: prior) }
+            for _ in 0..<100 where offsets.isEmpty { await Task.yield() }
+            closed.cancel()
+            _ = await closed.value
+            let reopened = Task { await source.readTaskOutput("a", previous: nil) }
+            await Task.yield()
+            XCTAssertEqual(offsets, [1])
+            source.applyForTesting(.taskOutputChunk(taskId: "a", content: "stale", totalLines: 2, truncated: false))
+            for _ in 0..<100 where offsets.count < 2 { await Task.yield() }
+            XCTAssertEqual(offsets, [1, 0])
+            source.applyForTesting(.taskOutputChunk(taskId: "a", content: "fresh", totalLines: 1, truncated: false))
+            let page = await reopened.value
+            XCTAssertEqual(page?.content, "fresh")
+        }
+
+        func testInspectorAcceptsOnlyRequestedTaskAndStopsOnlyLiveWork() async throws {
+            let source = makeSource()
+            source.applyForTesting(.taskRow(task: row(id: "a", status: .running)))
+            var stops = 0
+            source.setCommandSubmitterForTesting { [weak source] command in
+                switch command {
+                case .taskOutput(let id, let offset):
+                    XCTAssertEqual(id, "a")
+                    XCTAssertEqual(offset, 1)
+                    source?.applyForTesting(.taskOutputChunk(taskId: "b", content: "unrelated", totalLines: 2, truncated: false))
+                    source?.applyForTesting(.taskOutputChunk(taskId: "a", content: "two", totalLines: 2, truncated: false))
+                case .taskStop(let id):
+                    XCTAssertEqual(id, "a")
+                    stops += 1
+                case .taskList: break
+                default: XCTFail("Unexpected command")
+                }
+            }
+            let first = TaskOutputSnapshot(content: "one\ntw", totalLines: 2, truncated: false)
+            let output = await source.readTaskOutput("a", previous: first)
+            XCTAssertEqual(output?.content, "one\ntwo")
+            try await source.stopBackgroundTask("a")
+            source.applyForTesting(.taskRow(task: row(id: "a", status: .completed)))
+            do {
+                try await source.stopBackgroundTask("a")
+                XCTFail("Must not stop completed work")
+            } catch is CancellationError {}
+            XCTAssertEqual(stops, 1)
+        }
+
+        func testOnlyCorrelatedCompleteListsRetireMissingTasksAndRetainLivePatches() async throws {
+            let source = makeSource()
+            var requestID: String?
+            let firstRequest = expectation(description: "first task list")
+            let secondRequest = expectation(description: "second task list")
+            source.setCommandSubmitterForTesting { command in
+                if case let .taskList(_, id) = command {
+                    let received = requestID == nil ? firstRequest : secondRequest
+                    requestID = id
+                    received.fulfill()
+                }
+            }
+            source.applyForTesting(.taskRow(task: row(id: "old", status: .running)))
+            source.refreshBackgroundTasks()
+            await fulfillment(of: [firstRequest], timeout: 2)
+            let failed = try XCTUnwrap(requestID)
+            source.applyForTesting(.taskListComplete(requestId: "stale", activeCount: 0, error: nil))
+            source.applyForTesting(.taskListComplete(requestId: failed, activeCount: 0, error: "unavailable"))
+            XCTAssertEqual(source.model.backgroundTasks.map(\.id), ["old"])
+            source.refreshBackgroundTasks()
+            await fulfillment(of: [secondRequest], timeout: 2)
+            let current = try XCTUnwrap(requestID)
+            XCTAssertNotEqual(failed, current)
+            source.applyForTesting(.taskLifecycle(eventJson: #"{"type":"system","subtype":"task_started","task_id":"new","task_type":"local_agent","description":"check"}"#))
+            source.applyForTesting(.taskListComplete(requestId: current, activeCount: 0, error: nil))
+            XCTAssertEqual(source.model.backgroundTasks.map(\.id), ["new"])
+            source.applyForTesting(.taskLifecycle(eventJson: #"{"type":"system","subtype":"task_updated","task_id":"new","patch":{"status":"completed"}}"#))
+            source.applyForTesting(.taskLifecycle(eventJson: "invalid"))
+            XCTAssertEqual(source.model.backgroundTasks.first?.status, .completed)
+            XCTAssertEqual(source.model.backgroundTasks.first?.descriptionText, "check")
+        }
+
+        func testOnlyLocalAgentAcceptsHumanTaskMessageAndPreservesInput() async throws {
+            let source = makeSource()
+            var sent: [String] = []
+            source.setCommandSubmitterForTesting { command in
+                switch command {
+                case let .taskMessage(id, message):
+                    XCTAssertEqual(id, "a")
+                    sent.append(message)
+                case .taskList: break
+                default: XCTFail("Unexpected command")
+                }
+            }
+            source.applyForTesting(.taskRow(task: row(id: "a", status: .running, taskType: "local_agent")))
+            source.applyForTesting(.taskRow(task: row(id: "b", status: .running)))
+            XCTAssertFalse(source.canMessageTask("b"))
+            XCTAssertFalse(source.canMessageTask("missing"))
+            do {
+                try await source.sendTaskMessage("a", message: " \n")
+                XCTFail("Blank messages must be rejected")
+            } catch is CancellationError {}
+            try await source.sendTaskMessage("a", message: "  continue\nnext line")
+            XCTAssertEqual(sent, ["  continue\nnext line"])
+        }
+
         func testTaskRowOutsideATurnSeedsThePanel() {
             let source = makeSource()
             XCTAssertFalse(source.model.streaming, "precondition: no turn is in flight")

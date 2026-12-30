@@ -200,6 +200,7 @@ internal fun settingsLabel(text: String): String = when (text) {
     "Models require distinct, nonempty IDs." -> stringResource(R.string.settings_parity_provider_validation_models)
     "Use an HTTP(S) base URL without embedded credentials" -> stringResource(R.string.settings_parity_provider_validation_url)
     "Choose a supported provider protocol" -> stringResource(R.string.settings_parity_provider_validation_protocol)
+    "Use an environment variable name for apiKeyEnv" -> stringResource(R.string.settings_parity_provider_validation_env)
     "Pricing must reference configured models and use finite, nonnegative values." -> stringResource(R.string.settings_parity_provider_validation_pricing)
     "Edit import JSON" -> stringResource(R.string.settings_parity_import_edit_source)
     "Apply saved settings" -> stringResource(R.string.settings_parity_apply_saved)

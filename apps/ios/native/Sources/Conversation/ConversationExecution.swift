@@ -7,12 +7,6 @@ enum ConversationRenderItem: Identifiable, Equatable {
     /// fed into text-to-speech.
     case commandOutput(ConversationCommandOutput)
     case run(ConversationExecutionRun)
-    /// One restored tool call — the `toolUse` block of an assistant turn merged
-    /// with the `toolResult` block that answers it from the FOLLOWING user turn.
-    /// Live turns render their tools inside the run card instead; this case
-    /// exists so a resumed transcript can interleave tool rows between messages
-    /// without a `tool_result` ever reaching the right-aligned user bubble.
-    case toolCall(ConversationToolTrace)
     /// A standalone transcript notice (e.g. a background task finishing after
     /// its turn already ended, so no run row exists to attach it to).
     case notice(ConversationExecutionNotice)
@@ -25,8 +19,6 @@ enum ConversationRenderItem: Identifiable, Equatable {
             return "command-output:\(output.id)"
         case let .run(run):
             return "run:\(run.id)"
-        case let .toolCall(trace):
-            return "tool:\(trace.id)"
         case let .notice(notice):
             return "notice:\(notice.id)"
         }
@@ -34,9 +26,7 @@ enum ConversationRenderItem: Identifiable, Equatable {
 }
 
 /// Splits transient asynchronous agent execution from durable transcript rows.
-/// Runs are activity projections rather than transcript rows. `pinnedRun` is
-/// retained for older surfaces, while new surfaces should consume timeline
-/// groups.
+/// The active run drives retry status. Ordered activity drives the timeline.
 enum ConversationRenderLayout {
     private static func hasLiveWork(_ run: ConversationExecutionRun) -> Bool {
         run.status == .running || run.activeWorkers > 0
@@ -76,9 +66,8 @@ enum ConversationRenderLayout {
         return nil
     }
 
-    /// Project execution activity into stable, compact timeline groups. New
-    /// runs use their wire-order activity ledger; older runs fall back to the
-    /// legacy reasoning/tools/notices buckets.
+    /// Only ordered activities establish a timeline row. Tools and notices
+    /// supply their payloads, never their order or visibility.
     static func timelineGroups(_ items: [ConversationRenderItem]) -> [ConversationTimelineGroup] {
         var groups: [ConversationTimelineGroup] = []
         var consumedBoundaryMessages: Set<UUID> = []
@@ -110,8 +99,6 @@ enum ConversationRenderLayout {
                 appendGroup(id: item.id, runID: nil, rows: [.commandOutput(output)])
             case let .notice(notice):
                 appendGroup(id: item.id, runID: nil, rows: [.notice(runID: nil, notice: notice)])
-            case let .toolCall(trace):
-                appendGroup(id: item.id, runID: nil, rows: [.tool(runID: nil, trace: trace)])
             case let .run(run):
                 var pendingTools: [ConversationToolTrace] = []
                 func flushTools() {
@@ -130,22 +117,10 @@ enum ConversationRenderLayout {
                     appendGroup(id: id, runID: run.id, status: run.status, rows: [.reasoning(runID: run.id, activityID: id, text: text)])
                 }
 
-                let activities: [ConversationExecutionActivity]
-                if run.activities.isEmpty {
-                    var legacy: [ConversationExecutionActivity] = []
-                    if !run.reasoning.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        legacy.append(.reasoning(id: "run:\(run.id):reasoning", text: run.reasoning))
-                    }
-                    legacy.append(contentsOf: run.tools.map { .tool(id: $0.id) })
-                    legacy.append(contentsOf: run.notices.map { .notice(id: $0.id) })
-                    activities = legacy
-                } else {
-                    activities = run.activities
-                }
-                // Preserve the first matching value for repeated IDs, including legacy runs.
+                // A repeated activity ID still names its first payload.
                 let tools = Dictionary(run.tools.indices.lazy.map { (run.tools[$0].id, $0) }, uniquingKeysWith: { first, _ in first })
                 let notices = Dictionary(run.notices.indices.lazy.map { (run.notices[$0].id, $0) }, uniquingKeysWith: { first, _ in first })
-                for activity in activities {
+                for activity in run.activities {
                     switch activity {
                     case let .reasoning(id, text): appendReasoning(id, text)
                     case let .tool(id):
@@ -242,42 +217,25 @@ enum ConversationToolVerb: Equatable, Hashable {
     case update, create, read, search, shell, output, kill, fetch, task, todo, skill, generic
 }
 
-/// Semantic icon identity for a tool header. This model-level mirror avoids a
-/// dependency on SwiftUI's `LXIconName` while preserving the engine verb and
-/// the legacy raw-tool fallback in one place.
+/// Header icons are derived from the engine's explicit icon or semantic verb.
 enum ConversationToolIcon: Equatable, Hashable {
     /// Mirrors the Rust `ToolIconDto` variants one-for-one.
     case read, search, list, edit, terminal, globe, agent, listChecks, sparkles, plug, output, stop, wrench
 
-    static func resolve(verb: ConversationToolVerb?, tool: String) -> Self {
-        if let verb {
-            switch verb {
-            case .update, .create: return .edit
-            case .read: return .read
-            case .search: return .search
-            case .shell: return .terminal
-            case .output: return .output
-            case .kill: return .stop
-            case .fetch: return .globe
-            case .task: return .agent
-            case .skill: return .sparkles
-            case .todo: return .listChecks
-            case .generic: break
-            }
+    static func resolve(verb: ConversationToolVerb) -> Self {
+        switch verb {
+        case .update, .create: return .edit
+        case .read: return .read
+        case .search: return .search
+        case .shell: return .terminal
+        case .output: return .output
+        case .kill: return .stop
+        case .fetch: return .globe
+        case .task: return .agent
+        case .skill: return .sparkles
+        case .todo: return .listChecks
+        case .generic: return .wrench
         }
-        let normalized = tool.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if normalized.contains("shell") || normalized.contains("bash") || normalized.contains("terminal") { return .terminal }
-        if normalized.contains("fetch") || normalized.contains("web") || normalized.contains("url") || normalized.contains("browser") { return .globe }
-        if normalized.contains("read") || normalized.contains("file") || normalized.contains("grep") { return .read }
-        if normalized.contains("search") || normalized.contains("documentation") || normalized.contains("docs") { return .search }
-        if normalized.contains("write") || normalized.contains("create") || normalized.contains("edit") || normalized.contains("update") { return .edit }
-        if normalized.contains("task") || normalized.contains("agent") { return .agent }
-        if normalized.contains("skill") { return .sparkles }
-        if normalized.contains("todo") || normalized.contains("plan") { return .listChecks }
-        if normalized.contains("kill") || normalized.contains("stop") || normalized.contains("cancel") { return .stop }
-        if normalized.contains("plugin") || normalized.contains("mcp") { return .plug }
-        if normalized.contains("output") { return .output }
-        return .wrench
     }
 }
 
@@ -292,7 +250,7 @@ struct ConversationToolSubLine: Equatable, Hashable {
 /// `ToolHeaderDto`.
 struct ConversationToolHeader: Equatable, Hashable {
     let verb: ConversationToolVerb
-    /// Optional semantic icon; absent icons use the current verb/name mapping.
+    /// The wire protocol permits a missing semantic icon.
     let icon: ConversationToolIcon?
     /// English label. Localizing clients compose from `verb` instead — EXCEPT
     /// when the engine set an override the verb cannot express (a subagent
@@ -327,10 +285,7 @@ struct ConversationToolHeader: Equatable, Hashable {
         self.title = title
     }
 
-    func icon(for tool: String) -> ConversationToolIcon {
-        if tool.caseInsensitiveCompare("browser") == .orderedSame { return .globe }
-        return icon ?? ConversationToolIcon.resolve(verb: verb, tool: tool.isEmpty ? label : tool)
-    }
+    var resolvedIcon: ConversationToolIcon { icon ?? .resolve(verb: verb) }
 }
 
 /// Syntax class of one diff segment. Mirrors `SyntaxClassDto`; `op` is the
@@ -525,6 +480,51 @@ struct BackgroundTaskSnapshot: Identifiable, Equatable, Hashable {
     /// by design — the row list is how the user still learns why).
     var errorText: String? = nil
     var taskType: String? = nil
+
+    var canMessage: Bool { taskType == "local_agent" }
+}
+
+/// SDK task mutations can arrive before a list or after the main turn ends.
+struct TaskLifecycleReceipt {
+    let id: String
+    let status: BackgroundTaskSnapshot.Status
+    let taskType: String?
+    let description: String?
+
+    init?(_ json: String) {
+        guard let receipt = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any],
+              receipt["type"] as? String == "system",
+              let id = receipt["task_id"] as? String, !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              let subtype = receipt["subtype"] as? String else { return nil }
+        self.id = id
+        taskType = receipt["task_type"] as? String
+        if taskType == "local_fusion" { return nil }
+        description = receipt["description"] as? String
+        let wire: String?
+        switch subtype {
+        case "task_started": wire = "running"
+        case "task_notification": wire = receipt["status"] as? String
+        case "task_updated": wire = (receipt["patch"] as? [String: Any])?["status"] as? String
+        default: return nil
+        }
+        switch wire {
+        case "pending": status = .pending
+        case "running": status = .running
+        case "paused": status = .paused
+        case "completed": status = .completed
+        case "failed": status = .failed
+        case "killed", "cancelled", "stopped": status = .cancelled
+        default: return nil
+        }
+    }
+}
+
+struct BackgroundTaskListRefresh {
+    let epoch: UInt64
+    let requestID = UUID().uuidString
+    var listed: [String: BackgroundTaskSnapshot.Status] = [:]
+    var changed: Set<String> = []
+    var activeCount: UInt64 { UInt64(listed.values.filter { !$0.isTerminal }.count) }
 }
 
 /// One pending interactive `AskUserQuestion` request — mirrors
@@ -683,8 +683,6 @@ struct ConversationToolTrace: Identifiable, Equatable {
     var questionAnswers: [ConversationAnsweredQuestion]? = nil
     /// The app a `LocalApp` publish stored; the row is drawn as its card.
     var localApp: PublishedLocalApp? = nil
-    /// Original body identifies the skill's adjacent injected prompt.
-    var skillBody: String? = nil
     var images: [MessageImage] = []
 }
 
@@ -700,7 +698,8 @@ extension ConversationToolTrace {
         }
         if member(tool) { return true }
         guard tool == "ToolSearch", let primary = header?.primary, !primary.isEmpty else { return false }
-        let targets = primary.replacingOccurrences(of: "^select:\\s*", with: "", options: [.regularExpression, .caseInsensitive])
+        let targets = primary.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "^select:\\s*", with: "", options: [.regularExpression, .caseInsensitive])
             .split(whereSeparator: { $0.isWhitespace || $0 == "," }).map { $0.hasPrefix("+") ? String($0.dropFirst()) : String($0) }
         return !targets.isEmpty && targets.allSatisfy(member)
     }
@@ -709,7 +708,9 @@ extension ConversationToolTrace {
         let name = tool.lowercased()
         guard images.isEmpty, spawnedAgentID == nil, planDocument == nil, questionAnswers == nil, localApp == nil,
               !["agent", "task", "spawn_agent", "fork_agent", "askuserquestion", "exitplanmode", "enterplanmode", "submitplan"].contains(name),
-              !name.contains("permission") else { return nil }
+              !name.contains("permission"), header?.label.lowercased().contains("permission") != true,
+              !LocalAppToolFailurePresentation.requiresCode(tool: tool, failed: status == .failed,
+                  headline: display?.headline, body: display?.body) else { return nil }
         if name == "skill" || header?.verb == .skill { return "skill" }
         if isTaskCoordination { return "task-coordination" }
         if header?.verb == .task || header?.verb == .todo { return nil }
@@ -720,7 +721,7 @@ extension ConversationToolTrace {
 }
 
 enum ConversationSkillInstructions {
-    private static let directoryPreamble = "^Base directory for this skill: [^\\n]*\\n(?:Resolve relative references and assets from this directory; use their exact paths instead of searching the application home directory\\. Use read-only file tools for skill assets; keep project writes in the project directory\\.\\n)?\\n"
+    private static let directoryPreamble = "^Base directory for this skill: [^\\n]*\\nResolve relative references and assets from this directory; use their exact paths instead of searching the application home directory\\. Use read-only file tools for skill assets; keep project writes in the project directory\\.\\n\\n"
 
     private static func normalizedNewlines(_ text: String) -> String {
         text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
@@ -731,29 +732,11 @@ enum ConversationSkillInstructions {
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    static func body(tool: String, json: String) -> String? {
-        guard tool.caseInsensitiveCompare("Skill") == .orderedSame,
-              let data = json.data(using: .utf8),
-              let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-              let body = object["body"] as? String, !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    static func name(_ message: Message) -> String? {
+        guard message.role == .user, message.images.isEmpty,
+              let name = message.skillName, !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         else { return nil }
-        return body
-    }
-
-    static func name(_ message: Message, previousTool: ConversationToolTrace?) -> String? {
-        guard message.role == .user, message.images.isEmpty else { return nil }
-        if let name = message.skillName, !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return name }
-        guard let tool = previousTool, matches(message, tool: tool) else { return nil }
-        return tool.header?.primary ?? tool.tool
-    }
-
-    static func matches(_ message: Message, tool: ConversationToolTrace) -> Bool {
-        guard message.role == .user, message.images.isEmpty, tool.status == .completed,
-              tool.tool.caseInsensitiveCompare("Skill") == .orderedSame else { return false }
-        let text = displayText(message.text)
-        let body = tool.skillBody.map(normalizedNewlines)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return (!body.isEmpty && (text == body || text.hasPrefix(body + "\n"))) ||
-            (tool.header?.primary == "local-app" && (text.hasPrefix("# Desktop Local Apps\n") || text.hasPrefix("# Local apps\n")))
+        return name
     }
 }
 
@@ -919,8 +902,7 @@ struct ConversationExecutionRun: Identifiable, Equatable {
     var coordinatorTeam: String? = nil
     var activeWorkers: UInt32 = 0
     var workers: [ConversationCoordinatorWorker] = []
-    /// Wire-order activity ledger for compact timeline rendering. Older runs
-    /// may omit it; projections then fall back to the legacy buckets above.
+    /// The ordered stream of reasoning, tool, notice and narrative boundaries.
     var activities: [ConversationExecutionActivity] = []
 }
 
@@ -1156,18 +1138,92 @@ struct PublishedLocalApp: Equatable {
     let id: String
     let name: String
     let revision: Int
+    var summary: String? = nil
+
+    /// One resource per application, in first-publication order. The
+    /// transcript itself still shows the exact release for each invocation.
+    static func latest(in items: [ConversationRenderItem]) -> [Self] {
+        var apps: [Self] = []
+        var positions: [String: Int] = [:]
+        for item in items {
+            guard case let .run(run) = item else { continue }
+            for tool in run.tools where tool.status == .completed {
+                guard let app = tool.localApp else { continue }
+                if let index = positions[app.id] {
+                    if app.revision >= apps[index].revision { apps[index] = app }
+                } else {
+                    positions[app.id] = apps.count
+                    apps.append(app)
+                }
+            }
+        }
+        return apps
+    }
+
+    private struct Publish: Decodable {
+        let action: String
+        let id: String
+        let name: String
+        let revision: Int
+        let summary: String?
+    }
 
     static func parse(tool: String, json: String) -> Self? {
-        guard tool == "LocalApp",
-              let data = json.data(using: .utf8),
-              let output = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-              (output["action"] as? String ?? "publish") == "publish",
-              let id = output["id"] as? String,
-              id.range(of: "^a[a-f0-9]{32}$", options: .regularExpression) != nil,
-              let revision = output["revision"] as? Int, revision >= 1,
-              let name = output["name"] as? String,
-              !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        guard tool == "LocalApp" else { return nil }
+        let decoder = JSONDecoder()
+        let data = Data(json.utf8)
+        let payload = (try? decoder.decode(String.self, from: data)).map { Data($0.utf8) } ?? data
+        guard let output = try? decoder.decode(Publish.self, from: payload),
+              output.action == "publish", output.id.utf8.count == 33,
+              output.id.range(of: "^a[a-f0-9]{32}$", options: .regularExpression) != nil,
+              (1...Int(Int32.max)).contains(output.revision),
+              !output.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         else { return nil }
-        return Self(id: id, name: name, revision: revision)
+        let summary = output.summary?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return Self(id: output.id, name: output.name, revision: output.revision,
+                    summary: summary?.isEmpty == false ? summary : nil)
+    }
+}
+
+/// Same line offsets and UTF-16 limit as Desktop's mergeTaskOutput.
+struct TaskOutputSnapshot: Equatable, Sendable {
+    let content: String
+    let totalLines: UInt64
+    let truncated: Bool
+    let nextOffset: UInt64
+
+    init(content: String, totalLines: UInt64, truncated: Bool, previous: Self? = nil) {
+        let last = totalLines > 0 ? totalLines - 1 : 0
+        var next = truncated ? 0 : min(10_000_000, last)
+        var text = content
+        var clipped = truncated
+        if !truncated && last > 0 {
+            let delimiters = content.utf8.reduce(UInt64(0)) { $0 + ($1 == 10 ? 1 : 0) }
+            if last > delimiters {
+                let start = last - delimiters
+                if let previous, previous.nextOffset == start, previous.totalLines == start + 1 {
+                    // The previous unterminated line can grow between requests.
+                    let bytes = previous.content.utf8
+                    if let lf = bytes.lastIndex(of: 10) {
+                        text = String(decoding: bytes[...lf], as: UTF8.self) + content
+                    }
+                    clipped = previous.truncated
+                } else {
+                    clipped = true
+                    next = 0
+                }
+            }
+        }
+        let limit = 256 * 1024
+        if text.utf16.count > limit {
+            var tail = text.utf16.suffix(limit)
+            if let unit = tail.first, (0xDC00...0xDFFF).contains(unit) { tail = tail.dropFirst() }
+            text = String(decoding: tail, as: UTF16.self)
+            clipped = true
+        }
+        self.content = text
+        self.totalLines = totalLines
+        self.truncated = clipped
+        self.nextOffset = next
     }
 }

@@ -47,6 +47,24 @@ internal const val PROJECT_SYNC_BASELINE_FILE = "sync-baseline.json"
 internal const val PROJECT_WORKSPACE_DIR = "workspace"
 internal const val GLOBAL_SESSION_INDEX_FILE = "global-session-index.json"
 
+/** Desktop's firstSubmittedSession collapses whitespace before truncating to 120 UTF-16 units. */
+internal fun firstSubmittedSessionTitle(prompt: String): String = buildString {
+    var space = false
+    for (character in prompt) {
+        if (character.isWhitespace() || character == '\uFEFF') {
+            space = isNotEmpty()
+            continue
+        }
+        if (space) append(' ')
+        space = false
+        if (length == 120) break
+        append(character)
+        if (length == 120) break
+    }
+    // Avoid storing a partial surrogate pair when a supplementary character crosses the limit.
+    if (lastOrNull()?.isHighSurrogate() == true) setLength(length - 1)
+}.trimEnd()
+
 fun interface ProjectAtomicWriter {
     fun write(target: File, text: String, validate: (String) -> Unit)
 
@@ -449,14 +467,16 @@ internal class ProjectRepository(
         require(existing?.transcriptPath == null || transcriptPath.isNullOrBlank() || existing.transcriptPath == transcriptPath) {
             "A session's transcript identity cannot change"
         }
+        // A late start callback must not overwrite a catalog title or reorder an existing conversation.
+        val established = existing?.takeIf { it.messageCount > 0 && it.messageCount >= initialMessageCount }
         val started = ProjectSessionSummary(
             sessionId = canonicalId,
-            title = title.ifBlank {
+            title = established?.title ?: title.ifBlank {
                 existing?.title ?: strings.resolve(R.string.chat_new_conversation, "新对话")
             },
             messageCount = maxOf(existing?.messageCount ?: 0, initialMessageCount.coerceAtLeast(0)),
-            relativeTime = strings.resolve(R.string.project_relative_time_just_now, "刚刚"),
-            updatedAtEpochMillis = timestamp,
+            relativeTime = established?.relativeTime ?: strings.resolve(R.string.project_relative_time_just_now, "刚刚"),
+            updatedAtEpochMillis = established?.updatedAtEpochMillis ?: timestamp,
             mode = existing?.mode ?: mode,
             isArchived = existing?.isArchived ?: false,
             pendingCatalogConfirmation = (existing?.pendingCatalogConfirmation ?: true) ||
@@ -465,7 +485,8 @@ internal class ProjectRepository(
             originalProjectDirectory = existing?.originalProjectDirectory ?: snapshot?.record?.activeDirectory,
             transcriptPath = transcriptPath?.takeIf(String::isNotBlank) ?: existing?.transcriptPath,
         )
-        val updated = listOf(started) + sessions.filterNot { it.sessionId == canonicalId }
+        val updated = if (established != null) sessions.map { if (it.sessionId == canonicalId) started else it }
+            else listOf(started) + sessions.filterNot { it.sessionId == canonicalId }
         requireNoOtherSessionOwner(state, projectId, updated)
         if (projectId == null) {
             writeSessionFile(File(projectsRoot, GLOBAL_SESSION_INDEX_FILE), updated)
@@ -474,7 +495,7 @@ internal class ProjectRepository(
             val record = requireNotNull(snapshot).record
             writeProject(
                 record.copy(
-                    updatedAtEpochMillis = timestamp,
+                    updatedAtEpochMillis = if (established != null) record.updatedAtEpochMillis else timestamp,
                     lastActiveSessionId = if (markActive) canonicalId else record.lastActiveSessionId,
                     visibleModes = record.visibleModes + mode,
                 ),
@@ -483,18 +504,34 @@ internal class ProjectRepository(
         return load()
     }
 
-    fun setSessionArchived(projectId: String?, sessionId: String, archived: Boolean): ProjectStoreState {
+    fun setSessionArchived(
+        projectId: String?, sessionId: String, archived: Boolean,
+        expectedMode: SessionMode? = null, expectedTranscriptPath: String? = null,
+    ): ProjectStoreState = editSession(projectId, sessionId, expectedMode, expectedTranscriptPath) {
+        it.copy(
+            isArchived = archived,
+            pendingCatalogConfirmation = it.pendingCatalogConfirmation || (it.isArchived && !archived),
+        )
+    }
+
+    fun cacheSessionTitle(
+        projectId: String?, sessionId: String, title: String, expectedMode: SessionMode, expectedTranscriptPath: String,
+    ): ProjectStoreState = editSession(projectId, sessionId, expectedMode, expectedTranscriptPath) { it.copy(title = title) }
+
+    private fun editSession(
+        projectId: String?, sessionId: String, expectedMode: SessionMode?, expectedTranscriptPath: String?,
+        edit: (ProjectSessionSummary) -> ProjectSessionSummary,
+    ): ProjectStoreState {
         val canonicalId = canonicalSessionId(sessionId)
         val state = load()
         val snapshot = projectId?.let { loadProject(it) }
         val sessions = snapshot?.sessions ?: state.globalSessions
-        require(sessions.any { it.sessionId == canonicalId }) { "session is not indexed" }
-        val updated = sessions.map {
-            if (it.sessionId == canonicalId) it.copy(
-                isArchived = archived,
-                pendingCatalogConfirmation = it.pendingCatalogConfirmation || (it.isArchived && !archived),
-            ) else it
+        val target = requireNotNull(sessions.singleOrNull { it.sessionId == canonicalId }) { "session is not indexed" }
+        if (expectedMode != null) {
+            require(target.mode == expectedMode && !expectedTranscriptPath.isNullOrBlank() &&
+                target.transcriptPath == expectedTranscriptPath) { "The selected session has changed" }
         }
+        val updated = sessions.map { if (it.sessionId == canonicalId) edit(it) else it }
         if (projectId == null) {
             writeSessionFile(File(projectsRoot, GLOBAL_SESSION_INDEX_FILE), updated)
         } else {

@@ -18,7 +18,7 @@ internal fun validateProviderDefinitions(providers: JSONObject?) {
     providers.keys().asSequence().forEach { id ->
         require(Regex("[a-z0-9][a-z0-9._-]{0,63}").matches(id) && id !in setOf("builtin", "claude", "prototype", "constructor")) { "Invalid profile ID: $id" }
         val provider = providers.getJSONObject(id)
-        requireProviderSecretFree(provider)
+        requireProviderSecretFree(provider, profile = true)
         if (provider.has("fallback")) {
             val fallback = provider.optJSONObject("fallback")
             require(fallback != null) { "$id: fallback must be an object" }
@@ -37,13 +37,14 @@ internal fun validateProviderDefinitions(providers: JSONObject?) {
         // baseUrl/models of it would reject a perfectly valid multi-connection
         // config outright.
         val connections = provider.optJSONArray("connections")
+        require(!provider.has("connections") || connections != null) { "Invalid provider configuration. Check the profile ID and optional fields." }
         if (connections != null) {
             require(connections.length() > 0) { "$id: connections must not be empty; omit it for a single connection" }
             val seen = mutableSetOf<String>()
             for (index in 0 until connections.length()) {
                 val connection = connections.optJSONObject(index)
                 require(connection != null) { "$id: connections[$index] must be an object" }
-                val connectionId = connection.optString("id").trim()
+                val connectionId = (connection.opt("id") as? String)?.trim().orEmpty()
                 require(connectionId.isNotBlank()) { "$id: connections[$index] needs an id" }
                 // The id becomes part of a qualified model reference
                 // (`provider:connection/model`), so a separator inside it
@@ -76,10 +77,6 @@ internal fun validateProviderDefinitions(providers: JSONObject?) {
         }
         val ids = (0 until models.length()).map { index -> models.optJSONObject(index)?.optString("id") ?: models.optString(index) }
         require(ids.all(String::isNotBlank) && ids.distinct().size == ids.size) { "$id requires nonempty distinct model IDs" }
-        if (provider.has("baseUrl") && provider.optString("baseUrl").isNotBlank()) {
-            val uri = java.net.URI(provider.optString("baseUrl"))
-            require(uri.scheme in listOf("http", "https") && !uri.host.isNullOrBlank() && uri.userInfo == null && uri.fragment == null) { "Use an HTTP(S) base URL without embedded credentials" }
-        }
         provider.optJSONObject("pricing")?.let { pricing ->
             pricing.keys().asSequence().forEach { model ->
                 require(model in ids) { "Pricing must reference a configured model" }
@@ -93,14 +90,46 @@ internal fun validateProviderDefinitions(providers: JSONObject?) {
     }
 }
 
-/** Credentials belong to account records, never provider/project settings. */
-private fun requireProviderSecretFree(value: Any?) {
+private val credentialField = Regex(
+    "(?:api.?key|secret|password|authorization|credential|headers)|^(?:api|access|refresh|auth|bearer)?[_-]?token$",
+    RegexOption.IGNORE_CASE,
+)
+
+/** Only provider and connection records may reference a stored account or an environment name. */
+private fun requireProviderSecretFree(value: Any?, profile: Boolean = false, connection: Boolean = false) {
     when (value) {
         is JSONObject -> value.keys().asSequence().forEach { key ->
-            require(key !in setOf("__proto__","prototype","constructor") && (!Regex("(?:api.?key|secret|password|authorization|credential|headers)|^(?:access|refresh|auth|bearer)?[_-]?token$",RegexOption.IGNORE_CASE).containsMatchIn(key))) {
-                "Manage authentication in provider accounts, not provider configuration"
+            val field = value.opt(key)
+            when {
+                (profile || connection) && key == "baseUrl" -> {
+                    // Check the stored default even when every connection overrides it.
+                    val uri = (field as? String)?.let { runCatching { java.net.URI(it) }.getOrNull() }
+                    require(uri != null && uri.scheme in listOf("http", "https") && !uri.host.isNullOrBlank() &&
+                        uri.userInfo == null && uri.fragment == null) { "Use an HTTP(S) base URL without embedded credentials" }
+                }
+                (profile || connection) && key == "credentialIds" -> {
+                    val ids = field as? JSONArray
+                    val seen = mutableSetOf<String>()
+                    require(ids != null && ids.length() > 0 && (0 until ids.length()).all { index ->
+                        val id = (ids.opt(index) as? String)?.trim()
+                        !id.isNullOrEmpty() && seen.add(id)
+                    }) { "Invalid provider configuration. Check the profile ID and optional fields." }
+                }
+                (profile || connection) && key == "apiKeyEnv" -> {
+                    require(field == JSONObject.NULL || (field is String && field.matches(Regex("[A-Za-z_][A-Za-z0-9_]*")))) {
+                        "Use an environment variable name for apiKeyEnv"
+                    }
+                }
+                profile && key == "connections" && field is JSONArray -> {
+                    for (index in 0 until field.length()) requireProviderSecretFree(field.opt(index), connection = true)
+                }
+                else -> {
+                    require(key !in setOf("__proto__", "prototype", "constructor") && !credentialField.containsMatchIn(key)) {
+                        "Manage authentication in provider accounts, not provider configuration"
+                    }
+                    requireProviderSecretFree(field)
+                }
             }
-            requireProviderSecretFree(value.opt(key))
         }
         is JSONArray -> (0 until value.length()).forEach { requireProviderSecretFree(value.opt(it)) }
     }

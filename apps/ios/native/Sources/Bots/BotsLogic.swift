@@ -48,8 +48,8 @@ enum BotsLogic {
         var showMore: Bool
         var showLess: Bool
     }
-    enum Live: Equatable { case unknown, unsupported, bots(Int) }
-    enum Kind: String { case loading, unsupported, noBots, bots, connectToLoad, offlineNoSnapshot, notPaired }
+    enum Live: Equatable { case unknown, unavailable, bots(Int) }
+    enum Kind: String { case loading, unavailable, noBots, bots, connectToLoad, offlineNoSnapshot, notPaired }
     enum Source: String { case live, cached, none }
     enum Note: String { case savedNote, offlineChatsNote }
     struct HostBody: Equatable {
@@ -79,6 +79,24 @@ enum BotsLogic {
             return name == .orderedSame ? a.id < b.id : name == .orderedAscending
         }
     }
+    /// Desktop BotsSidebar searches names and the loaded titles of expanded Bots.
+    /// A name match keeps every conversation. Searching never expands or dials a host.
+    static func searched(_ bots: [BotsItem], query: String, untitled: String, expanded: (String) -> Bool) -> [BotsItem] {
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !term.isEmpty else { return bots }
+        return bots.compactMap { bot in
+            if bot.name.localizedCaseInsensitiveContains(term) { return bot }
+            guard expanded(bot.id), let chats = bot.chats else { return nil }
+            let hits = chats.filter { chat in
+                let title = chat.title.trimmingCharacters(in: .whitespacesAndNewlines)
+                return (title.isEmpty ? untitled : title).localizedCaseInsensitiveContains(term)
+            }
+            guard !hits.isEmpty else { return nil }
+            var result = bot
+            result.chats = hits
+            return result
+        }
+    }
     static func sortHosts(_ hosts: [Host], connectedHostID: String?) -> [Host] {
         hosts.sorted { a, b in
             if (a.id == connectedHostID) != (b.id == connectedHostID) { return a.id == connectedHostID }
@@ -93,7 +111,7 @@ enum BotsLogic {
             let kind: Kind
             switch live {
             case .unknown: kind = .loading
-            case .unsupported: kind = .unsupported
+            case .unavailable: kind = .unavailable
             case .bots(let n): kind = n > 0 ? .bots : .noBots
             }
             return HostBody(kind: kind, source: .live, actionable: true)

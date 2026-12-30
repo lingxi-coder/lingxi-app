@@ -10,11 +10,13 @@ import org.json.JSONObject
 
 class PublicExtensionDirectoryTest {
     @Test
-    fun bareProjectMapIsVisibleInDirectoryAndDeepLinks() {
+    fun unwrappedProjectMapCannotBeOpenedOrApproved() {
         val row = JSONObject().put("scope", "project").put("raw_json", """{"demo":{"command":"node"}}""")
         val snapshot = JSONObject().put("scopes", org.json.JSONArray().put(row))
-        assertEquals("demo", configuredMcpEntries(snapshot.toString()).single().name)
-        assertEquals(row, resolveMcpDeepLinkScope(listOf(row), "demo", null))
+        assertTrue(configuredMcpEntries(snapshot.toString()).isEmpty())
+        org.junit.Assert.assertThrows(IllegalArgumentException::class.java) {
+            resolveMcpDeepLinkScope(listOf(row), "demo", null)
+        }
     }
 
     @Test

@@ -1,5 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { MessageTransport, RpcPeer, DEFAULT_STUN_URLS } from '@lingxi/bridge-client/remote';
+import type { RtcIceServer } from '../../shared/remoteRtc.js';
 import type { TeamsService } from '../teams/service.js';
 import type { PeerHost, PeerLink } from '../remoteControl/peerHost.js';
 import type { LiveEndpoint } from './botLiveRelay.js';
@@ -74,7 +75,7 @@ export class VoiceExchange implements Exchange {
   constructor(
     private readonly teams: Pick<TeamsService, 'firestore' | 'voiceSeat'>,
     private readonly peers: Pick<PeerHost, 'offer' | 'answer' | 'accept' | 'link'>,
-    private readonly ice: readonly string[] = DEFAULT_STUN_URLS,
+    private readonly ice: readonly RtcIceServer[] = DEFAULT_STUN_URLS.map(url => ({ urls: [url] })),
   ) {}
   private async send(uid: string, body: Record<string, unknown>, signal?: AbortSignal) {
     const result = await this.teams.voiceSeat<{ ok: boolean }>(uid, body, signal);

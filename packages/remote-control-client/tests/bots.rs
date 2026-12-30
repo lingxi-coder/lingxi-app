@@ -6,7 +6,8 @@ mod support;
 use async_trait::async_trait;
 use remote_control_client::connection::ConnectionListener;
 use remote_control_client::messages::{
-    RemoteBotStatus, RemoteBotWorkspaceDecision, RemoteBotWorkspaceMode, RemoteSessionSummary,
+    BotRoutineSetWorkspaceParams, RemoteBotStatus, RemoteBotWorkspaceDecision,
+    RemoteBotWorkspaceMode, RemoteSessionSummary,
 };
 use remote_control_client::rpc::{RemoteErrorCode, RpcError};
 use remote_control_client::session::{
@@ -52,12 +53,10 @@ fn is_bot_method(method: &str) -> bool {
 
 /// What the desktop answers; the tests change it between steps.
 struct Host {
-    /// `false`: a desktop from before Bots, whose answer to every Bot method is the unknown-method error.
-    supported: bool,
     sessions: Vec<Value>,
     bots: Vec<Value>,
     threads: HashMap<String, Vec<Value>>,
-    /// The error to answer a method with (Bot methods: only where `supported`).
+    /// The error to answer a method with.
     fail_with: HashMap<String, RpcError>,
     /// The answer to give a method instead of the usual one.
     answers: HashMap<String, Value>,
@@ -82,12 +81,6 @@ struct Desk {
 impl Desk {
     fn answer(&self, method: &str, params: &Value) -> Result<Value, RpcError> {
         let mut host = self.host.lock().unwrap();
-        if is_bot_method(method) && !host.supported {
-            return Err(RpcError::new(
-                RemoteErrorCode::InvalidParams,
-                format!("unknown method {method}"),
-            ));
-        }
         if let Some(error) = host.fail_with.get(method) {
             return Err(error.clone());
         }
@@ -200,7 +193,6 @@ impl Rig {
         let desk = Arc::new(Desk {
             connected: AtomicBool::new(true),
             host: Mutex::new(Host {
-                supported: true,
                 sessions: Vec::new(),
                 bots: Vec::new(),
                 threads: HashMap::new(),
@@ -397,17 +389,20 @@ async fn bots_changed_replaces_the_list_in_the_order_the_desktop_sends_it() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_desktop_from_before_bots_answers_unknown_method_and_nothing_more_is_asked() {
+async fn a_failed_directory_request_blocks_bot_calls_until_reconnected() {
     let rig = Rig::new();
     {
         let mut host = rig.host();
-        host.supported = false;
+        host.fail_with.insert(
+            "bots.watch".into(),
+            RpcError::new(RemoteErrorCode::Internal, "directory unavailable"),
+        );
         host.sessions = vec![json!({
             "session_id": "s1", "title": "Fix", "project_label": "app", "status": "idle", "viewers": 0
         })];
     }
     rig.ready().await;
-    assert_eq!(rig.client.bots(), BotsState::Unsupported);
+    assert_eq!(rig.client.bots(), BotsState::Unavailable);
     assert!(rig.client.bots().known().is_empty());
     assert_eq!(
         rig.client
@@ -419,7 +414,7 @@ async fn a_desktop_from_before_bots_answers_unknown_method_and_nothing_more_is_a
         ["s1"],
         "the sessions are what they were"
     );
-    assert_eq!(*rig.recorder.bots.lock().unwrap(), [BotsState::Unsupported]);
+    assert_eq!(*rig.recorder.bots.lock().unwrap(), [BotsState::Unavailable]);
 
     // Whatever a screen might do next, none of it reaches the desktop.
     let store = rig.client.bot_threads("a");
@@ -431,10 +426,10 @@ async fn a_desktop_from_before_bots_answers_unknown_method_and_nothing_more_is_a
     assert_eq!(rig.bot_calls(), ["bots.watch"]);
     assert_eq!(store.state(), BotThreadsState::default());
 
-    // Every link asks again, so a desktop that was updated, or rolled back, in between is met as it is.
+    // A successful reconnect publishes a fresh directory.
     {
         let mut host = rig.host();
-        host.supported = true;
+        host.fail_with.clear();
         host.bots = vec![bot("a", json!({}))];
     }
     rig.ready().await;
@@ -446,18 +441,20 @@ async fn a_desktop_from_before_bots_answers_unknown_method_and_nothing_more_is_a
         "the screen that was waiting for the Bots gets its chats"
     );
 
-    rig.host().supported = false;
+    rig.host().fail_with.insert(
+        "bots.watch".into(),
+        RpcError::new(RemoteErrorCode::Timeout, "timed out"),
+    );
     rig.ready().await;
-    assert_eq!(rig.client.bots(), BotsState::Unsupported);
+    assert_eq!(rig.client.bots(), BotsState::Unavailable);
     assert_eq!(rig.calls("bots.watch").len(), 3);
 }
 
 #[tokio::test(start_paused = true)]
-async fn only_the_unknown_method_answer_means_unsupported() {
+async fn watch_failures_clear_stale_bot_grants() {
     for (code, message) in [
         (RemoteErrorCode::Internal, "internal error"),
         (RemoteErrorCode::Timeout, "bots.watch timed out"),
-        // `invalid_params` for another reason is not what a desktop that never heard of the method says.
         (RemoteErrorCode::InvalidParams, "bad params"),
         (RemoteErrorCode::Internal, "unknown method bots.watch"),
     ] {
@@ -467,11 +464,15 @@ async fn only_the_unknown_method_answer_means_unsupported() {
             .insert("bots.watch".into(), RpcError::new(code, message));
         rig.ready().await;
         assert_eq!(rig.calls("bots.watch").len(), 1);
-        assert_eq!(rig.client.bots(), BotsState::Unknown, "{code:?} {message}");
-        assert!(rig.recorder.bots.lock().unwrap().is_empty());
+        assert_eq!(
+            rig.client.bots(),
+            BotsState::Unavailable,
+            "{code:?} {message}"
+        );
+        assert_eq!(*rig.recorder.bots.lock().unwrap(), [BotsState::Unavailable]);
     }
 
-    // A failure after the list is known leaves the list as it was.
+    // A failed refresh must not expose an earlier directory.
     let rig = Rig::new();
     rig.host().bots = vec![bot("a", json!({}))];
     rig.ready().await;
@@ -480,7 +481,7 @@ async fn only_the_unknown_method_answer_means_unsupported() {
         RpcError::new(RemoteErrorCode::Closed, "gone"),
     );
     rig.ready().await;
-    assert_eq!(rig.bot_ids(), ["a"]);
+    assert!(rig.bot_ids().is_empty());
 }
 
 // ---------------------------------------------------------------------------
@@ -1071,6 +1072,43 @@ fn folders_answer() -> Value {
 }
 
 #[tokio::test(start_paused = true)]
+async fn bot_routine_grants_use_only_opaque_ids_and_an_explicit_default() {
+    let rig = Rig::new();
+    rig.host().bots = vec![bot("a", json!({}))];
+    rig.ready().await;
+    let mut answer = json!([{
+        "routine_id":"t1", "name":"Read\nnotes", "cron":"0 8 * * *", "workspace_id":"w1"
+    }]);
+    rig.host()
+        .answers
+        .insert("bot.routines.list".into(), answer.clone());
+    let rows = rig.client.bot_routines("a").await.unwrap();
+    assert_eq!(rows[0].name, "Read notes");
+    assert_eq!(rig.calls("bot.routines.list"), [json!({ "bot_id": "a" })]);
+    answer[0]["workspace_id"] = Value::Null;
+    rig.host()
+        .answers
+        .insert("bot.routine.set_workspace".into(), answer);
+    let rows = rig
+        .client
+        .set_bot_routine_workspace(BotRoutineSetWorkspaceParams {
+            bot_id: "a".into(),
+            routine_id: rows[0].routine_id.clone(),
+            expected_workspace_id: rows[0].workspace_id.clone(),
+            workspace_id: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(rows[0].workspace_id, None);
+    assert_eq!(
+        rig.calls("bot.routine.set_workspace"),
+        [json!({
+            "bot_id":"a", "routine_id":"t1", "workspace_id":null, "expected_workspace_id":"w1"
+        })]
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn the_folders_of_a_bot_are_asked_for_by_its_id_and_what_comes_back_is_cleaned() {
     let rig = Rig::new();
     rig.host().bots = vec![bot("a", json!({}))];
@@ -1165,11 +1203,14 @@ async fn each_change_of_folders_is_one_request_that_names_what_it_changes_and_an
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_desktop_from_before_bots_is_not_asked_about_folders() {
+async fn a_failed_directory_blocks_folder_operations() {
     let rig = Rig::new();
-    rig.host().supported = false;
+    rig.host().fail_with.insert(
+        "bots.watch".into(),
+        RpcError::new(RemoteErrorCode::Timeout, "timed out"),
+    );
     rig.ready().await;
-    assert_eq!(rig.client.bots(), BotsState::Unsupported);
+    assert_eq!(rig.client.bots(), BotsState::Unavailable);
 
     let errors = [
         rig.client.bot_workspaces("a").await.unwrap_err(),

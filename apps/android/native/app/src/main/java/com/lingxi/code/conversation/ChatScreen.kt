@@ -102,7 +102,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.lingxi.code.R
 import com.lingxi.code.bindings.client.AskUserQuestionAnswersDto
 import com.lingxi.code.components.LXIcon
@@ -1047,7 +1046,7 @@ private fun EmptyState(compact: Boolean, modifier: Modifier = Modifier) {
         Text(
             stringResource(R.string.chat_start_new_conversation),
             color = t.text,
-            fontSize = 20.sp,
+            style = MaterialTheme.typography.titleLarge,
             fontWeight = FontWeight.SemiBold,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,

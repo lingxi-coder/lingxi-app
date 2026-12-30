@@ -166,7 +166,7 @@ export function TeamDetailsDrawer({ snapshot, width: controlledWidth, defaultWid
       {conversationOnly && conversation?.description ? <p className="tw-profile-description">{conversation.description}</p> : null}
       {toolsFor && (link || onOpenSettings || workspace?.api.datasets) ? <div className="tw-channel-tools">
         {onOpenSettings ? <button type="button" aria-haspopup="dialog" onClick={event => onOpenSettings(event.currentTarget)}>
-          {t(channel ? 'tw_channel_settings' : 'tw_conversation_settings')}
+          <Icon name="sliders" size={16} />{t(channel ? 'tw_channel_settings' : 'tw_conversation_settings')}
         </button> : null}
         {workspace?.api.datasets && team && !snapshot.offline && <DataPermissions
           key={JSON.stringify([uid, team.id, team.generation, toolsFor.id, toolsFor.channelMemberGenerations?.['user:' + uid]])}

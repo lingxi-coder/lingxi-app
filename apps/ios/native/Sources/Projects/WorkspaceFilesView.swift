@@ -214,7 +214,7 @@ struct WorkspaceFilesView: View {
                     Button {
                         run { try await onSelect(activePath); dismiss() }
                     } label: { Text(selectionTitle).frame(maxWidth: .infinity, minHeight: 44) }
-                    .buttonStyle(.borderedProminent).disabled(busy || loading || !canMutate())
+                    .accentButtonStyle().disabled(busy || loading || !canMutate())
                     .padding().accessibilityIdentifier("workspace.browser.choose")
                 }
             }
@@ -305,7 +305,7 @@ struct WorkspaceFilesView: View {
                 Button { navigate(paths.guestHome) } label: { Image(systemName: "house") }
                 let components = activePath.dropFirst(paths.guestHome.count).split(separator: "/").map(String.init)
                 ForEach(Array(components.enumerated()), id: \.offset) { index, item in
-                    Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.secondary)
+                    Image(systemName: "chevron.forward").font(.caption2).foregroundStyle(.secondary)
                     Button(item) { navigate(paths.guestHome + "/" + components.prefix(index + 1).joined(separator: "/")) }.lineLimit(1)
                 }
             }.padding(.horizontal).frame(minHeight: 44)
@@ -582,6 +582,7 @@ struct WorkspaceFilesView: View {
 }
 
 private struct FileEntryLabel: View {
+    @Environment(\.theme) private var theme
     let entry: WorkspaceDirectoryEntry
     let repository: WorkspaceDirectoryRepository
     let grid: Bool
@@ -590,7 +591,7 @@ private struct FileEntryLabel: View {
     var body: some View {
         Group {
             if grid { VStack(spacing: 8) { icon.frame(height: 70); text }.frame(maxWidth: .infinity).padding().background(.quaternary.opacity(0.5), in: .rect(cornerRadius: 14)) }
-            else { HStack(spacing: 12) { icon.frame(width: 36, height: 44); text; Spacer(); if entry.isDirectory { Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary) } }.frame(minHeight: 48) }
+            else { HStack(spacing: 12) { icon.frame(width: 36, height: 44); text; Spacer(); if entry.isDirectory { Image(systemName: "chevron.forward").font(.caption).foregroundStyle(.secondary) } }.frame(minHeight: 48) }
         }
         .overlay(alignment: .topTrailing) { if selected { Image(systemName: "checkmark.circle.fill").foregroundStyle(.tint) } }
         .task(id: entry.path + String(entry.modified.timeIntervalSince1970)) {
@@ -601,7 +602,7 @@ private struct FileEntryLabel: View {
     }
     @ViewBuilder private var icon: some View {
         if let thumbnail, let image = UIImage(data: thumbnail) { Image(uiImage: image).resizable().scaledToFit().accessibilityHidden(true) }
-        else { Image(systemName: entry.symbol).font(grid ? .largeTitle : .title2).foregroundStyle(entry.isDirectory ? Color.accentColor : .secondary).accessibilityHidden(true) }
+        else { Image(systemName: entry.symbol).font(grid ? .largeTitle : .title2).foregroundStyle(entry.isDirectory ? theme.accent : .secondary).accessibilityHidden(true) }
     }
     private var text: some View {
         VStack(alignment: grid ? .center : .leading, spacing: 3) {

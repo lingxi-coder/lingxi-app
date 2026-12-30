@@ -199,10 +199,10 @@ struct MessageBubble: View, Equatable {
                             Text(isUserExpanded
                                 ? String(localized: "chat_run_collapse")
                                 : String(localized: "chat_run_expand"))
-                                .font(.system(size: 11.5, weight: .medium))
+                                .font(.footnote.weight(.medium))
                                 .foregroundColor(t.accent)
                         }
-                        .frame(minHeight: 28)
+                        .frame(minHeight: 44)
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -237,10 +237,10 @@ struct MessageBubble: View, Equatable {
                                 Text(isAssistantExpanded
                                     ? String(localized: "chat_run_collapse")
                                     : String(localized: "chat_run_expand"))
-                                    .font(.system(size: 11.5, weight: .medium))
+                                    .font(.footnote.weight(.medium))
                                     .foregroundColor(t.accent)
                             }
-                            .frame(minHeight: 28)
+                            .frame(minHeight: 44)
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
@@ -398,14 +398,13 @@ private struct StructuredAIBlocks: View {
         HStack(spacing: 8) {
             LXIcon(name: .branch, size: 12, color: t.text3, stroke: 1.7)
             Text(String(localized: "chat_compacted \(before) \(after)"))
-                .font(.system(size: 12))
+                .font(.footnote)
                 .foregroundColor(t.text3)
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
         .background(t.surface)
         .clipShape(Capsule())
-        .overlay(Capsule().stroke(t.border, lineWidth: 0.5))
     }
 
 }
@@ -481,7 +480,7 @@ private struct StructuredToolBlock: View {
             if isExpanded {
                 if let detail, !detail.isEmpty {
                     Text(detail)
-                        .font(.system(size: 11.5, design: .monospaced))
+                        .font(.footnote.monospaced())
                         .foregroundStyle(t.text2)
                         .fixedSize(horizontal: false, vertical: true)
                         .textSelection(.enabled)
@@ -493,7 +492,7 @@ private struct StructuredToolBlock: View {
                 }
                 if detailWasTruncated {
                     Text("chat_tool_body_truncated")
-                        .font(.system(size: 11))
+                        .font(.footnote)
                         .foregroundStyle(t.text4)
                         .padding(.leading, 26)
                 }
@@ -515,12 +514,12 @@ private struct StructuredToolBlock: View {
             LXIcon(name: icon, size: 18, color: iconColor, stroke: 1.65)
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
-                    .font(.system(size: 13, weight: .medium))
+                    .font(.subheadline.weight(.medium))
                     .foregroundStyle(t.text)
                     .multilineTextAlignment(.leading)
                 if !summary.isEmpty {
                     Text(summary)
-                        .font(.system(size: 12))
+                        .font(.footnote)
                         .foregroundStyle(t.text3)
                         .lineLimit(2)
                         .multilineTextAlignment(.leading)
@@ -635,21 +634,22 @@ private struct MDBlockView: View, Equatable {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
                 Text(language.flatMap { $0.isEmpty ? nil : $0 } ?? String(localized: "drawer_tab_code"))
-                    .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                    .font(.footnote.monospaced().weight(.medium))
                     .foregroundStyle(t.text3)
                 Spacer()
                 Button {
                     UIPasteboard.general.string = code
                 } label: {
                     Label(String(localized: "chat_message_copy"), systemImage: "doc.on.doc")
-                        .font(.system(size: 11.5))
+                        .font(.footnote.weight(.medium))
+                        .frame(minHeight: 44)
+                        .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
-                .foregroundStyle(t.text3)
+                .foregroundStyle(t.accent)
                 .accessibilityLabel(String(localized: "chat_copy_code"))
             }
             .padding(.horizontal, 12)
-            .padding(.vertical, 9)
             Divider().overlay(t.border)
             if diagram {
                 MermaidDiagram(source: code)
@@ -668,8 +668,7 @@ private struct MDBlockView: View, Equatable {
             }
         }
         .background(t.surface)
-        .clipShape(.rect(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).stroke(t.border, lineWidth: 0.5))
+        .clipShape(.rect(cornerRadius: 12))
     }
 
     // A text block: paragraphs and list items, each with inline spans.
@@ -1231,7 +1230,7 @@ private struct UserMessageActions: View {
             }
             .accessibilityIdentifier("conversation.message.user.copy")
         }
-        .font(.system(size: 11))
+        .font(.footnote)
         .foregroundStyle(t.text3)
     }
 }

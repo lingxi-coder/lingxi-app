@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct ModelDetailsSheet: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.dismiss) private var dismiss
     @Environment(\.theme) private var t
 
@@ -13,15 +14,15 @@ struct ModelDetailsSheet: View {
                 Section {
                     VStack(alignment: .leading, spacing: 6) {
                         Text(details.preferredDisplayName ?? ModelDisplay.modelName(for: details.modelId))
-                            .font(.system(size: 20, weight: .semibold))
+                            .font(.title3.weight(.semibold))
                             .foregroundStyle(t.text)
                         if let description = details.description {
                             Text(description)
-                                .font(.system(size: 13))
+                                .font(.callout)
                                 .foregroundStyle(t.text3)
                         }
                         Text("\((details.preferredProviderLabel ?? ModelDisplay.providerName(for: details.providerId))) · \(details.modelId)")
-                            .font(.system(size: 12, design: .monospaced))
+                            .font(.footnote.monospaced())
                             .foregroundStyle(t.text3)
                             .textSelection(.enabled)
                     }
@@ -97,7 +98,7 @@ struct ModelDetailsSheet: View {
             if !details.reasoning.options.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(String(localized: "model_detail_options"))
-                        .font(.system(size: 12, weight: .medium))
+                        .font(.footnote.weight(.semibold))
                         .foregroundStyle(t.text3)
                     ForEach(Array(details.reasoning.options.enumerated()), id: \.offset) { _, option in
                         Text(
@@ -105,7 +106,7 @@ struct ModelDetailsSheet: View {
                                 ? ModelDetailFormat.reasoningSelectionLabel(option.selection)
                                 : String(localized: "model_detail_session_only \(ModelDetailFormat.reasoningSelectionLabel(option.selection))")
                         )
-                        .font(.system(size: 13))
+                        .font(.callout)
                         .foregroundStyle(t.text)
                     }
                 }
@@ -131,12 +132,12 @@ struct ModelDetailsSheet: View {
                 if !pricing.tiers.isEmpty {
                     VStack(alignment: .leading, spacing: 8) {
                         Text(String(localized: "model_detail_pricing_tiers"))
-                            .font(.system(size: 12, weight: .medium))
+                            .font(.footnote.weight(.semibold))
                             .foregroundStyle(t.text3)
                         ForEach(Array(pricing.tiers.enumerated()), id: \.offset) { _, tier in
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(String(localized: "model_detail_price_range \(tier.contextThresholdTokens.formatted()) \(tier.maxInputTokens.map { $0.formatted() } ?? "∞")"))
-                                    .font(.system(size: 13, weight: .medium))
+                                    .font(.callout.weight(.medium))
                                     .foregroundStyle(t.text)
                                 Text(
                                     [
@@ -149,7 +150,7 @@ struct ModelDetailsSheet: View {
                                         .compactMap { $0 }
                                         .joined(separator: " · ")
                                 )
-                                .font(.system(size: 12))
+                                .font(.footnote)
                                 .foregroundStyle(t.text3)
                             }
                             .padding(.vertical, 2)
@@ -158,7 +159,7 @@ struct ModelDetailsSheet: View {
                 }
             } else {
                 Text(String(localized: "model_detail_no_price"))
-                    .font(.system(size: 13))
+                    .font(.callout)
                     .foregroundStyle(t.text3)
             }
         }
@@ -181,9 +182,9 @@ struct ModelDetailsSheet: View {
         if let value = value(rawValue) {
             LabeledContent(label) {
                 Text(value)
-                    .font(.system(size: 13))
+                    .font(.body)
                     .foregroundStyle(t.text2)
-                    .multilineTextAlignment(.trailing)
+                    .multilineTextAlignment(typeSize.isAccessibilitySize ? .leading : .trailing)
                     .textSelection(.enabled)
             }
         }

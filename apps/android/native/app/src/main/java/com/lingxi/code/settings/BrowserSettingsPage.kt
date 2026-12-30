@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -22,7 +23,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.lingxi.code.R
 import com.lingxi.code.components.LXToggle
 import com.lingxi.code.computeruse.ComputerUseFeatureProvider
@@ -94,9 +94,9 @@ fun BrowserSettingsPage(onOpenComputerUse: () -> Unit) {
             )
         }
         if (feature.available) {
-            Text(stringResource(R.string.settings_browser_saved_note), color = t.text3, fontSize = 13.sp)
+            Text(stringResource(R.string.settings_browser_saved_note), color = t.text3, style = MaterialTheme.typography.bodySmall)
             if (sessionRunning) {
-                Text(stringResource(R.string.settings_browser_stop_to_change), color = t.text2, fontSize = 13.sp)
+                Text(stringResource(R.string.settings_browser_stop_to_change), color = t.text2, style = MaterialTheme.typography.bodySmall)
                 Button(
                     onClick = { feature.stop(context) },
                     modifier = Modifier.fillMaxWidth().sizeIn(minHeight = 48.dp),

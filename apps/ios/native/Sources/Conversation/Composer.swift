@@ -1187,7 +1187,7 @@ struct ComposerInputSurface<Content: View>: View {
     @ViewBuilder let content: Content
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
         VStack(alignment: .leading, spacing: 6) { content }
             .padding(.horizontal, 10).padding(.top, 12).padding(.bottom, 6)
             .background {
@@ -1197,11 +1197,12 @@ struct ComposerInputSurface<Content: View>: View {
                     shape.fill(.regularMaterial)
                     shape.fill(theme.composerBg.opacity(0.82))
                 }
+                if focused { shape.fill(theme.accent.opacity(0.06)) }
             }
             .overlay {
-                shape.strokeBorder(contrast == .increased ? theme.text : focused ? theme.borderStrong : theme.border,
-                                   lineWidth: 1)
-                    .allowsHitTesting(false)
+                if contrast == .increased {
+                    shape.strokeBorder(theme.text, lineWidth: 1).allowsHitTesting(false)
+                }
             }
             .shadow(color: .black.opacity(theme.isDark ? 0.12 : 0.04), radius: 12, y: 4)
             .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: focused)

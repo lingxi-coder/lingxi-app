@@ -27,7 +27,7 @@ struct TeamDataPrompt: View {
                         Text(pending.label)
                         Text(verbatim: pending.title).lineLimit(1)
                         Spacer()
-                        Image(systemName: "chevron.right").font(.caption)
+                        Image(systemName: "chevron.forward").font(.caption)
                     }.font(.subheadline).padding(.horizontal).frame(minHeight: 44)
                 }.accessibilityIdentifier("teams.data.pending")
             }

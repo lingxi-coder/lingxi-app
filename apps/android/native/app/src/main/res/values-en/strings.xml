@@ -968,9 +968,9 @@
     <string name="settings_app_open_terminal_detail">Supports Shortcuts and the lingxi://open_terminal deep link</string>
     <string name="settings_appearance">Appearance</string>
     <string name="settings_appearance_dark">Dark</string>
-    <string name="settings_appearance_dark_sub">Midnight purple, low saturation</string>
+    <string name="settings_appearance_dark_sub">Always use the dark appearance.</string>
     <string name="settings_appearance_light">Light</string>
-    <string name="settings_appearance_light_sub">Warm paper white, translucent cards</string>
+    <string name="settings_appearance_light_sub">Always use the light appearance.</string>
     <string name="settings_auto">Auto</string>
     <string name="settings_auto_recall">Auto Recall</string>
     <string name="settings_auto_recall_sub">Automatically recalls relevant snippets for every question</string>

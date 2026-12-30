@@ -52,30 +52,25 @@ struct TeamsBanner: View {
     }
 }
 
-extension Color {
-    static let conversationUnread = Color(red: 9 / 255, green: 111 / 255, blue: 193 / 255)
-}
-
-/// The count on a row, a section header or the team switcher: `99+` above 99. The text is `.caption2.bold()`: bold text only needs
-/// 3:1 against the accent (4.02:1 light, 3.65:1 dark) where semibold caption text would need 4.5:1 (U7).
+/// Keep the badge legible when a dark appearance uses a light accent.
 struct TeamsUnreadBadge: View {
-    @ScaledMetric(relativeTo: .caption2) private var minSide: CGFloat = 20
+    @Environment(\.theme) private var theme
+    @ScaledMetric(relativeTo: .footnote) private var minSide: CGFloat = 22
     let count: Int
     var manual = false
-    var color: Color = .accentColor
 
     var body: some View {
         if let text = TeamsText.badge(count) {
             Text(text)
-                .font(.caption2.bold())
+                .font(.footnote.weight(.semibold))
                 .monospacedDigit()
-                .foregroundStyle(.white)
+                .foregroundStyle(theme.windowBg)
                 .padding(.horizontal, 6)
                 .frame(minWidth: minSide, minHeight: minSide)
-                .background(color, in: Capsule())
+                .background(theme.accent, in: Capsule())
                 .accessibilityLabel(Text("tabs_badge_unread \(count)"))
         } else if manual {
-            Circle().fill(color)
+            Circle().fill(theme.accent)
                 .frame(width: minSide / 2, height: minSide / 2)
                 .accessibilityElement()
                 .accessibilityLabel(Text("inbox_unread"))

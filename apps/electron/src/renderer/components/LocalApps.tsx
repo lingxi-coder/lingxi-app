@@ -94,8 +94,8 @@ export function LocalApps({ visible, onCreate, onDevelopmentBlocked, canDevelop 
   const selectedApp = apps.find(app => app.id === selected);
   return <>
     {visible && <ErrorBanner bridge={{ error: error || null, clearError: dismissError }}/>}
-    <section className="local-app-library" aria-label={tr('apps_title')} style={{ '--apps-background': t.stageBg, '--apps-text': t.text, '--apps-muted': t.text3, '--apps-surface': t.surface, '--apps-border': t.border, '--apps-accent': t.accent, '--apps-error': t.danger } as CSSProperties}>
-    <header className="local-app-library-header"><h1>{tr('apps_library')}</h1><button className="local-app-create-primary" onClick={onCreate}><span aria-hidden="true">＋</span>{tr('apps_create')}</button></header>
+    <section className="local-app-library" aria-label={tr('apps_title')} style={{ '--apps-background': t.stageBg, '--apps-text': t.text, '--apps-muted': t.text3, '--apps-surface': t.surface, '--apps-border': t.border, '--apps-accent': t.accent, '--apps-tint': t.accentBg, '--apps-ok': t.ok, '--apps-error': t.danger } as CSSProperties}>
+    <header className="local-app-library-header"><h1>{tr('apps_library')}</h1><button className="local-app-create-primary" onClick={onCreate}><Icon name="plus" size={16} />{tr('apps_create')}</button></header>
     <div className="local-app-library-toolbar">
       <label className="local-app-search"><Icon name="search" size={16}/><span className="sr-only">{tr('desktop_apps_search')}</span><input type="search" placeholder={tr('desktop_apps_search')} value={query} onChange={event => setQuery(event.target.value)} onKeyDown={event => { if (event.key === 'Escape') setQuery(''); }}/></label>
       <button type="button" onClick={() => { dismissError(); void refresh(); }}>{tr('apps_refresh')}</button>
@@ -117,7 +117,7 @@ export function LocalApps({ visible, onCreate, onDevelopmentBlocked, canDevelop 
             ? <p className="local-app-update">{tr('desktop_apps_update', app.revision)}</p> : null}
         <div className="local-app-actions"><button disabled={Boolean(canDevelop && app.marketOrigin && !app.authoring?.sourceDirectory && !app.manifest.remix?.allowed)} onClick={() => { if (requireDevelopment()) void act(app.id, () => app.marketOrigin && !app.authoring?.sourceDirectory ? appsApi().remix(app.id) : appsApi().edit(app.id)); }}>{app.marketOrigin && !app.authoring?.sourceDirectory && canDevelop ? 'Customize' : tr('desktop_modify')}</button>
           {app.manifest.capabilities?.includes('agent') && <button onClick={() => setAgentSettings(app.id)}>Agent</button>}
-          <details><summary aria-label={`Manage ${app.name}`}>•••</summary><div className="local-app-menu">
+          <details><summary aria-label={`Manage ${app.name}`}><Icon name="more" size={17} /></summary><div className="local-app-menu">
             <span className="local-app-menu-version">v{app.revision}</span>
             <button onClick={() => { setSelected(selected === app.id ? null : app.id); }}>{tr('desktop_logs')}</button>
             <button onClick={() => void act(app.id, () => appsApi().restart(app.id))}>{tr('desktop_restart')}</button>

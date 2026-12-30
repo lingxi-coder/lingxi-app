@@ -968,9 +968,9 @@
     <string name="settings_app_open_terminal_detail">ショートカットと lingxi://open_terminal ディープリンクに対応</string>
     <string name="settings_appearance">外観</string>
     <string name="settings_appearance_dark">ダーク</string>
-    <string name="settings_appearance_dark_sub">ミッドナイトパープル + 低彩度</string>
+    <string name="settings_appearance_dark_sub">常にダークモードを使用します。</string>
     <string name="settings_appearance_light">ライト</string>
-    <string name="settings_appearance_light_sub">温かみのある紙のような白 + 半透明カード</string>
+    <string name="settings_appearance_light_sub">常にライトモードを使用します。</string>
     <string name="settings_auto">自動</string>
     <string name="settings_auto_recall">自動検索</string>
     <string name="settings_auto_recall_sub">質問のたびに関連する内容を自動的に呼び出します</string>

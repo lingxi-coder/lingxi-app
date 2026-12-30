@@ -2,6 +2,7 @@ import SwiftUI
 import UIKit
 
 struct ProviderAccountsPage: View {
+    @Environment(\.theme) private var theme
     let providerId: String
     let executionBindingId: String
     var providerName: String = ""
@@ -45,7 +46,7 @@ struct ProviderAccountsPage: View {
                         if index > 0 {
                             Button("provider_account_move_first", systemImage: "arrow.up.to.line") {
                                 reorder(from: IndexSet(integer: index), to: 0, rows: rows, generation: generation, revision: revision)
-                            }.tint(.accentColor)
+                            }.tint(theme.accent)
                         }
                     }
                     .moveDisabled(pendingOrder != nil)
@@ -328,7 +329,7 @@ struct ProviderAccountSummary: View {
             let used = window.usedPercent.formatted() + "%"
             Text(title + " · " + String(localized: "provider_account_usage_used \(used)"))
                 .fontWeight(.medium).monospacedDigit()
-            ProgressView(value: window.usedPercent, total: 100).tint(window.usedPercent == 100 ? theme.statusTesting : Color.accentColor)
+            ProgressView(value: window.usedPercent, total: 100).tint(window.usedPercent == 100 ? theme.statusTesting : theme.accent)
                 .accessibilityHidden(true)
             if let reset = window.resetsAt {
                 let time = Date(timeIntervalSince1970: reset / 1000).formatted(.dateTime.month().day().hour().minute())

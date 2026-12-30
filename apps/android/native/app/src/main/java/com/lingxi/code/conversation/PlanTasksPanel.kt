@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -27,7 +28,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.lingxi.code.R
 import com.lingxi.code.components.UiTags
 import com.lingxi.code.theme.LingXiTheme
@@ -82,14 +82,14 @@ internal fun PlanTasksPanel(
             Text(
                 text = stringResource(R.string.chat_plan_title),
                 color = t.text3,
-                fontSize = 11.5f.sp,
+                style = MaterialTheme.typography.bodySmall,
                 fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.weight(1f),
             )
             Text(
                 text = "${tasks.count { it.state == PlanTaskStateUi.Completed }}/${tasks.size}",
                 color = t.text4,
-                fontSize = 11.5f.sp,
+                style = MaterialTheme.typography.bodySmall,
             )
         }
         window.visible.forEach { task -> PlanTaskRow(task) }
@@ -97,7 +97,7 @@ internal fun PlanTasksPanel(
             Text(
                 text = stringResource(R.string.chat_plan_overflow_prefix_label, clause),
                 color = t.text4,
-                fontSize = 12.sp,
+                style = MaterialTheme.typography.bodySmall,
             )
         }
     }
@@ -122,13 +122,12 @@ private fun PlanTaskRow(task: PlanTaskUi) {
             .semantics { contentDescription = "$stateLabel ${task.subject}" },
         verticalAlignment = Alignment.Top,
     ) {
-        Text(text = task.state.glyph, color = glyphColor, fontSize = 12.5f.sp)
+        Text(text = task.state.glyph, color = glyphColor, style = MaterialTheme.typography.bodySmall)
         Spacer(Modifier.width(8.dp))
         Text(
             text = task.subject,
             color = if (task.state == PlanTaskStateUi.Completed) t.text4 else t.text2,
-            fontSize = 12.5f.sp,
-            lineHeight = (12.5f * 1.45f).sp,
+            style = MaterialTheme.typography.bodySmall,
             textDecoration = if (task.state == PlanTaskStateUi.Completed) {
                 TextDecoration.LineThrough
             } else {

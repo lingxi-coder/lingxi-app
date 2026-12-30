@@ -18,6 +18,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -37,7 +38,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.repeatOnLifecycle
@@ -404,11 +404,11 @@ internal fun RemoteSessionScreen(
             }
             Column(Modifier.weight(1f)) {
                 Text(if (approvalOnly) stringResource(R.string.permission_request_title) else state.session.title,
-                    color = t.text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                    color = t.text, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, maxLines = 1)
                 val modeLabel = meta.sessionMode?.let { sessionModeLabel(it) }
-                Text(listOfNotNull(botName, hostName, modeLabel).joinToString(" · "), color = t.text3, fontSize = 12.sp, maxLines = 1)
+                Text(listOfNotNull(botName, hostName, modeLabel).joinToString(" · "), color = t.text3, style = MaterialTheme.typography.bodySmall, maxLines = 1)
                 if (!reattaching && !approvalOnly && meta.sessionMode != null && meta.phase != RemoteSessionPhaseFfi.LIVE) {
-                    state.statusLine?.let { Text(it, color = t.text3, fontSize = 12.sp, maxLines = 2) }
+                    state.statusLine?.let { Text(it, color = t.text3, style = MaterialTheme.typography.bodySmall, maxLines = 2) }
                 }
             }
             val bot = manager.botOfThread(hostId, sessionId)
@@ -472,7 +472,7 @@ internal fun RemoteSessionScreen(
             if (meta.hasOlder) {
                 Text(
                     stringResource(if (meta.loadingOlder) R.string.remote_loading_older else R.string.remote_load_older),
-                    color = t.accent, fontSize = 13.sp,
+                    color = t.accent, style = MaterialTheme.typography.bodySmall,
                     modifier = Modifier.fillMaxWidth().clickable(enabled = !meta.loadingOlder) {
                         scope.launch { runCatching { remote.source.loadOlder() } }
                     }.padding(vertical = 8.dp),

@@ -43,11 +43,14 @@
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 6px 10px 14px;
+  flex-wrap: wrap;
+  padding: 6px 6px 14px;
 }
 .scheduled-tasks-toolbar h1 {
   margin: 0;
-  font-size: 19px;
+  font-size: 1.1875rem;
+  line-height: 1.25;
+  overflow-wrap: anywhere;
   font-weight: 600;
   letter-spacing: -.3px;
 }
@@ -97,7 +100,7 @@
   width: min(38rem, calc(100% - 2rem));
   padding: 20px;
   border: 1px solid var(--scheduled-border);
-  border-radius: 14px;
+  border-radius: 16px;
   background: var(--scheduled-bg);
   color: var(--scheduled-text);
 }
@@ -146,8 +149,16 @@
   background: transparent;
   font-size: 13px;
 }
-.scheduled-search:focus-within {
+.scheduled-tasks :is(input, textarea)::placeholder {
+  color: var(--scheduled-muted);
+  opacity: 1;
+}
+.scheduled-search:focus-within,
+.scheduled-setup-fields :is(input, textarea, select):focus,
+.scheduled-dataset-dialog :is(input, textarea):focus {
   outline: none;
+  background-color: var(--scheduled-tint);
+  caret-color: var(--scheduled-accent);
 }
 .scheduled-filter {
   display: block;
@@ -187,9 +198,19 @@
   position: relative;
   border-radius: 11px;
 }
-.scheduled-job-row:hover,.scheduled-job-row.selected {
-  background: var(--scheduled-hover);
+.scheduled-job-row:hover { background: var(--scheduled-hover); }
+.scheduled-job-row.selected,
+.scheduled-master .scheduled-toolbar-actions button[aria-expanded=true] {
+  background: var(--scheduled-tint);
 }
+.scheduled-job-row.selected .scheduled-job-title,
+.scheduled-master .scheduled-toolbar-actions button[aria-expanded=true],
+.scheduled-master > .scheduled-create-button svg {
+  color: var(--scheduled-accent);
+}
+.scheduled-job-row.selected .scheduled-job-title,
+.scheduled-master > .scheduled-create-button { font-weight: 600; }
+.scheduled-job-row.selected .scheduled-suggestion-description { color: var(--scheduled-secondary); }
 .scheduled-suggestion {
   display: flex;
   align-items: center;
@@ -241,7 +262,7 @@
   width: 212px;
   padding: 6px;
   border: 1px solid var(--scheduled-border);
-  border-radius: 17px;
+  border-radius: 12px;
   background: var(--scheduled-bg);
   box-shadow: 0 8px 22px #0002,0 2px 4px #00000008;
 }
@@ -263,7 +284,7 @@
   background: var(--scheduled-border);
 }
 .scheduled-context-menu .scheduled-menu-delete {
-  color: #ed4245;
+  color: var(--scheduled-danger);
 }
 .scheduled-empty {
   margin: 12px 10px;
@@ -276,25 +297,24 @@
   flex: 1;
   min-width: 0;
   overflow-y: auto;
-  padding: clamp(64px,24vh,260px) 40px 48px;
+  padding: clamp(40px, 10vh, 112px) 40px 48px;
   text-align: center;
 }
 .scheduled-welcome-icon {
-  width: 58px;
-  height: 58px;
+  width: 56px;
+  height: 56px;
   display: grid;
   place-items: center;
-  margin: 0 auto 18px;
-  color: var(--scheduled-muted);
-}
-.scheduled-welcome-icon span {
-  font-size: 48px;
-  line-height: 1;
+  margin: 0 auto 16px;
+  border-radius: 16px;
+  color: var(--scheduled-accent);
+  background: var(--scheduled-tint);
 }
 .scheduled-welcome h2 {
   margin: 0 0 9px;
-  font-size: 21px;
-  font-weight: 500;
+  font-size: 1.25rem;
+  line-height: 1.25;
+  font-weight: 600;
   letter-spacing: -.5px;
 }
 .scheduled-welcome>p {
@@ -306,15 +326,16 @@
 .scheduled-suggestions {
   display: grid;
   grid-template-columns: repeat(2,minmax(0,1fr));
-  gap: 18px;
+  gap: 12px;
   max-width: 760px;
-  margin: 44px auto 0;
+  margin: 28px auto 0;
 }
 .scheduled-suggestions .scheduled-suggestion {
-  padding: 23px 20px;
-  border: 1px solid color-mix(in srgb,var(--scheduled-border) 65%,transparent);
-  border-radius: 25px;
-  min-height: 112px;
+  padding: 16px;
+  border: 1px solid var(--scheduled-border);
+  border-radius: 12px;
+  min-height: 96px;
+  overflow-wrap: anywhere;
   transition: background .15s;
 }
 .scheduled-suggestions .scheduled-suggestion:hover {
@@ -327,7 +348,8 @@
   text-align: center;
 }
 .scheduled-suggestions .scheduled-suggestion-copy>span:first-child {
-  font-size: 15px;
+  font-size: .875rem;
+  font-weight: 600;
 }
 .scheduled-suggestions .scheduled-suggestion-description {
   font-size: 13px;
@@ -400,7 +422,7 @@
   margin: 26px 0 0;
   background: transparent;
   border: 1px solid var(--scheduled-border);
-  border-radius: 18px;
+  border-radius: 12px;
   text-align: left;
 }
 .scheduled-card-icon {
@@ -436,7 +458,7 @@
   flex: 0 0 240px;
   padding: 18px;
   border: 1px solid var(--scheduled-border);
-  border-radius: 18px;
+  border-radius: 12px;
   box-shadow: 0 3px 12px #00000008;
   font-size: 12px;
   overflow-wrap: anywhere;
@@ -479,7 +501,11 @@
 }
 .scheduled-detail-editing {
   container-type: inline-size;
-  scroll-padding-bottom: 64px;
+  /* Leave room for the sticky submit button when tabbing through a short window. */
+  scroll-padding-bottom: 5rem;
+}
+.scheduled-detail-editing:has(.scheduled-setup-error) {
+  scroll-padding-bottom: min(40vh, 9rem);
 }
 .scheduled-history button {
   color: var(--scheduled-secondary);
@@ -495,6 +521,12 @@
   padding: 16px 0;
   border-top: 1px solid var(--scheduled-border);
 }
+.scheduled-history article[aria-current=true] {
+  margin-inline: -12px;
+  padding-inline: 12px;
+  background: var(--scheduled-tint);
+  border-radius: 12px;
+}
 .scheduled-history time {
   color: var(--scheduled-secondary);
   margin-left: 12px;
@@ -509,30 +541,47 @@
   inset: 0;
   background: #0005;
   display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
   place-items: center;
   z-index: 20;
 }
 .scheduled-confirm>div {
-  max-width: 360px;
-  padding: 24px;
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+  width: min(360px, calc(100% - 32px));
+  max-height: calc(100% - 32px);
+  overflow: auto;
+  overflow-wrap: anywhere;
+  padding: 22px;
   border-radius: 16px;
   background: var(--scheduled-bg);
   box-shadow: 0 8px 40px #0002;
 }
 .scheduled-confirm h2 {
-  font-size: 18px;
+  width: 100%;
+  font-size: 1.0625rem;
+  line-height: 1.3;
+  font-weight: 600;
 }
 .scheduled-confirm p {
+  width: 100%;
+  margin-bottom: 12px;
   color: var(--scheduled-secondary);
   line-height: 1.5;
 }
 .scheduled-confirm button {
   padding: 8px 12px;
-  margin-right: 8px;
-  border: 1px solid var(--scheduled-border);
+  border: 1px solid transparent;
   border-radius: 8px;
   color: var(--scheduled-text);
   background: var(--scheduled-hover);
+}
+.scheduled-confirm button:last-child {
+  font-weight: 600;
+  color: var(--scheduled-danger);
+  background: color-mix(in srgb, var(--scheduled-danger) 9%, transparent);
 }
 @container (min-width:1500px) {
   .scheduled-master {
@@ -592,7 +641,6 @@
   .scheduled-suggestions .scheduled-suggestion {
     padding: 14px 10px;
     gap: 8px;
-    border-radius: 16px;
   }
 }
 @media(prefers-reduced-motion:reduce) {
@@ -621,5 +669,17 @@
   overflow-wrap: anywhere;
 }
 .scheduled-tasks button:focus-visible, .scheduled-filter select:focus-visible {
-  box-shadow: inset 0 0 0 32px color-mix(in srgb, var(--scheduled-accent) 16%, transparent);
+  box-shadow: inset 0 0 0 100vmax var(--scheduled-tint);
+}
+.scheduled-tasks button:enabled:active {
+  transition: none;
+  opacity: .72;
+}
+@media (hover: none) {
+  .scheduled-job-row .scheduled-more { opacity: 1; }
+}
+@media (forced-colors: active), (prefers-contrast: more) {
+  .scheduled-tasks :is(button, input, select, textarea):focus-visible,
+  .scheduled-history article[aria-current=true] { outline: 2px solid Highlight; outline-offset: -2px; }
+  .scheduled-tasks :is(input, textarea, .scheduled-setup-group, .scheduled-suggestion) { border-color: currentColor; }
 }

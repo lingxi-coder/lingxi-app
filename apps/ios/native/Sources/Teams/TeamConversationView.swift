@@ -101,6 +101,7 @@ final class TeamDiscussionCache {
 /// Over a workspace pinned to a friendship (`workspace.pair`, docs/FRIENDS-CLIENTS.md D9) it is a friend's chat: the
 /// header is the friend, and the details button and the platform notice are left out. Everything else is the same.
 struct TeamConversationView: View {
+    @Environment(\.theme) private var theme
     @Environment(\.mainSectionIsActive) private var sectionActive
     @Environment(TeamsWorkspace.self) private var workspace
     @Environment(InboxStore.self) private var inbox
@@ -947,7 +948,7 @@ struct TeamConversationView: View {
                     .minimumHitTarget()
                     .background {
                         if unseen > 0 {
-                            Capsule().fill(Color.accentColor.opacity(0.16)).background(.background, in: Capsule())
+                            Capsule().fill(theme.accent.opacity(0.16)).background(.background, in: Capsule())
                         } else if reduceTransparency {
                             Capsule().fill(Color(uiColor: .secondarySystemGroupedBackground))
                         } else {

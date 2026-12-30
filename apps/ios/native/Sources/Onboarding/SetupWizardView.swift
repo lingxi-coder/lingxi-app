@@ -44,9 +44,8 @@ struct SetupWizardView: View {
                 .font(.body.weight(.semibold))
                 .frame(maxWidth: .infinity, minHeight: 32)
         }
-        .buttonStyle(.borderedProminent)
+        .accentButtonStyle()
         .controlSize(.large)
-        .tint(t.accent)
         .accessibilityIdentifier("onboarding.primaryAction")
         #if DEBUG && targetEnvironment(simulator)
         .onAppear {
@@ -73,10 +72,11 @@ struct SetupWizardView: View {
 
     // MARK: small building blocks
     private func badge(_ icon: LXIconName) -> some View {
-        LXIcon(name: icon, size: 30, color: .white, stroke: 1.9)
+        LXIcon(name: icon, size: 30, color: t.windowBg, stroke: 1.9)
             .frame(width: 66, height: 66)
             .background(t.accent)
-            .clipShape(RoundedRectangle(cornerRadius: 20))
+            .clipShape(.rect(cornerRadius: 16))
+            .accessibilityHidden(true)
             .padding(.bottom, 22)
     }
     private func wizH(_ text: String) -> some View {
@@ -85,7 +85,7 @@ struct SetupWizardView: View {
             .multilineTextAlignment(.center).padding(.bottom, 10)
     }
     private func wizSub(_ text: String) -> some View {
-        Text(text).font(.subheadline).lineSpacing(4)
+        Text(text).font(.body).lineSpacing(3)
             .foregroundStyle(t.text2)
             .multilineTextAlignment(.center).frame(maxWidth: 290).padding(.bottom, 26)
     }

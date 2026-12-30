@@ -17,18 +17,20 @@
 .desktop-terminal[data-resizing='true'] { transition: none; }
 .terminal-surface[hidden] { display: none; }
 .terminal-resizer { position: absolute; z-index: 3; top: -4px; left: 0; right: 0; height: 7px; cursor: ns-resize; touch-action: none; }
-.terminal-resizer:hover, .terminal-resizer:focus-visible { background: var(--terminal-hover); outline: none; }
+.terminal-resizer:hover { background: var(--terminal-hover); }
+.terminal-resizer:focus-visible, .desktop-terminal[data-resizing='true'] .terminal-resizer { background: var(--terminal-accent); outline: none; }
 .terminal-toolbar { display: flex; align-items: center; gap: 5px; height: 43px; flex-shrink: 0; padding: 5px 12px; }
 .terminal-tabs { display: flex; align-items: center; gap: 4px; min-width: 0; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
-.terminal-tab { display: flex; align-items: center; border-radius: 12px; color: var(--terminal-muted); flex-shrink: 0; }
-.terminal-tab[data-active='true'] { background: var(--terminal-hover); color: var(--terminal-text); }
+.terminal-tab { display: flex; align-items: center; border-radius: 8px; color: var(--terminal-muted); flex-shrink: 0; }
+.terminal-tab[data-active='true'] { background: var(--terminal-tint); color: var(--terminal-accent); font-weight: 600; }
 .terminal-tab > button:first-child { display: flex; align-items: center; gap: 9px; padding: 6px 4px 6px 10px; min-width: 80px; max-width: 250px; }
 .terminal-tab span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .desktop-terminal button { border: 0; color: inherit; background: transparent; font: inherit; font-size: 13px; cursor: pointer; }
 .desktop-terminal button:disabled { opacity: .4; cursor: default; }
-.desktop-terminal button:focus-visible { outline: none; background: var(--terminal-hover); border-radius: 7px; }
+.desktop-terminal button:focus-visible { outline: none; background: var(--terminal-tint); border-radius: 8px; }
+.desktop-terminal button:enabled:active { opacity: .7; }
 @media (forced-colors: active) {
-  .desktop-terminal button:focus-visible { outline: 2px solid Highlight; outline-offset: -2px; }
+  .desktop-terminal button:focus-visible, .terminal-resizer:focus-visible { outline: 2px solid Highlight; outline-offset: -2px; }
 }
 .terminal-icon-button { display: grid; place-items: center; width: 30px; height: 30px; border-radius: 7px; color: var(--terminal-muted) !important; flex-shrink: 0; }
 .terminal-icon-button:hover { background: var(--terminal-hover); color: var(--terminal-text) !important; }
@@ -38,7 +40,7 @@
 .terminal-emulator { flex: 1; min-height: 0; overflow: hidden; }
 .terminal-emulator .xterm { height: 100%; }
 .terminal-error, .terminal-exit-status { font-size: 12px; padding: 5px 18px; flex-shrink: 0; }
-.terminal-error { color: #d75b65; }
+.terminal-error { color: var(--terminal-error); overflow-wrap: anywhere; }
 .terminal-exit-status { color: var(--terminal-muted); }
 .terminal-exit-status button { text-decoration: underline; }
 .terminal-empty { padding: 12px 18px; font-size: 13px; color: var(--terminal-muted); }

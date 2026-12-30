@@ -91,7 +91,7 @@ private struct HostedServiceRow: View {
                     .foregroundStyle(service.available ? Color.green : Color.secondary)
             }
             Spacer(minLength: 8)
-            Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary).accessibilityHidden(true)
+            Image(systemName: "chevron.forward").font(.caption).foregroundStyle(.tertiary).accessibilityHidden(true)
         }
         .contentShape(Rectangle())
     }
@@ -362,7 +362,7 @@ private struct HostedServiceSessionView: View {
     private func taskActions(_ task: TeamTask, approving: Bool) -> some View {
         if approving {
             Button { Task { await model.decide(approve: true) } } label: { Text("teams_approval_approve").minimumHitTarget(minWidth: 0) }
-                .buttonStyle(.borderedProminent)
+                .accentButtonStyle()
             Button { Task { await model.decide(approve: false) } } label: { Text("teams_approval_decline").minimumHitTarget(minWidth: 0) }
                 .buttonStyle(.bordered)
         }
@@ -413,6 +413,7 @@ private struct HostedServiceSessionView: View {
 }
 
 private struct HostedServiceMessageCell: View {
+    @Environment(\.theme) private var theme
     @Environment(\.locale) private var locale
     let message: TeamMessage
     let service: HostedServiceView
@@ -454,7 +455,7 @@ private struct HostedServiceMessageCell: View {
             }
             .padding(.horizontal, bot ? 0 : 12).padding(.vertical, bot ? 0 : 8)
             .background {
-                if !bot { RoundedRectangle(cornerRadius: 16).fill(Color.accentColor.opacity(0.06)) }
+                if !bot { RoundedRectangle(cornerRadius: 16).fill(theme.accent.opacity(0.06)) }
             }
             .frame(maxWidth: bot ? .infinity : 360, alignment: bot ? .leading : .trailing)
             // One element for VoiceOver, as in a Team's stream: author, tag, time and text, with Copy among its actions.

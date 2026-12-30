@@ -71,7 +71,7 @@ struct OfflineBanner: View {
                     .font(.subheadline.weight(.semibold))
                     .foregroundColor(t.text)
                 Text("chat_offline_detail")
-                    .font(.caption)
+                    .font(.footnote)
                     .foregroundColor(t.text2)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -79,20 +79,19 @@ struct OfflineBanner: View {
             if let onRetry {
                 Button(action: onRetry) {
                     Text("common_retry")
-                        .font(.caption.weight(.semibold))
-                        .foregroundColor(.white)
-                        .padding(.horizontal, 12).padding(.vertical, 6)
-                        .background(t.danger)
-                        .clipShape(Capsule())
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(t.accent)
+                        .padding(.horizontal, 12)
+                        .frame(minHeight: 44)
+                        .contentShape(.rect)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(InsetRowButtonStyle())
                 .accessibilityLabel("chat_retry_connection")
             }
         }
         .padding(.horizontal, 12).padding(.vertical, 10)
         .background(t.danger.opacity(0.10))
         .clipShape(RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).stroke(t.danger.opacity(0.40), lineWidth: 0.5))
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .contain)
     }
 }

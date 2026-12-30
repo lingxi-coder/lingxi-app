@@ -9,7 +9,7 @@ import { LiveBotCall, type LiveWire, type Offer, type LiveState } from './live-v
 
 export interface SpeechToolsProps<T> {
   tr(key: string, ...args: string[]): string;
-  theme: { text: string; surface: string; accent: string };
+  theme: { text: string; surface: string; accent: string; accent2?: string; windowBg?: string; danger?: string };
   busy?: boolean;
   bind(api: SpeechInputApi, target: () => T | undefined): { port: DirectVoicePort; refresh(): void };
 
@@ -215,17 +215,24 @@ function SpeechDialog<T>({ raw, tr, theme: t, busy: blocked, bind, api, disabled
     modal.current?.close();
     release(); close();
   };
+  // Both surfaces are portaled outside the workspace that supplies the Teams palette.
+  const speechStyle = {
+    color: t.text, background: t.surface, '--bot-accent': t.accent2 ?? t.accent,
+    '--bot-on-accent': t.windowBg, '--bot-danger': t.danger,
+  } as React.CSSProperties;
   return <>
-    {minimized && <div className="bot-call-compact" style={{ color: t.text, background: t.surface }}>
+    {minimized && <div className="bot-call-compact" style={speechStyle}>
       <button type="button" onClick={() => { rawCall.current?.showChat(false); setMinimized(false); modal.current?.showModal(); }}>
         {name} · {tr(visiblePhase && ['ended', 'unconfirmed', 'stopping'].includes(visiblePhase)
           ? 'bots_input_' + visiblePhase : 'bots_input_muted')}
       </button>
       {accountNotice && <span role="alert">{accountNotice}</span>}
-      <button type="button" onClick={leave}>{tr(visiblePhase === 'ended' ? 'common_close' : 'bots_input_hangup')}</button>
+      <button type="button" data-hangup={visiblePhase !== 'ended'} onClick={leave}>
+        {tr(visiblePhase === 'ended' ? 'common_close' : 'bots_input_hangup')}
+      </button>
     </div>}
     <dialog ref={modal} className="bot-speech-dialog" onCancel={event => { event.preventDefault(); leave(); }}
-    aria-label={tr('bots_input_title')} style={{ color: t.text, background: t.surface, '--bot-accent': t.accent } as React.CSSProperties}>
+    aria-label={tr('bots_input_title')} style={speechStyle}>
     <header><strong>{tr('bots_input_title')}</strong><span>{name}</span>
       <button type="button" onClick={leave} aria-label={tr('common_close')}>×</button></header>
     {rawState && <section className="bot-call" data-phase={rawState.phase}>

@@ -9,7 +9,7 @@
   width: min(520px, 100%);
   max-height: calc(100dvh - 40px);
   padding: 24px 20px 20px;
-  border-radius: 22px;
+  border-radius: var(--ui-sheet-radius);
   background: color-mix(in srgb, var(--dialog-window) 98.5%, var(--dialog-text));
   box-shadow: 0 0 0 1px var(--dialog-border), 0 3px 8px rgba(0, 0, 0, .08);
 }
@@ -36,9 +36,8 @@
   border: 1px solid var(--dialog-border-strong);
   border-radius: 12px;
   background: var(--dialog-window);
-  transition: border-color 120ms ease;
+  transition: background-color 120ms ease;
 }
-.create-project-name:focus-within { border-color: #4488ff; box-shadow: 0 0 0 .25px #4488ff; }
 .create-project-name-icon { width: 40px; height: 100%; display: grid; place-items: center; flex: 0 0 auto; border-right: 1px solid var(--dialog-border); }
 .create-project-name input { width: 100%; min-width: 0; height: 100%; padding: 0 9px; border: 0; border-radius: 0 12px 12px 0; outline: none; background: transparent; color: var(--dialog-text); font: inherit; font-size: 14px; }
 .create-project-name input::placeholder { color: var(--dialog-text-3); opacity: 1; }
@@ -54,14 +53,20 @@
 .create-project-folder-copy { display: grid; gap: 3px; flex: 1; min-width: 0; }
 .create-project-folder-copy strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; font-weight: 550; }
 .create-project-folder-copy > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dialog-text-3); font-size: 11px; }
-.create-project-actions { display: flex; align-items: center; justify-content: flex-end; gap: 22px; margin-top: 32px; }
-.create-project-actions button { min-height: 32px; border: 0; font: inherit; font-size: 14px; cursor: pointer; }
+.create-project-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 10px; margin-top: 24px; }
+.create-project-actions button { min-height: 36px; border: 0; font: inherit; font-size: var(--ui-body-size); font-weight: 600; cursor: pointer; }
 .create-project-cancel { padding: 4px 7px; border-radius: 8px; background: transparent; color: var(--dialog-text-3); }
-.create-project-submit { min-width: 127px; padding: 5px 17px; border-radius: 10px; background: var(--dialog-text); color: var(--dialog-window); }
+.create-project-submit { min-width: 127px; padding: 5px 17px; border-radius: var(--ui-control-radius); background: var(--dialog-accent); color: var(--dialog-window); }
 .create-project-dialog button:disabled { cursor: default; }
 .create-project-dialog button:disabled:not(.create-project-submit) { opacity: .45; }
-.create-project-submit:disabled { opacity: 1; }
-.create-project-dialog button:focus-visible, .create-project-location-select select:focus-visible { outline: none; }
+.create-project-submit:disabled { opacity: .5; }
+.create-project-dialog button:focus-visible, .create-project-location-select select:focus-visible {
+  outline: none;
+  background: color-mix(in srgb, var(--dialog-accent) 14%, var(--dialog-window));
+  color: var(--dialog-text);
+}
+.create-project-dialog .create-project-submit:focus-visible { background: var(--dialog-text); color: var(--dialog-window); }
+.create-project-dialog button:enabled:active { opacity: .72; }
 .create-project-dialog button:not(:disabled):hover { filter: brightness(.92); }
 .create-project-error { margin: 12px 0 0; color: var(--dialog-danger); font-size: 12px; line-height: 1.5; }
 @media (max-width: 400px) {

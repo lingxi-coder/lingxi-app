@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { busy, phaseText, shortcut, type DesktopCommand, type DesktopView, type Target } from '../../shared/botDesktop';
 import type { BotsApi } from '../../shared/bots';
 import { translate, type DesktopLocale } from '../i18n/locale';
@@ -132,7 +132,10 @@ export function BotDesktop({ bot, api, session, settings, devices, ready, fullAc
   } : view;
   const label = (row: Target) => row.id === 'local' ? tr('desktop_computer_device_local') : row.name + ' · ' + row.id.slice(-8) + (row.executor ? ' / ' + row.executor : '');
   if (!api.desktop) return edit ? <p role="status" className="bots-muted">{tr('desktop_computer_bot_unavailable')}</p> : null;
-  return <section className={'bot-desktop' + (edit ? ' bd-edit' : '')} style={{ color: t.text, background: edit ? undefined : t.windowBg }}>
+  return <section className={'bot-desktop' + (edit ? ' bd-edit' : '')} style={{
+    color: t.text, background: edit ? undefined : t.windowBg,
+    '--bd-accent': t.accent, '--bd-tint': t.accentBg, '--bd-muted': t.text3, '--bd-danger': t.danger,
+  } as CSSProperties}>
     {!edit && <div className="bd-row"><button aria-expanded={open} onClick={() => setOpen(!open)}>
       {tr('desktop_computer_title')} {open ? '−' : '+'}</button>
       {open && devices && <button onClick={devices}>{tr('desktop_computer_bot_devices')}</button>}

@@ -51,7 +51,6 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.lingxi.code.R
 import com.lingxi.code.components.UiTags
 import com.lingxi.code.theme.LingXiTheme
@@ -158,19 +157,19 @@ internal fun ToolCallView(
                 Text(
                     text = rowTitle,
                     color = if ((open && !hasImages) || focused || hovered) t.text else if (isSkill) t.text2 else t.text3,
-                    fontSize = 13.sp,
+                    style = MaterialTheme.typography.bodySmall,
                     fontWeight = if (isSkill) FontWeight.Normal else FontWeight.Medium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
                 if (isSkill && headline != null && collapsible) {
                     Text(headline, color = if (call.status == AgentToolStatus.Failed) t.danger else t.text3,
-                        fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
             if (denial == null && (call.status == AgentToolStatus.Failed || call.status == AgentToolStatus.Cancelled)) {
                 Spacer(Modifier.width(9.dp))
-                Text(statusLabel, color = toolCallStatusColor(call.status), fontSize = 12.sp, maxLines = 1)
+                Text(statusLabel, color = toolCallStatusColor(call.status), style = MaterialTheme.typography.bodySmall, maxLines = 1)
             }
             if (collapsible) {
                 Spacer(Modifier.width(9.dp))
@@ -415,7 +414,7 @@ internal fun ToolResultContent(call: ToolCallUi) {
         modifier = Modifier.testTag("conversation.tool-detail.${call.id}"),
         footer = {
             if (denial != null) {
-                if (shell) Text(stringResource(R.string.tool_denied_exit_unknown), color = t.text3, fontSize = 12.sp)
+                if (shell) Text(stringResource(R.string.tool_denied_exit_unknown), color = t.text3, style = MaterialTheme.typography.bodySmall)
             } else {
                 com.lingxi.code.components.LXIcon(
                     when (call.status) {
@@ -424,7 +423,7 @@ internal fun ToolResultContent(call: ToolCallUi) {
                         AgentToolStatus.Failed, AgentToolStatus.Cancelled -> com.lingxi.code.components.LXIconName.X
                         AgentToolStatus.Running -> com.lingxi.code.components.LXIconName.Clock
                     }, size = 13.dp, color = t.text3)
-                Text(toolCallStatusLabel(call.status), color = t.text3, fontSize = 12.sp)
+                Text(toolCallStatusLabel(call.status), color = t.text3, style = MaterialTheme.typography.bodySmall)
             }
         },
     ) {
@@ -467,9 +466,9 @@ internal fun ToolResultContent(call: ToolCallUi) {
     }
     if (denial != null) {
         Column(Modifier.fillMaxWidth().padding(bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(stringResource(R.string.tool_denied_reason), color = t.text2, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+            Text(stringResource(R.string.tool_denied_reason), color = t.text2, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
             SelectionContainer { Text(denial.reason, color = t.text3, style = MaterialTheme.typography.bodyMedium) }
-            if (display.bodyTruncated) Text(stringResource(R.string.chat_tool_body_truncated), color = t.text4, fontSize = 12.sp)
+            if (display.bodyTruncated) Text(stringResource(R.string.chat_tool_body_truncated), color = t.text4, style = MaterialTheme.typography.bodySmall)
         }
     }
 }
@@ -487,7 +486,7 @@ internal fun ToolDetailPanel(
     val maxHeight = (LocalConfiguration.current.screenHeightDp * 0.55f).dp.coerceAtMost(384.dp)
     Column(modifier.fillMaxWidth().padding(top = 6.dp, bottom = 8.dp)
         .clip(shape).background(t.surfaceHover).border(1.dp, t.border, shape)) {
-        Text(label, Modifier.padding(start = 14.dp, top = 10.dp, end = 14.dp), color = t.text2, fontSize = 13.sp)
+        Text(label, Modifier.padding(start = 14.dp, top = 10.dp, end = 14.dp), color = t.text2, style = MaterialTheme.typography.bodySmall)
         Column(Modifier.fillMaxWidth().heightIn(max = maxHeight).verticalScroll(rememberScrollState())
             .padding(horizontal = 14.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp), content = content)
         if (footer != null) Row(Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, bottom = 10.dp),

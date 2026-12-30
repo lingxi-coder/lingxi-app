@@ -77,6 +77,7 @@ struct CronRootView: View {
 }
 
 private struct CronListView: View {
+    @Environment(\.theme) private var theme
     @Bindable var repository: CronRepository
     @State private var filter = "all"
     @State private var query = ""
@@ -119,7 +120,7 @@ private struct CronListView: View {
                     } label: {
                         HStack(alignment: .top, spacing: 12) {
                             Image(systemName: scoped.task.status == .completed ? "checkmark.circle" : scoped.task.status == .paused ? "pause.circle" : "circle")
-                                .foregroundStyle(scoped.task.status == .active ? Color.accentColor : Color.secondary)
+                                .foregroundStyle(scoped.task.status == .active ? theme.accent : Color.secondary)
                             VStack(alignment: .leading, spacing: 6) {
                                 Text(scoped.task.automation.name ?? scoped.task.prompt.firstCronLine ?? scoped.task.id)
                                     .foregroundStyle(.primary).lineLimit(2)

@@ -40,7 +40,7 @@
 .transcript-tool-group > .tool-group-trigger[aria-expanded] > .transcript-disclosure-chevron { opacity: .6; }
 .transcript-tool-group > .tool-group-trigger[aria-expanded]:is(:hover, :focus-visible, [aria-expanded='true']) > .transcript-disclosure-chevron { opacity: 1; }
 .transcript-tool-row .tool-disclosure-trigger:focus-visible,
-.transcript-tool-group > .tool-group-trigger:focus-visible { outline: 2px solid var(--tool-focus-ring); outline-offset: -2px; }
+.transcript-tool-group > .tool-group-trigger:focus-visible { outline: none; box-shadow: inset 0 0 0 2rem color-mix(in srgb, var(--tool-focus-ring) 14%, transparent); }
 .transcript-tool-row .tool-disclosure-trigger:active,
 .transcript-tool-group > .tool-group-trigger:active { opacity: .65; transition: none; }
 .transcript-tool-group .tool-group-summary-text { line-height: 1.5; }
@@ -88,7 +88,7 @@
   font-size: .8125rem;
   line-height: 1.6;
 }
-.tool-detail-content:focus-visible { outline: 2px solid var(--tool-panel-focus); outline-offset: -2px; border-radius: .375rem; }
+.tool-detail-content:focus-visible { outline: none; background: color-mix(in srgb, var(--tool-panel-focus) 10%, var(--tool-panel-background)); border-radius: .375rem; }
 .tool-detail-content .tool-result-text,
 .tool-detail-content .tool-result-command {
   margin: 0;

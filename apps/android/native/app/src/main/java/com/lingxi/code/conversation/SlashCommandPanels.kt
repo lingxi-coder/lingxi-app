@@ -30,7 +30,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.lingxi.code.R
 import com.lingxi.code.components.LXIcon
 import com.lingxi.code.components.LXIconName
@@ -43,7 +42,7 @@ private fun CommandSurface(title: String, maxHeight: Dp, onClose: () -> Unit, co
         .background(t.surface, RoundedCornerShape(16.dp))
         .border(.5.dp, t.borderStrong, RoundedCornerShape(16.dp))) {
         Row(Modifier.fillMaxWidth().padding(start = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(title, color = t.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+            Text(title, color = t.text, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
             IconButton(onClick = onClose) { LXIcon(LXIconName.X, size = 18.dp, color = t.text3, contentDescription = stringResource(R.string.common_close)) }
         }
         content()
@@ -57,9 +56,9 @@ internal fun SlashCommandResultPanel(output: ConversationCommandOutput, maxHeigh
         SelectionContainer(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())
             .padding(horizontal = 14.dp).semantics { liveRegion = if (output.isError) LiveRegionMode.Assertive else LiveRegionMode.Polite }
             .testTag("composer.command-result")) {
-            Text(output.text, color = if (output.isError) t.danger else t.text2, fontSize = 13.sp)
+            Text(output.text, color = if (output.isError) t.danger else t.text2, style = MaterialTheme.typography.bodySmall)
         }
-        Text(stringResource(R.string.slash_result_temporary), color = t.text3, fontSize = 11.sp, modifier = Modifier.padding(14.dp))
+        Text(stringResource(R.string.slash_result_temporary), color = t.text3, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(14.dp))
     }
 }
 
@@ -79,16 +78,16 @@ internal fun SlashCommandSuggestionPanel(commands: List<ConversationSlashCommand
                     .background(if (commands.getOrNull(selectedIndex) == command) t.selection else t.surface, RoundedCornerShape(12.dp))
                     .clickable { onSelect(command) }.padding(horizontal = 10.dp, vertical = 8.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("/${command.name}", color = t.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                        Text("/${command.name}", color = t.text, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                         Text(stringResource(when (command.messagePlacement()) {
                             SlashMessagePlacement.Messages -> R.string.slash_placement_messages
                             SlashMessagePlacement.Temporary -> R.string.slash_placement_temporary
                             SlashMessagePlacement.Conditional -> R.string.slash_placement_conditional
-                        }), color = t.text3, fontSize = 10.sp)
+                        }), color = t.text3, style = MaterialTheme.typography.bodySmall)
                     }
                     val description = command.menuDescription ?: command.description
-                    if (description.isNotBlank()) Text(description, color = t.text3, fontSize = 12.sp, maxLines = 2)
-                    command.argumentHint?.let { Text(it, color = t.text4, fontSize = 11.sp, maxLines = 1) }
+                    if (description.isNotBlank()) Text(description, color = t.text3, style = MaterialTheme.typography.bodySmall, maxLines = 2)
+                    command.argumentHint?.let { Text(it, color = t.text4, style = MaterialTheme.typography.bodySmall, maxLines = 1) }
                 }
             }
         }

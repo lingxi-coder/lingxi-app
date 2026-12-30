@@ -88,7 +88,7 @@ private fun ConversationDetailContent(key: String, state: ChatState, onClose: ()
     Column(Modifier.fillMaxSize().background(palette.surface).safeDrawingPadding().padding(20.dp)
         .verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Row(Modifier.fillMaxWidth()) {
-            Text(title, Modifier.weight(1f), color = palette.text, fontSize = 18.sp)
+            Text(title, Modifier.weight(1f), color = palette.text, style = MaterialTheme.typography.titleMedium)
             IconButton(onClick = onClose) {
                 LXIcon(LXIconName.X, color = palette.text3,
                     contentDescription = stringResource(R.string.chat_run_collapse))
@@ -100,7 +100,7 @@ private fun ConversationDetailContent(key: String, state: ChatState, onClose: ()
             agent != null -> {
                 com.lingxi.code.theme.AgentAvatar(agent.agentId, Modifier.size(48.dp))
                 Text(listOfNotNull(agent.agentId, agent.agentType, agent.model, agent.status, agent.reportStatusText(), agent.latestActivity)
-                    .filter(String::isNotBlank).joinToString("\n\n"), color = palette.text2, fontSize = 15.sp)
+                    .filter(String::isNotBlank).joinToString("\n\n"), color = palette.text2, style = MaterialTheme.typography.bodyMedium)
                 if (agent.agentId != "main" && !state.sessionTransitioning && state.sessionReady) {
                     key(state.session.id, agent.agentId) {
                         AgentTranscriptDetail(agent.agentId, state.agentTranscripts[agent.agentId], onLoadAgentTranscript)
@@ -109,7 +109,7 @@ private fun ConversationDetailContent(key: String, state: ChatState, onClose: ()
             }
             task != null -> {
                 Text(listOfNotNull(task.taskId, taskStatusText(task.status), task.error).joinToString("\n\n"),
-                    color = palette.text2, fontSize = 15.sp, lineHeight = 24.sp)
+                color = palette.text2, style = MaterialTheme.typography.bodyMedium, lineHeight = 24.sp)
                 if (readTaskOutput != null && state.sessionReady && !state.sessionTransitioning) {
                     if (task.canMessage && sendTaskMessage != null) {
                         key(state.session.id, task.taskId) { TaskMessageComposer(task.taskId, sendTaskMessage) }

@@ -1,11 +1,12 @@
 package com.lingxi.code.conversation
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.layout.Row
@@ -29,7 +30,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.lingxi.code.R
 import com.lingxi.code.components.LXIcon
 import com.lingxi.code.components.LXIconName
@@ -72,9 +72,10 @@ internal fun NewChatBar(
     val density = LocalDensity.current
     val labelStyle = androidx.compose.material3.MaterialTheme.typography.bodyMedium
     val modeLabels = NewChatModes.map { sessionModeLabel(it) }
+    val workspaceLabel = workspaceName.ifBlank { stringResource(R.string.session_details_workspace) }
     val requiredWidth = with(density) {
         (modeLabels.sumOf { measurer.measure(it, labelStyle, maxLines = 1).size.width } +
-            measurer.measure(workspaceName, labelStyle, maxLines = 1).size.width).toDp()
+            measurer.measure(workspaceLabel, labelStyle, maxLines = 1).size.width).toDp()
     } + 190.dp
     BoxWithConstraints(modifier.fillMaxWidth()) {
         val compact = maxWidth < requiredWidth
@@ -97,9 +98,8 @@ internal fun NewChatBar(
                         .heightIn(min = 48.dp)
                         .clip(shape)
                         .background(if (active) tint.copy(alpha = 0.16f) else t.surface)
-                        .border(0.5.dp, if (active) tint.copy(alpha = 0.45f) else t.border, shape)
                         .testTag(UiTags.newChatMode(option.wireValue))
-                        .clickable(enabled = modeSelectionEnabled) { onSelectMode(option) }
+                        .selectable(selected = active, enabled = modeSelectionEnabled, role = Role.Tab) { onSelectMode(option) }
                         .padding(horizontal = 14.dp, vertical = 8.dp),
                 ) {
                     if (!compact) Box(Modifier.size(7.dp).clip(CircleShape).background(tint))
@@ -108,21 +108,21 @@ internal fun NewChatBar(
                     else Text(
                         text = sessionModeLabel(option),
                         color = if (active) tint else t.text2,
-                        fontSize = androidx.compose.material3.MaterialTheme.typography.bodyMedium.fontSize,
+                        style = labelStyle,
                         fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
                     )
                 }
             }
             if (compact) Spacer(Modifier.weight(1f))
             val capsuleShape = RoundedCornerShape(50)
-            val capsuleLabel = stringResource(R.string.new_chat_workspace_a11y, workspaceName)
+            val capsuleLabel = stringResource(R.string.new_chat_workspace_a11y, workspaceLabel)
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 modifier = (if (compact) Modifier.widthIn(min = 48.dp) else Modifier.weight(1f))
                     .heightIn(min = 48.dp)
                     .clip(capsuleShape)
-                    .border(0.5.dp, t.border, capsuleShape)
+                    .background(t.surface)
                     .testTag(UiTags.NEW_CHAT_WORKSPACE)
                     .semantics { contentDescription = capsuleLabel }
                     .clickable(onClick = onPickWorkspace)
@@ -130,9 +130,9 @@ internal fun NewChatBar(
             ) {
                 LXIcon(name = LXIconName.Folder, size = 14.dp, color = t.text3, stroke = 1.7f)
                 if (!compact) Text(
-                    text = workspaceName,
+                    text = workspaceLabel,
                     color = t.text2,
-                    fontSize = androidx.compose.material3.MaterialTheme.typography.bodyMedium.fontSize,
+                    style = labelStyle,
                     fontWeight = FontWeight.Medium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,

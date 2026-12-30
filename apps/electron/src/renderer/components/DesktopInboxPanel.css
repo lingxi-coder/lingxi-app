@@ -1,8 +1,38 @@
 .desktop-inbox-panel { display:flex; flex-direction:column; flex:1; min-height:0; min-width:0; color:var(--text); }
 .desktop-inbox-panel .lx-inbox-heading { padding: 4px 2px; }
-.desktop-inbox-panel .lx-inbox-heading h2 { font-size: .9375rem; }
-.desktop-inbox-preferences { font-size:12px; }
-.desktop-inbox-preferences p,.desktop-inbox-sign-in { color:var(--text3); line-height:1.5; font-size:12px; margin:7px 0; }
+.desktop-inbox-panel .lx-inbox-heading h2 { font-size: 1.0625rem; font-weight: 600; line-height: 1.3; overflow-wrap: anywhere; }
+.desktop-inbox-panel .lx-inbox-menu {
+  min-inline-size: 0;
+  grid-template-columns: minmax(0, 1fr);
+  padding: .375rem;
+  border-radius: .75rem;
+  border-color: var(--teams-line);
+  background: var(--teams-surface);
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+}
+.desktop-inbox-panel .lx-inbox-menu :is(button, summary) {
+  min-block-size: 2rem;
+  padding: .375rem .5rem;
+  border-radius: .5rem;
+}
+.desktop-inbox-panel .lx-inbox-menu button[aria-pressed='true'] {
+  background: var(--teams-selected);
+  color: var(--teams-accent-text);
+  font-weight: 600;
+}
+.desktop-inbox-panel .lx-inbox-menu :is(button:enabled, summary):hover { background: var(--teams-hover); }
+.desktop-inbox-panel .lx-inbox-menu :is(button:enabled, summary):is(:active, :focus-visible) {
+  background: var(--teams-accent);
+  color: var(--teams-accent-fg);
+}
+.desktop-inbox-preferences { font-size: .8125rem; }
+.desktop-inbox-preferences summary { margin-inline: -.5rem; }
+.desktop-inbox-preferences label { border-radius: .5rem; min-block-size: 2rem; padding-block: .25rem; }
+.desktop-inbox-preferences label:has(input:focus-visible) { background: var(--teams-selected); }
+.desktop-inbox-preferences input { flex: none; margin-block-start: .2rem; accent-color: var(--teams-accent); }
+.desktop-inbox-preferences p, .desktop-inbox-sign-in { color: var(--teams-muted); line-height: 1.5; font-size: .75rem; margin: .375rem 0; }
+.desktop-inbox-preferences [role='alert'] { color: var(--teams-danger); }
 .desktop-inbox-sign-in { padding:8px 12px; }
 .desktop-inbox-toast-announcement {
   position: absolute;
@@ -66,13 +96,13 @@
   inline-size: 2rem;
   block-size: 2rem;
   border-radius: .625rem;
-  color: var(--desktop-accent);
+  color: var(--teams-accent-text);
   background: color-mix(in srgb, var(--desktop-accent) 12%, transparent);
 }
 
 .desktop-inbox-toast-copy { overflow-wrap: anywhere; }
 .desktop-inbox-toast-copy strong { display: block; font-size: .875rem; font-weight: 600; line-height: 1.35; }
-.desktop-inbox-toast-copy > span { display: block; margin: .125rem 0 0; color: var(--text3); font-size: .8125rem; line-height: 1.4; }
+.desktop-inbox-toast-copy > span { display: block; margin: .125rem 0 0; color: var(--teams-muted); font-size: .8125rem; line-height: 1.4; }
 
 .desktop-inbox-toast button {
   display: grid;
@@ -113,12 +143,23 @@
   .desktop-inbox-toast { animation: none; }
 }
 
-@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+@media (pointer: coarse) {
+  .desktop-inbox-panel .lx-inbox-menu :is(button, summary, label),
+  .desktop-inbox-toast button { min-block-size: 44px; }
+  .desktop-inbox-toast .desktop-inbox-toast-dismiss { inline-size: 44px; }
+}
+
+@media (prefers-contrast: more), (forced-colors: active) {
+  .desktop-inbox-panel .lx-inbox-menu, .desktop-inbox-toast { border-color: currentColor; }
+  .desktop-inbox-panel .lx-inbox-menu :is(button, summary, input):focus-visible,
+  .desktop-inbox-toast button:focus-visible { outline: 2px solid Highlight; outline-offset: -2px; }
+}
+
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
   .desktop-inbox-toast { background: var(--desktop-surface); backdrop-filter: none; }
 }
 
 @media (prefers-contrast: more) {
-  .desktop-inbox-toast { border-color: var(--text); }
   .desktop-inbox-toast-copy > span,
   .desktop-inbox-toast .desktop-inbox-toast-dismiss { color: var(--text); }
 }

@@ -22,6 +22,7 @@ extension View {
 
 /// Mount each section on first use. Switching sections retains navigation, search and editor state.
 struct TabShell<Chat: View, Code: View, Cron: View, Settings: View>: View {
+    @Environment(\.theme) private var theme
     @Environment(AppState.self) private var app
     @Environment(InboxStore.self) private var inbox
     @Environment(TeamsWorkspace.self) private var teams
@@ -126,7 +127,7 @@ struct TabShell<Chat: View, Code: View, Cron: View, Settings: View>: View {
             .padding(.bottom, 8)
         }
         .frame(maxHeight: .infinity)
-        .background(Color(uiColor: .secondarySystemBackground).ignoresSafeArea())
+        .background(theme.sidebarBg.ignoresSafeArea())
         .accessibilityElement(children: .contain)
         .accessibilityLabel("tabs_navigation_a11y")
         .accessibilityIdentifier("navigation.drawer")
@@ -147,7 +148,10 @@ struct TabShell<Chat: View, Code: View, Cron: View, Settings: View>: View {
                         else { navigation.userSelectedTab(tab) }
                     } label: {
                         HStack(spacing: 14) {
-                            Image(systemName: tab.symbol).frame(width: 24)
+                            Image(systemName: tab.symbol)
+                                .foregroundStyle(selected ? theme.accent : theme.text2)
+                                .frame(width: 24)
+                                .accessibilityHidden(true)
                             Text(tab.title).font(LXTypography.body.weight(selected ? .semibold : .regular))
                             Spacer(minLength: 0)
                             if tab == .teams {
@@ -157,16 +161,15 @@ struct TabShell<Chat: View, Code: View, Cron: View, Settings: View>: View {
                                 }
                                 Image(systemName: teamsExpanded ? "chevron.down" : "chevron.forward")
                                     .font(.caption.weight(.semibold)).foregroundStyle(.secondary).accessibilityHidden(true)
-                            } else if let count = badge(tab), let text = TabLogic.tabBadgeText(count) {
-                                Text(text).font(.caption.weight(.semibold))
+                            } else if let count = badge(tab), count > 0 {
+                                TeamsUnreadBadge(count: count)
                                     .accessibilityLabel(tab == .bots ? Text("remote_bot_waiting \(count)") : Text("tabs_badge_unread \(count)"))
                             }
                         }
                         .padding(.horizontal, 14).frame(maxWidth: .infinity, minHeight: 48)
-                        .background(selected ? Color.accentColor.opacity(0.12) : .clear, in: .rect(cornerRadius: 10))
                         .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(InsetRowButtonStyle(selected: selected))
                     .accessibilityAddTraits(selected ? .isSelected : [])
                     .accessibilityValue(teamsExpanded ? Text("teams_section_expanded") : Text("teams_section_collapsed"), isEnabled: tab == .teams)
                     .accessibilityIdentifier("tab." + tab.rawValue)
@@ -189,7 +192,7 @@ struct TabShell<Chat: View, Code: View, Cron: View, Settings: View>: View {
                 }
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(InsetRowButtonStyle(selected: navigation.selectedTab == .notifications))
         .accessibilityLabel(Text(AppTab.notifications.title))
         .accessibilityValue(Text("tabs_badge_unread \(count)"), isEnabled: count > 0)
         .accessibilityAddTraits(navigation.selectedTab == .notifications ? .isSelected : [])
@@ -215,10 +218,9 @@ struct TabShell<Chat: View, Code: View, Cron: View, Settings: View>: View {
                             if let mark = unreadByTeam[team.id] { TeamsUnreadBadge(count: mark.count, manual: mark.manual) }
                         }
                         .padding(.horizontal, 10).frame(maxWidth: .infinity, minHeight: 44)
-                        .background(selected ? Color.accentColor.opacity(0.12) : .clear, in: .rect(cornerRadius: 8))
                         .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(InsetRowButtonStyle(selected: selected))
                     .accessibilityAddTraits(selected ? .isSelected : [])
                     .accessibilityIdentifier("navigation.team." + team.id)
                 }
@@ -281,20 +283,11 @@ private struct DrawerAccountButton: View {
             .padding(.vertical, 8)
             .contentShape(.rect(cornerRadius: 12))
         }
-        .buttonStyle(DrawerAccountButtonStyle())
+        .buttonStyle(InsetRowButtonStyle(selected: selected))
         .accessibilityLabel(Text(title))
         .accessibilityValue(Text(subtitle))
         .accessibilityAddTraits(selected ? .isSelected : [])
         .accessibilityIdentifier("tab.settings")
-    }
-}
-
-private struct DrawerAccountButtonStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label.background(
-            Color(uiColor: configuration.isPressed ? .secondarySystemFill : .tertiarySystemFill),
-            in: .rect(cornerRadius: 12)
-        )
     }
 }
 

@@ -97,7 +97,7 @@ struct InviteFriendsSheet: View {
             } else if friends.cardsFailed && friends.list.isEmpty {
                 TeamsStateView(systemImage: "exclamationmark.triangle", title: "friends_title", message: "friends_load_error") {
                     Button("common_retry") { friends.reload() }
-                        .buttonStyle(.borderedProminent)
+                        .accentButtonStyle()
                 }
                 .listRowSeparator(.hidden).listRowBackground(Color.clear)
                 .accessibilityIdentifier("friends.invite.failed")

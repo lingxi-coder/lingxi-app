@@ -230,8 +230,8 @@ internal fun AccountCredentials(
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         val colors = MaterialTheme.colorScheme
         val fieldColors = TextFieldDefaults.colors(
-            focusedContainerColor = colors.secondaryContainer,
-            unfocusedContainerColor = colors.surfaceContainer,
+            focusedContainerColor = LingXiTheme.palette.selection,
+            unfocusedContainerColor = LingXiTheme.palette.groupedSurface,
             focusedIndicatorColor = Color.Transparent,
             unfocusedIndicatorColor = Color.Transparent,
             disabledIndicatorColor = Color.Transparent,

@@ -144,11 +144,12 @@
   font: inherit;
 }
 
-.local-app-datasets .local-app-datasets-panel :is(select, textarea, input:not([type='checkbox'])):focus-visible {
-  background-color: var(--apps-active);
+.local-app-datasets .local-app-datasets-panel :is(select, textarea, input:not([type='checkbox'])):focus {
+  background-color: var(--apps-tint);
+  caret-color: var(--apps-text);
 }
 
-.local-app-datasets .local-app-datasets-panel input[type='checkbox'] { accent-color: var(--apps-text); }
+.local-app-datasets .local-app-datasets-panel input[type='checkbox'] { accent-color: var(--apps-accent); }
 .local-app-datasets-panel label:has(> input[type='checkbox']:focus-visible) { background: var(--apps-active); }
 
 .personal-dataset-empty {
@@ -276,7 +277,7 @@
 .local-app-datasets .tw-dsw-detail { gap: 1rem; padding: 0; border: 0; background: transparent; }
 .local-app-datasets .tw-dsw-detail-head { flex-wrap: wrap; gap: .625rem 1rem; }
 .local-app-datasets .tw-dsw-detail-identity { flex: 1 1 14rem; }
-.local-app-datasets .tw-dsw-detail-head h2 { font-size: clamp(1.25rem, 2vw, 1.625rem); font-weight: 650; letter-spacing: -.025em; line-height: 1.2; }
+.local-app-datasets .tw-dsw-detail-head h2 { font-size: 1.25rem; font-weight: 600; letter-spacing: -.02em; line-height: 1.25; }
 .local-app-datasets .tw-dsw-detail-meta { margin-block-start: .25rem; color: var(--apps-muted); }
 .local-app-datasets .tw-dsw-detail-icon {
   display: grid;

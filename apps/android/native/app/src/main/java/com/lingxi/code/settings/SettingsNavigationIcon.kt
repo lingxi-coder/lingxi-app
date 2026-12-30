@@ -19,14 +19,15 @@ import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.runtime.Composable
 
 /** One Material icon family for every settings destination. */
 @Composable
 internal fun SettingsNavigationIcon(route: String) {
     val icon = when (route) {
-        SettingsRoutes.COMPUTER_USE -> return com.lingxi.code.components.LXIcon(com.lingxi.code.components.LXIconName.Computer)
-        SettingsRoutes.BROWSER -> return com.lingxi.code.components.LXIcon(com.lingxi.code.components.LXIconName.Globe)
+        SettingsRoutes.COMPUTER_USE -> return com.lingxi.code.components.LXIcon(com.lingxi.code.components.LXIconName.Computer, color = LocalContentColor.current)
+        SettingsRoutes.BROWSER -> return com.lingxi.code.components.LXIcon(com.lingxi.code.components.LXIconName.Globe, color = LocalContentColor.current)
         SettingsRoutes.GENERAL -> Icons.Outlined.Settings
         SettingsRoutes.APPEARANCE -> Icons.Outlined.Palette
         SettingsRoutes.VOICE -> Icons.Outlined.Mic

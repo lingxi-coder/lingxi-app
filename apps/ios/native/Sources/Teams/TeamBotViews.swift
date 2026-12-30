@@ -142,7 +142,7 @@ struct TeamBotCardView: View {
     @ViewBuilder private var actions: some View {
         if bot.selectable {
             Button(action: onMessage) { Text("teams_bot_message").minimumHitTarget(minWidth: 0) }
-                .buttonStyle(.borderedProminent)
+                .accentButtonStyle()
         }
         if let onList {
             Button(action: onList) { Label("teams_list_open", systemImage: "checklist").minimumHitTarget(minWidth: 0) }
@@ -341,7 +341,7 @@ struct TeamTaskCard: View {
             Button(action: onReply) {
                 Label("teams_message_reply", systemImage: "arrowshape.turn.up.left").minimumHitTarget(minWidth: 0)
             }
-            .buttonStyle(.borderedProminent)
+            .accentButtonStyle()
             .accessibilityIdentifier("teams.task.reply.\(task.taskId)")
         }
         if canCancel {
@@ -453,7 +453,7 @@ struct TeamApprovalCard: View {
 
     @ViewBuilder private var decisionButtons: some View {
         Button { decide(true) } label: { Text("teams_approval_approve").minimumHitTarget(minWidth: 0) }
-            .buttonStyle(.borderedProminent)
+            .accentButtonStyle()
             .accessibilityIdentifier("teams.approval.approve.\(waitId)")
         Button(role: .destructive) { decide(false) } label: { Text("teams_approval_decline").minimumHitTarget(minWidth: 0) }
             .buttonStyle(.bordered)

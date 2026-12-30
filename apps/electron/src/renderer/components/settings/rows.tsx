@@ -1,5 +1,6 @@
 import { tr } from '../../i18n/locale';
-import type { ReactNode } from 'react';
+import type { CSSProperties, ReactNode } from 'react';
+import './SettingsScreen.css';
 import { useT } from '../../theme/ThemeContext';
 import { rowState, type SettingsSnapshot } from './useEngineSettings';
 // Type-only: `EditableLayer` is a subtype of `Provenance` computed in
@@ -56,13 +57,27 @@ export function provenanceDescription(d: Provenance): string {
   return tr(PROVENANCE_DESCRIPTIONS[d]);
 }
 
+// Cards are also mounted outside Settings by standalone page views.
+export function settingsControlColors(t: ReturnType<typeof useT>): CSSProperties {
+  return {
+    '--settings-accent': t.accent,
+    '--settings-text': t.text,
+    '--settings-secondary': t.text2,
+    '--settings-muted': t.text3,
+    '--settings-selection': t.accentBg,
+    '--settings-fill': t.sidebarBg,
+    '--settings-segment': t.dark ? t.surfaceActive : t.surface,
+    '--settings-divider': t.border,
+  } as CSSProperties;
+}
+
 /** A group of settings rows: a rounded card whose rows are separated by hairlines inside it. */
 export function Card({ title, children }: { title?: string; children: ReactNode }) {
   const t = useT();
   return (
-    <div className="settings-group" style={{ marginBottom: 28 }}>
+    <div className="settings-group" style={{ ...settingsControlColors(t), marginBottom: '1.5rem' }}>
       {title && (
-        <div style={{ fontSize: 'var(--ui-body-size)', fontWeight: 'var(--ui-semibold-weight)', color: t.text2, marginBottom: 10 }}>{title}</div>
+        <h2 style={{ fontSize: 'var(--ui-body-size)', fontWeight: 'var(--ui-semibold-weight)', color: t.text, marginBottom: '.5rem', overflowWrap: 'anywhere' }}>{title}</h2>
       )}
       <div className="settings-card" style={{
         border: `0.5px solid ${t.border}`, borderRadius: 12,
@@ -82,18 +97,14 @@ export function Row({
 }) {
   const t = useT();
   return (
-    <div className="settings-row" style={{
-      display: 'flex', gap: 24, padding: '16px 18px',
-      alignItems: align === 'center' ? 'center' : 'flex-start',
-      borderTop: `0.5px solid ${t.border}`,
-    }}>
-      <div className="settings-row-label" style={{ flex: '1 1 180px', minWidth: 0 }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+    <div className="settings-row" style={{ alignItems: align === 'center' ? 'center' : 'flex-start' }}>
+      <div className="settings-row-label">
+        <div>
           <span style={{ fontSize: 'var(--ui-body-size)', fontWeight: 'var(--ui-medium-weight)', color: t.text }}>{title}</span>
           {badge}
         </div>
         {desc && (
-          <div style={{ fontSize: 'var(--ui-label-size)', color: t.text3, marginTop: 4, lineHeight: 1.5, maxWidth: 620 }}>
+          <div style={{ fontSize: 'var(--ui-label-size)', color: t.text3, marginTop: 2, lineHeight: 1.5, maxWidth: '68ch' }}>
             {desc}
           </div>
         )}
@@ -108,8 +119,8 @@ export function ProvenanceBadge({ destination }: { destination: Provenance }) {
   const t = useT();
   return (
     <span style={{
-      fontSize: 10.5, padding: '2px 7px', borderRadius: 5,
-      background: t.surfaceHover, color: t.text3, fontWeight: 600,
+      fontSize: '.6875rem', letterSpacing: '.01em', padding: '2px 7px', borderRadius: 5,
+      background: t.surfaceHover, color: t.text2, fontWeight: 500,
     }}>
       {provenanceLabel(destination)}
     </span>
@@ -137,8 +148,8 @@ export function MergedBadge() {
     <span
       title={tr('desktop_shell_merged_title')}
       style={{
-        fontSize: 10.5, padding: '2px 7px', borderRadius: 5,
-        background: t.surfaceHover, color: t.text3, fontWeight: 600,
+        fontSize: '.6875rem', letterSpacing: '.01em', padding: '2px 7px', borderRadius: 5,
+        background: t.surfaceHover, color: t.text2, fontWeight: 500,
       }}
     >
       {tr('settings_parity_merged_layers')}

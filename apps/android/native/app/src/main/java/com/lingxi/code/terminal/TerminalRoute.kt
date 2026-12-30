@@ -5,6 +5,9 @@
  */
 package com.lingxi.code.terminal
 
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.style.TextOverflow
 import com.lingxi.code.R
 
 import androidx.activity.compose.BackHandler
@@ -15,7 +18,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -28,7 +30,6 @@ import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
@@ -61,12 +62,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.lingxi.code.terminal.emulator.TerminalEmulator
 import com.lingxi.code.terminal.view.TerminalInputView
 import com.lingxi.code.terminal.view.TerminalNativeView
 import com.lingxi.code.terminal.view.rememberTerminalInputController
+import com.lingxi.code.theme.LXRadius
 import com.lingxi.code.theme.lingxiOutlinedColors
 
 private val TerminalBackground = Color.Black
@@ -150,12 +151,13 @@ fun TerminalScreen(
         if (state.keyboardVisible) input.showKeyboard() else input.hideKeyboard()
     }
 
+    val barHeight = maxOf(56.dp, (44 * LocalDensity.current.fontScale).dp)
     Box(modifier.fillMaxSize().background(TerminalBackground)) {
         Column(
             Modifier.fillMaxSize()
                 .windowInsetsPadding(WindowInsets.systemBars)
                 .imePadding()
-                .padding(top = 52.dp, bottom = 48.dp),
+                .padding(top = barHeight, bottom = 48.dp),
         ) {
             TerminalNativeView(
                 emulator = emulator,
@@ -184,7 +186,7 @@ fun TerminalScreen(
                 onAction(TerminalAction.Clear)
             },
             modifier = Modifier.align(Alignment.TopCenter)
-                .windowInsetsPadding(WindowInsets.systemBars),
+                .windowInsetsPadding(WindowInsets.systemBars).height(barHeight),
         )
         TerminalAccessoryBar(
             ctrlActive = state.ctrlActive,
@@ -198,13 +200,13 @@ fun TerminalScreen(
         state.errorMessage?.let {
             Text(
                 text = it,
-                color = MaterialTheme.colorScheme.error,
-                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onErrorContainer,
+                style = MaterialTheme.typography.bodySmall,
                 modifier = Modifier.align(Alignment.TopCenter)
                     .windowInsetsPadding(WindowInsets.systemBars)
                     .padding(horizontal = 16.dp)
-                    .padding(top = 54.dp)
-                    .background(Color(0xcc2b1111), RoundedCornerShape(6.dp))
+                    .padding(top = barHeight + 2.dp)
+                    .background(MaterialTheme.colorScheme.errorContainer, LXRadius.field)
                     .padding(8.dp),
             )
         }
@@ -220,13 +222,12 @@ private fun TerminalTopBar(
     modifier: Modifier,
 ) {
     Row(
-        modifier.fillMaxWidth().height(52.dp).background(TerminalBackground).padding(horizontal = 12.dp),
+        modifier.fillMaxWidth().background(TerminalBackground).padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         RoundIcon(Icons.Default.Close, stringResource(R.string.terminal_close), onClose)
-        Spacer(Modifier.weight(1f))
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(title, color = TerminalForeground, fontFamily = FontFamily.Monospace, fontSize = 15.sp, maxLines = 1)
+        Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(title, color = TerminalForeground, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(
                 stringResource(when (connection) {
                     TerminalConnectionState.IDLE -> R.string.terminal_status_idle
@@ -235,12 +236,11 @@ private fun TerminalTopBar(
                     TerminalConnectionState.FAILED -> R.string.terminal_status_failed
                     TerminalConnectionState.CLOSED -> R.string.terminal_status_closed
                 }),
-                color = if (connection == TerminalConnectionState.CONNECTED) TerminalAccent else Color.Gray,
-                fontFamily = FontFamily.Monospace,
-                fontSize = 9.sp,
+                color = if (connection == TerminalConnectionState.CONNECTED) TerminalAccent else Color(0xffb0b0b5),
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                style = MaterialTheme.typography.bodySmall,
             )
         }
-        Spacer(Modifier.weight(1f))
         RoundIcon(Icons.Default.CleaningServices, stringResource(R.string.terminal_clear), onClear, TerminalAccent)
     }
 }
@@ -253,7 +253,8 @@ private fun RoundIcon(
     tint: Color = TerminalForeground,
 ) {
     Box(
-        Modifier.size(36.dp).clip(CircleShape).background(Color(0xff2c2c2e)).clickable(onClick = onClick),
+        Modifier.size(48.dp).clip(CircleShape).clickable(onClick = onClick)
+            .padding(6.dp).background(KeyBackground, CircleShape),
         contentAlignment = Alignment.Center,
     ) {
         Icon(icon, description, tint = tint, modifier = Modifier.size(18.dp))
@@ -274,7 +275,7 @@ private fun TerminalAccessoryBar(
     }
     Row(
         modifier.fillMaxWidth().height(48.dp).background(AccessoryBackground)
-            .horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp, vertical = 7.dp),
+            .horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -303,13 +304,14 @@ private fun TerminalKey(
     onClick: () -> Unit,
 ) {
     Row(
-        Modifier.height(32.dp).clip(RoundedCornerShape(7.dp))
-            .background(if (active) Color(0xff007aff) else KeyBackground)
-            .clickable(onClick = onClick).padding(horizontal = 10.dp),
+        Modifier.height(48.dp).widthIn(min = 48.dp).clip(LXRadius.field)
+            .clickable(onClick = onClick).padding(vertical = 4.dp)
+            .background(if (active) MaterialTheme.colorScheme.primary else KeyBackground, LXRadius.field)
+            .padding(horizontal = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         icon?.let { Icon(it, null, tint = TerminalAccent, modifier = Modifier.size(13.dp)) }
-        Text(label, color = if (active) Color.White else TerminalAccent, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
+        Text(label, color = if (active) MaterialTheme.colorScheme.onPrimary else TerminalAccent, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
     }
 }

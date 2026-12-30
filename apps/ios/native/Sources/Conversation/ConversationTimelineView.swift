@@ -572,7 +572,7 @@ struct ConversationSkillInstructionsRow: View {
                     LXIcon(name: .sparkles, size: 16, color: t.text3, stroke: 1.6).frame(width: 20)
                     Text(name).font(.footnote.weight(.medium)).foregroundStyle(t.text2)
                         .lineLimit(1).truncationMode(.middle)
-                    Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                    Image(systemName: isExpanded ? "chevron.down" : "chevron.forward")
                         .font(.caption.weight(.semibold)).foregroundStyle(t.text3)
                         .accessibilityHidden(true)
                 }
@@ -630,7 +630,7 @@ private struct ConversationToolBatchRow: View {
                         if let status {
                             Text(status).font(.caption).foregroundStyle(t.text3).lineLimit(1).layoutPriority(1)
                         }
-                        Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                        Image(systemName: isExpanded ? "chevron.down" : "chevron.forward")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(t.text4)
                             .timelineChevron(

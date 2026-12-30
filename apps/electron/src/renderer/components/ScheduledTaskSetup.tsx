@@ -6,6 +6,7 @@ import { scopeName } from '../bridge/scheduledPresentation';
 import { localScheduledTimezone, localExpiryInput, scheduledTaskCron, scheduledTaskAdvice, scheduledTaskFromJob, type ScheduledCronJob, type ScheduledTaskDraft as Draft, type ScheduledTaskFrequency as Frequency, type ScheduledAutomation } from '../bridge/scheduledTaskDraft';
 import './ScheduledTaskSetup.css';
 import { currentLocale, tr } from '../i18n/locale';
+import { Icon } from './Icon';
 import { DateTimePicker } from './ui/DateTimePicker';
 
 export type ScheduledSession = { id: string; title: string; scopeId: string };
@@ -101,7 +102,7 @@ export function ScheduledTaskSetup({ initial, editingJob, folderId, scopeId, sco
         guarding the inputs. */}
     <header className="scheduled-setup-header">
       <h2>{tr(editingJob ? 'desktop_scheduled_edit' : 'desktop_scheduled_new_task')}</h2>
-      <button type="button" className="scheduled-setup-back" onClick={onBack} aria-label={tr('desktop_scheduled_close_details')}>×</button>
+      <button type="button" className="scheduled-setup-back" onClick={onBack} aria-label={tr('desktop_scheduled_close_details')}><Icon name="x" size={17} /></button>
     </header>
     <form onSubmit={saveTask}>
       <fieldset className="scheduled-setup-fields" disabled={saving || contextLoading}>

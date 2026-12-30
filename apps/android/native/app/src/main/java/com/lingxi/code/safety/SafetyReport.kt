@@ -12,6 +12,7 @@ import com.google.firebase.auth.FirebaseAuth
 import com.lingxi.code.R
 import com.lingxi.code.account.AccountTokens
 import com.lingxi.code.teams.TeamHttp
+import com.lingxi.code.theme.lingxiOutlinedColors
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import org.json.JSONObject
@@ -65,6 +66,7 @@ internal fun ReportDialog(kind: ReportKind, reference: String, close: () -> Unit
                         }
                     }
                     OutlinedTextField(value = details, enabled = !busy, minLines = 3, maxLines = 8,
+                        colors = lingxiOutlinedColors(),
                         onValueChange = { if (it.length <= 2000) details = it },
                         label = { Text(stringResource(R.string.safety_details)) },
                         supportingText = { Text("${body.length}/2000") })

@@ -195,7 +195,7 @@ struct TeamHeldCard: View {
             Button {
                 if case .send(let text)? = edit { keeper.approve(id, text: text) }
             } label: { Text("teams_message_send").minimumHitTarget(minWidth: 0) }
-                .buttonStyle(.borderedProminent)
+                .accentButtonStyle()
                 .disabled(!sendable(edit))
                 .accessibilityIdentifier("teams.held.send.\(id)")
             Button { editing = nil } label: { Text("common_cancel").minimumHitTarget(minWidth: 0) }
@@ -203,7 +203,7 @@ struct TeamHeldCard: View {
                 .accessibilityIdentifier("teams.held.cancel.\(id)")
         } else {
             Button { keeper.approve(id) } label: { Text("teams_approval_approve").minimumHitTarget(minWidth: 0) }
-                .buttonStyle(.borderedProminent)
+                .accentButtonStyle()
                 .accessibilityIdentifier("teams.held.approve.\(id)")
             Button { editing = reply.text } label: { Text("teams_message_edit").minimumHitTarget(minWidth: 0) }
                 .buttonStyle(.bordered)
@@ -314,15 +314,16 @@ struct TeamHeldListSheet: View {
 
 /// "Replies waiting" on the card of a Bot its viewer maintains: a button with the number of replies of the Bot that wait for them across every Chat, only while there are some.
 struct TeamHeldEntryLabel: View {
+    @Environment(\.theme) private var theme
     let count: Int
 
     var body: some View {
         HStack(spacing: 6) {
             Label("teams_held_waiting", systemImage: "tray.full")
             Text(verbatim: count > 99 ? "99+" : String(count))
-                .font(.caption2.weight(.bold)).monospacedDigit()
+                .font(.footnote.weight(.semibold)).monospacedDigit()
                 .padding(.horizontal, 6).padding(.vertical, 1)
-                .background(Color.accentColor.opacity(0.18), in: Capsule())
+                .background(theme.selection, in: Capsule())
                 .accessibilityHidden(true)
         }
         .minimumHitTarget(minWidth: 0)

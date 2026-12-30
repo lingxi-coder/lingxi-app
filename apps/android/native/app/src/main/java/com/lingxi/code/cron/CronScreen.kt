@@ -55,7 +55,6 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -348,7 +347,7 @@ fun CronScreen(
                     automation.statusReason?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                     OutlinedTextField(automation.name, { change(automation.change("name", it)) }, label = { Text(stringResource(R.string.cron_task_name)) }, singleLine = true, modifier = Modifier.fillMaxWidth(), colors = lingxiOutlinedColors())
                     OutlinedTextField(prompt, { prompt = it; dirty = true }, label = { Text(stringResource(R.string.cron_prompt_field_label)) }, minLines = 3, modifier = Modifier.fillMaxWidth(), colors = lingxiOutlinedColors())
-                    Text(stringResource(R.string.session_details_button), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
+                    Text(stringResource(R.string.session_details_button), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                     androidx.compose.material3.OutlinedCard(
                         modifier = Modifier.fillMaxWidth(),
                         shape = androidx.compose.foundation.shape.RoundedCornerShape(16.dp),
@@ -526,7 +525,7 @@ fun CronScreen(
                 OutlinedButton(onClick = { onOpenSession(run) }) { Text(stringResource(R.string.cron_open_chat)) }
             }
         }
-        Text(stringResource(R.string.cron_force_stop_notice), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp)
+        Text(stringResource(R.string.cron_force_stop_notice), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
     }
 }
 
@@ -598,9 +597,9 @@ private fun CronChoice(
                     .padding(horizontal = 16.dp, vertical = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(label, modifier = Modifier.padding(end = 16.dp), fontSize = 14.sp)
+                Text(label, modifier = Modifier.padding(end = 16.dp), style = MaterialTheme.typography.bodyMedium)
                 Text(choices.firstOrNull { it.first == value }?.second ?: fallbackLabel ?: value.ifBlank { stringResource(R.string.settings_parity_choose) },
-                    maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f), fontSize = 14.sp,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = androidx.compose.ui.text.style.TextAlign.End)
                 if (interactive) Text("⌄", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 10.dp))
@@ -652,7 +651,7 @@ private fun SchedulingSummary(state: AndroidCronRepositoryState) {
                     stringResource(R.string.cron_next_wake_fmt, formatEpochMs(it))
                 } ?: stringResource(R.string.cron_no_schedulable_tasks),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                fontSize = 12.sp,
+                style = MaterialTheme.typography.bodySmall,
             )
             Text(
                 stringResource(
@@ -665,7 +664,7 @@ private fun SchedulingSummary(state: AndroidCronRepositoryState) {
                     },
                 ),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                fontSize = 12.sp,
+                style = MaterialTheme.typography.bodySmall,
             )
         }
     }
@@ -692,7 +691,7 @@ private fun CronTaskCard(
                     text = CronAutomation.from(task.task).name.ifBlank { task.task.prompt.lineSequence().firstOrNull().orEmpty() }
                         .ifBlank { task.task.id },
                     fontWeight = FontWeight.SemiBold,
-                    fontSize = 14.sp,
+                    style = MaterialTheme.typography.bodyMedium,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
@@ -723,17 +722,17 @@ private fun CronTaskCard(
                     " · " + stringResource(R.string.cron_once_only)
                 },
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                fontSize = 12.sp,
+                style = MaterialTheme.typography.bodySmall,
             )
             Text(
                 task.scope.projectName,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                fontSize = 12.sp,
+                style = MaterialTheme.typography.bodySmall,
             )
             Text(
                 task.task.cron,
                 fontFamily = FontFamily.Monospace,
-                fontSize = 11.sp,
+                style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.primary,
             )
             val automation = CronAutomation.from(task.task)
@@ -776,7 +775,7 @@ private fun CronTaskCard(
                 } else {
                     MaterialTheme.colorScheme.onSurfaceVariant
                 },
-                fontSize = 11.sp,
+                style = MaterialTheme.typography.bodySmall,
             )
         }
     }
@@ -807,7 +806,7 @@ private fun RunHistoryCard(
                     maxOf(1, run.attempt),
                 ),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                fontSize = 11.sp,
+                style = MaterialTheme.typography.bodySmall,
             )
             if (expanded) {
                 Spacer(Modifier.height(6.dp))
@@ -818,14 +817,14 @@ private fun RunHistoryCard(
                     } else {
                         MaterialTheme.colorScheme.onSurface
                     },
-                    fontSize = 12.sp,
+                    style = MaterialTheme.typography.bodySmall,
                 )
-                run.model?.let { Text("${stringResource(R.string.session_details_model)}: $it", fontSize = 11.sp) }
+                run.model?.let { Text("${stringResource(R.string.session_details_model)}: $it", style = MaterialTheme.typography.bodySmall) }
                 Text(
                     "${stringResource(R.string.cron_run_id_label)}: ${run.runId}",
                     fontFamily = FontFamily.Monospace,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontSize = 10.sp,
+                    style = MaterialTheme.typography.bodySmall,
                 )
             }
         }
@@ -842,7 +841,7 @@ private fun ExactAlarmBanner() {
         ) {
             Text(
                 stringResource(R.string.cron_exact_alarm_banner_body),
-                fontSize = 13.sp,
+                style = MaterialTheme.typography.bodySmall,
             )
             Button(
                 onClick = {

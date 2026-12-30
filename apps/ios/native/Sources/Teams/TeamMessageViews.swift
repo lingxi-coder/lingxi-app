@@ -159,10 +159,11 @@ struct StreamDateSeparator: View {
 
 /// The "New messages" divider before the first unread message written by someone else.
 struct StreamUnreadDivider: View {
+    @Environment(\.theme) private var theme
     var body: some View {
         HStack(spacing: 8) {
             line
-            Text("teams_new_messages_divider").font(.caption.weight(.semibold)).foregroundStyle(Color.accentColor)
+            Text("teams_new_messages_divider").font(.footnote.weight(.semibold)).foregroundStyle(theme.accent)
             line
         }
         .padding(.horizontal, 16)
@@ -171,7 +172,7 @@ struct StreamUnreadDivider: View {
         .accessibilityIdentifier("teams.unread.divider")
     }
 
-    private var line: some View { Rectangle().fill(Color.accentColor.opacity(0.5)).frame(height: 1) }
+    private var line: some View { Rectangle().fill(theme.accent.opacity(0.5)).frame(height: 1) }
 }
 
 // MARK: - Message
@@ -201,6 +202,7 @@ struct TeamConversationTaskCard: View {
 ///
 /// For VoiceOver the author, time, quote and text are one element with the message actions.
 struct TeamMessageCell: View {
+    @Environment(\.theme) private var theme
     @Environment(\.messageBodySize) private var bodySize
     @Environment(\.locale) private var locale
     @ScaledMetric(relativeTo: .body) private var percent: CGFloat = 100
@@ -438,7 +440,7 @@ struct TeamMessageCell: View {
 
     private func quoteLine(_ quote: TeamMessageQuote) -> some View {
         HStack(alignment: .top, spacing: 6) {
-            Rectangle().fill(Color.accentColor).frame(width: 2)
+            Rectangle().fill(theme.accent).frame(width: 2)
             Text(quoteText(quote))
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -447,7 +449,7 @@ struct TeamMessageCell: View {
         .fixedSize(horizontal: false, vertical: true)
         .padding(.horizontal, 6)
         .padding(.vertical, 3)
-        .background(Color.accentColor.opacity(0.06), in: RoundedRectangle(cornerRadius: 4))
+        .background(theme.accent.opacity(0.06), in: RoundedRectangle(cornerRadius: 4))
     }
 
     private func quoteText(_ quote: TeamMessageQuote) -> AttributedString {
@@ -516,6 +518,7 @@ private struct MessageActionsAccessibility: ViewModifier {
 }
 
 private struct TeamBubbleSurface: ViewModifier {
+    @Environment(\.theme) private var theme
     let own: Bool
     let grouped: Bool
 
@@ -531,9 +534,8 @@ private struct TeamBubbleSurface: ViewModifier {
             .padding(.vertical, 6)
             .background {
                 shape.fill(Color(uiColor: .secondarySystemGroupedBackground))
-                    .overlay { if own { shape.fill(Color.accentColor.opacity(0.06)) } }
+                    .overlay { if own { shape.fill(theme.accent.opacity(0.06)) } }
             }
-            .overlay { shape.strokeBorder(Color.primary.opacity(0.08)) }
             .contentShape(shape)
     }
 }

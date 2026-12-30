@@ -72,9 +72,11 @@
   color: var(--viz-text);
 }
 .visualization-action:focus-visible, .visualization-retry:focus-visible {
-  outline: 2px solid var(--viz-focus);
-  outline-offset: 2px;
+  outline: none;
+  background: color-mix(in srgb, var(--viz-focus) 14%, transparent);
+  color: var(--viz-text);
 }
+.visualization-action:enabled:active, .visualization-retry:enabled:active { opacity: .7; }
 .visualization-content { position: relative; min-height: 32px; overflow: hidden; }
 .visualization-panel[data-expanded="true"] .visualization-content { flex: 1; min-height: 0; }
 .visualization-state {

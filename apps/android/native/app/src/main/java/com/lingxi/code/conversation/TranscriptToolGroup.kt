@@ -1,10 +1,12 @@
 package com.lingxi.code.conversation
 
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.*
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -251,8 +253,8 @@ internal fun ToolGroupView(group: TranscriptBlock.Tools, expandedIds: Set<String
     }
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Row(
-            modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp)
-                .clickable(interactionSource = interaction, indication = null, role = Role.Button) { onToggle(group.id) }
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                .clickable(interactionSource = interaction, indication = LocalIndication.current, role = Role.Button) { onToggle(group.id) }
                 .semantics { stateDescription = disclosureState }
                 .testTag("conversation.tool.group"),
             verticalAlignment = Alignment.CenterVertically,
@@ -262,8 +264,8 @@ internal fun ToolGroupView(group: TranscriptBlock.Tools, expandedIds: Set<String
             Text(if (open || coordination || group.running || group.summary.header == null) labels.distinct().joinToString(", ")
                 else toolCallTitle(group.summary),
                 modifier = Modifier.weight(1f, fill = false), color = if (open || focused || hovered) t.text else t.text3,
-                fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (status.isNotEmpty()) Text(status, color = t.text3, fontSize = 12.sp, maxLines = 1)
+                style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (status.isNotEmpty()) Text(status, color = t.text3, style = MaterialTheme.typography.bodySmall, maxLines = 1)
             LXIcon(if (open) LXIconName.Chevron else LXIconName.ChevronR,
                 modifier = Modifier.alpha(if (open || focused || hovered) 1f else 0.75f), size = 12.dp, color = t.text4)
         }
@@ -301,22 +303,22 @@ private fun AgentLaunchGroup(group: TranscriptBlock.Tools, expandedIds: Set<Stri
         else onToggle(call.id)
     }
     Column {
-        Row(Modifier.heightIn(min = 44.dp).clickable(role = Role.Button) { if (group.calls.size == 1 && detailHost != null) select(group.calls.first()) else onToggle(group.id) }.testTag("conversation.agent-group"),
+        Row(Modifier.heightIn(min = 48.dp).clickable(role = Role.Button) { if (group.calls.size == 1 && detailHost != null) select(group.calls.first()) else onToggle(group.id) }.testTag("conversation.agent-group"),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
             Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                 group.calls.take(3).forEach { call -> com.lingxi.code.theme.AgentAvatar(agentId = call.spawnedAgentId ?: call.id, modifier = Modifier.size(18.dp)) }
-                if (group.calls.size > 3) Text("+${group.calls.size - 3}", color = palette.text3, fontSize = 11.sp)
+                if (group.calls.size > 3) Text("+${group.calls.size - 3}", color = palette.text3, style = MaterialTheme.typography.bodySmall)
             }
-            Text(group.calls.joinToString(", ", transform = ::name), Modifier.weight(1f, fill = false), color = palette.text3, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(summary, modifier = Modifier.widthIn(max = statusMaxWidth), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(group.calls.joinToString(", ", transform = ::name), Modifier.weight(1f, fill = false), color = palette.text3, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(summary, modifier = Modifier.widthIn(max = statusMaxWidth), style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
             LXIcon(if (open) LXIconName.Chevron else LXIconName.ChevronR, size = 12.dp, color = palette.text3)
         }
         if (open) Column(Modifier.padding(start = 24.dp)) {
             group.calls.forEach { call ->
-                Row(Modifier.heightIn(min = 44.dp).clickable(role = Role.Button) { select(call) }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                Row(Modifier.heightIn(min = 48.dp).clickable(role = Role.Button) { select(call) }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
                     com.lingxi.code.theme.AgentAvatar(agentId = call.spawnedAgentId ?: call.id, modifier = Modifier.size(18.dp))
-                    Text(name(call), Modifier.weight(1f, fill = false), color = palette.text3, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(status(call), Modifier.widthIn(max = statusMaxWidth), color = if (status(call) in failedStates) palette.danger else palette.text3, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(name(call), Modifier.weight(1f, fill = false), color = palette.text3, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(status(call), Modifier.widthIn(max = statusMaxWidth), color = if (status(call) in failedStates) palette.danger else palette.text3, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     LXIcon(LXIconName.ChevronR, size = 12.dp, color = palette.text3)
                 }
                 if (call.id in expandedIds) ToolCallView(call, true, { onToggle(call.id) })

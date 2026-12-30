@@ -1,8 +1,8 @@
 .notification-settings { color: var(--notif-text); }
 .notification-settings-hero {
-  margin-bottom: 28px;
+  margin-bottom: 1.5rem;
   border: 1px solid var(--notif-border);
-  border-radius: 20px;
+  border-radius: .75rem;
   overflow: hidden;
   background: var(--notif-surface);
 }
@@ -38,11 +38,11 @@
 }
 .notification-preview-card img { flex-shrink: 0; object-fit: contain; border-radius: 10px; }
 .notification-preview-copy { flex: 1; min-width: 0; }
-.notification-preview-meta { display: flex; justify-content: space-between; gap: 12px; margin-bottom: 5px; color: var(--notif-secondary); font-size: 10px; }
+.notification-preview-meta { display: flex; justify-content: space-between; gap: 12px; margin-bottom: 5px; color: var(--notif-secondary); font-size: .71875rem; letter-spacing: .01em; }
 .notification-preview-copy strong { font-size: 12.5px; font-weight: 600; line-height: 1.5; }
 .notification-preview-copy p { margin: 3px 0 0; font-size: 11.5px; color: var(--notif-secondary); line-height: 1.5; }
 .notification-preview-options { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; }
-.notification-preview-options button, .notification-timing-options button {
+.notification-preview-options button {
   border: 0;
   font-family: inherit;
   font-size: 12px;
@@ -55,15 +55,14 @@
   transition: background-color 120ms ease, color 120ms ease;
 }
 .notification-preview-options button[aria-pressed="true"] { background: var(--notif-surface); color: var(--notif-text); box-shadow: 0 1px 4px rgb(0 0 0 / .08); }
-.notification-preview-options button:hover, .notification-timing-options button:hover:not(:disabled) { background: color-mix(in srgb, var(--notif-text) 6%, var(--notif-surface)); }
-.notification-preview-options button:active, .notification-timing-options button:active:not(:disabled) { background: color-mix(in srgb, var(--notif-text) 12%, var(--notif-surface)); }
+.notification-preview-options button:hover { background: color-mix(in srgb, var(--notif-text) 6%, var(--notif-surface)); }
+.notification-preview-options button:active { background: color-mix(in srgb, var(--notif-text) 12%, var(--notif-surface)); }
 .notification-preview-options button:focus-visible, .notification-settings button:focus-visible { outline: none; }
-.notification-preview-caption { text-align: center; margin-top: 12px; font-size: 10px; color: var(--notif-secondary); }
+.notification-preview-caption { text-align: center; margin-top: 12px; font-size: .71875rem; letter-spacing: .01em; color: var(--notif-secondary); }
 .notification-settings-dependent { min-width: 0; border: 0; padding: 0; margin: 0; }
 .notification-settings-dependent:disabled { opacity: .55; }
 .notification-settings-dependent:disabled button { cursor: default !important; }
-.notification-timing-options { display: grid; grid-template-columns: repeat(2, 1fr); gap: 3px; padding: 3px; border-radius: 10px; background: var(--notif-bg); border: 1px solid var(--notif-border); }
-.notification-timing-options button[aria-pressed="true"] { background: var(--notif-surface); color: var(--notif-text); box-shadow: 0 1px 3px rgb(0 0 0 / .08); }
+.notification-timing-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .notification-settings-footnote { display: flex; align-items: flex-start; gap: 7px; color: var(--notif-secondary); font-size: 12px; line-height: 1.6; }
 .notification-settings-footnote svg { flex-shrink: 0; margin-top: 2px; }
 @media (prefers-reduced-motion: reduce) {

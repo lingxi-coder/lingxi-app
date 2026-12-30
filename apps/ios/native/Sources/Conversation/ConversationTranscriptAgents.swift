@@ -71,7 +71,7 @@ struct ConversationTranscriptAgents: View {
                             Text(ListFormatter.localizedString(byJoining: childAgents.map(name)))
                                 .lineLimit(1).truncationMode(.tail)
                             summary(childAgents).lineLimit(1).layoutPriority(1)
-                            Image(systemName: groupExpanded ? "chevron.down" : "chevron.right")
+                            Image(systemName: groupExpanded ? "chevron.down" : "chevron.forward")
                                 .font(.caption2.weight(.semibold))
                         }
                         .font(.caption).foregroundStyle(t.text3)
@@ -90,7 +90,7 @@ struct ConversationTranscriptAgents: View {
                                 Text(displayStatus(agent))
                                     .foregroundStyle(agent.reportDelivery == "withheld" ? t.danger : statusColor(agent.status))
                                     .lineLimit(1).layoutPriority(1)
-                                Image(systemName: "chevron.right")
+                                Image(systemName: "chevron.forward")
                                     .font(.caption2.weight(.semibold)).foregroundStyle(t.text3)
                             }
                             .font(.caption).foregroundStyle(activeAgentID == agent.id ? t.text : t.text3)

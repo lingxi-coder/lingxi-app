@@ -27,7 +27,7 @@ struct ConversationExecutionRunCard: View {
                     Text("chat_agent_run")
                         .font(.footnote.weight(.semibold))
                         .foregroundColor(statusColor)
-                    StatusChip(text: run.status.label, accent: statusColor)
+                    Pill(text: run.status.label, color: statusColor)
                     Spacer(minLength: 6)
                     if let cost = run.costFormatted, !cost.isEmpty {
                         Text(cost)
@@ -144,9 +144,7 @@ struct ConversationExecutionRunCard: View {
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(t.surface.opacity(0.72))
-        .clipShape(RoundedRectangle(cornerRadius: 14))
-        .overlay(RoundedRectangle(cornerRadius: 14).stroke(statusColor.opacity(0.35), lineWidth: 0.5))
+        .background(t.surface, in: .rect(cornerRadius: 12))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("conversation.agent-run")
     }
@@ -200,7 +198,7 @@ private struct ConversationShellCardView: View {
                 Text("Shell")
                     .font(.footnote.weight(.semibold))
                     .foregroundColor(t.text)
-                StatusChip(text: card.status.label, accent: statusColor)
+                Pill(text: card.status.label, color: statusColor)
                 if let duration = ConversationExecutionParsing.formatDuration(card.durationMs) {
                     Text(duration)
                         .font(.caption)
@@ -249,10 +247,8 @@ private struct ConversationShellCardView: View {
                     .foregroundColor(t.text3)
             }
         }
-        .padding(10)
-        .background(t.windowBg.opacity(0.55))
-        .clipShape(RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).stroke(t.border, lineWidth: 0.5))
+        .padding(12)
+        .background(t.surface, in: .rect(cornerRadius: 12))
         .accessibilityIdentifier("conversation.shell.\(card.taskId)")
     }
 
@@ -283,36 +279,12 @@ private struct ConversationShellCardView: View {
     }
 }
 
-private struct StatusChip: View {
-    @Environment(\.theme) private var t
-    let text: String
-    let accent: Color
-
-    var body: some View {
-        Text(text)
-            .font(.caption.weight(.medium))
-            .foregroundColor(accent)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 4)
-            .background(accent.opacity(0.12))
-            .clipShape(Capsule())
-            .overlay(Capsule().stroke(accent.opacity(0.25), lineWidth: 0.5))
-    }
-}
-
 private struct UsageChip: View {
-    @Environment(\.theme) private var t
     let label: String
     let value: String
 
     var body: some View {
-        Text("\(label) \(value)")
-            .font(.caption)
-            .foregroundColor(t.text3)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 5)
-            .background(t.windowBg.opacity(0.55))
-            .clipShape(Capsule())
+        Pill(text: "\(label) \(value)")
     }
 }
 
@@ -327,7 +299,7 @@ struct ConversationReconnectNotice: View {
                 HStack(spacing: 8) {
                     Image(systemName: "wifi")
                     Text(String(localized: "chat_retrying \(retry.attempt) \(retry.maxRetries)"))
-                    Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                    Image(systemName: expanded ? "chevron.down" : "chevron.forward")
                         .font(.caption2)
                 }
                 .frame(minHeight: 44)

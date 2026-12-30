@@ -222,6 +222,8 @@ export function BrowserPanel({
           '--line': t.border,
           '--hover': t.surfaceHover,
           '--muted': t.text3,
+          '--browser-tint': t.accentBg,
+          '--browser-accent': t.accent2,
         } as CSSProperties
       }
     >
@@ -229,18 +231,18 @@ export function BrowserPanel({
         <div className="lx-tabs">
           {state?.tabs.map((tab) => (
             <div key={tab.id} data-selected={state.tabId === tab.id}>
-              <button title={tab.url} onClick={() => run({ action: 'select', tabId: tab.id })}>
+              <button aria-pressed={state.tabId === tab.id} title={tab.url} onClick={() => run({ action: 'select', tabId: tab.id })}>
                 {tab.url === 'about:blank' ? blank : new URL(tab.url).host}
               </button>
               <button aria-label={zh ? '关闭标签页' : 'Close tab'} onClick={() => run({ action: 'remove', tabId: tab.id })}>
-                ×
+                <Icon name="x" size={13} />
               </button>
             </div>
           ))}
         </div>
         {notification}
-        <button disabled={!state} title={blank} onClick={() => run({ action: 'new' })}>
-          ＋
+        <button disabled={!state} aria-label={blank} title={blank} onClick={() => run({ action: 'new' })}>
+          <Icon name="plus" size={16} />
         </button>
         <button
           ref={expandButton}
@@ -256,11 +258,12 @@ export function BrowserPanel({
         </button>
         <button
           title={zh ? '结束浏览器会话' : 'End browser session'}
+          aria-label={zh ? '结束浏览器会话' : 'End browser session'}
           onClick={() => {
             void panel?.(session, { action: 'close' }).then(close).catch(fail);
           }}
         >
-          ×
+          <Icon name="x" size={16} />
         </button>
       </header>
       <form
@@ -270,13 +273,13 @@ export function BrowserPanel({
         }}
       >
         <button type="button" title={zh ? '后退' : 'Back'} onClick={() => navigate('back')}>
-          ←
+          <Icon name="chevronL" size={16} />
         </button>
         <button type="button" title={zh ? '前进' : 'Forward'} onClick={() => navigate('forward')}>
-          →
+          <Icon name="chevronR" size={16} />
         </button>
         <button type="button" title={zh ? '刷新' : 'Reload'} disabled={!target} onClick={() => navigate(target)}>
-          ↻
+          <Icon name="refresh" size={16} />
         </button>
         <input
           disabled={!state}

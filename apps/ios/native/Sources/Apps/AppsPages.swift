@@ -13,13 +13,14 @@ private struct LocalAppSourceDocument: FileDocument {
 }
 
 struct AppCover: View {
+    @Environment(\.theme) private var theme
     let name: String
     let category: String
     var size: CGFloat = 56
     var body: some View {
         Text(AppsModel.initial(name)).font(.system(size:size * 0.42,weight:.semibold))
             .foregroundStyle(.tint).frame(width:size,height:size)
-            .background(Color.accentColor.opacity(0.12),in:.rect(cornerRadius:size * 0.24)).accessibilityHidden(true)
+            .background(theme.selection,in:.rect(cornerRadius:size * 0.24)).accessibilityHidden(true)
     }
 }
 

@@ -40,6 +40,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.unit.dp
 import com.lingxi.code.R
 import com.lingxi.code.theme.ConfirmDialog
+import com.lingxi.code.theme.lingxiOutlinedColors
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
@@ -193,8 +194,10 @@ private fun ChannelOption(@StringRes label: Int, selected: String, options: List
 internal fun InviteOptionsForm(name: String, uses: String, ttl: Int, changeName: (String) -> Unit, changeUses: (String) -> Unit, changeTtl: (Int) -> Unit,
     enabled: Boolean = true) {
     OutlinedTextField(name, { changeName(it.take(80)) }, enabled = enabled, label = { Text(stringResource(R.string.teams_settings_invite_name)) },
+        colors = lingxiOutlinedColors(),
         singleLine = true, modifier = Modifier.fillMaxWidth())
     OutlinedTextField(uses, { changeUses(it.take(2)) }, label = { Text(stringResource(R.string.teams_uses)) },
+        colors = lingxiOutlinedColors(),
         enabled = enabled, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, modifier = Modifier.fillMaxWidth())
     ChannelOption(R.string.teams_expiry, ttl.toString(), listOf("3600" to R.string.teams_hour, "86400" to R.string.teams_day, "604800" to R.string.teams_week), enabled) {
         changeTtl(it.toInt())
@@ -638,8 +641,10 @@ private fun ChannelManagementFields(model: TeamsViewModel, team: TeamSummary, co
                 if (profile.title.trim() != baseline.title) changes.put("title", profile.title.trim())
                 if (profile.description.trim() != baseline.description) changes.put("description", profile.description.trim())
                 OutlinedTextField(profile.title, { profileDraft = draftChange(profileDraft, current, profile.copy(title = it.take(120))) },
+                    colors = lingxiOutlinedColors(),
                     enabled = !busy, label = { Text(stringResource(R.string.teams_settings_channel_name)) }, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(profile.description, { profileDraft = draftChange(profileDraft, current, profile.copy(description = it.take(1000))) },
+                    colors = lingxiOutlinedColors(),
                     enabled = !busy, label = { Text(stringResource(R.string.teams_settings_channel_description)) }, modifier = Modifier.fillMaxWidth())
                 Button(enabled = !busy && profile.title.isNotBlank() && changes.length() > 0,
                     onClick = { send("profile", changes, reload = true) { profileDraft = null } }) { Text(stringResource(R.string.common_save)) }
@@ -928,6 +933,7 @@ private fun ChannelInviteFields(invite: ChannelInviteIntent, model: TeamsViewMod
             }
             val code = TeamInvitation.code(teamCode)
             OutlinedTextField(teamCode, { teamCode = it.take(200) }, singleLine = true,
+                colors = lingxiOutlinedColors(),
                 enabled = !busy && !offerBusy, label = { Text(stringResource(R.string.teams_invite_input)) }, modifier = Modifier.fillMaxWidth())
             Button(enabled = !busy && !offerBusy && code != null, onClick = {
                 if (code != null) scope.launch { run {
@@ -1013,8 +1019,10 @@ internal fun TeamNativeProfileForm(team: TeamSummary, profile: TeamProfile?, sta
     TeamsSheet(stringResource(R.string.teams_settings_duty_profile), close) {
         state.error?.takeUnless { it == "TEAM_PROFILE_CHANGED" }?.let { Text(stringResource(teamsErrorRes(it)), color = MaterialTheme.colorScheme.error) }
         OutlinedTextField(fields.name, { draft = draftChange(draft, current, fields.copy(name = it.take(80))) },
+            colors = lingxiOutlinedColors(),
             enabled = !state.busy, label = { Text(stringResource(R.string.teams_name)) }, modifier = Modifier.fillMaxWidth())
         OutlinedTextField(fields.description, { draft = draftChange(draft, current, fields.copy(description = it.take(1000))) },
+            colors = lingxiOutlinedColors(),
             enabled = !state.busy, label = { Text(stringResource(R.string.teams_settings_channel_description)) }, modifier = Modifier.fillMaxWidth())
         TextButton(enabled = !state.busy && !preparing, onClick = { choose.launch("image/*") }) {
             Text(stringResource(R.string.teams_settings_team_avatar_choose))

@@ -10,7 +10,7 @@
   color: inherit;
   cursor: zoom-in;
 }
-.image-preview-trigger:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
+.image-preview-trigger:focus-visible { outline: none; filter: brightness(.74); }
 
 .image-viewer {
   position: fixed;
@@ -63,7 +63,7 @@
 .image-viewer-control:hover { background: #e7e7e9; }
 .image-viewer-control:active:not(:disabled) { transform: scale(.94); background: #dcdce0; }
 .image-viewer-control:disabled { opacity: .35; cursor: default; }
-.image-viewer-control:focus-visible, .image-viewer-percentage:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
+.image-viewer-control:focus-visible, .image-viewer-percentage:focus-visible { outline: none; box-shadow: inset 0 0 0 2rem color-mix(in srgb, currentColor 24%, transparent); }
 .image-viewer-viewport {
   position: absolute;
   inset: max(72px, calc(env(safe-area-inset-top) + 56px)) max(24px, env(safe-area-inset-right)) max(94px, calc(env(safe-area-inset-bottom) + 78px)) max(24px, env(safe-area-inset-left));

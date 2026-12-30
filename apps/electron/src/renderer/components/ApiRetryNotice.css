@@ -20,8 +20,8 @@
 }
 .transcript-api-retry-trigger:active { opacity: .65; }
 .transcript-api-retry-trigger:focus-visible {
-  outline: 2px solid var(--retry-focus);
-  outline-offset: 3px;
+  outline: none;
+  box-shadow: inset 0 0 0 2rem color-mix(in srgb, var(--retry-focus) 14%, transparent);
   border-radius: 3px;
 }
 .transcript-api-retry-message {

@@ -208,7 +208,12 @@ export function TeamCallButton({
           {state?.phase === 'unconfirmed' && state.localClosed && (
             <button onClick={() => dialog.current?.close()}>{t('common_close')}</button>
           )}
-          <button className="tw-voice-end" onClick={leave} disabled={state?.phase === 'stopping'}>
+          <button
+            className="tw-voice-end"
+            data-hangup={!!state && state.phase !== 'ended' && state.phase !== 'unconfirmed'}
+            onClick={leave}
+            disabled={state?.phase === 'stopping'}
+          >
             {t(
               !state || state.phase === 'ended'
                 ? 'common_close'

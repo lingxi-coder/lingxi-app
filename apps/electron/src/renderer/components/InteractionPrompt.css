@@ -90,8 +90,8 @@
 .inline-interaction-card.interaction-prompt :is(.computer-access-footer, .inline-interaction-footer) .desktop-dialog-action--primary:hover { background: var(--dialog-text-2); filter: none; }
 .inline-interaction-card.interaction-prompt :is(.computer-access-footer, .inline-interaction-footer) .desktop-dialog-action:active { scale: .97; }
 .inline-interaction-card.interaction-prompt :is(.computer-access-footer, .inline-interaction-footer) .desktop-dialog-action:focus-visible {
-  outline: 2px solid var(--dialog-text);
-  outline-offset: 3px;
+  outline: none;
+  box-shadow: inset 0 0 0 3rem color-mix(in srgb, currentColor 14%, transparent);
 }
 .inline-interaction-card.interaction-prompt :is(.computer-access-footer, .inline-interaction-footer) kbd {
   padding: 1px 7px;
@@ -101,7 +101,10 @@
   line-height: 1.25;
 }
 .inline-interaction-card.interaction-prompt input[type='checkbox'] { accent-color: var(--dialog-text); }
-.inline-interaction-card.interaction-prompt input:focus-visible { outline: 2px solid var(--dialog-text); outline-offset: 3px; }
+.inline-interaction-card.interaction-prompt input:focus-visible { outline: none; }
+.inline-interaction-card.interaction-prompt label:has(input:focus-visible) {
+  background: color-mix(in srgb, var(--dialog-text) 10%, var(--dialog-window));
+}
 @media (max-width: 600px) {
   .inline-interaction-card.interaction-prompt { border-radius: 20px; }
   .computer-access-content { padding: 18px 18px 0; }

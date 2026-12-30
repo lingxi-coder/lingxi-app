@@ -608,8 +608,8 @@ internal fun ComposerInputSurface(
     Column(
         modifier = modifier.fillMaxWidth()
             .onFocusChanged { focused = it.hasFocus }.focusGroup()
-            .shadow(2.dp, shape).background(palette.composerBg)
-            .border(1.dp, if (focused) palette.borderStrong else palette.border, shape)
+            .shadow(2.dp, shape)
+            .background(if (focused) palette.selection else palette.composerBg)
             .padding(horizontal = 10.dp).padding(top = 12.dp, bottom = 6.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
         content = content,

@@ -1265,7 +1265,12 @@ async function runMacosAudit(window, webContents) {
         const scroll = document.querySelector('.settings-content-scroll');
         const visible = el => el.getClientRects().length && getComputedStyle(el).visibility !== 'hidden';
         const switches = [...document.querySelectorAll('[role="switch"]')].filter(visible);
+        const sidebar = document.querySelector('.settings-nav-scroll').getBoundingClientRect();
+        const current = document.querySelector('[data-nav-page][aria-current="page"]').getBoundingClientRect();
+        const labels = [...document.querySelectorAll('[data-nav-page] > span')];
         return {
+          activePageHidden: current.top < sidebar.top - 1 || current.bottom > sidebar.bottom + 1,
+          clippedLabels: labels.filter(el => el.scrollWidth > el.clientWidth + 1).map(el => el.textContent),
           overflow: scroll.scrollWidth > scroll.clientWidth + 1,
           unnamedSwitches: switches.filter(el => !el.getAttribute('aria-label') && !el.getAttribute('aria-labelledby')).length,
           title: document.querySelector('.settings-page-title')?.textContent ?? '',

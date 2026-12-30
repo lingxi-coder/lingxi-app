@@ -4,6 +4,7 @@ import SwiftUI
 /// Account authentication owns its native form; model-provider credentials live
 /// in Models & Services and are intentionally outside this page.
 struct LingxiAccountSection: View {
+    @Environment(\.theme) private var theme
     @State private var account = FirebaseAccount.shared
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -71,9 +72,9 @@ struct LingxiAccountSection: View {
             if !typeSize.isAccessibilitySize {
                 Image(systemName: "person.fill")
                     .font(.title3)
-                    .foregroundStyle(Color.accentColor)
+                    .foregroundStyle(theme.accent)
                     .frame(width: 48, height: 48)
-                    .background(Color.accentColor.opacity(0.1), in: Circle())
+                    .background(theme.selection, in: Circle())
                     .accessibilityHidden(true)
             }
             VStack(alignment: .leading, spacing: 4) {
@@ -94,7 +95,7 @@ struct LingxiAccountSection: View {
                         Text(user.isEmailVerified ? "account_email_verified" : "account_email_unverified")
                     } icon: {
                         Image(systemName: user.isEmailVerified ? "checkmark.seal" : "clock")
-                            .foregroundStyle(user.isEmailVerified ? Color.accentColor : Color.secondary)
+                            .foregroundStyle(user.isEmailVerified ? theme.accent : Color.secondary)
                             .accessibilityHidden(true)
                     }
                     .font(.footnote)
@@ -110,6 +111,7 @@ struct LingxiAccountSection: View {
 }
 
 private struct AccountSignInView: View {
+    @Environment(\.theme) private var theme
     let account: FirebaseAccount
     @State private var email = ""
     @State private var password = ""
@@ -162,7 +164,7 @@ private struct AccountSignInView: View {
                             .font(.headline)
                             .frame(maxWidth: .infinity, minHeight: 30)
                     }
-                    .buttonStyle(.borderedProminent).controlSize(.large)
+                    .accentButtonStyle().controlSize(.large)
                     .buttonBorderShape(.roundedRectangle(radius: 14))
                     .disabled(!canSubmit)
                     .accessibilityIdentifier("account.submit")
@@ -238,7 +240,7 @@ private struct AccountSignInView: View {
         }
         .padding(.horizontal, 16).padding(.vertical, 12)
         .frame(minHeight: 54)
-        .background(focus == field ? Color.accentColor.opacity(0.07) : .clear)
+        .background(focus == field ? theme.selection : .clear)
         .contentShape(.rect)
         .onTapGesture { focus = field }
     }

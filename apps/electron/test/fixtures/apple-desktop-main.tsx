@@ -1,8 +1,9 @@
 import { fixtureConversationSpaces } from './conversation-spaces-mock';
 import { fixtureAccountSnapshot } from './provider-accounts-mock';
 import { createRoot } from 'react-dom/client';
-import { App } from '../../src/renderer/App';
 import '../../src/renderer/global.css';
+import '../../../../packages/chat-ui/session-thumbnail.css';
+import { App } from '../../src/renderer/App';
 
 // Real renderer, entirely synthetic bridge. No preload, credentials, or engine.
 const projectPath = '/fixture/LingXi-Next';
@@ -38,6 +39,9 @@ const snapshot = {
     context: async () => ({ models: [], currentModel: '', sessions: [] }),
     manage: async () => [],
   },
+  prepareSessionMetadata: async (_project: string, id: string, selection: { scope: string; transcriptPath: string }) =>
+    ({ ...selection, sourceToken: `fixture-${id}` }),
+  releaseSessionMetadata: async () => {},
   preflightSessionArchive: async () => [],
   listProjectSessions: async (path: string) => ({ projectPath: path, sessions: path === projectPath ? sessions : [] }),
 };

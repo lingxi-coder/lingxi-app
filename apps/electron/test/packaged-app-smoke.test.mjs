@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
@@ -22,6 +23,7 @@ import {
   confirmPackagedLocalAppSourceTrust,
   enterPackagedProjectName,
   createPackagedSettings,
+  copyPackagedApp,
   createPackagedConversationSpaces,
   createPackagedAppLauncher,
   isExpectedBootstrapPromptPlaceholder,
@@ -308,6 +310,37 @@ test('packaged IPC verification includes the final stderr chunks and reports eve
   const clean = launcher.launch(9300, '/isolated/profile');
   clean.child.stderr.end('normal diagnostic\n');
   await assertPackagedIpcHandlers(clean, 'relaunch');
+});
+
+test('macOS smoke isolates its app copy, preserves framework links and refuses reuse', { skip: process.platform !== 'darwin' }, () => {
+  const root = temporaryDirectory();
+  const source = join(root, 'Signed App.app');
+  const target = join(root, 'app-copy');
+  mkdirSync(join(source, 'Versions', 'A'), { recursive: true });
+  writeFileSync(join(source, 'Versions', 'A', 'data'), 'original');
+  symlinkSync('A', join(source, 'Versions', 'Current'));
+  const copy = copyPackagedApp(source, target);
+  assert.equal(readlinkSync(join(copy, 'Versions', 'Current')), 'A');
+  writeFileSync(join(copy, 'Versions', 'Current', 'data'), 'test');
+  assert.equal(readFileSync(join(source, 'Versions', 'A', 'data'), 'utf8'), 'original');
+  assert.throws(() => copyPackagedApp(source, target), { code: 'EEXIST' });
+});
+
+test('second-instance handoff checks the final stderr of a short-lived process without a pipe', async () => {
+  const launcher = createPackagedAppLauncher('/signed/app', process.env, {
+    credentialChannel: 'development', accountScope,
+    spawnProcess(_executable, args, { stdio }) {
+      assert.equal(accountSessionDiagnosticScope(args, 'development'), launcher.scope);
+      return spawn(process.execPath, ['-e', `process.stderr.write("Error occurred in handler for 'lingxi:command'")`], { stdio });
+    },
+  });
+  const stderrPath = join(temporaryDirectory(), 'activation.log');
+  const launch = launcher.launch(9300, '/isolated/profile', { stderrPath });
+  assert.equal(launch.child.stderr, null);
+  await assert.rejects(assertPackagedIpcHandlers(launch, 'handoff'), /must exit successfully/);
+  await waitForPackagedAppExit(launch.child, async () => {});
+  await assert.rejects(assertPackagedIpcHandlers(launch, 'handoff'), /handoff failed IPC handlers: lingxi:command/);
+  assert.throws(() => launcher.launch(9300, '/isolated/profile', { stderrPath }), { code: 'EEXIST' });
 });
 
 test('packaged exit waits for the observed slow native profile flush and still requires a real exit', async t => {

@@ -26,7 +26,9 @@ fun ConfirmDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         modifier = if (dialogTag != null) Modifier.testTag(dialogTag) else Modifier,
-        title = { Text(title) },
+        shape = LXRadius.dialog,
+        containerColor = LingXiTheme.palette.groupedSurface,
+        title = { Text(title, style = MaterialTheme.typography.titleMedium) },
         text = body?.let { text -> { Text(text) } },
         confirmButton = {
             TextButton(onClick = onConfirm, enabled = enabled, modifier = if (confirmTag != null) Modifier.testTag(confirmTag) else Modifier) {

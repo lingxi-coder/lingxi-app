@@ -362,7 +362,7 @@ private struct PendingMessageSettings: View {
                                 Text(option.detail).foregroundStyle(.secondary).font(.subheadline)
                             }
                             Spacer()
-                            if selected { Image(systemName: "checkmark").foregroundStyle(Color.accentColor).accessibilityHidden(true) }
+                            if selected { Image(systemName: "checkmark").foregroundStyle(.tint).accessibilityHidden(true) }
                         }.frame(minHeight: 44).padding(.vertical, 6).contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)

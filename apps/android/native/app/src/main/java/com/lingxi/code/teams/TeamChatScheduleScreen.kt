@@ -53,6 +53,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.lingxi.code.R
 import com.lingxi.code.theme.ConfirmDialog
+import com.lingxi.code.theme.lingxiOutlinedColors
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import java.time.Instant
@@ -391,12 +392,16 @@ private fun ChatScheduleEditDialog(
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(draft.title, { draft = draft.copy(title = it) }, Modifier.fillMaxWidth(),
+                    colors = lingxiOutlinedColors(),
                     label = { Text(stringResource(R.string.teams_chat_schedule_title)) }, singleLine = true, enabled = !busy)
                 OutlinedTextField(draft.prompt, { draft = draft.copy(prompt = it) }, Modifier.fillMaxWidth(),
+                    colors = lingxiOutlinedColors(),
                     label = { Text(stringResource(R.string.teams_chat_schedule_prompt)) }, maxLines = 5, enabled = !busy)
                 OutlinedTextField(draft.cron, { draft = draft.copy(cron = it) }, Modifier.fillMaxWidth(),
+                    colors = lingxiOutlinedColors(),
                     label = { Text(stringResource(R.string.teams_chat_schedule_cron)) }, singleLine = true, enabled = !busy)
                 OutlinedTextField(draft.timeZone, { draft = draft.copy(timeZone = it) }, Modifier.fillMaxWidth(),
+                    colors = lingxiOutlinedColors(),
                     label = { Text(stringResource(R.string.teams_chat_schedule_time_zone)) }, singleLine = true, enabled = !busy)
                 error?.let { ChatScheduleError(it) }
                 if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())

@@ -17,7 +17,7 @@ struct BlockedPeopleView: View {
             } else if friends.blocksFailed && friends.blocks.isEmpty {
                 TeamsStateView(systemImage: "exclamationmark.triangle", title: "friends_blocked_title", message: "friends_load_error") {
                     Button("common_retry") { friends.reload() }
-                        .buttonStyle(.borderedProminent)
+                        .accentButtonStyle()
                         .accessibilityIdentifier("friends.blocked.retry")
                 }
                 .listRowSeparator(.hidden).listRowBackground(Color.clear)

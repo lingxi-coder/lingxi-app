@@ -20,14 +20,10 @@
 .voice-heading svg { color: var(--voice-accent); }
 .voice-settings .settings-group { margin-bottom: 1.375rem !important; }
 .voice-settings .settings-row {
-  margin-inline: 1rem;
-  padding: .5625rem 0 !important;
-  gap: .25rem 1rem !important;
-  min-height: 3rem;
-  box-sizing: border-box;
+  padding-block: .5625rem;
+  gap: .25rem 1rem;
 }
 .voice-settings .settings-row-control { max-width: 50%; }
-.voice-settings .settings-row-control:empty { display: none; }
 .voice-settings .voice-picker {
   width: min(23rem, 44cqi);
   margin-inline-end: -.375rem;

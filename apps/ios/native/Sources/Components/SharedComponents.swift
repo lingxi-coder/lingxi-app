@@ -35,13 +35,45 @@ struct Pill: View {
     var body: some View {
         let fg = color ?? t.text3
         Text(text)
-            .font(.caption.weight(.medium))
-            .padding(.horizontal, 9).padding(.vertical, 3)
-            .foregroundColor(fg)
-            .background(color != nil ? color!.tint(0.16) : t.surface)
-            .clipShape(RoundedRectangle(cornerRadius: 6))
-            .overlay(RoundedRectangle(cornerRadius: 6)
-                .stroke(color != nil ? color!.tint(0.30) : t.border, lineWidth: 0.5))
+            .font(.footnote.weight(.medium))
+            .foregroundStyle(fg)
+            .padding(.horizontal, 8).padding(.vertical, 4)
+            .background(color?.opacity(0.08) ?? t.surface, in: .rect(cornerRadius: 8))
+    }
+}
+
+/// The default prominent style uses white labels even when the active dark-mode
+/// accent is pale. Use the paired surface color on enabled accent buttons.
+private struct NativeAccentButton: ViewModifier {
+    @Environment(\.theme) private var theme
+    @Environment(\.isEnabled) private var enabled
+
+    func body(content: Content) -> some View {
+        content
+            .buttonStyle(.borderedProminent)
+            .tint(theme.accent)
+            .foregroundStyle(enabled ? theme.windowBg : theme.text2)
+    }
+}
+
+extension View {
+    func accentButtonStyle() -> some View {
+        modifier(NativeAccentButton())
+    }
+}
+
+/// Highlight the entire custom row on touch-down. Native List rows use their system style.
+struct InsetRowButtonStyle: ButtonStyle {
+    @Environment(\.theme) private var theme
+    var selected = false
+    var cornerRadius: CGFloat = 12
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .background(
+                configuration.isPressed ? theme.surfaceActive : (selected ? theme.selection : Color.clear),
+                in: .rect(cornerRadius: cornerRadius)
+            )
     }
 }
 

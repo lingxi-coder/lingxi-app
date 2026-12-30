@@ -19,14 +19,13 @@ export function RenameSessionDialog({ title, busy, error, onClose, onConfirm }: 
     input.current?.select();
   }, []);
   return <DesktopDialog title={tr('desktop_rename_chat')} ariaLabel={tr('desktop_rename_chat')} icon="pencil" onEscape={() => { if (!busy) onClose(); }}>
-    <button type="button" aria-label={tr('desktop_rename_close')} disabled={busy} onClick={onClose}
-      style={{ position: 'absolute', right: 16, top: 16, border: 0, background: 'transparent', color: 'var(--dialog-text-2)', cursor: 'pointer' }}><Icon name="x" size={18} /></button>
+    <button type="button" aria-label={tr('desktop_rename_close')} disabled={busy} onClick={onClose} className="desktop-dialog-close"><Icon name="x" size={18} /></button>
     <form aria-busy={busy} style={{ display: 'grid', gap: 20 }}
       onSubmit={(event) => { event.preventDefault(); if (!busy && trimmed) onConfirm(trimmed); }}>
       <label style={{ display: 'grid', gap: 7, color: 'var(--dialog-text-2)', fontSize: 12.5 }}>
         {tr('desktop_chat_name')}
         <input ref={input} value={value} disabled={busy} maxLength={200} onChange={(event) => setValue(event.target.value)}
-          style={{ width: '100%', minHeight: 36, padding: '7px 9px', border: '1px solid var(--dialog-border)', borderRadius: 8, outline: 'none', background: 'var(--dialog-surface)', color: 'var(--dialog-text)', font: 'inherit' }} />
+          className="desktop-dialog-name" />
       </label>
       {error ? <p role="alert" style={{ margin: 0, color: 'var(--dialog-danger)', lineHeight: 1.5 }}>{error}</p> : null}
       <DesktopDialogActions>

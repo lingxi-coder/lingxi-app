@@ -9,7 +9,7 @@
   width: min(400px, 100%);
   max-height: calc(100dvh - 40px);
   padding: 22px 20px 19px;
-  border-radius: 17px;
+  border-radius: var(--ui-sheet-radius);
   background: var(--dialog-window);
   box-shadow: 0 5px 12px rgba(0, 0, 0, .1);
   -webkit-backdrop-filter: none;
@@ -44,7 +44,12 @@
 .trust-folder-dialog button:hover { filter: brightness(.92); }
 .trust-folder-close:hover, .trust-folder-cancel:hover { background: var(--dialog-surface-hover); }
 .trust-folder-dialog button:active { transform: scale(.98); }
-.trust-folder-dialog button:focus-visible { outline: none; }
+.trust-folder-dialog button:focus-visible {
+  outline: none;
+  background: color-mix(in srgb, var(--dialog-accent) 16%, var(--dialog-window));
+  color: var(--dialog-text);
+}
+.trust-folder-dialog .trust-folder-confirm:focus-visible { background: var(--dialog-accent); color: var(--dialog-window); }
 @media (prefers-reduced-motion: reduce) {
   .desktop-dialog-overlay:has(> .trust-folder-dialog), .desktop-dialog-panel.trust-folder-dialog { animation: none; }
   .trust-folder-dialog button:active { transform: none; }

@@ -10,10 +10,10 @@ import type { useT } from '../../../theme/ThemeContext';
  */
 export function ghostButtonStyle(t: ReturnType<typeof useT>, disabled = false, danger = false) {
   return {
-    padding: '6px 12px', borderRadius: 7, border: `0.5px solid ${t.border}`, fontFamily: 'inherit',
-    background: disabled ? t.surfaceActive : t.surface, cursor: disabled ? 'not-allowed' : 'pointer',
-    color: disabled ? t.text4 : danger ? t.danger : t.text2,
-    fontSize: 12, fontWeight: 500, display: 'inline-flex', alignItems: 'center', gap: 5,
+    minHeight: '2rem', padding: '6px 12px', borderRadius: 8, border: '1px solid transparent', fontFamily: 'inherit',
+    background: t.surfaceHover, cursor: disabled ? 'not-allowed' : 'pointer',
+    color: disabled ? t.text3 : danger ? t.danger : t.text,
+    fontSize: '.8125rem', fontWeight: 500, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 5,
   } as const;
 }
 
@@ -25,7 +25,7 @@ export function ghostButtonStyle(t: ReturnType<typeof useT>, disabled = false, d
  */
 export function inputStyle(t: ReturnType<typeof useT>) {
   return {
-    padding: '6px 10px', borderRadius: 7, border: `0.5px solid ${t.border}`,
-    background: t.surface, color: t.text, fontSize: 12.5, fontFamily: 'inherit',
+    minHeight: '2rem', padding: '6px 10px', borderRadius: 8, border: `0.5px solid ${t.border}`,
+    background: t.surfaceHover, color: t.text, fontSize: '.8125rem', fontFamily: 'inherit',
   } as const;
 }

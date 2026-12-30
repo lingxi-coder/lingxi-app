@@ -68,7 +68,7 @@ if (teamBotUi) fake.bots.push(
 );
 const lastMessage = (id: string, seq: number, minutes: number, preview: string, uid: string) => ({ id, seq, at: ago(minutes), preview, author: { kind: 'user' as const, uid } });
 fake.conversations.set('team-aaaa', [
-  conversation('chan-general', { title: 'general', participants: ['user:alice', 'user:bob', sharedBotIdentity], lastSeq: 7, lastReadSeq: 3, lastMessage: lastMessage('message-7', 7, 20, 'Ship it', 'bob') }),
+  conversation('chan-general', { title: 'general', participants: ['user:alice', 'user:bob', sharedBotIdentity], lastSeq: 7, lastReadSeq: 3, unreadCount: 4, lastMessage: lastMessage('message-7', 7, 20, 'Ship it', 'bob') }),
   conversation('chan-design', { title: 'design', participants: ['user:alice', 'user:bob'], lastSeq: 2, lastReadSeq: 2, lastMessage: lastMessage('d-2', 2, 300, 'Mockups are in the folder', 'bob') }),
   conversation('lunch-group', { kind: 'group', title: 'Lunch group', participants: ['user:alice', 'user:bob'], lastSeq: 1, lastReadSeq: 1, lastMessage: lastMessage('dm-1', 1, 10, 'Lunch?', 'alice') }),
   conversation('bot-chat', { kind: 'bot_dm', title: ownerBot.name, participants: ['user:alice', sharedBotIdentity], lastSeq: 2, lastReadSeq: 2,
@@ -94,7 +94,7 @@ if (params.get('channelAdmin') === '1') {
   if (channel) channel.channelGrants = { 'user:alice': { generation: summary.generation, duties: ['managePosting'], delegate: false } };
 }
 const many = params.get('many') === '1';
-fake.conversations.set('team-bbbb', [conversation('chan-b', { title: 'announcements', lastSeq: many ? 250 : 4, lastReadSeq: 1, lastMessage: lastMessage('m-b', many ? 250 : 4, 700, 'Welcome to Beta', 'bob') })]);
+fake.conversations.set('team-bbbb', [conversation('chan-b', { title: 'announcements', lastSeq: many ? 250 : 4, lastReadSeq: 1, unreadCount: many ? 249 : 3, lastMessage: lastMessage('m-b', many ? 250 : 4, 700, 'Welcome to Beta', 'bob') })]);
 fake.threads.set('chan-general', [
   message(1, { text: 'Morning', createdAt: ago(62) }),
   message(2, { text: 'Standup in five', createdAt: ago(61) }),
@@ -190,7 +190,7 @@ fake.messages = async <T,>(command: any): Promise<T> => {
       thread.push(message(seq, { id: command.messageId, text: command.text, author: { kind: 'user', uid: 'alice' }, createdAt: new Date().toISOString(), changeId: command.changeId }));
       fake.threads.set(command.conversationId, thread);
       const row = fake.conversations.get(command.teamId)?.find(item => item.id === command.conversationId);
-      if (row) { row.lastSeq = seq; row.lastReadSeq = seq; }
+      if (row) { row.lastSeq = seq; row.lastReadSeq = seq; row.unreadCount = 0; }
       for (const watch of fake.open(command.teamId, command.conversationId)) fake.deliver(watch);
     }
     return {} as T;

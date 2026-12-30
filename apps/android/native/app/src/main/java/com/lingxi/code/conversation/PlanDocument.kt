@@ -8,6 +8,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -21,7 +22,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.lingxi.code.R
@@ -82,7 +82,7 @@ internal fun PlanDocumentCard(markdown: String, writing: Boolean, onOpenLink: (S
         .clickable { open = true }.testTag("conversation.plan.preview").padding(16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             LXIcon(LXIconName.Lightbulb, size = 18.dp, color = palette.text3)
-            Text(label, color = palette.text3, fontSize = 13.sp)
+            Text(label, color = palette.text3, style = MaterialTheme.typography.bodySmall)
         }
         Spacer(Modifier.height(20.dp))
         Box(Modifier.heightIn(max = 224.dp).clip(RoundedCornerShape(2.dp))) {
@@ -95,7 +95,7 @@ internal fun PlanDocumentCard(markdown: String, writing: Boolean, onOpenLink: (S
         Column(Modifier.fillMaxSize().background(palette.surface).safeDrawingPadding().padding(20.dp)
             .testTag("conversation.plan.detail")) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(stringResource(R.string.chat_plan_document_title), modifier = Modifier.weight(1f), color = palette.text, fontSize = 18.sp)
+                Text(stringResource(R.string.chat_plan_document_title), modifier = Modifier.weight(1f), color = palette.text, style = MaterialTheme.typography.titleMedium)
                 Box(Modifier.size(48.dp).clickable { clipboard.setText(AnnotatedString(markdown)) }, contentAlignment = Alignment.Center) {
                     LXIcon(LXIconName.Copy, size = 20.dp, color = palette.text3, contentDescription = stringResource(R.string.terminal_copy_button))
                 }

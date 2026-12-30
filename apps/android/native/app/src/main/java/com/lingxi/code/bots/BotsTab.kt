@@ -542,7 +542,7 @@ private fun BotSearch(query: String, onSearch: (String) -> Unit) {
     var focused by remember { mutableStateOf(false) }
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 8.dp)
-            .clip(LXRadius.field).background(if (focused) palette.selection else if (palette.isDark) palette.surfaceHover else palette.surfaceActive)
+            .clip(LXRadius.field).background(if (focused) palette.selection else palette.fieldFill)
             .heightIn(min = 48.dp).padding(start = 12.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
     ) {

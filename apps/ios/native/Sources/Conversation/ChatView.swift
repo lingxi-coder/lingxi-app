@@ -1059,7 +1059,7 @@ struct ChatView: View {
     private var emptyState: some View {
         VStack(spacing: 10) {
             Image(systemName: "sparkles")
-                .font(.system(size: 24, weight: .medium))
+                .font(.title.weight(.medium))
                 .foregroundStyle(t.accent)
             Text(projectName ?? String(localized: "chat_start_new_conversation"))
                 .font(.title2.weight(.semibold))
@@ -1079,13 +1079,13 @@ struct ChatView: View {
     private var childAgentEmptyState: some View {
         VStack(spacing: 8) {
             Image(systemName: "person.crop.circle.badge.questionmark")
-                .font(.system(size: 26, weight: .medium))
+                .font(.title.weight(.medium))
                 .foregroundStyle(t.text3)
             Text(String(localized: "chat_agent_empty_transcript"))
-                .font(.system(size: 14, weight: .medium))
+                .font(.headline)
                 .foregroundStyle(t.text2)
             Text(String(localized: "chat_agent_empty_transcript_hint"))
-                .font(.system(size: 12.5))
+                .font(.subheadline)
                 .foregroundStyle(t.text4)
                 .multilineTextAlignment(.center)
         }
@@ -1097,7 +1097,7 @@ struct ChatView: View {
         HStack(spacing: 8) {
             ProgressView().controlSize(.small)
             Text(String(localized: "chat_agent_loading"))
-                .font(.system(size: 12.5))
+                .font(.subheadline)
                 .foregroundStyle(t.text3)
         }
         .frame(maxWidth: .infinity, minHeight: 260)
@@ -1107,13 +1107,13 @@ struct ChatView: View {
     private func childAgentErrorState(_ message: String) -> some View {
         VStack(spacing: 8) {
             Image(systemName: "exclamationmark.triangle")
-                .font(.system(size: 24, weight: .medium))
+                .font(.title.weight(.medium))
                 .foregroundStyle(t.danger)
             Text(String(localized: "chat_agent_load_failed"))
-                .font(.system(size: 14, weight: .medium))
+                .font(.headline)
                 .foregroundStyle(t.text2)
             Text(message)
-                .font(.system(size: 12.5))
+                .font(.subheadline)
                 .foregroundStyle(t.text4)
                 .multilineTextAlignment(.center)
                 .lineLimit(3)
@@ -1716,7 +1716,7 @@ private struct RuntimeErrorBanner: View {
                             .fixedSize(horizontal: false, vertical: true)
                         HStack(spacing: 4) {
                             Text("chat_error_view_details")
-                            Image(systemName: "chevron.right")
+                            Image(systemName: "chevron.forward")
                                 .font(.caption2.weight(.semibold))
                         }
                         .font(.caption)

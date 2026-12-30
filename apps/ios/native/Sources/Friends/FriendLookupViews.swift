@@ -87,7 +87,7 @@ struct FriendResultCard: View {
         case .friends:
             Label("friends_relation_friends", systemImage: "checkmark.circle").foregroundStyle(.secondary)
             Button { onOpenChat(result.uid) } label: { Text("friends_open_chat").frame(maxWidth: .infinity) }
-                .buttonStyle(.borderedProminent)
+                .accentButtonStyle()
                 .accessibilityIdentifier("friends.result.open")
         }
     }
@@ -107,7 +107,7 @@ struct FriendResultCard: View {
             }
             .frame(maxWidth: .infinity)
         }
-        .buttonStyle(.borderedProminent)
+        .accentButtonStyle()
         .disabled(lookup.confirming)
         .accessibilityIdentifier("friends.result.confirm")
     }
@@ -151,7 +151,7 @@ struct FriendLinkSheet: View {
                     Text(verbatim: result.displayName).font(.title3.weight(.semibold)).multilineTextAlignment(.center)
                     Label("friends_relation_friends", systemImage: "checkmark.circle").foregroundStyle(.secondary)
                     Button { onOpenChat(result.uid) } label: { Text("friends_open_chat").frame(maxWidth: .infinity) }
-                        .buttonStyle(.borderedProminent)
+                        .accentButtonStyle()
                         .accessibilityIdentifier("friends.link.open")
                 } else {
                     Text("friends_confirm_title \(result.displayName)").font(.title3.weight(.semibold)).multilineTextAlignment(.center)
@@ -165,7 +165,7 @@ struct FriendLinkSheet: View {
                         }
                         .frame(maxWidth: .infinity)
                     }
-                    .buttonStyle(.borderedProminent)
+                    .accentButtonStyle()
                     .disabled(lookup.confirming)
                     .accessibilityIdentifier("friends.link.confirm")
                     Button("common_cancel") { dismiss() }
@@ -176,7 +176,7 @@ struct FriendLinkSheet: View {
             VStack(spacing: 16) {
                 failure
                 Button("common_close") { dismiss() }
-                    .buttonStyle(.borderedProminent)
+                    .accentButtonStyle()
             }
         } else {
             ProgressView().accessibilityLabel(Text("teams_loading"))

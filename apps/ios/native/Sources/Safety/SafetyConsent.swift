@@ -149,7 +149,7 @@ struct CommunityTerms<Content: View>: View {
                 VStack(alignment: .leading, spacing: 16) {
                     TermsContent()
                     Button(SafetyText.value("agree")) { SafetyConsent.shared.acceptTerms() }
-                        .buttonStyle(.borderedProminent)
+                        .accentButtonStyle()
                         .accessibilityIdentifier("safety.terms.accept")
                     Button("common_cancel", role: .cancel, action: onDecline)
                 }

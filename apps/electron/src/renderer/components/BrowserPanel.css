@@ -23,7 +23,7 @@
   border: 0;
   color: inherit;
   background: transparent;
-  border-radius: 7px;
+  border-radius: 8px;
   padding: 6px 9px;
   font: inherit;
 }
@@ -35,11 +35,32 @@
   opacity: 0.45;
   cursor: default;
 }
-.lx-browser button:is(:hover, :focus-visible, [aria-pressed='true']),
+.lx-browser > :is(header, form) > button,
+.lx-tabs button:last-child {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+}
+.lx-browser button:hover:enabled,
 .lx-browser input,
-.lx-tabs [data-selected='true'],
-.lx-note textarea {
-  background: var(--hover);
+.lx-note textarea { background: var(--hover); }
+.lx-browser :is(input, .lx-note textarea)::placeholder { color: var(--muted); opacity: 1; }
+.lx-browser :is(input, .lx-note textarea):focus,
+.lx-browser > :is(footer, header) > button[aria-pressed='true'],
+.lx-tabs [data-selected='true'] {
+  outline: none;
+  background: var(--browser-tint);
+  caret-color: var(--browser-accent);
+}
+.lx-browser button[aria-pressed='true'] { color: var(--browser-accent); font-weight: 600; }
+.lx-browser button:focus-visible { outline: none; box-shadow: inset 0 0 0 100vmax var(--browser-tint); }
+.lx-browser button:enabled:active { opacity: .7; }
+@media (forced-colors: active), (prefers-contrast: more) {
+  .lx-browser :is(button, input, .lx-note textarea):focus-visible { outline: 2px solid Highlight; outline-offset: -2px; }
+  .lx-tabs [data-selected='true'] { border-bottom: 2px solid currentColor; }
 }
 .lx-browser input,
 .lx-tabs {
@@ -57,9 +78,6 @@
   flex: none;
   max-width: 100%;
   border-radius: 8px;
-}
-.lx-tabs button:last-child {
-  flex: none;
 }
 .lx-tabs button:first-child {
   min-width: 0;
@@ -116,10 +134,12 @@
   outline: none;
 }
 .lx-browser footer {
+  flex-wrap: wrap;
   border-top: 1px solid var(--line);
   border-bottom: 0;
 }
 .lx-browser footer span {
+  font-size: .75rem;
   margin-right: auto;
   color: var(--muted);
 }
@@ -137,12 +157,7 @@
     width: min(95%, 530px);
   }
 }
-.lx-browser .lx-expand {
-  display: grid;
-  place-items: center;
-  margin-inline-end: 5px;
-  padding: 6px;
-}
+.lx-browser .lx-expand { margin-inline-end: 5px; }
 .lx-browser[data-expanded='true'] {
   position: absolute;
   inset: 0;

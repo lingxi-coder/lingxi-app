@@ -36,6 +36,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -60,7 +61,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -607,7 +607,7 @@ private fun VisualizationToolbar(title: String, expanded: Boolean, onToggleExpan
         horizontalArrangement = Arrangement.spacedBy(9.dp),
     ) {
         Icon(Icons.Outlined.BarChart, contentDescription = null, tint = t.text3, modifier = Modifier.size(17.dp))
-        Text(title, modifier = Modifier.weight(1f), color = t.text2, fontSize = 13.sp,
+        Text(title, modifier = Modifier.weight(1f), color = t.text2, style = MaterialTheme.typography.bodySmall,
             fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
         IconButton(onClick = onToggleExpanded,
             modifier = Modifier.testTag(if (expanded) "conversation.visualization.close" else "conversation.visualization.expand")) {
@@ -637,7 +637,7 @@ private fun VisualizationNote(text: String, busy: Boolean) {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (busy) CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 1.5.dp, color = t.text3)
-        Text(text = text, color = t.text3, fontSize = 13.sp)
+        Text(text = text, color = t.text3, style = MaterialTheme.typography.bodySmall)
     }
 }
 
@@ -664,7 +664,7 @@ fun VisualizationContextChipView(
         Text(
             text = chip.title.ifEmpty { stringResource(R.string.visualization_label) },
             color = t.text,
-            fontSize = 12.sp,
+            style = MaterialTheme.typography.bodySmall,
             maxLines = 1,
             overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f, fill = false),
@@ -673,13 +673,13 @@ fun VisualizationContextChipView(
             val description = stringResource(R.string.visualization_remove_context)
             Box(
                 modifier = Modifier
-                    .size(18.dp)
-                    .clip(RoundedCornerShape(9.dp))
+                    .size(48.dp)
+                    .clip(RoundedCornerShape(12.dp))
                     .clickable(onClick = onDismiss)
                     .semantics { contentDescription = description },
                 contentAlignment = Alignment.Center,
             ) {
-                LXIcon(name = LXIconName.X, size = 10.dp, color = t.text3, stroke = 2f, contentDescription = null)
+                LXIcon(name = LXIconName.X, size = 16.dp, color = t.text3, stroke = 2f, contentDescription = null)
             }
         }
     }

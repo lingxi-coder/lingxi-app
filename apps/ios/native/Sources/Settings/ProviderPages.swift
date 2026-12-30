@@ -342,12 +342,8 @@ private struct ProviderTile: View {
 
     var body: some View {
         ProviderBrandMark(providerID: preset.id, name: name, size: 36, tint: preset.color)
-            .background(preset.color.opacity(0.12))
-            .clipShape(.rect(cornerRadius: 7))
-            .overlay {
-                RoundedRectangle(cornerRadius: 7)
-                    .stroke(preset.color.tint(0.28), lineWidth: 0.5)
-            }
+            .background(preset.color.opacity(0.10))
+            .clipShape(.rect(cornerRadius: 8))
     }
 }
 
@@ -388,7 +384,9 @@ struct ProviderListPage: View {
             Text(String(localized: "settings_provider_not_connected")).font(.footnote.weight(.semibold)).foregroundStyle(Color.primary)
             Text(String(localized: "settings_provider_unsupported_notice \(kind.title)")) .font(.caption).foregroundStyle(Color.secondary).lineSpacing(4)
         }
-        .frame(maxWidth: .infinity, alignment: .leading).padding(14).background(t.surface).clipShape(RoundedRectangle(cornerRadius: 12)).overlay(RoundedRectangle(cornerRadius: 12).stroke(t.border, lineWidth: 0.5))
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(16)
+        .background(Color(uiColor: .secondarySystemGroupedBackground), in: .rect(cornerRadius: 12))
     }
 }
 

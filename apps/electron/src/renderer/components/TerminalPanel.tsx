@@ -145,9 +145,10 @@ export function TerminalPanel({ controller }: { controller: ReturnType<typeof us
     const observer = new ResizeObserver(() => setAvailable(parent.clientHeight));
     observer.observe(parent); return () => observer.disconnect();
   }, []);
+  const visibleHeight = clampTerminalHeight(height, available);
   const saveHeight = (value: number) => { setHeight(value); try { localStorage.setItem(HEIGHT_KEY, String(value)); } catch { /* Storage can be disabled. */ } };
   const resize = (event: PointerEvent<HTMLDivElement>) => {
-    if (event.button !== 0) return;
+    if (event.button !== 0 || !event.isPrimary || ref.current?.hasAttribute('data-resizing')) return;
     event.preventDefault(); event.currentTarget.setPointerCapture(event.pointerId);
     const start = event.clientY;
     const initial = clampTerminalHeight(ref.current?.getBoundingClientRect().height ?? height, available);
@@ -158,13 +159,28 @@ export function TerminalPanel({ controller }: { controller: ReturnType<typeof us
       ref.current.setAttribute('data-resizing', 'true');
     }
     setHeight(initial);
-    const move = (e: globalThis.PointerEvent) => saveHeight(clampTerminalHeight(initial + start - e.clientY, available));
-    const end = () => { ref.current?.removeAttribute('data-resizing'); target.removeEventListener('pointermove', move); target.removeEventListener('pointerup', end); target.removeEventListener('pointercancel', end); target.removeEventListener('lostpointercapture', end); };
+    // Track the captured pointer. Persist once so storage never blocks a drag frame.
+    const pointerId = event.pointerId;
+    let next = initial;
+    const move = (e: globalThis.PointerEvent) => {
+      if (e.pointerId !== pointerId) return;
+      next = clampTerminalHeight(initial + start - e.clientY, available);
+      setHeight(next);
+    };
+    const end = (e: globalThis.PointerEvent) => {
+      if (e.pointerId !== pointerId) return;
+      saveHeight(next);
+      ref.current?.removeAttribute('data-resizing');
+      target.removeEventListener('pointermove', move);
+      target.removeEventListener('pointerup', end);
+      target.removeEventListener('pointercancel', end);
+      target.removeEventListener('lostpointercapture', end);
+    };
     target.addEventListener('pointermove', move); target.addEventListener('pointerup', end); target.addEventListener('lostpointercapture', end);
     target.addEventListener('pointercancel', end);
   };
-  return <section ref={ref} id="desktop-terminal" aria-label={tr('settings_linux_section_terminal')} aria-hidden={!controller.open} {...(!controller.open ? { inert: '' } : {})} data-open={controller.open ? 'true' : 'false'} className="desktop-terminal" style={{ height: controller.open ? clampTerminalHeight(height, available) : 0, '--terminal-bg': t.windowBg, '--terminal-text': t.text, '--terminal-muted': t.text3, '--terminal-border': t.border, '--terminal-hover': t.surfaceHover } as CSSProperties}>
-    <div role="separator" aria-label={tr('desktop_interaction_terminal_height')} aria-orientation="horizontal" aria-valuemin={100} aria-valuemax={Math.max(100, available - 240)} aria-valuenow={clampTerminalHeight(height, available)} tabIndex={0} className="terminal-resizer" onPointerDown={resize} onKeyDown={event => { if (event.key === 'ArrowUp' || event.key === 'ArrowDown') { event.preventDefault(); saveHeight(clampTerminalHeight(height + (event.key === 'ArrowUp' ? 24 : -24), available)); } }} />
+  return <section ref={ref} id="desktop-terminal" aria-label={tr('settings_linux_section_terminal')} aria-hidden={!controller.open} {...(!controller.open ? { inert: '' } : {})} data-open={controller.open ? 'true' : 'false'} className="desktop-terminal" style={{ height: controller.open ? visibleHeight : 0, '--terminal-bg': t.windowBg, '--terminal-text': t.text, '--terminal-muted': t.text3, '--terminal-error': t.danger, '--terminal-tint': t.accentBg, '--terminal-accent': t.accent2, '--terminal-border': t.border, '--terminal-hover': t.surfaceHover } as CSSProperties}>
+    <div role="separator" aria-label={tr('desktop_interaction_terminal_height')} aria-orientation="horizontal" aria-valuemin={100} aria-valuemax={Math.max(100, available - 240)} aria-valuenow={visibleHeight} tabIndex={0} className="terminal-resizer" onPointerDown={resize} onKeyDown={event => { if (event.key === 'ArrowUp' || event.key === 'ArrowDown') { event.preventDefault(); saveHeight(clampTerminalHeight(visibleHeight + (event.key === 'ArrowUp' ? 24 : -24), available)); } }} />
     <div className="terminal-toolbar">
       <div role="tablist" aria-label={tr('desktop_interaction_shell_terminals')} className="terminal-tabs">{controller.visibleTabs.map((tab, index) => <div className="terminal-tab" data-active={tab.id === controller.selected?.id} key={tab.id}>
         <button type="button" role="tab" aria-selected={tab.id === controller.selected?.id} aria-controls={`terminal-${tab.id}`} onClick={() => controller.select(tab.id)}><ShellIcon /><span>{tab.title}{index ? ` ${index + 1}` : ''}</span>{tab.status === 'exited' && <span className="terminal-exited-dot" aria-label={tr('desktop_interaction_exited')}>·</span>}</button>

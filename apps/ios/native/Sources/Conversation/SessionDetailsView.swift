@@ -8,6 +8,7 @@ import SwiftUI
 /// workspace and model, while the execution sections explain that there is no
 /// data yet.
 struct SessionDetailsView: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.theme) private var t
 
     let session: SessionRef
@@ -144,7 +145,7 @@ struct SessionDetailsView: View {
                     }
                 }
             }
-            .padding(.horizontal, 18)
+            .padding(.horizontal, 16)
             .padding(.top, 16)
             .padding(.bottom, 28)
         }
@@ -196,26 +197,20 @@ struct SessionDetailsView: View {
     private func overviewCard(runs: [ConversationExecutionRun], workerCount: Int, taskCount: Int) -> some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack(alignment: .top, spacing: 12) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .fill(LinearGradient(
-                            colors: [t.accent, t.accent2],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        ))
-                    Image(systemName: "waveform.path.ecg")
-                        .font(.title2.weight(.semibold))
-                        .foregroundStyle(.white)
-                }
-                .frame(width: 52, height: 52)
+                Image(systemName: "waveform.path.ecg")
+                    .font(.title2.weight(.semibold))
+                    .foregroundStyle(t.accent)
+                    .frame(width: 48, height: 48)
+                    .background(t.selection, in: .rect(cornerRadius: 12))
+                    .accessibilityHidden(true)
 
                 VStack(alignment: .leading, spacing: 5) {
                     Text(convo.sessionReference(for: session.id, cachedTitle: session.title).title)
-                        .font(.system(.title3, design: .rounded).weight(.bold))
+                        .font(.title3.weight(.semibold))
                         .foregroundStyle(t.text)
                         .lineLimit(2)
                     Text(session.id)
-                        .font(.system(.caption, design: .monospaced))
+                        .font(.footnote.monospaced())
                         .foregroundStyle(t.text4)
                         .lineLimit(1)
                         .textSelection(.enabled)
@@ -231,7 +226,7 @@ struct SessionDetailsView: View {
                 detailLine(icon: "bubble.left.and.bubble.right.fill", label: String(localized: "session_details_messages"), value: "\(convo.messages.count)")
             }
 
-            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: typeSize.isAccessibilitySize ? 1 : 2), spacing: 12) {
                 metric(value: "\(runs.count)", label: String(localized: "session_details_runs"), color: t.accent)
                 metric(value: "\(workerCount)", label: String(localized: "session_details_agent_count"), color: t.accent2)
                 metric(value: "\(taskCount)", label: String(localized: "session_details_task_count"), color: t.accent3)
@@ -239,11 +234,7 @@ struct SessionDetailsView: View {
             }
         }
         .padding(16)
-        .background(t.surface, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
-                .stroke(t.borderStrong.opacity(0.7), lineWidth: 1)
-        }
+        .background(t.surface, in: .rect(cornerRadius: 16))
     }
 
     private var modelName: String {
@@ -271,11 +262,11 @@ struct SessionDetailsView: View {
                 .foregroundStyle(t.text3)
                 .frame(width: 18)
             Text(label)
-                .font(.caption.weight(.medium))
+                .font(.footnote.weight(.medium))
                 .foregroundStyle(t.text3)
             Spacer(minLength: 8)
             Text(value)
-                .font(.system(.caption, design: .monospaced))
+                .font(.footnote.monospaced())
                 .foregroundStyle(t.text2)
                 .multilineTextAlignment(.trailing)
                 .lineLimit(2)
@@ -286,17 +277,17 @@ struct SessionDetailsView: View {
     private func metric(value: String, label: String, color: Color) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(value)
-                .font(.system(.body, design: .rounded).weight(.bold))
+                .font(.headline)
                 .foregroundStyle(color)
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
             Text(label)
-                .font(.caption.weight(.medium))
+                .font(.footnote.weight(.medium))
                 .foregroundStyle(t.text4)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(11)
-        .background(t.windowBg.opacity(0.72), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+        .padding(12)
+        .background(t.windowBg, in: .rect(cornerRadius: 12))
     }
 
     private func executionSection<Content: View>(
@@ -311,24 +302,20 @@ struct SessionDetailsView: View {
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(t.accent)
                     .frame(width: 30, height: 30)
-                    .background(t.accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    .background(t.selection, in: .rect(cornerRadius: 8))
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title)
-                        .font(.system(.callout, design: .rounded).weight(.bold))
+                        .font(.headline)
                         .foregroundStyle(t.text)
                     Text(subtitle)
-                        .font(.caption)
+                        .font(.footnote)
                         .foregroundStyle(t.text4)
                 }
             }
             VStack(alignment: .leading, spacing: 8, content: content)
                 .padding(12)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(t.surface.opacity(0.72), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .stroke(t.border, lineWidth: 0.7)
-                }
+                .background(t.surface, in: .rect(cornerRadius: 16))
         }
     }
 
@@ -340,12 +327,12 @@ struct SessionDetailsView: View {
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(t.text)
                 Text(worker.agentType)
-                    .font(.caption)
+                    .font(.footnote)
                     .foregroundStyle(t.text4)
             }
             Spacer()
             Text(worker.status)
-                .font(.caption.weight(.medium))
+                .font(.footnote.weight(.medium))
                 .foregroundStyle(t.text3)
         }
     }
@@ -363,14 +350,14 @@ struct SessionDetailsView: View {
                     .lineLimit(2)
                 if let detail = task.detail, !detail.isEmpty {
                     Text(detail)
-                        .font(.caption)
+                        .font(.footnote)
                         .foregroundStyle(t.text4)
                         .lineLimit(2)
                 }
             }
             Spacer(minLength: 4)
             Text(task.status)
-                .font(.caption.weight(.medium))
+                .font(.footnote.weight(.medium))
                 .foregroundStyle(task.accent)
         }
     }

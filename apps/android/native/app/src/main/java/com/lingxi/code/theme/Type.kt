@@ -7,7 +7,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 
-/** Android's system typeface and Material type scale respect font scaling. */
+/** System fonts keep locale fallback and the device font scale. */
 object LXFont {
     val ui: FontFamily = FontFamily.Default
     val mono: FontFamily = FontFamily.Monospace

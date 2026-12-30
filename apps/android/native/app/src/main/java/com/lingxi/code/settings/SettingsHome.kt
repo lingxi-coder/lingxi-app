@@ -1,7 +1,6 @@
 package com.lingxi.code.settings
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -11,8 +10,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -22,14 +19,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.lingxi.code.R
@@ -38,8 +33,8 @@ import com.lingxi.code.components.LXIcon
 import com.lingxi.code.components.LXIconName
 import com.lingxi.code.components.UiTags
 import com.lingxi.code.computeruse.ComputerUseFeatureProvider
+import com.lingxi.code.theme.LXRadius
 import com.lingxi.code.theme.LingXiTheme
-import com.lingxi.code.theme.lingxiOutlinedColors
 
 /**
  * The phone settings home: a search field, the account card and six groups.
@@ -50,14 +45,7 @@ internal fun SettingsHomePage(onNavigate: (String) -> Unit) {
     var query by rememberSaveable { mutableStateOf("") }
     val entries = settingsGroupEntries(computerUseAvailable = ComputerUseFeatureProvider.available)
     Column(verticalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
-        OutlinedTextField(
-            value = query,
-            onValueChange = { query = it },
-            label = { Text(settingsLabel("Search settings")) },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth().testTag(UiTags.SETTINGS_SEARCH),
-            colors = lingxiOutlinedColors(),
-        )
+        SettingsSearchField(query, { query = it }, Modifier.testTag(UiTags.SETTINGS_SEARCH))
         if (query.isBlank()) {
             SettingsAccountCard(onOpen = { onNavigate(SettingsRoutes.ACCOUNT) })
             SettingsSection {
@@ -165,11 +153,10 @@ private fun SettingsAccountCard(onOpen: () -> Unit, model: AccountViewModel = vi
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(t.surface)
-            .border(0.5.dp, t.border, RoundedCornerShape(12.dp))
+            .clip(LXRadius.card)
+            .background(t.groupedSurface)
             .testTag(UiTags.SETTINGS_ACCOUNT_CARD)
-            .clickable(onClick = onOpen)
+            .clickable(role = Role.Button, onClick = onOpen)
             .padding(horizontal = 14.dp, vertical = 12.dp),
     ) {
         Box(
@@ -190,7 +177,7 @@ private fun SettingsAccountCard(onOpen: () -> Unit, model: AccountViewModel = vi
             Text(
                 text = title,
                 color = t.text,
-                style = androidx.compose.material3.MaterialTheme.typography.bodyMedium,
+                style = androidx.compose.material3.MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -205,6 +192,6 @@ private fun SettingsAccountCard(onOpen: () -> Unit, model: AccountViewModel = vi
                 )
             }
         }
-        LXIcon(name = LXIconName.ChevronR, size = 13.dp, color = t.text4, stroke = 1.7f)
+        LXIcon(name = LXIconName.ChevronR, size = 18.dp, color = t.text4, stroke = 1.7f)
     }
 }

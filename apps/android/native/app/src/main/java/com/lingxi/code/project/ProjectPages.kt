@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBars
@@ -17,7 +18,6 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CornerSize
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -45,6 +45,7 @@ import com.lingxi.code.model.ProjectSession
 import com.lingxi.code.model.SessionMode
 import com.lingxi.code.settings.SettingsRow
 import com.lingxi.code.settings.SettingsSection
+import com.lingxi.code.theme.LXRadius
 import com.lingxi.code.theme.LingXiTheme
 
 /**
@@ -110,7 +111,7 @@ fun ProjectPage(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(t.windowBg)
+            .background(t.groupedBackground)
             .blockTouchesBehind()
             .windowInsetsPadding(WindowInsets.systemBars)
             .testTag(UiTags.PROJECT_PAGE),
@@ -130,7 +131,8 @@ fun ProjectPage(
                     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
+                        .heightIn(min = 48.dp)
+                        .clip(LXRadius.field)
                         .background(t.accent)
                         .testTag(UiTags.PROJECT_NEW_SESSION)
                         .clickable(onClick = onNewSession)
@@ -185,9 +187,9 @@ fun ProjectPage(
                         modifier = Modifier
                             .padding(bottom = if (last) 22.dp else 0.dp)
                             .clip(shape)
-                            .background(t.surface)
+                            .background(t.groupedSurface)
                             .testTag(UiTags.homeSession(session.id))
-                            .background(if (session.id == activeSession) t.surfaceActive else androidx.compose.ui.graphics.Color.Transparent),
+                            .background(if (session.id == activeSession) t.selection else androidx.compose.ui.graphics.Color.Transparent),
                     )
                 }
             }

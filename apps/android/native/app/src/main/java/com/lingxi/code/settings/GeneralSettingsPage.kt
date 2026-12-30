@@ -8,6 +8,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.lingxi.code.R
+import com.lingxi.code.components.LXToggle
 import com.lingxi.code.model.NotifConfig
 import com.lingxi.code.model.ProviderKind
 import com.lingxi.code.notify.NotificationPolicy
@@ -29,8 +30,11 @@ internal fun GeneralSettingsPage(onNavigate: (String) -> Unit, onReplayOnboardin
         "Skills" to SettingsRoutes.ENGINE_SKILLS,
     )
     SettingsSection(label = settingsLabel("Device & mobile capabilities")) {
-        pages.filter { it.second != SettingsRoutes.COMPUTER_USE || com.lingxi.code.computeruse.ComputerUseFeatureProvider.available }.forEach { (title, route) -> TextButton(onClick = { onNavigate(route) }) { Text(settingsLabel(title)) } }
-        TextButton(onClick = onReplayOnboarding) { Text(settingsLabel("Replay onboarding")) }
+        pages.filter { it.second != SettingsRoutes.COMPUTER_USE || com.lingxi.code.computeruse.ComputerUseFeatureProvider.available }
+            .forEach { (title, route) ->
+                SettingsRow(label = settingsLabel(title), onTap = { onNavigate(route) })
+            }
+        SettingsRow(label = settingsLabel("Replay onboarding"), isLast = true, onTap = onReplayOnboarding)
     }
 }
 
@@ -71,6 +75,7 @@ internal fun NativeAccountPage(state: SettingsUiState, onCredentials: () -> Unit
  * The idle threshold and the 6-second permission delay are upstream Claude
  * Code's, not ours; see [com.lingxi.code.notify.NotificationPolicy].
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun NativeNotificationsPage(
     config: NotifConfig,
@@ -85,7 +90,7 @@ internal fun NativeNotificationsPage(
             NotifToggleRow(
                 title = stringResource(R.string.settings_notif_enabled),
                 subtitle = stringResource(R.string.settings_notif_enabled_sub),
-                checked = config.enabled,
+                checked = config.enabled, isLast = true,
                 onCheckedChange = { onChange(config.copy(enabled = it)) },
             )
         }
@@ -114,7 +119,7 @@ internal fun NativeNotificationsPage(
             NotifToggleRow(
                 title = stringResource(R.string.settings_notif_cron_report),
                 subtitle = stringResource(R.string.settings_notif_cron_report_sub),
-                checked = config.scheduledRunNotifEnabled,
+                checked = config.scheduledRunNotifEnabled, isLast = true,
                 enabled = config.enabled,
                 onCheckedChange = { onChange(config.copy(scheduledRunNotifEnabled = it)) },
             )
@@ -123,7 +128,8 @@ internal fun NativeNotificationsPage(
             label = stringResource(R.string.settings_notif_idle_threshold),
             footer = stringResource(R.string.settings_notif_idle_threshold_sub),
         ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 idleThresholdChoices().forEach { (ms, label) ->
                     FilterChip(
                         selected = config.messageIdleNotifThresholdMs == ms,
@@ -166,22 +172,11 @@ private fun NotifToggleRow(
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
     enabled: Boolean = true,
+    isLast: Boolean = false,
 ) {
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(Modifier.weight(1f)) {
-            Text(title)
-            Text(subtitle, style = MaterialTheme.typography.bodySmall)
-        }
-        // Show the value that is actually stored. Masking it with `&& enabled`
-        // made every sub-toggle read as off while the master switch was off,
-        // so the screen could not tell a genuinely-off type from one that is
-        // merely suppressed — and they all snapped back on when the master was
-        // re-enabled. `enabled` already blocks interaction.
-        Switch(checked = checked, onCheckedChange = onCheckedChange, enabled = enabled)
-    }
+    // Disabling the master switch suppresses delivery but keeps the stored choices visible.
+    SettingsRow(label = title, sub = subtitle, chevron = false, isLast = isLast,
+        trailing = { LXToggle(checked = checked, onCheckedChange = onCheckedChange, enabled = enabled) })
 }
 
 @Composable

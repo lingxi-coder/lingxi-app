@@ -53,8 +53,8 @@
 .tw-row-title {
   flex: 1;
   min-inline-size: 0;
-  font-size: .9375rem;
-  line-height: 1.25;
+  font-size: .875rem;
+  line-height: 1.35;
   font-weight: var(--ui-medium-weight, 500);
 }
 [data-unread='true'] .tw-row-title { font-weight: var(--ui-semibold-weight, 600); }
@@ -92,8 +92,8 @@
   line-height: 1;
   font-weight: 650;
   font-variant-numeric: tabular-nums;
-  background: #096fc1;
-  color: #fff;
+  background: var(--teams-accent, #096fc1);
+  color: var(--teams-accent-fg, #fff);
 }
 .tw-row-bottom :is(.tw-badge-dot, .lx-inbox-chip[data-dot]) {
   min-inline-size: 0;
@@ -107,8 +107,8 @@
     --row-gap: .75rem;
     --row-height: max(80px, 5.125rem);
   }
-  .tw-row-title { font-size: 1.0625rem; }
-  .tw-row-bottom { font-size: .9375rem; }
+  .tw-row-title { font-size: 1rem; }
+  .tw-row-bottom { font-size: .875rem; }
   .tw-row-time { font-size: .8125rem; }
 }
 /* In a narrow column or with enlarged text, give the name its own line and the excerpt the full width. */

@@ -41,8 +41,7 @@ export function ArchiveChatDialog({ title, jobs, loading, busy, error, onClose, 
       if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
       else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
     }}>
-    <button type="button" aria-label={tr('desktop_archive_close')} disabled={busy} onClick={onClose}
-      style={{ position: 'absolute', right: 16, top: 16, border: 0, background: 'transparent', color: 'var(--dialog-text-2)', cursor: 'pointer' }}><Icon name="x" size={18} /></button>
+    <button type="button" aria-label={tr('desktop_archive_close')} disabled={busy} onClick={onClose} className="desktop-dialog-close"><Icon name="x" size={18} /></button>
     {loading ? <p role="status">{tr('desktop_archive_checking')}</p> : jobs.length ? <p style={{ color: 'var(--dialog-text-2)', lineHeight: 1.7 }}>
       {tr('desktop_archive_detail', jobs.map((job) => scheduledTaskFromJob(job).title).join(', '), title)}
     </p> : <p style={{ color: 'var(--dialog-text-2)', lineHeight: 1.7 }}>{tr('desktop_archive_move_detail', title)}</p>}

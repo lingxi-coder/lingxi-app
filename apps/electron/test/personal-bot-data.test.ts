@@ -1,3 +1,4 @@
+import { toolRequestId } from './support/tool-request-id.js';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { MessageBoxOptions } from 'electron';
@@ -124,7 +125,7 @@ test('timeout invalidates a native confirmation still open on the authenticated 
   });
   const sent: any[] = [];
   const bridge = new DataToolBridge(slow, command => sent.push(command), runtime);
-  bridge.handle({ type: 'data_request', timeout_ms: 2, request_id: '00000000-0000-4000-8000-000000000001', call_json: JSON.stringify(call(create)) });
+  bridge.handle({ type: 'data_request', timeout_ms: 2, request_id: toolRequestId(1), call_json: JSON.stringify(call(create)) });
   await new Promise(resolve => setTimeout(resolve, 20));
   assert.ok(prompts[0].signal?.aborted);
   accept();

@@ -95,13 +95,13 @@ private struct SpeechHost: View {
                                 Text(verbatim: offer.model)
                                 if let from = offer.from { Text(verbatim: from).foregroundStyle(.secondary) }
                                 Button { liveConsent = true } label: { label(offer.from == nil ? "raw_go" : "take") }
-                                    .buttonStyle(.borderedProminent).disabled(port.busy || !enabled)
+                                    .accentButtonStyle().disabled(port.busy || !enabled)
                                 Divider()
                             }
                             label("call").font(.headline)
                             label("call_hint").font(.callout).foregroundStyle(.secondary)
                             Button { consent = true } label: { label("connect") }
-                                .buttonStyle(.borderedProminent).disabled(port.busy || !enabled)
+                                .accentButtonStyle().disabled(port.busy || !enabled)
                             Divider()
                         }
                         filePanel
@@ -148,11 +148,11 @@ private struct SpeechHost: View {
                 let text = session.draft.trimmingCharacters(in: .whitespacesAndNewlines)
                 if text.utf8.count > room { label("selection").foregroundStyle(.secondary) }
                 Button { insert(text); leave() } label: { label("draft") }
-                    .buttonStyle(.borderedProminent).disabled(!enabled || text.isEmpty || text.utf8.count > room)
+                    .accentButtonStyle().disabled(!enabled || text.isEmpty || text.utf8.count > room)
             } else if !session.busy && session.pass < 3 {
                 Button {
                     if session.pass == 0 { consent = true } else { session.transcribe() }
-                } label: { label(session.pass == 0 ? "start" : "retry") }.buttonStyle(.borderedProminent)
+                } label: { label(session.pass == 0 ? "start" : "retry") }.accentButtonStyle()
             }
             Button { session.reset() } label: { label(session.busy ? "common_cancel" : "clear") }
         } else {
@@ -195,7 +195,7 @@ private struct SpeechHost: View {
                 HStack {
                     Button { session.discard() } label: { label("discard") }
                     Button { session.confirm() } label: { label("confirm") }
-                        .buttonStyle(.borderedProminent).disabled(session.job != .idle || !validCallText(session.draft))
+                        .accentButtonStyle().disabled(session.job != .idle || !validCallText(session.draft))
                 }
             }
             if session.phase == .speaking || session.job == .rendering {

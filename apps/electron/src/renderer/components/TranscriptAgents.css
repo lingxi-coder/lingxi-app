@@ -2,7 +2,7 @@
 .transcript-agents .transcript-agent-row { display: inline-flex; align-items: center; align-self: flex-start; gap: 9px; width: fit-content; max-width: 100%; min-width: 0; min-height: 28px; padding: 2px 0; border: 0; border-radius: 6px; background: transparent; color: inherit; font: inherit; font-size: 13px; text-align: left; cursor: pointer; transition: color 120ms ease, opacity 120ms ease; }
 .transcript-agent-row:hover:not(:disabled),
 .transcript-agent-row:focus-within:not(:disabled) { background: transparent; color: var(--agent-ink-focus); }
-.transcript-agent-row:focus-visible { outline: 2px solid var(--agent-focus); outline-offset: -2px; }
+.transcript-agent-row:focus-visible { outline: none; box-shadow: inset 0 0 0 3rem color-mix(in srgb, var(--agent-focus) 14%, transparent); }
 .transcript-agents .transcript-review { gap: 6px; padding-inline: 5px; margin-inline-start: -5px; }
 .transcript-agents .transcript-review:is(:hover, :focus-visible):not(:disabled) { outline: none; background: var(--review-hover); }
 .transcript-agent-row:active:not(:disabled) { opacity: .65; transition: none; }

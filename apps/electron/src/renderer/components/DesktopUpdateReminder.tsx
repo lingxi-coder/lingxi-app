@@ -60,7 +60,7 @@ export function DesktopUpdateNotice({ state, onDownload, onLater }: {
     catch { setError(true); }
     finally { setBusy(false); }
   };
-  return <div ref={root} className="desktop-update-reminder" style={{ '--update-window': t.windowBg, '--update-text': t.text, '--update-text-2': t.text2, '--update-border': t.border, '--update-hover': t.surfaceHover, '--update-danger': t.danger } as CSSProperties}
+  return <div ref={root} className="desktop-update-reminder" style={{ '--update-window': t.windowBg, '--update-accent': t.accent2, '--update-text': t.text, '--update-text-2': t.text2, '--update-border': t.border, '--update-hover': t.surfaceHover, '--update-danger': t.danger } as CSSProperties}
     onKeyDown={event => { if (event.key === 'Escape' && open) { event.stopPropagation(); event.preventDefault(); close(); } }}
     onBlur={event => { if (event.relatedTarget instanceof Node && !event.currentTarget.contains(event.relatedTarget)) setOpen(false); }}>
     <span className="desktop-update-announcement" role="status">{label}</span>

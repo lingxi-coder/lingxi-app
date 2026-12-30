@@ -317,6 +317,7 @@ struct UnifiedInboxView: View {
 }
 
 private struct InboxConversationRow: View {
+    @Environment(\.theme) private var theme
     @Environment(\.locale) private var locale
     let row: InboxRow
     let teamName: String?
@@ -331,7 +332,7 @@ private struct InboxConversationRow: View {
         HStack(spacing: 8) {
             if let selection {
                 Image(systemName: selection ? "checkmark.circle.fill" : "circle")
-                    .foregroundStyle(selection ? Color.accentColor : Color.secondary)
+                    .foregroundStyle(selection ? theme.accent : Color.secondary)
                     .accessibilityHidden(true)
             }
             ConversationListRow(title: title, preview: ConversationPreview(text: message.isEmpty ? source ?? category : message,
@@ -364,7 +365,7 @@ private struct InboxConversationRow: View {
                 Image(systemName: "exclamationmark.circle.fill").foregroundStyle(.orange).accessibilityLabel("inbox_attention")
             }
             if row.isUnread {
-                TeamsUnreadBadge(count: row.unreadCount, manual: row.manualUnread, color: .conversationUnread)
+                TeamsUnreadBadge(count: row.unreadCount, manual: row.manualUnread)
             }
         }
         .font(.caption)

@@ -1,6 +1,5 @@
 import { tr } from '../../../i18n/locale';
 import { Card, Row } from '../rows';
-import { useT } from '../../../theme/ThemeContext';
 import type { ThemeMode } from '../../../theme/tokens';
 import type { PageContentProps } from '../SettingsScreen';
 
@@ -23,7 +22,6 @@ export function appearanceOptions(): AppearanceOption[] {
 }
 
 export function Appearance({ bridge, onTheme }: PageContentProps) {
-  const t = useT();
   // `settings.theme` is the PREFERENCE (widened to include `'system'` by
   // this same task); it is not the same value as `PageContentProps.theme`,
   // which is the already-RESOLVED two-valued palette used to paint the rest
@@ -50,16 +48,9 @@ export function Appearance({ bridge, onTheme }: PageContentProps) {
   };
 
   return (
-    <Card title={tr('settings_appearance')}>
+    <Card>
       <Row title={tr('settings_section_theme')} desc={tr('desktop_theme_desc')} align="center">
-        {/* Not `primitives.tsx`'s `Segmented` — that export is gone (Task 20
-            trimmed the file to just `Toggle`, the one primitive Skills/
-            ToolsAgent/Plugins still import). Local pill, kept in this page
-            rather than pulled from a shared file, since `Toggle` is the only
-            thing left in there and it isn't this control. This inline
-            three-way pill mirrors the same look `SettingsScreen.tsx`'s own
-            `LayerSwitcher` already uses. */}
-        <div className="settings-segmented" role="group" aria-label={tr('settings_section_theme')} style={{ display: 'inline-flex', padding: 3, gap: 2, borderRadius: 9, background: t.sidebarBg, border: `0.5px solid ${t.border}` }}>
+        <div className="settings-segmented" role="group" aria-label={tr('settings_section_theme')}>
           {appearanceOptions().map((option) => {
             const active = preference === option.id;
             return (
@@ -69,13 +60,6 @@ export function Appearance({ bridge, onTheme }: PageContentProps) {
                 data-appearance-option={option.id}
                 aria-pressed={active}
                 onClick={() => select(option.id)}
-                style={{
-                  padding: '5px 14px', borderRadius: 7, border: 'none', fontFamily: 'inherit',
-                  cursor: 'pointer',
-                  background: active ? t.surface : 'transparent',
-                  color: active ? t.text : t.text3,
-                  fontSize: 12.5, fontWeight: active ? 600 : 500,
-                }}
               >
                 {option.label}
               </button>

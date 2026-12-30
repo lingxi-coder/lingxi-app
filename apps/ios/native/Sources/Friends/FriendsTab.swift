@@ -195,7 +195,7 @@ struct FriendsTab: View {
     private var signedOutView: some View {
         TeamsStateView(systemImage: tab.symbol, title: "remote_signed_out_title", message: "friends_signin") {
             Button("remote_sign_in") { navigation.showSettings(.account, origin: tab) }
-                .buttonStyle(.borderedProminent)
+                .accentButtonStyle()
                 .accessibilityIdentifier(tab.rawValue + ".signin")
         }
         .accessibilityIdentifier(tab.rawValue + ".signedout")

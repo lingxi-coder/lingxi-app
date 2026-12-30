@@ -4,12 +4,6 @@
   margin-inline: auto;
   overflow-wrap: anywhere;
 }
-.tools-content .settings-page-title {
-  font-size: 1.5rem;
-  font-weight: 600;
-  line-height: 1.5;
-  letter-spacing: -.025em;
-}
 .tools-heading {
   display: flex;
   align-items: center;
@@ -29,7 +23,7 @@
   padding: .25rem;
   gap: .25rem;
   border: 1px solid transparent;
-  border-radius: .875rem;
+  border-radius: .75rem;
   background: var(--tools-well);
 }
 .pending-priority {
@@ -121,10 +115,8 @@
 .tools-scope-copy { flex: 1 1 16rem; min-width: 0; }
 .tools-scope .tools-heading { margin: 0; }
 .tools-scope [data-testid="layer-context"] { margin-top: .1875rem !important; }
-.tools-scope .settings-segmented button { min-width: 4.5rem; }
-.tools-scope .settings-segmented button[aria-pressed="true"] {
-  background: var(--tools-segment) !important;
-}
+.tools-scope .settings-segmented { width: min(14rem, 100%); }
+.tools-scope .settings-segmented button { flex-basis: 0; }
 .pending-settings, .tools-scope { margin-bottom: 1.25rem; }
 
 .tools-settings {
@@ -140,7 +132,7 @@
   flex-direction: column;
   background: color-mix(in srgb, var(--tools-surface) 65%, var(--tools-well));
   border: 1px solid var(--tools-divider);
-  border-radius: .875rem;
+  border-radius: .75rem;
   overflow: hidden;
 }
 .tools-switch-row {
@@ -179,8 +171,7 @@
 }
 
 .tools-settings .settings-row {
-  padding: .75rem 1rem !important;
-  gap: .625rem !important;
+  gap: .625rem;
 }
 .tools-editor, .tools-empty { padding: .875rem 1rem; }
 .tools-settings .settings-inline-fields { display: flex; gap: .5rem; }

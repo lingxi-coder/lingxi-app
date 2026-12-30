@@ -121,8 +121,7 @@ struct AskUserQuestionCard: View {
                 .background(t.surface)
         }
         .frame(maxWidth: 640, maxHeight: .infinity, alignment: .top)
-        .background(t.surface, in: .rect(cornerRadius: 24))
-        .overlay { RoundedRectangle(cornerRadius: 24).stroke(t.border, lineWidth: 1) }
+        .background(t.surface, in: .rect(cornerRadius: 16))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("chat.ask.card.\(question.requestId)")
     }
@@ -242,10 +241,9 @@ struct AskUserQuestionCard: View {
                     HStack(alignment: .center, spacing: 12) {
                         Text(current.multiSelect && active ? "✓" : "\(optionIndex + 1)")
                             .font(.subheadline.monospacedDigit())
-                            .foregroundStyle(t.text2)
-                            .frame(width: 26, height: 26)
-                            .background(t.text.opacity(0.04), in: .rect(cornerRadius: 6))
-                            .overlay { RoundedRectangle(cornerRadius: 6).stroke(t.border, lineWidth: 1) }
+                            .foregroundStyle(active ? t.windowBg : t.text2)
+                            .frame(minWidth: 28, minHeight: 28)
+                            .background(active ? t.accent : t.surfaceHover, in: .rect(cornerRadius: 8))
                             .accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(option.label)
@@ -268,7 +266,7 @@ struct AskUserQuestionCard: View {
                     .padding(.horizontal, 13)
                     .padding(.vertical, 11)
                     .frame(maxWidth: .infinity, minHeight: 56, alignment: .leading)
-                    .background(active ? t.text.opacity(0.05) : Color.clear, in: .rect(cornerRadius: 15))
+                    .background(active ? t.selection : Color.clear, in: .rect(cornerRadius: 12))
                     .contentShape(.rect(cornerRadius: 12))
                 }
                 .buttonStyle(AskQuestionOptionButtonStyle())
@@ -312,7 +310,7 @@ struct AskUserQuestionCard: View {
                         .foregroundStyle(t.text)
                         .padding(.horizontal, 16)
                         .frame(minHeight: 44)
-                        .overlay { Capsule().stroke(t.border, lineWidth: 1) }
+                        .background(t.surface, in: .rect(cornerRadius: 12))
                 }
                 .buttonStyle(AskQuestionOptionButtonStyle())
                 .disabled(submitting)
@@ -326,8 +324,8 @@ struct AskUserQuestionCard: View {
                     }
                     .padding(.horizontal, 16)
                     .frame(minHeight: 44)
-                    .foregroundStyle(t.surface)
-                    .background(t.text, in: Capsule())
+                    .foregroundStyle(t.windowBg)
+                    .background(t.accent, in: .rect(cornerRadius: 12))
                     .opacity(canSubmit ? 1 : 0.4)
                 }
                 .buttonStyle(AskQuestionOptionButtonStyle())
@@ -337,10 +335,7 @@ struct AskUserQuestionCard: View {
         }
         .padding(8)
         .padding(.leading, 6)
-        .overlay {
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .stroke(focusedQuestionIndex == index ? t.text : t.border, lineWidth: 1)
-        }
+        .background(focusedQuestionIndex == index ? t.selection : t.surfaceHover, in: .rect(cornerRadius: 16))
     }
 
     private func answerSummary(at index: Int) -> String? {
@@ -396,7 +391,7 @@ struct AnsweredQuestionsView: View {
                         .frame(width: 18, height: 18)
                         .accessibilityHidden(true)
                     Text("chat_asked_questions \(rows.count)")
-                    Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                    Image(systemName: isExpanded ? "chevron.down" : "chevron.forward")
                         .font(.caption.weight(.regular))
                         .accessibilityHidden(true)
                 }
@@ -410,8 +405,8 @@ struct AnsweredQuestionsView: View {
             if isExpanded {
                 ForEach(rows.indices, id: \.self) { index in
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(rows[index].question).foregroundStyle(summaryColor.opacity(0.85))
-                        Text(rows[index].answer ?? String(localized: "chat_question_no_answer")).foregroundStyle(summaryColor.opacity(0.5))
+                        Text(rows[index].question).foregroundStyle(t.text2)
+                        Text(rows[index].answer ?? String(localized: "chat_question_no_answer")).foregroundStyle(t.text3)
                     }
                     .font(.subheadline)
                     .lineSpacing(4)

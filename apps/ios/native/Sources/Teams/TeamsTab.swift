@@ -300,7 +300,7 @@ struct TeamsTab: View {
     private var signedOutView: some View {
         TeamsStateView(systemImage: "person.crop.circle", title: "remote_signed_out_title", message: "teams_signin") {
             Button("remote_sign_in") { navigation.showSettings(.account, origin: .teams) }
-                .buttonStyle(.borderedProminent)
+                .accentButtonStyle()
                 .accessibilityIdentifier("teams.signin")
         }
         .accessibilityIdentifier("teams.signedout")
@@ -318,7 +318,7 @@ struct TeamsTab: View {
     private var failedView: some View {
         TeamsStateView(systemImage: "exclamationmark.triangle", title: "teams_load_failed", message: LocalizedStringKey(TeamsErrors.key(workspace.loadError))) {
             Button("common_retry") { workspace.scheduleRefresh() }
-                .buttonStyle(.borderedProminent)
+                .accentButtonStyle()
                 .accessibilityIdentifier("teams.retry")
         }
         .accessibilityIdentifier("teams.failed")
@@ -328,7 +328,7 @@ struct TeamsTab: View {
         TeamsStateView(systemImage: "person.2", title: "teams_empty_title", message: "teams_empty") {
             VStack(spacing: 8) {
                 Button("teams_create") { sheet = .createTeam }
-                    .buttonStyle(.borderedProminent)
+                    .accentButtonStyle()
                     .accessibilityIdentifier("teams.empty.create")
                 Button("teams_join") { joinPrefill = ""; sheet = .joinTeam }
                     .buttonStyle(.bordered)
@@ -344,7 +344,7 @@ struct TeamsTab: View {
     private var chooseView: some View {
         TeamsStateView(systemImage: "person.2", title: "teams_choose_team") {
             Button("teams_switch_team") { sheet = .switcher }
-                .buttonStyle(.borderedProminent)
+                .accentButtonStyle()
         }
     }
 

@@ -36,6 +36,32 @@ try {
     checksPassed &&= chromePassed;
     accessibility.push({ theme, name: 'single-window-toolbar', passed: chromePassed, ...chrome });
     writeFileSync(join(output, `desktop-${theme}.png`), (await window.webContents.capturePage()).toPNG());
+    // The session menu is portaled to body. It must retain the app appearance
+    // and be usable and dismissible without moving a pointer over the sidebar.
+    const key = key => run(`document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {
+      key: ${JSON.stringify(key)}, bubbles: true, cancelable: true
+    }))`);
+    await run(`document.querySelector('.sidebar-session-row > button').focus()`);
+    await key('ContextMenu');
+    await wait(`document.activeElement.closest('.session-actions-menu')`);
+    await key('End');
+    const menuCheck = await run(`(() => {
+      const menu = document.querySelector('.session-actions-menu');
+      const bounds = menu.getBoundingClientRect();
+      const buttons = [...menu.querySelectorAll('button:enabled')];
+      return {
+        appearance: getComputedStyle(menu).colorScheme,
+        moved: buttons.length > 1 && document.activeElement === buttons.at(-1),
+        fits: bounds.left >= 0 && bounds.top >= 0 && bounds.right <= innerWidth && bounds.bottom <= innerHeight,
+      };
+    })()`);
+    await delay(120);
+    writeFileSync(join(output, `session-menu-${theme}.png`), (await window.webContents.capturePage()).toPNG());
+    await key('Escape');
+    await wait(`!document.querySelector('.session-actions-menu') && document.activeElement.matches('.sidebar-session-row > button')`);
+    const sidebarMenuPassed = menuCheck.appearance === theme && menuCheck.moved && menuCheck.fits;
+    accessibility.push({ theme, name: 'sidebar-menu-theme-and-keyboard', passed: sidebarMenuPassed, ...menuCheck });
+    checksPassed &&= sidebarMenuPassed;
     await wait(`document.querySelector('.projects-sidebar-heading [aria-label="Add project"]')?.tabIndex === 0`);
     const projectHeadingPassed = await run(`(() => {
       const buttons = document.querySelectorAll('.projects-sidebar-heading button');
@@ -137,6 +163,15 @@ try {
     await run(`document.querySelector('button[title="Archive chat"]').click()`);
     await wait(`document.querySelector('[role="dialog"][aria-label="Archive chat"]') && !document.body.innerText.includes('Checking scheduled tasks')`);
     await delay(250);
+    const archiveReady = await run(`(() => {
+      const dialog = document.querySelector('[role="dialog"][aria-label="Archive chat"]');
+      const text = dialog.querySelector('.desktop-dialog-body > p');
+      const actions = dialog.querySelector('.desktop-dialog-actions');
+      return !dialog.querySelector('[role="alert"]') && !dialog.querySelector('.desktop-dialog-action--primary').disabled
+        && actions.getBoundingClientRect().top - text.getBoundingClientRect().bottom >= 16;
+    })()`);
+    accessibility.push({ theme, name: 'archive-preflight', passed: archiveReady });
+    checksPassed &&= archiveReady;
     writeFileSync(join(output, `archive-${theme}.png`), (await window.webContents.capturePage()).toPNG());
     await run(`document.querySelector('button[aria-label="Close archive dialog"]').click()`);
     await run(`window.applicationMenuAction('settings')`);

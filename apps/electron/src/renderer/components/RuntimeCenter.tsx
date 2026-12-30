@@ -223,7 +223,7 @@ function OverviewRow({
         {subtitle && <span style={{ display: 'block', marginTop: 2, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: t.dark ? t.text2 : t.text3, fontSize: 12 }}>{subtitle}</span>}
       </span>
       {trailing && <span className="runtime-summary-trailing">{trailing}</span>}
-      {status && <span className={status === 'running' ? 'running-sweep' : undefined} style={{ flexShrink: 0, color: statusColor(t, status), fontSize: 10 }}>{statusText ?? runtimeStatusLabel(status)}</span>}
+      {status && <span className={status === 'running' ? 'running-sweep' : undefined} style={{ maxWidth: '45%', overflowWrap: 'anywhere', color: statusColor(t, status), fontSize: 12 }}>{statusText ?? runtimeStatusLabel(status)}</span>}
     </button>
   );
 }
@@ -480,7 +480,7 @@ function InspectorTabs({ bridge, inactive = false, onSelect }: { bridge: UseBrid
         return (
           <div key={`${item.kind}:${item.id}`} role="presentation" className="runtime-inspector-tab" data-active={active || undefined}>
             <button type="button" role="tab" id={`runtime-inspector-tab-${encodeURIComponent(key)}`} aria-controls="runtime-inspector-panel" aria-selected={active} tabIndex={active || (inactive && index === 0) ? 0 : -1} data-runtime-inspector-tab={key} data-runtime-inspector-active={active ? 'true' : undefined} onClick={() => { onSelect(); bridge.openRuntimeItem(item); }} onKeyDown={(event) => selectFromKeyboard(event, index)} className="no-drag runtime-inspector-tab-select">{item.kind === 'agent' ? <AgentAvatar agentId={item.id} size={16} /> : <Icon name={item.kind === 'section' && item.id === 'agents' ? 'bot' : tabIcon(item)} size={16} />}<span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{tabLabel(item, bridge)}</span></button>
-            <button type="button" className="no-drag" aria-label={tr('desktop_runtime_close_item', tabLabel(item, bridge))} onClick={() => { center.tabs.filter(tab => sameRuntimeCenterItem(inspectorNavigationItem(tab, bridge), item)).forEach(tab => bridge.closeRuntimeItem(tab)); window.requestAnimationFrame(() => (document.querySelector<HTMLElement>('[data-runtime-inspector-active="true"]') ?? document.querySelector<HTMLElement>('.runtime-inspector-landing button') ?? document.querySelector<HTMLElement>('[data-runtime-center-trigger="true"]'))?.focus()); }} style={{ display: 'grid', placeItems: 'center', width: 22, height: 22, marginRight: 2, border: 0, borderRadius: 5, background: 'transparent', color: 'inherit', cursor: 'pointer' }}><Icon name="x" size={11} /></button>
+            <button type="button" className="no-drag runtime-inspector-tab-close" aria-label={tr('desktop_runtime_close_item', tabLabel(item, bridge))} onClick={() => { center.tabs.filter(tab => sameRuntimeCenterItem(inspectorNavigationItem(tab, bridge), item)).forEach(tab => bridge.closeRuntimeItem(tab)); window.requestAnimationFrame(() => (document.querySelector<HTMLElement>('[data-runtime-inspector-active="true"]') ?? document.querySelector<HTMLElement>('.runtime-inspector-landing button') ?? document.querySelector<HTMLElement>('[data-runtime-center-trigger="true"]'))?.focus()); }}><Icon name="x" size={13} /></button>
           </div>
         );
       })}
@@ -499,7 +499,7 @@ export function TaskDetail({ task, bridge }: { task: TaskRowDto | undefined; bri
       {task.stage && <div style={{ marginTop: 6, color: t.text3, fontSize: 11 }}>{task.stage}</div>}
       {task.agent_id && <button type="button" onClick={() => bridge.openRuntimeItem({ kind: 'agent', id: task.agent_id! })}>{tr('desktop_runtime_agent_conversation')}</button>}
       <p style={{ margin: '12px 0', color: t.text, fontSize: 13, lineHeight: 1.55 }}>{task.description}</p>
-      {output ? <pre className="mono" style={{ margin: 0, padding: 11, borderRadius: 9, background: t.windowBg, border: `0.5px solid ${t.border}`, color: t.text2, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', fontSize: 10.5, lineHeight: 1.55 }}>{output.content || tr('desktop_runtime_no_output')}{output.truncated ? `\n\n${tr('desktop_runtime_lines_total', output.totalLines)}` : ''}</pre> : <EmptyRow>{tr('desktop_runtime_loading_output')}</EmptyRow>}
+      {output ? <pre className="mono" style={{ margin: 0, padding: 11, borderRadius: 9, background: t.windowBg, border: `0.5px solid ${t.border}`, color: t.text2, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', fontSize: 12, lineHeight: 1.55 }}>{output.content || tr('desktop_runtime_no_output')}{output.truncated ? `\n\n${tr('desktop_runtime_lines_total', output.totalLines)}` : ''}</pre> : <EmptyRow>{tr('desktop_runtime_loading_output')}</EmptyRow>}
     </div>
   );
 }
@@ -560,7 +560,7 @@ function ResourceDetail({ resource, bridge }: { resource: RuntimeResource | unde
     if (error) return <div role="alert" style={{ padding: 15, color: t.danger, fontSize: 11 }}>{error === 'desktop_runtime_preview_failed' ? tr(error) : error}</div>;
     if (!preview) return <EmptyRow>{tr('desktop_runtime_loading_preview')}</EmptyRow>;
     if (preview.kind === 'binary') return <div style={{ padding: 15, color: t.text3, fontSize: 11 }}>{tr('desktop_runtime_binary_size', (preview.size / 1024).toFixed(1))}</div>;
-    return <div style={{ minHeight: 0, flex: 1, overflow: 'auto', padding: 15 }}><pre className="mono" style={{ margin: 0, color: t.text2, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', fontSize: 10.5, lineHeight: 1.6 }}>{preview.content}{preview.truncated ? `\n\n${tr('desktop_runtime_preview_truncated')}` : ''}</pre></div>;
+    return <div style={{ minHeight: 0, flex: 1, overflow: 'auto', padding: 15 }}><pre className="mono" style={{ margin: 0, color: t.text2, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', fontSize: 12, lineHeight: 1.6 }}>{preview.content}{preview.truncated ? `\n\n${tr('desktop_runtime_preview_truncated')}` : ''}</pre></div>;
   }
   return <div style={{ padding: 15, color: t.text3, fontSize: 11 }}>{resource.detail ?? tr('desktop_runtime_attachment_metadata')}</div>;
 }
@@ -569,8 +569,8 @@ function PlanDetail({ selected, plan }: { selected: PlanTaskDto | undefined; pla
   const t = useT();
   return (
     <div style={{ minHeight: 0, overflow: 'auto', padding: 15 }}>
-      {selected && <div style={{ marginBottom: 16, padding: 12, borderRadius: 10, background: t.surfaceActive, color: t.text, fontSize: 13, lineHeight: 1.5 }}><div style={{ color: t.text3, fontSize: 10, fontWeight: 700, letterSpacing: .7, textTransform: 'uppercase', marginBottom: 5 }}>{runtimeStatusLabel(selected.state)}</div>{selected.subject}</div>}
-      <div style={{ color: t.dark ? t.text2 : t.text3, fontSize: 10, fontWeight: 700, letterSpacing: .7, textTransform: 'uppercase', marginBottom: 7 }}>{tr('desktop_runtime_todos')}</div>
+      {selected && <div style={{ marginBottom: 16, padding: 12, borderRadius: 10, background: t.surfaceActive, color: t.text, fontSize: 13, lineHeight: 1.5 }}><div style={{ color: t.text3, fontSize: 12, fontWeight: 600, letterSpacing: .15, marginBottom: 5 }}>{runtimeStatusLabel(selected.state)}</div>{selected.subject}</div>}
+      <div style={{ color: t.dark ? t.text2 : t.text3, fontSize: 12, fontWeight: 600, letterSpacing: .15, marginBottom: 7 }}>{tr('desktop_runtime_todos')}</div>
       {plan.length === 0 ? <EmptyRow>{tr('desktop_runtime_no_todos')}</EmptyRow> : plan.map((task, index) => <div key={planRuntimeItemId(task, index, plan)} style={{ display: 'flex', gap: 8, padding: '6px 0', color: task.state === 'completed' ? t.text4 : t.text2, fontSize: 12, textDecoration: task.state === 'completed' ? 'line-through' : undefined }}><span style={{ color: task.state === 'completed' ? t.ok : task.state === 'in_progress' ? t.accent : t.text4 }}>●</span><span>{task.subject}</span></div>)}
     </div>
   );
@@ -583,7 +583,15 @@ export function RuntimeCenterInspector({ bridge, sideChats }: { bridge: UseBridg
   const [expanded, setExpanded] = useState(false);
   const [topbarControls, setTopbarControls] = useState<HTMLElement | null>(null);
   useEffect(() => { setTopbarControls(document.getElementById('runtime-inspector-topbar-controls')); }, []);
-  const resize = (width: number) => { const next = Math.max(320, Math.min(window.innerWidth - 280, width)); setPanelWidth(next); try { localStorage.setItem('lingxi.inspector.width', String(next)); } catch {} };
+  const drag = useRef<{ pointerId: number; origin: number; width: number } | null>(null);
+  const resize = (width: number, persist = true) => {
+    const next = Math.max(320, Math.min(960, window.innerWidth - 280, width));
+    setPanelWidth(next);
+    if (persist) {
+      try { localStorage.setItem('lingxi.inspector.width', String(next)); } catch { /* Storage can be disabled. */ }
+    }
+    return next;
+  };
   const active = center.activeItem;
   const sideOpen = Boolean(sideChats?.open && sideChats.selected);
   const selectInspector = () => { sideChats?.setOpen(false); bridge.setRuntimeInspectorOpen(true); };
@@ -674,7 +682,20 @@ export function RuntimeCenterInspector({ bridge, sideChats }: { bridge: UseBridg
         {center.inspectorOpen && !sideOpen && <button type="button" aria-label={expanded ? tr('desktop_runtime_restore_panel') : tr('desktop_runtime_expand_panel')} className="no-drag desktop-topbar-action" onClick={() => setExpanded(!expanded)} title={expanded ? tr('desktop_runtime_restore_panel') : tr('desktop_runtime_expand_panel')} aria-pressed={expanded}><DesktopIcon name={expanded ? 'collapse' : 'expand'} size={17} /></button>}
       </>, topbarControls)}
     {motion.present && <aside ref={motion.ref} aria-hidden={!center.inspectorOpen || undefined} id="runtime-inspector" className="runtime-inspector" aria-label={tr('desktop_runtime_inspector')} style={{ display: sideOpen ? 'none' : undefined, position: expanded ? 'absolute' : undefined, inset: expanded ? '0 0 0 0' : undefined, zIndex: expanded ? 46 : undefined, width: expanded ? '100%' : panelWidth, minWidth: expanded ? 0 : Math.min(panelWidth, 320), '--inspector-bg': t.stageBg, '--inspector-surface': t.surface, '--inspector-active': t.surfaceActive, '--inspector-text': t.text, '--inspector-muted': t.text3, '--inspector-border': t.border, background: t.stageBg, borderLeft: `1px solid ${t.border}` } as CSSProperties}>
-      {!expanded && <div className="no-drag runtime-inspector-resize" role="separator" aria-label={tr('desktop_runtime_resize_panel')} aria-orientation="vertical" aria-valuenow={panelWidth} aria-valuemin={320} aria-valuemax={960} tabIndex={0} onKeyDown={(e) => { if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { e.preventDefault(); resize(panelWidth + (e.key === 'ArrowLeft' ? 24 : -24)); } }} onPointerDown={(e) => { e.currentTarget.setPointerCapture(e.pointerId); }} onPointerMove={(e) => { if (e.currentTarget.hasPointerCapture(e.pointerId)) resize(window.innerWidth - e.clientX); }} onPointerUp={(e) => { if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId); }} />}
+      {!expanded && <div className="no-drag runtime-inspector-resize" role="separator" aria-label={tr('desktop_runtime_resize_panel')} aria-orientation="vertical" aria-valuenow={panelWidth} aria-valuemin={320} aria-valuemax={960} tabIndex={0} onKeyDown={(e) => { if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { e.preventDefault(); resize(panelWidth + (e.key === 'ArrowLeft' ? 24 : -24)); } }} onPointerDown={(e) => {
+        if (!e.isPrimary || e.button !== 0 || (drag.current && e.currentTarget.hasPointerCapture(drag.current.pointerId))) return;
+        e.currentTarget.setPointerCapture(e.pointerId);
+        // Preserve the grab offset even when the workspace is inset from the window.
+        const width = motion.ref.current?.getBoundingClientRect().width ?? panelWidth;
+        drag.current = { pointerId: e.pointerId, origin: e.clientX + width, width };
+      }} onPointerMove={(e) => {
+        const current = drag.current;
+        if (current?.pointerId === e.pointerId) current.width = resize(current.origin - e.clientX, false);
+      }} onLostPointerCapture={(e) => {
+        if (drag.current?.pointerId !== e.pointerId) return;
+        resize(drag.current.width);
+        drag.current = null;
+      }} />}
       <div id="runtime-inspector-panel" className="runtime-inspector-content" data-kind={active?.kind} role={active ? 'tabpanel' : 'region'} aria-label={active ? undefined : tr('session_details_button')} aria-labelledby={active ? `runtime-inspector-tab-${encodeURIComponent(runtimeCenterItemKey(inspectorNavigationItem(active, bridge)))}` : undefined} style={{ minHeight: 0, flex: 1, display: 'flex', flexDirection: 'column', overflow: 'auto' }}>
         {!active && <InspectorTools bridge={bridge} /> }
         {active?.kind === 'turn-review' && <TurnFileReview key={`${active.id}:${active.path ?? ''}`} files={active.files} path={active.path} />}

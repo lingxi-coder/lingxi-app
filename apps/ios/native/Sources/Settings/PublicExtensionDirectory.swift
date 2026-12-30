@@ -612,7 +612,7 @@ private struct PublicExtensionDetail: View {
     }
 
     @ViewBuilder private var actions: some View {
-        Button(actionTitle, action: action).buttonStyle(.borderedProminent).disabled(!canAct)
+        Button(actionTitle, action: action).accentButtonStyle().disabled(!canAct)
         if let url = item.previewURL {
             Link(destination: url) { Label("extension_directory_preview_effects", systemImage: "play.rectangle") }
         }

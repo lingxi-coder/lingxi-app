@@ -25,7 +25,7 @@ export function About({ bridge }: PageContentProps) {
 
   return (
     <>
-      <Card title={tr('settings_group_about')}>
+      <Card>
         <Row title={tr('desktop_app')} align="center"><span className="mono" style={valueStyle}>{versions?.app ?? tr('chat_status_unknown')}</span></Row>
         <Row title="Electron" align="center"><span className="mono" style={valueStyle}>{versions?.electron ?? tr('chat_status_unknown')}</span></Row>
         <Row

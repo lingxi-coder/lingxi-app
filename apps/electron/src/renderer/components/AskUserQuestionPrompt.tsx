@@ -128,6 +128,7 @@ export function AskUserQuestionPrompt({ audio, onAudioSettings, request, onSubmi
     '--dialog-text-2': t.text2,
     '--dialog-text-3': t.text3,
     '--dialog-accent': t.text,
+    '--question-tint': t.accent2,
     '--dialog-accent-border': t.borderStrong,
     '--dialog-danger': t.danger,
   } as CSSProperties;

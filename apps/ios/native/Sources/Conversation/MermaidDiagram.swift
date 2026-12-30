@@ -16,7 +16,7 @@ struct MermaidDiagram: View {
                     .frame(height: height)
             } else {
                 ScrollView(.horizontal) {
-                    Text(source).font(.system(size: 13, design: .monospaced)).textSelection(.enabled).padding(12)
+                    Text(source).font(.footnote.monospaced()).textSelection(.enabled).padding(12)
                 }
             }
         }

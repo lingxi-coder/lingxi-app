@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -27,7 +28,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.lingxi.code.R
 import com.lingxi.code.components.LXIcon
 import com.lingxi.code.components.LXIconName
@@ -89,27 +89,26 @@ fun OfflineBanner(
                 Text(
                     text = stringResource(R.string.connectivity_offline_title),
                     color = t.statusError,
-                    fontSize = 13.sp,
+                    style = MaterialTheme.typography.bodySmall,
                     fontWeight = FontWeight.SemiBold,
                 )
                 Text(
                     text = stringResource(R.string.connectivity_offline_body),
                     color = t.text2,
-                    fontSize = 12.5f.sp,
-                    lineHeight = (12.5f * 1.4f).sp,
+                    style = MaterialTheme.typography.bodySmall,
                 )
             }
             if (onRetry != null) {
                 Text(
                     text = stringResource(R.string.common_retry),
                     color = t.accent,
-                    fontSize = 13.sp,
+                    style = MaterialTheme.typography.bodySmall,
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier
                         .clip(RoundedCornerShape(8.dp))
                         .clickable(onClick = onRetry)
                         .testTag(UiTags.OFFLINE_RETRY)
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                        .padding(horizontal = 10.dp, vertical = 15.dp),
                 )
             }
             Box(

@@ -19,6 +19,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.lingxi.code.R
 import com.lingxi.code.components.LXIcon
 import com.lingxi.code.components.LXIconName
+import com.lingxi.code.theme.lingxiOutlinedColors
 import java.io.ByteArrayOutputStream
 
 @Composable
@@ -112,7 +113,8 @@ private fun SpeechPanel(name: String, enabled: Boolean, room: Int, port: BotVoic
                         Text("${file.durationMs / 60000}m ${file.durationMs / 1000 % 60}s · ${session.done} / ${file.count}")
                         if (session.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
                         if (session.done == file.count) {
-                            OutlinedTextField(session.draft, { session.draft = it }, label = { Text(stringResource(R.string.teams_speech_review)) })
+                            OutlinedTextField(session.draft, { session.draft = it },
+                                colors = lingxiOutlinedColors(), label = { Text(stringResource(R.string.teams_speech_review)) })
                             val text = session.draft.trim()
                             if (text.toByteArray().size > room) Text(stringResource(R.string.teams_speech_selection))
                             Button(onClick = { insert(text); dismiss() }, enabled = enabled && text.isNotEmpty() && text.toByteArray().size <= room) {
@@ -145,7 +147,8 @@ private fun SpeechPanel(name: String, enabled: Boolean, room: Int, port: BotVoic
                             Button(onClick = ::leave) { Text(stringResource(R.string.teams_speech_hangup)) }
                         }
                         if (session.phase == R.string.teams_speech_review) {
-                            OutlinedTextField(session.draft, { session.draft = it }, label = { Text(stringResource(R.string.teams_speech_review)) })
+                            OutlinedTextField(session.draft, { session.draft = it },
+                                colors = lingxiOutlinedColors(), label = { Text(stringResource(R.string.teams_speech_review)) })
                             Button(onClick = session::confirm, enabled = session.taskState == 0 && validCallText(session.draft)) { Text(stringResource(R.string.teams_speech_confirm)) }
                             TextButton(onClick = session::discard) { Text(stringResource(R.string.teams_speech_discard)) }
                         }

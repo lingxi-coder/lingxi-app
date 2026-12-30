@@ -42,7 +42,7 @@ struct ToolCallView: View {
                     HStack(spacing: 8) {
                         Image(systemName: "photo.on.rectangle").frame(width: 20)
                         Text("chat_tool_group_image_done")
-                        Image(systemName: isExpanded ? "chevron.right" : "chevron.down").font(.caption)
+                        Image(systemName: isExpanded ? "chevron.forward" : "chevron.down").font(.caption)
                     }
                     .font(.footnote)
                     .foregroundStyle(t.text3)
@@ -114,7 +114,7 @@ struct ToolCallView: View {
                 Text(elapsed).font(.caption).foregroundStyle(t.text4)
             }
             if isCollapsible {
-                Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                Image(systemName: isExpanded ? "chevron.down" : "chevron.forward")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(t.text3)
                     .timelineChevron(
@@ -275,7 +275,6 @@ struct ToolDetailPanel<Content: View>: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(t.surfaceHover, in: .rect(cornerRadius: 12))
-        .overlay { RoundedRectangle(cornerRadius: 12).stroke(t.border, lineWidth: 0.5) }
         .padding(.top, 6).padding(.bottom, 8)
         .contentShape(.accessibility, Rectangle())
         .accessibilityElement(children: .contain)

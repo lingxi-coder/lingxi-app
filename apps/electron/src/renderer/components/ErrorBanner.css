@@ -87,7 +87,11 @@
 .desktop-notification-close:focus-visible,
 .desktop-notification-detail:focus-visible,
 .desktop-notification-diagnostics summary:focus-visible,
-.desktop-notification-diagnostics pre:focus-visible { outline: 2px solid var(--notification-focus); outline-offset: 3px; }
+.desktop-notification-diagnostics pre:focus-visible {
+  outline: none;
+  color: var(--notification-text);
+  background: color-mix(in srgb, var(--notification-focus) 15%, var(--notification-surface));
+}
 @keyframes desktop-notification-enter {
   from { opacity: 0; transform: translateY(-6px) scale(.985); }
   to { opacity: 1; transform: translateY(0) scale(1); }

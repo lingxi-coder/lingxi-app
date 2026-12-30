@@ -44,10 +44,33 @@ const show: DesktopSurface['show'] = async stop => {
     win.on('unresponsive', stop);
     win.on('hide', stop);
     win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-    const html = `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-stop'">
-      <style>body{background:#202425;color:white;display:flex;align-items:center;justify-content:space-between;margin:10px 14px;font:14px system-ui;-webkit-app-region:drag}
-      button{color:#ffd4ce;background:#63312f;border:0;border-radius:8px;padding:8px 12px;-webkit-app-region:no-drag}</style>
-      <span role="status">LingXi</span><button>${zh ? '停止' : 'Stop'} ${shortcut}</button>
+    const html = `<!doctype html><html lang="${nativeLocale()}"><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-stop'">
+      <style>
+        :root { color-scheme: light dark; }
+        body {
+          background: light-dark(#f8f8fa, #2c2c2e); color: light-dark(#1d1d1f, #f5f5f7);
+          display: flex; align-items: center; justify-content: space-between; gap: 8px; height: 100vh;
+          margin: 0; padding: 0 12px; font: 500 13px/1.35 -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+          user-select: none; -webkit-app-region: drag;
+        }
+        span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        button {
+          flex: none; display: flex; align-items: center; gap: 7px; min-height: 32px; padding: 0 10px;
+          border: 0; border-radius: 8px; background: light-dark(#ffe4e2, #532b2b); color: light-dark(#a11212, #ffaea7);
+          font: inherit; font-weight: 600; cursor: pointer; -webkit-app-region: no-drag;
+        }
+        kbd { font: 500 12px/1.35 system-ui, sans-serif; }
+        button:hover { background: light-dark(#ffd3cf, #653433); }
+        button:focus-visible { outline: none; background: #ba1a1a; color: white; }
+        button:active { background: #881212; color: white; }
+        @media (prefers-contrast: more) {
+          button { box-shadow: inset 0 0 0 1px currentColor; }
+        }
+        @media (forced-colors: active) {
+          button:focus-visible { outline: 2px solid Highlight; }
+        }
+      </style>
+      <span role="status">LingXi</span><button aria-keyshortcuts="Meta+Shift+.">${zh ? '停止' : 'Stop'} <kbd>${shortcut}</kbd></button>
       <script nonce="stop">document.querySelector("button").onclick=()=>window.close()</script>`;
     await win.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(html));
     win.showInactive();

@@ -183,7 +183,7 @@ struct FriendChatUnavailableView: View {
     var body: some View {
         TeamsStateView(systemImage: "person.crop.circle.badge.xmark", title: "friends_chat_unavailable") {
             Button("remote_back", action: onClose)
-                .buttonStyle(.borderedProminent)
+                .accentButtonStyle()
                 .accessibilityIdentifier("friends.chat.back")
         }
         .navigationBarTitleDisplayMode(.inline)

@@ -13,6 +13,7 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -75,8 +76,8 @@ internal fun RemotePage(title: String, onBack: () -> Unit, content: @Composable 
 internal fun RemoteSignedOut(onOpenAccount: () -> Unit) {
     val t = LingXiTheme.palette
     Column(Modifier.fillMaxWidth().padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text(stringResource(R.string.remote_signed_out_title), color = t.text, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
-        Text(stringResource(R.string.remote_signed_out_body), color = t.text2, fontSize = 14.sp)
+        Text(stringResource(R.string.remote_signed_out_title), color = t.text, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+        Text(stringResource(R.string.remote_signed_out_body), color = t.text2, style = MaterialTheme.typography.bodyMedium)
         Button(onClick = onOpenAccount) { Text(stringResource(R.string.remote_sign_in)) }
     }
 }
@@ -181,19 +182,19 @@ private fun RemoteStatePage(actions: LazyListScope.() -> Unit, state: @Composabl
 private fun RemoteNotConnected(hostName: String, host: RemoteHostFfi?, onConnect: () -> Unit) {
     val t = LingXiTheme.palette
     Column(Modifier.fillMaxWidth().padding(vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text(hostName, color = t.text, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+        Text(hostName, color = t.text, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
         host?.let {
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(platformLabel(it.platform), color = t.text3, fontSize = 13.sp)
+                Text(platformLabel(it.platform), color = t.text3, style = MaterialTheme.typography.bodySmall)
                 Text("·", color = t.text4)
                 Text(
                     stringResource(if (it.online) R.string.remote_online else R.string.remote_offline),
-                    color = if (it.online) t.statusConnected else t.text3, fontSize = 13.sp,
+                    color = if (it.online) t.statusConnected else t.text3, style = MaterialTheme.typography.bodySmall,
                 )
                 Text("·", color = t.text4)
-                Text(stringResource(if (it.paired) R.string.remote_paired else R.string.remote_not_paired), color = t.text3, fontSize = 13.sp)
+                Text(stringResource(if (it.paired) R.string.remote_paired else R.string.remote_not_paired), color = t.text3, style = MaterialTheme.typography.bodySmall)
             }
-            if (!it.online) Text(stringResource(R.string.remote_offline_help), color = t.text3, fontSize = 13.sp)
+            if (!it.online) Text(stringResource(R.string.remote_offline_help), color = t.text3, style = MaterialTheme.typography.bodySmall)
         }
         if (host?.online == false) {
             OutlinedButton(onClick = onConnect, modifier = Modifier.testTag(RemoteTags.CONNECT)) { Text(stringResource(R.string.remote_try_anyway)) }
@@ -217,11 +218,11 @@ internal fun LazyListScope.remoteHostActions(
         Column(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             if (showRepair) {
                 OutlinedButton(onClick = onRepair, modifier = Modifier.testTag(RemoteTags.PAIR_AGAIN)) { Text(stringResource(R.string.remote_pair_again)) }
-                Text(stringResource(R.string.remote_pair_again_note), color = t.text3, fontSize = 13.sp)
+                Text(stringResource(R.string.remote_pair_again_note), color = t.text3, style = MaterialTheme.typography.bodySmall)
             }
             if (showForget) {
                 OutlinedButton(onClick = onForget, modifier = Modifier.testTag(RemoteTags.FORGET)) { Text(stringResource(R.string.remote_forget)) }
-                Text(stringResource(R.string.remote_forget_help), color = t.text3, fontSize = 13.sp)
+                Text(stringResource(R.string.remote_forget_help), color = t.text3, style = MaterialTheme.typography.bodySmall)
             }
         }
     }
@@ -232,9 +233,9 @@ private fun RemoteConnecting(title: String, reason: Int?, retryAtMs: Long?, onCa
     val t = LingXiTheme.palette
     val seconds = rememberCountdown(retryAtMs)
     Column(Modifier.fillMaxWidth().padding(vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text(title, color = t.text, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
-        reason?.let { Text(stringResource(it), color = t.text3, fontSize = 14.sp) }
-        seconds?.let { Text(stringResource(R.string.remote_retry_in_fmt, it), color = t.text3, fontSize = 14.sp) }
+        Text(title, color = t.text, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+        reason?.let { Text(stringResource(it), color = t.text3, style = MaterialTheme.typography.bodyMedium) }
+        seconds?.let { Text(stringResource(R.string.remote_retry_in_fmt, it), color = t.text3, style = MaterialTheme.typography.bodyMedium) }
         OutlinedButton(onClick = onCancel) { Text(stringResource(R.string.common_cancel)) }
     }
 }
@@ -262,14 +263,14 @@ private fun RemotePairing(hostName: String, code: String, onCancel: () -> Unit) 
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Text(stringResource(R.string.remote_pairing_title), color = t.text, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
-        Text(stringResource(R.string.remote_pairing_body_fmt, hostName), color = t.text2, fontSize = 14.sp, textAlign = TextAlign.Center)
-        Text(stringResource(R.string.remote_pairing_code), color = t.text3, fontSize = 13.sp)
+        Text(stringResource(R.string.remote_pairing_title), color = t.text, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+        Text(stringResource(R.string.remote_pairing_body_fmt, hostName), color = t.text2, style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center)
+        Text(stringResource(R.string.remote_pairing_code), color = t.text3, style = MaterialTheme.typography.bodySmall)
         Text(
             formatPairingCode(code),
             color = t.text, fontSize = 40.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace,
         )
-        Text(stringResource(R.string.remote_pairing_waiting), color = t.text3, fontSize = 14.sp)
+        Text(stringResource(R.string.remote_pairing_waiting), color = t.text3, style = MaterialTheme.typography.bodyMedium)
         OutlinedButton(onClick = onCancel) { Text(stringResource(R.string.common_cancel)) }
     }
 }
@@ -284,9 +285,9 @@ private fun RemoteFailed(
 ) {
     val t = LingXiTheme.palette
     Column(Modifier.fillMaxWidth().padding(vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text(hostName, color = t.text, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
-        Text(stringResource(failure.message), color = if (failure.kind == RemoteFailureKindFfi.DENIED) t.text2 else t.danger, fontSize = 14.sp)
-        if (failure.repair) Text(stringResource(R.string.remote_pair_again_note), color = t.text3, fontSize = 13.sp)
+        Text(hostName, color = t.text, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+        Text(stringResource(failure.message), color = if (failure.kind == RemoteFailureKindFfi.DENIED) t.text2 else t.danger, style = MaterialTheme.typography.bodyMedium)
+        if (failure.repair) Text(stringResource(R.string.remote_pair_again_note), color = t.text3, style = MaterialTheme.typography.bodySmall)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             when {
                 failure.repair -> Button(onClick = onRepair, modifier = Modifier.testTag(RemoteTags.PAIR_AGAIN)) { Text(stringResource(R.string.remote_pair_again)) }
@@ -350,17 +351,17 @@ private fun RemoteAppsSessionList(
                         Text(stringResource(R.string.remote_apps_title), color = t.text, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                         TextButton(onClick = { refresh++ }, enabled = !busy) { Text(stringResource(R.string.local_app_v2_refresh)) }
                     }
-                    Text(stringResource(R.string.remote_apps_help), color = t.text3, fontSize = 13.sp)
-                    if (appError) Text(stringResource(R.string.remote_apps_error), color = t.danger, fontSize = 13.sp)
-                    else if (apps == null) Text(stringResource(R.string.remote_loading), color = t.text3, fontSize = 13.sp)
-                    else if (apps!!.isEmpty()) Text(stringResource(R.string.remote_apps_empty), color = t.text3, fontSize = 13.sp)
+                    Text(stringResource(R.string.remote_apps_help), color = t.text3, style = MaterialTheme.typography.bodySmall)
+                    if (appError) Text(stringResource(R.string.remote_apps_error), color = t.danger, style = MaterialTheme.typography.bodySmall)
+                    else if (apps == null) Text(stringResource(R.string.remote_loading), color = t.text3, style = MaterialTheme.typography.bodySmall)
+                    else if (apps!!.isEmpty()) Text(stringResource(R.string.remote_apps_empty), color = t.text3, style = MaterialTheme.typography.bodySmall)
                 }
             }
             items(apps.orEmpty(), key = { "app:" + it.appId }) { app ->
                 Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(t.surface).padding(14.dp)) {
                     Text(app.name, color = t.text, fontWeight = FontWeight.SemiBold)
-                    if (app.summary.isNotBlank()) Text(app.summary, color = t.text2, fontSize = 13.sp)
-                    Text(stringResource(R.string.remote_app_revision, app.revision.toString()), color = t.text3, fontSize = 12.sp)
+                    if (app.summary.isNotBlank()) Text(app.summary, color = t.text2, style = MaterialTheme.typography.bodySmall)
+                    Text(stringResource(R.string.remote_app_revision, app.revision.toString()), color = t.text3, style = MaterialTheme.typography.bodySmall)
                     Row {
                         TextButton(enabled = !busy, onClick = { openApp(app, false) }) { Text(stringResource(R.string.local_app_v2_open)) }
                         TextButton(enabled = !busy, onClick = { openApp(app, true) }) { Text(stringResource(R.string.remote_apps_choose)) }
@@ -390,7 +391,7 @@ internal fun RemoteSessionList(
         transport?.let {
             Text(
                 stringResource(if (it == RemoteTransportFfi.WEBRTC) R.string.remote_direct_help else R.string.remote_tunnel_help),
-                color = t.text3, fontSize = 12.sp,
+                color = t.text3, style = MaterialTheme.typography.bodySmall,
             )
         }
         LazyColumn(Modifier.testTag(RemoteTags.SESSIONS), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -402,12 +403,12 @@ internal fun RemoteSessionList(
             }
             when {
                 sessions == null -> item(key = "loading") {
-                    Text(stringResource(R.string.remote_loading), color = t.text3, fontSize = 14.sp)
+                    Text(stringResource(R.string.remote_loading), color = t.text3, style = MaterialTheme.typography.bodyMedium)
                 }
                 sessions.isEmpty() -> item(key = "empty") {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(stringResource(R.string.remote_no_sessions), color = t.text, fontWeight = FontWeight.Medium)
-                        Text(stringResource(R.string.remote_no_sessions_help), color = t.text2, fontSize = 14.sp)
+                        Text(stringResource(R.string.remote_no_sessions_help), color = t.text2, style = MaterialTheme.typography.bodyMedium)
                     }
                 }
             }
@@ -429,17 +430,17 @@ internal fun RemoteSessionRow(session: RemoteSessionSummaryFfi, onOpen: (RemoteS
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text(
                 session.title.ifBlank { stringResource(R.string.remote_untitled) },
-                color = t.text, fontWeight = FontWeight.SemiBold, fontSize = 16.sp, maxLines = 2,
+                color = t.text, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyLarge, maxLines = 2,
             )
             Text(
                 listOfNotNull(session.projectLabel.ifBlank { null }, session.model).joinToString(" · "),
-                color = t.text3, fontSize = 13.sp, maxLines = 1,
+                color = t.text3, style = MaterialTheme.typography.bodySmall, maxLines = 1,
             )
             session.pendingAction?.let {
-                Text(stringResource(pendingActionText(it)), color = t.accent, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                Text(stringResource(pendingActionText(it)), color = t.accent, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
             }
         }
-        Text(stringResource(sessionStatusText(session.status)), color = t.text3, fontSize = 13.sp)
+        Text(stringResource(sessionStatusText(session.status)), color = t.text3, style = MaterialTheme.typography.bodySmall)
     }
 }
 

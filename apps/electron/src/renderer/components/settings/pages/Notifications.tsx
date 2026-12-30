@@ -78,7 +78,7 @@ export function Notifications({ bridge }: PageContentProps) {
           <p className="notification-preview-caption">{tr('desktop_shell_preview_caption')}</p>
         </div>
       </section>
-      <Card title={tr('settings_notifications')}>
+      <Card>
         <Row
           title={tr('settings_notif_enabled')}
           desc={tr('desktop_shell_notif_enabled_desc')}
@@ -142,7 +142,7 @@ export function Notifications({ bridge }: PageContentProps) {
             desc={tr('desktop_shell_notif_timing_desc')}
             align="center"
           >
-            <div className="notification-timing-options" role="group" aria-label={tr('settings_notif_idle_threshold')}>
+            <div className="settings-segmented notification-timing-options" role="group" aria-label={tr('settings_notif_idle_threshold')}>
               {idleThresholdOptions().map((option) => {
                 const active = prefs.messageIdleNotifThresholdMs === option.ms;
                 return (

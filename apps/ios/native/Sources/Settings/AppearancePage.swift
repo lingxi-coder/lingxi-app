@@ -69,18 +69,20 @@ struct AppearancePage: View {
                             .overlay {
                                 if app.accentId == accent.id {
                                     Image(systemName: "checkmark")
-                                        .font(.body.bold())
+                                        .resizable()
+                                        .scaledToFit()
+                                        .frame(width: 18, height: 18)
                                         .foregroundStyle(t.windowBg)
                                 }
                             }
-                        Text(accent.name).font(.caption).foregroundStyle(app.accentId == accent.id ? t.accent : t.text2)
+                        Text(accent.name).font(.footnote).foregroundStyle(app.accentId == accent.id ? t.accent : t.text2)
                             .multilineTextAlignment(.center)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     .frame(minWidth: 44, minHeight: 60)
                     .contentShape(.rect)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(InsetRowButtonStyle())
                 .accessibilityLabel(accent.name)
                 .accessibilityAddTraits(app.accentId == accent.id ? [.isSelected] : [])
             }

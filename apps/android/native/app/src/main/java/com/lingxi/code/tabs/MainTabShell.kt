@@ -6,7 +6,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -54,6 +53,8 @@ import com.lingxi.code.teams.TeamSummary
 import com.lingxi.code.teams.TeamsState
 import com.lingxi.code.teams.TeamsWorkspace
 import com.lingxi.code.teams.UnreadBadge
+import com.lingxi.code.theme.LXRadius
+import com.lingxi.code.theme.LingXiTheme
 import com.lingxi.code.theme.PersonAvatar
 import com.lingxi.code.theme.TeamTile
 import com.lingxi.code.teams.TeamsBadge
@@ -81,7 +82,7 @@ internal fun MainDrawerTitle(title: String, modifier: Modifier = Modifier) {
         } else {
             Row(
                 Modifier
-                    .clip(RoundedCornerShape(10.dp))
+                    .clip(LXRadius.field)
                     .clickable(
                         role = Role.Button,
                         onClickLabel = stringResource(R.string.drawer_open_sidebar_a11y),
@@ -160,7 +161,15 @@ internal fun MainTabShell(
                 onOpenOrOpeningChange = { revealing = it },
                 drawerContent = {
                     val navLabel = stringResource(R.string.tabs_navigation_a11y)
-                    Surface(color = MaterialTheme.colorScheme.surfaceContainerLow) {
+                    val palette = LingXiTheme.palette
+                    val itemColors = NavigationDrawerItemDefaults.colors(
+                        selectedContainerColor = palette.selection,
+                        selectedIconColor = palette.accent,
+                        selectedTextColor = palette.accent,
+                        unselectedIconColor = palette.text2,
+                        unselectedTextColor = palette.text,
+                    )
+                    Surface(color = palette.sidebarBg) {
                         Column(Modifier.width(if (persistent) sidebarWidth else 288.dp).fillMaxHeight()
                             .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Vertical + WindowInsetsSides.Start))
                             .padding(horizontal = 12.dp, vertical = 12.dp)
@@ -168,7 +177,7 @@ internal fun MainTabShell(
                             Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
                                 AppTabGroup.entries.forEach { group ->
                                     Text(stringResource(group.titleRes), Modifier.padding(start = 16.dp, top = 12.dp, bottom = 4.dp).semantics { heading() },
-                                        style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        style = MaterialTheme.typography.labelMedium, color = palette.text2)
                                     group.tabs.forEach { item ->
                                     val badge = when (item) {
                                         AppTab.Bots -> ConversationUnread(botsCount)
@@ -182,7 +191,12 @@ internal fun MainTabShell(
                                     val expansion = if (isTeams) stringResource(if (teamsExpanded) R.string.teams_section_expanded else R.string.teams_section_collapsed) else null
                                     NavigationDrawerItem(
                                         selected = item == selected,
-                                        label = { Text(stringResource(item.titleRes)) },
+                                        shape = LXRadius.field,
+                                        colors = itemColors,
+                                        label = {
+                                            Text(stringResource(item.titleRes), style = MaterialTheme.typography.bodyLarge,
+                                                fontWeight = if (item == selected) FontWeight.SemiBold else FontWeight.Normal)
+                                        },
                                         icon = { TabIcon(item, badge) },
                                         badge = if (isTeams) ({ LXIcon(if (teamsExpanded) LXIconName.Chevron else LXIconName.ChevronR, size = 18.dp) }) else null,
                                         onClick = {
@@ -208,7 +222,7 @@ internal fun MainTabShell(
                                 // Not an IconButton: it clips the badge at large text sizes.
                                 Box(
                                     Modifier.size(48.dp)
-                                        .background(if (selected == AppTab.Notifications) MaterialTheme.colorScheme.secondaryContainer else androidx.compose.ui.graphics.Color.Transparent, CircleShape)
+                                        .background(if (selected == AppTab.Notifications) palette.selection else androidx.compose.ui.graphics.Color.Transparent, CircleShape)
                                         .selectable(selected == AppTab.Notifications, interactionSource = null, indication = ripple(bounded = false, radius = 24.dp), role = Role.Button) {
                                             if (!persistent) close()
                                             state.onTabClick(AppTab.Notifications)
@@ -253,7 +267,8 @@ private fun DrawerAccountRow(account: AccountProfile?, selected: Boolean, modifi
     val lines = if (account == null) Int.MAX_VALUE else 3
     Row(
         modifier = modifier.heightIn(min = 56.dp)
-            .clip(RoundedCornerShape(12.dp)).background(if (selected) colors.secondaryContainer else colors.surfaceContainerHighest)
+            .clip(LXRadius.card)
+            .background(if (selected) LingXiTheme.palette.selection else LingXiTheme.palette.groupedSurface)
             .selectable(selected, role = Role.Button, onClick = onClick).testTag(UiTags.tab(AppTab.Settings.key))
             .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -267,7 +282,7 @@ private fun DrawerAccountRow(account: AccountProfile?, selected: Boolean, modifi
             PersonAvatar(id = account.uid, name = title, size = 40.dp)
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(title, style = MaterialTheme.typography.titleSmall, color = colors.onSurface,
+            Text(title, style = MaterialTheme.typography.titleSmall, color = if (selected) colors.primary else colors.onSurface,
                 maxLines = lines, overflow = TextOverflow.Ellipsis)
             Text(subtitle, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant,
                 maxLines = lines, overflow = TextOverflow.Ellipsis)
@@ -374,8 +389,8 @@ internal fun DrawerTeamRows(directory: TeamsState, unread: Map<String, Conversat
             directory.teams.forEach { team ->
                 key(team.id) {
                     val selected = active && team.id == directory.selectedId
-                    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
-                        .background(if (selected) MaterialTheme.colorScheme.secondaryContainer else androidx.compose.ui.graphics.Color.Transparent)
+                    Row(Modifier.fillMaxWidth().clip(LXRadius.field)
+                        .background(if (selected) LingXiTheme.palette.selection else androidx.compose.ui.graphics.Color.Transparent)
                         .selectable(selected, role = Role.Button, onClick = { openTeam(team) })
                         .testTag("navigation.team." + team.id).heightIn(min = 48.dp).padding(horizontal = 10.dp),
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {

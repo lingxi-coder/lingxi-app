@@ -81109,31 +81109,31 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "午夜紫 + 低饱和"
+            "value": "始终使用深色外观。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "午夜紫 + 低飽和"
+            "value": "一律使用深色外觀。"
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Midnight purple, low saturation"
+            "value": "Always use the dark appearance."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "ミッドナイトパープル + 低彩度"
+            "value": "常にダークモードを使用します。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "미드나잇 퍼플 + 낮은 채도"
+            "value": "항상 다크 모드를 사용합니다."
           }
         }
       }
@@ -81177,31 +81177,31 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "暖白纸感 + 半透卡片"
+            "value": "始终使用浅色外观。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "暖白紙感 + 半透卡片"
+            "value": "一律使用淺色外觀。"
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Warm paper white, translucent cards"
+            "value": "Always use the light appearance."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "温かみのある紙のような白 + 半透明カード"
+            "value": "常にライトモードを使用します。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "따뜻한 화이트 종이 질감 + 반투명 카드"
+            "value": "항상 라이트 모드를 사용합니다."
           }
         }
       }

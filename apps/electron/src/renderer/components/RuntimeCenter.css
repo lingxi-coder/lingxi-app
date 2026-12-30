@@ -10,7 +10,7 @@
   transform-origin: top right;
   overscroll-behavior: contain;
   border: .5px solid var(--runtime-border);
-  border-radius: 24px;
+  border-radius: 20px;
   box-shadow: 0 4px 24px rgba(0, 0, 0, .08), 0 1px 4px rgba(0, 0, 0, .025);
   animation: runtime-summary-materialize 180ms cubic-bezier(.2, 0, 0, 1);
 }
@@ -18,7 +18,7 @@
 .runtime-summary-section { padding: 16px 0; }
 .runtime-summary-section + .runtime-summary-section { border-top: .5px solid var(--runtime-border); }
 .runtime-summary-heading { display: flex; align-items: center; justify-content: space-between; min-height: 28px; margin-bottom: 8px; padding: 0 8px; }
-.runtime-summary-section h2 { margin: 0; color: var(--runtime-muted); font-size: 14px; line-height: 1.4; font-weight: 400; }
+.runtime-summary-section h2 { margin: 0; color: var(--runtime-muted); font-size: .8125rem; line-height: 1.4; font-weight: 600; }
 .runtime-summary-create, .runtime-summary-add { border: 0; background: transparent; color: var(--runtime-muted); font: inherit; cursor: pointer; border-radius: 8px; }
 .runtime-summary-create { display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; min-height: 42px; padding: 7px 9px; text-align: left; font-size: 14px; }
 .runtime-summary-add { display: grid; place-items: center; width: 28px; height: 28px; margin-right: -5px; }
@@ -58,9 +58,9 @@
 .runtime-inspector-tool-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 .runtime-inspector-tool { display: flex; align-items: center; gap: 10px; min-width: 0; min-height: 66px; padding: 12px; border: 0; border-radius: 12px; background: var(--inspector-surface); color: var(--inspector-text); font: inherit; text-align: left; cursor: pointer; }
 .runtime-inspector-tool > svg, .runtime-inspector-tool > img { flex-shrink: 0; color: var(--inspector-muted); }
-.runtime-inspector-tool > span { min-width: 0; }
+.runtime-inspector-tool > span { min-width: 0; overflow-wrap: anywhere; }
 .runtime-inspector-tool strong { display: block; font-size: 13px; line-height: 18px; font-weight: 500; }
-.runtime-inspector-tool small { display: block; margin-top: 3px; color: var(--inspector-muted); font-size: 11px; line-height: 15px; }
+.runtime-inspector-tool small { display: block; margin-top: 3px; color: var(--inspector-muted); font-size: .75rem; line-height: 1.4; }
 .runtime-inspector-resource-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
 .runtime-inspector-resource-grid button { display: flex; flex-direction: column; align-items: center; gap: 12px; min-width: 0; padding: 16px 6px 10px; border: 0; border-radius: 12px; background: transparent; color: var(--inspector-muted); font: inherit; cursor: pointer; }
 .runtime-inspector-resource-grid span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--inspector-text); font-size: 12px; }
@@ -70,6 +70,9 @@
 .runtime-inspector-tool:active, .runtime-inspector-resource-grid button:active { opacity: .7; }
 .runtime-inspector-tool:focus-visible, .runtime-inspector-resource-grid button:focus-visible { outline: none; box-shadow: inset 0 0 0 100vmax color-mix(in srgb, currentColor 14%, transparent); }
 .runtime-inspector-resize { touch-action: none; }
+.runtime-inspector .runtime-inspector-resize:is(:focus-visible, :active) {
+  background: color-mix(in srgb, var(--inspector-text) 30%, transparent);
+}
 @container inspector (max-width: 350px) {
   .runtime-inspector-landing { padding: 24px 14px; }
   .runtime-inspector-tool { gap: 8px; padding: 10px; }
@@ -119,7 +122,6 @@
     max-width: none;
     max-height: calc(100% - 20px);
     margin: 10px 12px 10px 0;
-    border-radius: 20px;
   }
   .runtime-summary[data-inspector-open='true'] {
     /* The inspector makes the summary a sustained work surface, rather than a
@@ -141,9 +143,28 @@
 .desktop-toolbar-tabs .runtime-inspector-tab[data-active] { background: var(--inspector-bg); }
 .desktop-toolbar-tabs .runtime-inspector-tab-select { height: 32px; font-size: 12px; }
 .desktop-toolbar-tabs button:hover { background-color: var(--inspector-active); }
-.desktop-toolbar-tabs button:focus-visible { outline: none; }
+.runtime-inspector-tab-select { border-radius: 8px; }
+.runtime-inspector-tab-close {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 26px;
+  height: 26px;
+  margin-inline-end: 2px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+:is(.runtime-inspector-tab, .desktop-toolbar-tabs) button:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 100vmax color-mix(in srgb, currentColor 14%, transparent);
+}
+:is(.runtime-inspector-tab, .desktop-toolbar-tabs, .runtime-context-actions) button:enabled:active { opacity: .7; }
 
 @media (forced-colors: active) {
+  :is(.runtime-inspector-tab, .desktop-toolbar-tabs) button:focus-visible, .runtime-inspector-resize:focus-visible,
   .runtime-summary button:focus-visible, .runtime-agent-back:focus-visible,
   .runtime-inspector-tool:focus-visible, .runtime-inspector-resource-grid button:focus-visible,
   .runtime-context-actions button:focus-visible { outline: 2px solid Highlight; outline-offset: -2px; }

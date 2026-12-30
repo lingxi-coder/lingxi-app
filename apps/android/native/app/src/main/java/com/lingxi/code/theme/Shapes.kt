@@ -6,10 +6,11 @@ import androidx.compose.ui.unit.dp
 
 /** Use the same corners for Material components and custom workspace surfaces. */
 object LXRadius {
-    val pill = RoundedCornerShape(6.dp)        // chips / pills
+    val pill = RoundedCornerShape(8.dp)        // chips / pills
     val iconTile = RoundedCornerShape(12.dp)    // settings-row leading icon tiles
-    val field = RoundedCornerShape(10.dp)     // fields and navigation rows
-    val card = RoundedCornerShape(16.dp)       // grouped setting cards
+    val field = RoundedCornerShape(8.dp)      // fields and navigation rows
+    val card = RoundedCornerShape(12.dp)       // grouped setting cards
+    val dialog = RoundedCornerShape(16.dp)     // dialogs and sheets
     val bubble = RoundedCornerShape(16.dp)     // chat message bubbles
     val composer = RoundedCornerShape(20.dp)
     val full = RoundedCornerShape(percent = 50) // switches / fully-rounded
@@ -21,4 +22,5 @@ val LXShapes = Shapes(
     small = LXRadius.field,
     medium = LXRadius.iconTile,
     large = LXRadius.card,
+    extraLarge = LXRadius.dialog,
 )

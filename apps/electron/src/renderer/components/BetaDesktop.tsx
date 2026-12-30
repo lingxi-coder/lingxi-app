@@ -90,6 +90,7 @@ import type { NativeAudioApi } from '../bridge/lingxi';
 import { orderedTasks } from '../bridge/desktopState';
 import { runningSubagentIds } from '../bridge/runtimeCenterState';
 import { useT } from '../theme/ThemeContext';
+import { attachPopupMenu } from '../bridge/popupMenu';
 import {
   activeFileMention,
   promptWithFileMentions,
@@ -268,6 +269,22 @@ function projectInboxKey(session?: Pick<SessionRowDto, 'uuid' | 'activity_json'>
   return activity && session ? `assistant:${activity.sourceId}:${session.uuid}` : undefined;
 }
 
+// The session menu is portaled to body, outside the navigation’s inherited theme.
+function sidebarMenuStyle(t: ReturnType<typeof useT>, left: number, top: number): CSSProperties {
+  return {
+    left, top, colorScheme: t.dark ? 'dark' : 'light',
+    '--text': t.text, '--sidebar-material': t.surface, '--nav-accent': t.accent2,
+  } as CSSProperties;
+}
+
+// Localized labels can make a menu wider than its anchor. Measure the
+// portal itself before the first visible frame.
+function fitSidebarMenu(menu: HTMLElement, anchor: { left: number; top: number }) {
+  const margin = 12;
+  menu.style.left = Math.max(margin, Math.min(anchor.left, window.innerWidth - menu.offsetWidth - margin)) + 'px';
+  menu.style.top = Math.max(margin, Math.min(anchor.top, window.innerHeight - menu.offsetHeight - margin)) + 'px';
+}
+
 export function SessionRow({ projectPath, session, active, pinned, opening, status, metadata, pinnedSection = false, onClick, onPin, onArchive, onRename, handoff, onMenu, readStatus, sortGroup, sortableIndex = 0, roving }: {
   projectPath: string;
   session: Pick<SessionRowDto, 'uuid' | 'title' | 'modified_rfc3339' | 'message_count'>;
@@ -296,7 +313,7 @@ export function SessionRow({ projectPath, session, active, pinned, opening, stat
   const remoteApi = remoteControlApi();
   const remoteOn = isSessionRemote(remote.sessions, session.uuid);
   const remoteAvail = remoteAvailability(remote.status);
-  const [actionsPosition, setActionsPosition] = useState<{ left: number; top: number } | null>(null);
+  const [actionsPosition, setActionsPosition] = useState<{ left: number; top: number; opener: HTMLElement } | null>(null);
   const hasActions = Boolean(onPin || onArchive || onRename || readStatus || handoff);
   const actionsMenuRef = useRef<HTMLDivElement>(null);
   const longPressTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -337,19 +354,18 @@ export function SessionRow({ projectPath, session, active, pinned, opening, stat
   }, []);
   const closeActions = useCallback(() => setActionsPosition(null), []);
   useEffect(() => () => clearLongPress(), [clearLongPress]);
+  useLayoutEffect(() => {
+    const menu = actionsMenuRef.current;
+    if (!menu || !actionsPosition) return;
+    fitSidebarMenu(menu, actionsPosition);
+  }, [actionsPosition]);
   useEffect(() => {
     if (!actionsPosition) return;
-    const closeOnOutsidePointer = (event: PointerEvent) => {
-      if (!actionsMenuRef.current?.contains(event.target as Node)) closeActions();
-    };
-    const closeOnEscape = (event: globalThis.KeyboardEvent) => {
-      if (event.key === 'Escape') { event.preventDefault(); closeActions(); }
-    };
-    document.addEventListener('pointerdown', closeOnOutsidePointer, true);
-    document.addEventListener('keydown', closeOnEscape);
+    window.addEventListener('resize', closeActions);
+    const detach = attachPopupMenu({ menu: actionsMenuRef.current, opener: actionsPosition.opener, onClose: closeActions });
     return () => {
-      document.removeEventListener('pointerdown', closeOnOutsidePointer, true);
-      document.removeEventListener('keydown', closeOnEscape);
+      window.removeEventListener('resize', closeActions);
+      detach();
     };
   }, [actionsPosition, closeActions]);
   const openActions = useCallback((left: number, top: number, opener: HTMLElement) => {
@@ -357,7 +373,7 @@ export function SessionRow({ projectPath, session, active, pinned, opening, stat
     if (!onMenu && !hasActions) return;
     suppressClick.current = true;
     if (onMenu) onMenu({ left, top }, opener);
-    else setActionsPosition({ left, top });
+    else setActionsPosition({ left, top, opener });
   }, [hasActions, onMenu]);
   return (
     <div
@@ -418,6 +434,8 @@ export function SessionRow({ projectPath, session, active, pinned, opening, stat
           event.preventDefault();
           const point = event.currentTarget.getBoundingClientRect();
           openActions(point.left, point.bottom, event.currentTarget);
+          // A keyboard invocation has no trailing pointer click to suppress.
+          suppressClick.current = false;
         }}
         onClick={(event) => {
           if (suppressClick.current) { event.preventDefault(); suppressClick.current = false; return; }
@@ -434,7 +452,7 @@ export function SessionRow({ projectPath, session, active, pinned, opening, stat
         data-session-project-path={projectPath}
         style={{
           width: '100%', minHeight: 34, display: 'flex', alignItems: 'center', gap: pinnedSection ? 5 : 10,
-          padding: pinnedSection ? '5px 64px 5px 10px' : '5px 64px 5px 30px', borderRadius: 10, border: 0, textAlign: 'left',
+          paddingBlock: 5, paddingLeft: pinnedSection ? 10 : 30, borderRadius: 8, border: 0, textAlign: 'left',
           touchAction: 'none', userSelect: 'none',
           background: active ? t.surfaceActive : opening ? t.surface : 'transparent', color: highlighted ? t.text : t.text2,
           cursor: opening ? 'wait' : 'pointer',
@@ -458,7 +476,7 @@ export function SessionRow({ projectPath, session, active, pinned, opening, stat
       </button>
       {onPin && <button type="button" className="sidebar-row-action" aria-label={tr(pinned ? 'desktop_chat_unpin_named' : 'desktop_chat_pin_named', session.title || tr('remote_untitled'))}
         title={pinned ? tr('desktop_chat_unpin_session') : tr('desktop_chat_pin_session')} onClick={onPin} disabled={opening}
-        style={{ position: 'absolute', right: 32, top: '50%', transform: 'translateY(-50%)', width: 26, height: 26, padding: 0, display: 'grid', placeItems: 'center', border: 0, borderRadius: 6, background: 'transparent', color: pinned ? t.accent : t.text3, cursor: 'pointer' }}>
+        style={{ position: 'absolute', right: 32, top: '50%', transform: 'translateY(-50%)', width: 26, height: 26, padding: 0, display: 'grid', placeItems: 'center', border: 0, borderRadius: 6, background: 'transparent', color: pinned ? t.accent2 : t.text3OnActive, cursor: 'pointer' }}>
         <Icon name="pin" size={16} />
       </button>}
       {onArchive && <button type="button" className="sidebar-row-action" aria-label={tr('desktop_chat_archive_named', session.title || tr('remote_untitled'))}
@@ -481,7 +499,7 @@ export function SessionRow({ projectPath, session, active, pinned, opening, stat
       )}
       {actionsPosition && createPortal(
         <div ref={actionsMenuRef} className="session-actions-menu" role="menu" aria-label={tr('desktop_chat_session_actions', session.title || tr('remote_untitled'))}
-          style={{ left: Math.max(12, Math.min(actionsPosition.left, window.innerWidth - 220)), top: Math.max(12, Math.min(actionsPosition.top, window.innerHeight - 190)) }}>
+          style={sidebarMenuStyle(t, actionsPosition.left, actionsPosition.top)}>
           {onRename && <button type="button" role="menuitem" disabled={opening} onClick={() => { closeActions(); onRename(); }}><Icon name="pencil" size={16} /> {tr('desktop_chat_rename')}</button>}
           {handoff && <button type="button" role="menuitem" data-handoff-open disabled={opening} onClick={() => { closeActions(); handoff.open(); }}><DesktopIcon name="branch" size={16} /> {handoff.label}</button>}
           {readStatus && <button type="button" role="menuitem" disabled={opening} onClick={() => { closeActions(); readStatus.toggle(); }}><Icon name="chat" size={16} /> {tr(readStatus.unread ? 'inbox_mark_read' : 'inbox_mark_unread')}</button>}
@@ -1081,8 +1099,8 @@ export function BetaSidebar({ bridge, onOpenSettings, scheduled = false, onOpenS
 
       <nav className="no-drag desktop-sidebar-list" aria-label={tr('desktop_projects_sessions')} style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: '0 10px 12px' }}>
         {pinnedSessions.length > 0 ? (
-          <section aria-labelledby="pinned-sessions-heading" style={{ marginBottom: 24 }}>
-            <h2 id="pinned-sessions-heading" className="sidebar-section-heading"><button type="button" aria-expanded={pinnedExpanded} onClick={() => setPinnedExpanded((value) => !value)} style={{ color: t.text4 }}>{tr('drawer_recents_pinned')} <Icon name="chevron" size={13} stroke={1.7} style={{ transform: pinnedExpanded ? 'none' : 'rotate(-90deg)' }} /></button></h2>
+          <section aria-labelledby="pinned-sessions-heading" style={{ marginBottom: 14 }}>
+            <h2 id="pinned-sessions-heading" className="sidebar-section-heading"><button type="button" aria-expanded={pinnedExpanded} onClick={() => setPinnedExpanded((value) => !value)}>{tr('drawer_recents_pinned')} <Icon name="chevron" size={13} stroke={1.7} style={{ transform: pinnedExpanded ? 'none' : 'rotate(-90deg)' }} /></button></h2>
             {pinnedExpanded && pinnedSessions.filter((pinned) => {
               const current = bridge.bootstrap?.projectCatalogs?.[pinned.projectPath]?.sessions.find((session) => session.uuid === pinned.sessionId);
               return matchesSearch(current?.title || pinned.title || tr('remote_untitled')) || matchesSearch(basename(pinned.projectPath));
@@ -1134,7 +1152,7 @@ export function BetaSidebar({ bridge, onOpenSettings, scheduled = false, onOpenS
 
         <section className="projects-sidebar-section" aria-labelledby="projects-heading">
           <div className="projects-sidebar-heading" style={{ minHeight: 35, padding: '3px 4px 5px 8px', display: 'flex', alignItems: 'center' }}>
-            <h2 id="projects-heading" style={{ flex: 1, color: t.text4, fontSize: 12.5, fontWeight: 500, letterSpacing: '.01em' }}>{tr('drawer_entry_projects')}</h2>
+            <h2 id="projects-heading" className="sidebar-section-heading">{tr('drawer_entry_projects')}</h2>
             <div className="projects-sidebar-actions">
               <button
                 type="button"
@@ -1166,7 +1184,7 @@ export function BetaSidebar({ bridge, onOpenSettings, scheduled = false, onOpenS
             });
             return (
               <div key={projectPath} style={{ position: 'relative', marginBottom: 2 }}>
-                <div className="sidebar-tree-row" style={{ position: 'relative' }}>
+                <div className="sidebar-tree-row sidebar-project-row" style={{ position: 'relative' }}>
                   <button
                     type="button"
                     aria-expanded={open}
@@ -1185,7 +1203,7 @@ export function BetaSidebar({ bridge, onOpenSettings, scheduled = false, onOpenS
                     }}
                     style={{
                       width: '100%', minHeight: 37, display: 'flex', alignItems: 'center', gap: 9,
-                      padding: '7px 62px 7px 8px', border: 0, borderRadius: 8,
+                      paddingBlock: 7, paddingLeft: 8, border: 0, borderRadius: 8,
                       background: 'transparent', color: active ? t.text : t.text2,
                       cursor: 'pointer', textAlign: 'left',
                     }}
@@ -4006,6 +4024,7 @@ export function BetaComposer({ bot, onOpenBotVoice, sideChat, localAppSession, l
           '--composer-border': imageDragActive ? t.accent : t.borderStrong,
           '--composer-surface': imageDragActive ? t.accentBg : t.surface,
           '--composer-ink': t.text,
+          '--composer-placeholder': t.text3,
           '--composer-accent': t.accent2,
         } as CSSProperties}
       >
@@ -4042,7 +4061,7 @@ export function BetaComposer({ bot, onOpenBotVoice, sideChat, localAppSession, l
           <button type="button" data-draft-retry onClick={persistedDraft.retry} disabled={persistedDraft.reading}
             style={{ color: t.accent, marginInlineStart: 8 }}>{tr('desktop_draft_retry')}</button>
         </div>}
-        {imageNotice && <div role="status" style={{ padding: '0 18px 9px', color: t.warn, fontSize: 10.5 }}>{imageNotice}</div>}
+        {imageNotice && <div role="status" style={{ padding: '0 18px 9px', color: t.warn, fontSize: 12 }}>{imageNotice}</div>}
         {visualizationChip && (
           <div style={{ padding: '10px 18px 0' }}>
             <VisualizationContextBadge chip={visualizationChip} onDismiss={() => setVisualizationChip(null)} />
@@ -4774,7 +4793,7 @@ export function ComposerPickers({ bridge, ready, modelControlReady, menus, onOpe
                 const providerHeadingId = `${pickerId}-model-provider-${group.providerId ?? 'other'}`;
                 return (
                   <section key={group.providerId ?? 'unqualified'} aria-labelledby={providerHeadingId} style={groupIndex === 0 ? undefined : { marginTop: 5, paddingTop: 5, borderTop: `0.5px solid ${t.border}` }}>
-                    <div id={providerHeadingId} style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', padding: '7px 10px 5px', color: t.text3, fontSize: 10.5, fontWeight: 700, letterSpacing: '.08em', textTransform: 'uppercase' }}>
+                    <div id={providerHeadingId} style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', padding: '7px 10px 5px', color: t.text3, fontSize: 12, fontWeight: 600, letterSpacing: '.01em' }}>
                       {group.providerLabel}
                     </div>
                     {(group.providerId === 'openai' ? [{ label: null, models: group.models }]

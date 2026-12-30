@@ -116,7 +116,7 @@ struct FriendsListView: View {
             if titled {
                 Label("friends_add", systemImage: "person.badge.plus")
                     .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(Color.accentColor)
+                    .foregroundStyle(.tint)
                     .minimumHitTarget(minWidth: 0)
                     .contentShape(Rectangle())
             } else {
@@ -197,7 +197,7 @@ struct FriendsListView: View {
     private var failedState: some View {
         TeamsStateView(systemImage: "exclamationmark.triangle", title: "friends_title", message: "friends_load_error") {
             Button("common_retry") { friends.reload() }
-                .buttonStyle(.borderedProminent)
+                .accentButtonStyle()
                 .accessibilityIdentifier("friends.retry")
         }
         .listRowSeparator(.hidden).listRowBackground(Color.clear)
@@ -207,7 +207,7 @@ struct FriendsListView: View {
     private var emptyState: some View {
         TeamsStateView(systemImage: "person.2", title: "friends_empty_title", message: "friends_empty_body") {
             Button("friends_add", action: onAdd)
-                .buttonStyle(.borderedProminent)
+                .accentButtonStyle()
                 .accessibilityIdentifier("friends.empty.add")
         }
         .listRowSeparator(.hidden).listRowBackground(Color.clear)
@@ -304,7 +304,7 @@ struct FriendsListView: View {
             ConversationListRow(title: card.displayName, preview: preview, time: TeamsTimeText.listTime(atMs: card.lastAtMs, locale: locale), unread: unread.isUnread) {
                 PersonAvatar(id: card.uid, name: card.displayName, size: 56)
             } badges: {
-                TeamsUnreadBadge(count: unread.count, manual: unread.manual, color: .conversationUnread)
+                TeamsUnreadBadge(count: unread.count, manual: unread.manual)
             }
         }
         .buttonStyle(ConversationRowButtonStyle())
@@ -336,7 +336,7 @@ private struct FriendOfferRow: View {
                 HStack(spacing: 10) {
                     switch expiry {
                     case .live:
-                        Button(action: onJoin) { Text("friends_offer_join").minimumHitTarget(minWidth: 0) }.buttonStyle(.borderedProminent)
+                        Button(action: onJoin) { Text("friends_offer_join").minimumHitTarget(minWidth: 0) }.accentButtonStyle()
                             .accessibilityIdentifier("friends.offer.join")
                         Button(action: onDecline) { Text("friends_request_decline").minimumHitTarget(minWidth: 0) }.buttonStyle(.bordered)
                             .accessibilityIdentifier("friends.offer.decline")
@@ -388,7 +388,7 @@ private struct FriendRequestRow: View {
                 if let note = card.note { Text(verbatim: note).font(.subheadline).foregroundStyle(.secondary).lineLimit(2) }
                 HStack(spacing: 10) {
                     if card.state == .incoming {
-                        Button(action: onAccept) { Text("friends_request_accept").minimumHitTarget(minWidth: 0) }.buttonStyle(.borderedProminent)
+                        Button(action: onAccept) { Text("friends_request_accept").minimumHitTarget(minWidth: 0) }.accentButtonStyle()
                         Button(action: onDecline) { Text("friends_request_decline").minimumHitTarget(minWidth: 0) }.buttonStyle(.bordered)
                     } else {
                         Text("friends_request_sent").font(.subheadline).foregroundStyle(.secondary)

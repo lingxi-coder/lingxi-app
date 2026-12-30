@@ -9,16 +9,18 @@
   border-radius: 8px;
   background: transparent;
 }
-.bot-speech-trigger:hover { background: color-mix(in srgb, currentColor 7%, transparent); }
+.bot-speech-trigger:enabled:is(:hover, :focus-visible) { background: color-mix(in srgb, currentColor 10%, transparent); }
 .bot-speech-dialog {
   width: min(430px, calc(100vw - 48px));
-  max-height: min(84vh, 760px);
+  max-height: min(84dvh, 760px);
+  overflow: auto;
+  overscroll-behavior: contain;
   box-sizing: border-box;
   padding: 0;
   border: 1px solid color-mix(in srgb, currentColor 15%, transparent);
-  border-radius: 18px;
+  border-radius: 16px;
   box-shadow: 0 22px 75px #0003;
-  font: 14px/1.5 system-ui, sans-serif;
+  font: .8125rem/1.5 var(--font-sans-default, var(--display, system-ui, sans-serif));
   overflow-wrap: anywhere;
 }
 .bot-speech-dialog::backdrop { background: rgb(10 18 30 / 34%); }
@@ -28,8 +30,9 @@
   gap: 10px;
 }
 .bot-speech-dialog header { padding: 12px 16px 12px 20px; }
+.bot-speech-dialog header strong { font-size: 1.0625rem; font-weight: 600; letter-spacing: -.015em; line-height: 1.3; }
 .bot-speech-dialog header span { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; opacity: .7; }
-.bot-speech-dialog header button { font-size: 19px; padding: 2px 9px; }
+.bot-speech-dialog header button { flex: none; font-size: 1.25rem; padding: 0; min-inline-size: 2rem; border-radius: 50%; border: 0; }
 .bot-speech-dialog section {
   border-top: 1px solid color-mix(in srgb, currentColor 10%, transparent);
   display: grid;
@@ -38,24 +41,27 @@
   padding: 18px 20px;
 }
 .bot-speech-dialog :is(p,h3,ol) { margin: 0; }
-.bot-speech-dialog :is(p,small) { opacity: .78; }
+.bot-speech-dialog h3 { font-size: .875rem; font-weight: 600; }
+.bot-speech-dialog small { font-size: .75rem; opacity: .85; }
 .bot-speech-dialog button, .bot-speech-dialog textarea {
   color: inherit;
   background: color-mix(in srgb, currentColor 6%, transparent);
   border: 1px solid color-mix(in srgb, currentColor 12%, transparent);
   padding: 8px 12px;
-  border-radius: 10px;
+  border-radius: 8px;
   font: inherit;
+  min-inline-size: 0;
+  min-block-size: 2rem;
 }
 .bot-speech-dialog button { cursor: pointer; }
-.bot-speech-dialog button.primary { background: var(--bot-accent); color: white; }
+.bot-speech-dialog button.primary { background: var(--bot-accent); color: var(--bot-on-accent, var(--on-accent, white)); font-weight: 600; }
 .bot-speech-dialog button:disabled { opacity: .55; cursor: default; }
 .bot-speech-dialog button:enabled:hover { filter: brightness(.94); }
 .bot-speech-dialog :is(audio,progress) { width: 100%; min-width: 0; accent-color: var(--bot-accent); }
 .bot-speech-progress { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .bot-speech-dialog ol { padding: 0; max-height: 106px; overflow: auto; font-variant-numeric: tabular-nums; }
 .bot-speech-dialog li { display: flex; justify-content: space-between; padding: 2px 0; }
-.bot-speech-dialog li[data-state=failed], .bot-speech-dialog [role=alert] { color: #c84b37; }
+.bot-speech-dialog li[data-state=failed], .bot-speech-dialog [role=alert] { color: var(--bot-danger, var(--danger, #ba1a1a)); }
 .bot-speech-dialog textarea { resize: vertical; min-height: 68px; }
 .bot-speech-actions { flex-wrap: wrap; }
 .bot-speech-actions button { flex: 1 1 auto; }
@@ -63,16 +69,36 @@
 .bot-call-indicator { width: 10px; height: 10px; border-radius: 50%; background: var(--bot-accent); }
 .bot-call:is([data-phase=ended],[data-phase=connecting]) .bot-call-indicator { background: currentColor; opacity: .4; }
 .bot-call[data-phase=capturing] .bot-call-indicator { background: #2a9970; box-shadow: 0 0 0 5px #2a997026; }
-.bot-call button.hangup { background: #b83b32; color: white; }
+.bot-call button.hangup { background: var(--bot-danger, var(--danger, #ba1a1a)); color: var(--bot-on-accent, var(--on-accent, white)); }
 .bot-call-reply { white-space: pre-wrap; max-height: 160px; overflow: auto; }
 .bot-call-compact {
   position: fixed; inset: auto 24px 24px auto; z-index: 400;
-  display: flex; max-width: calc(100vw - 48px); padding: 6px; gap: 5px;
+  display: flex; align-items: center; flex-wrap: wrap; max-width: calc(100vw - 48px); padding: 6px; gap: 5px;
+  overflow-wrap: anywhere;
   border-radius: 14px; border: 1px solid color-mix(in srgb, currentColor 12%, transparent);
   box-shadow: 0 6px 32px #0002;
 }
 .bot-call-compact button {
-  color: inherit; background: transparent; border: none; padding: 8px; font-size: 14px;
+  color: inherit; background: transparent; border: none; padding: 8px; font: inherit; cursor: pointer;
+  min-inline-size: 0; max-inline-size: 100%; border-radius: 8px;
   overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
 }
-.bot-call-compact button:last-child { color: #ba302a; flex: none; }
+.bot-call-compact button:last-child { flex: none; }
+.bot-call-compact button[data-hangup="true"] { color: var(--bot-danger, var(--danger, #ba1a1a)); }
+.bot-call-compact button:hover { background: color-mix(in srgb, currentColor 8%, transparent); }
+:is(.bot-call-compact, .bot-speech-dialog) button:enabled:focus-visible {
+  outline: none; background: var(--bot-accent); color: var(--bot-on-accent, var(--on-accent, white));
+}
+.bot-speech-dialog button:is(.primary, .hangup):enabled:focus-visible { background: color-mix(in srgb, currentColor 13%, transparent); color: inherit; }
+.bot-speech-dialog textarea:focus-visible {
+  outline: none; background: color-mix(in srgb, var(--bot-accent) 14%, transparent);
+}
+:is(.bot-call-compact, .bot-speech-dialog) button:enabled:active, .bot-speech-trigger:enabled:active { opacity: .72; transition: none; }
+@media (pointer: coarse) {
+  :is(.bot-call-compact, .bot-speech-dialog) button, .bot-speech-dialog header button { min-block-size: 44px; min-inline-size: 44px; }
+  .bot-speech-dialog textarea { font-size: max(1rem, 16px); }
+}
+@media (prefers-contrast: more), (forced-colors: active) {
+  :is(.bot-call-compact, .bot-speech-dialog) :is(button:enabled, textarea):focus-visible,
+  .bot-speech-trigger:focus-visible { outline: 2px solid Highlight; outline-offset: -2px; }
+}

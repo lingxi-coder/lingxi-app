@@ -8,37 +8,60 @@
       * { box-sizing: border-box; }
       html, body { margin: 0; height: 100%; overflow: hidden; background: transparent; }
       body { font: 430 .8125rem/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; -webkit-font-smoothing: antialiased; user-select: none; cursor: default; }
-      /* The margin holds the shadow; the window itself starts right below the menu bar. */
+      /* Leave the window transparent. Only the floating control follows the system appearance. */
       #panel {
+        color-scheme: light dark;
+        --surface: light-dark(#f8f8fa, #2c2c2e);
+        --secondary: light-dark(#515154, #c2c2c7);
+        --hover: light-dark(#dedee3, #48484a);
         position: absolute; inset: 8px 20px 24px; padding: 0 14px 0 82px;
-        display: flex; align-items: center; gap: 8px; border-radius: 38px; color: #f5f7ff;
-        background: radial-gradient(120px 100px at 42px 50%, rgba(40, 92, 255, .34), transparent), linear-gradient(180deg, rgba(27, 31, 50, .97), rgba(10, 12, 24, .97));
-        box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .13), inset 0 1px 0 rgba(255, 255, 255, .12), 0 8px 18px rgba(0, 0, 0, .34);
-        opacity: 0; transform: translateY(-16px) scale(.94); transition: opacity .2s ease, transform .24s cubic-bezier(.3, 1.3, .5, 1);
+        display: flex; align-items: center; gap: 8px; border-radius: 38px;
+        color: light-dark(#1d1d1f, #f5f5f7);
+        background: color-mix(in srgb, var(--surface) 96%, transparent);
+        box-shadow: inset 0 0 0 1px light-dark(#00000012, #ffffff1a), 0 6px 16px light-dark(#00000026, #00000052);
+        opacity: 0; transform: translateY(-6px) scale(.98); transform-origin: 50% 0;
+        transition: opacity .15s ease, transform .22s cubic-bezier(.2, .85, .3, 1);
         -webkit-app-region: drag;
       }
       #panel.shown { opacity: 1; transform: none; }
-      button { -webkit-app-region: no-drag; border: 0; color: inherit; font: inherit; }
-      button:not(:disabled) { cursor: pointer; }
-      #orb { position: absolute; left: 0; top: 0; width: 76px; height: 76px; padding: 0; border-radius: 50%; background: none; }
+      button {
+        -webkit-app-region: no-drag; border: 0; color: inherit; font: inherit; background: transparent;
+        transition: background-color .12s ease-out, color .12s ease-out;
+      }
+      button:enabled { cursor: pointer; }
+      #orb { position: absolute; left: 0; top: 0; width: 76px; height: 76px; padding: 0; border-radius: 50%; }
       #canvas { position: absolute; left: -3px; top: -3px; width: 82px; height: 82px; pointer-events: none; }
       #text { flex: 1; min-width: 0; }
       #heading { -webkit-app-region: no-drag; display: flex; gap: 7px; align-items: baseline; white-space: nowrap; }
-      #status { font-weight: 650; flex: none; max-width: 55%; overflow: hidden; text-overflow: ellipsis; }
-      [data-phase="failed"] #status, [data-phase="configurationRequired"] #status { color: #ffb4a8; }
-      #owner { display: none; color: #c1d6ff; font-size: .75rem; font-weight: 500; }
+      #status { font-weight: 600; flex: none; max-width: 55%; overflow: hidden; text-overflow: ellipsis; }
+      [data-phase="failed"] #status, [data-phase="configurationRequired"] #status { color: light-dark(#ba1a1a, #ff958e); }
+      #owner { display: none; font-weight: 500; }
       #panel.owned:is(:hover, :focus-within) #owner { display: block; }
       #panel.owned:is(:hover, :focus-within) #title { display: none; }
+      #owner, #title, #detail { font-size: .75rem; color: var(--secondary); }
       #owner, #title { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-      #title { font-size: .75rem; color: rgba(226, 232, 255, .62); }
-      #detail { margin-top: 2px; font-size: .75rem; color: rgba(232, 237, 255, .84); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
-      .action { flex: none; height: 30px; min-width: 30px; padding: 0; display: grid; place-items: center; border-radius: 15px; background: rgba(255, 255, 255, .11); transition: background .15s; }
+      #detail { margin-top: 2px; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
+      .action { flex: none; height: 32px; min-width: 32px; padding: 0; display: grid; place-items: center; border-radius: 50%; background: light-dark(#e8e8ed, #3a3a3c); }
       .action[hidden] { display: none; }
-      .action:hover { background: rgba(255, 255, 255, .22); }
       .action svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
-      #retry { padding: 0 12px; font-size: 12px; font-weight: 600; background: #2f6bff; }
-      #retry:hover { background: #4a80ff; }
-      @media (prefers-reduced-motion: reduce) { #panel { transform: none; transition: opacity .15s; } }
+      #retry { padding: 0 12px; border-radius: 8px; font-weight: 600; background: #005cbd; color: white; }
+      button:where(:enabled):hover { background: var(--hover); }
+      #retry:hover { background: #004eaa; }
+      button:focus-visible, #retry:focus-visible { outline: none; background: light-dark(#1d1d1f, #f5f5f7); color: light-dark(white, #1d1d1f); }
+      button:enabled:active, #retry:active { background: #003d84; color: white; transition: none; }
+      @media (prefers-reduced-motion: reduce) {
+        #panel, button { transform: none; transition: none; }
+      }
+      @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+        #panel { background: var(--surface); }
+      }
+      @media (prefers-contrast: more) {
+        #panel { --secondary: currentColor; box-shadow: inset 0 0 0 1px currentColor; }
+        .action { box-shadow: inset 0 0 0 1px currentColor; }
+      }
+      @media (forced-colors: active) {
+        button:focus-visible, #retry:focus-visible { outline: 2px solid Highlight; outline-offset: -3px; }
+      }
     </style>
   </head>
   <body>

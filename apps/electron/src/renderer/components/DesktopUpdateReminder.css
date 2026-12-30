@@ -7,14 +7,13 @@
   border: 0;
   border-radius: 50%;
   background: #347fff;
-  color: #fff;
+  color: white;
   cursor: pointer;
   transition: background-color 130ms ease, scale 130ms ease;
 }
-.desktop-update-trigger:hover { background: #246ee8; }
-.desktop-update-trigger:active { scale: .96; }
-.desktop-update-reminder button:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
-.desktop-update-trigger:focus-visible { outline-color: var(--update-text); }
+.desktop-update-trigger:hover { background: color-mix(in srgb, var(--update-accent) 88%, var(--update-text)); }
+.desktop-update-reminder button:enabled:active { opacity: .72; transition: none; }
+.desktop-update-reminder button:focus-visible { outline: none; background: var(--update-text); color: var(--update-window); }
 .desktop-update-announcement {
   position: absolute;
   width: 1px;
@@ -57,7 +56,7 @@
   cursor: pointer;
 }
 .desktop-update-close:hover { background: var(--update-hover); }
-.desktop-update-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 20px; }
+.desktop-update-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 20px; }
 .desktop-update-actions button {
   min-height: 40px;
   padding: 0 12px;
@@ -68,7 +67,7 @@
   font: inherit;
   cursor: pointer;
 }
-.desktop-update-actions .desktop-update-download { background: #347fff; color: #fff; }
+.desktop-update-actions .desktop-update-download { background: var(--update-accent); color: var(--update-window); }
 .desktop-update-actions button:disabled { opacity: .6; cursor: default; }
 .desktop-update-popover .desktop-update-error { color: var(--update-danger); }
 @media (prefers-reduced-motion: reduce) {

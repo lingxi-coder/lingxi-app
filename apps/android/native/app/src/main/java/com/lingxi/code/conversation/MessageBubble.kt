@@ -72,7 +72,6 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.lingxi.code.R
 import coil3.compose.AsyncImage
 import com.lingxi.code.components.LXIcon
@@ -653,7 +652,7 @@ private fun UserMessageActions(message: Message) {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (clock != null) {
-            Text(clock, color = t.text3, fontSize = 11.sp,
+            Text(clock, color = t.text3, style = MaterialTheme.typography.bodySmall,
                 modifier = Modifier.testTag("conversation.message.user.time"))
         }
         IconButton(

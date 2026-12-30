@@ -4,6 +4,7 @@ import SwiftUI
 /// A change is saved only on top of the list it was made from. When someone else, or the Bot, saved first, nothing is saved:
 /// the list is read again, what the person typed stays where it is, and saving it again is their decision.
 struct TeamSharedListSheet: View {
+    @Environment(\.theme) private var theme
     private struct Edit: Equatable { let itemId: String; var text: String }
 
     let bot: TeamBotCard
@@ -44,7 +45,7 @@ struct TeamSharedListSheet: View {
                                 .submitLabel(.done).onSubmit(add)
                                 .accessibilityIdentifier("teams.list.new")
                             Button(action: add) { Text("teams_list_add").minimumHitTarget(minWidth: 0) }
-                                .buttonStyle(.borderedProminent)
+                                .accentButtonStyle()
                                 .disabled(busy || !TeamSharedListRules.usable(text))
                                 .accessibilityIdentifier("teams.list.add")
                         }
@@ -100,7 +101,7 @@ struct TeamSharedListSheet: View {
                 if !TeamSharedListRules.fits(edit.text) { Text("teams_list_too_long").font(.footnote).foregroundStyle(.red) }
                 HStack(spacing: 10) {
                     Button { write([.setText(itemId: item.itemId, text: next)]) { editing = nil } } label: { Text("common_save").minimumHitTarget(minWidth: 0) }
-                        .buttonStyle(.borderedProminent)
+                        .accentButtonStyle()
                         .disabled(busy || !TeamSharedListRules.usable(edit.text) || next == item.text)
                     Button { editing = nil } label: { Text("common_cancel").minimumHitTarget(minWidth: 0) }.buttonStyle(.bordered)
                 }
@@ -112,7 +113,7 @@ struct TeamSharedListSheet: View {
                         Text(item.text).strikethrough(item.done).foregroundStyle(item.done ? Color.secondary : Color.primary)
                             .multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading)
                     } icon: {
-                        Image(systemName: item.done ? "checkmark.circle.fill" : "circle").foregroundStyle(item.done ? Color.accentColor : Color.secondary)
+                        Image(systemName: item.done ? "checkmark.circle.fill" : "circle").foregroundStyle(item.done ? theme.accent : Color.secondary)
                     }
                     .contentShape(Rectangle())
                 }

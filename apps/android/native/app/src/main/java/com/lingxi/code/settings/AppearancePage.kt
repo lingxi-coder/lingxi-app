@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
@@ -96,18 +95,11 @@ fun AppearancePage(
 
         // 强调色 -------------------------------------------------------------
         SettingsSection(label = stringResource(R.string.settings_section_accent_color)) {
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(t.surface),
-            ) {
-                AccentGrid(
-                    selectedId = accentId,
-                    onSelect = { id -> scope.launch { store.setAccent(id) } },
-                    modifier = Modifier.padding(14.dp),
-                )
-            }
+            AccentGrid(
+                selectedId = accentId,
+                onSelect = { id -> scope.launch { store.setAccent(id) } },
+                modifier = Modifier.fillMaxWidth().padding(14.dp),
+            )
         }
 
         // 密度 ---------------------------------------------------------------

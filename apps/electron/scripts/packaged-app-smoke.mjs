@@ -5,7 +5,7 @@ import { execFile, execFileSync, spawn, spawnSync } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createHash, randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
-import { constants, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, normalize, relative, resolve, sep } from 'node:path';
 import { finished } from 'node:stream/promises';
@@ -587,19 +587,12 @@ function createAdversarialWorkspace(tempRoot) {
   return workspace;
 }
 
-function copyPackagedApp(appPath, tempRoot) {
-  mkdirSync(tempRoot, { recursive: true, mode: 0o700 });
+export function copyPackagedApp(appPath, tempRoot) {
+  mkdirSync(tempRoot, { mode: 0o700 });
   const destination = join(tempRoot, `${APP_NAME}.app`);
-  cpSync(appPath, destination, {
-    // APFS can isolate the test copy without allocating another full app bundle.
-    mode: constants.COPYFILE_FICLONE,
-    dereference: false,
-    errorOnExist: true,
-    force: false,
-    preserveTimestamps: true,
-    recursive: true,
-    verbatimSymlinks: true,
-  });
+  // Recursive fs.cpSync can materialize the entire bundle even with
+  // COPYFILE_FICLONE. macOS cp clones on APFS and preserves framework links.
+  execFileSync('/bin/cp', ['-cRp', appPath, destination]);
   return destination;
 }
 
@@ -634,19 +627,28 @@ export function createPackagedAppLauncher(appPath, env, {
   ]);
   return Object.freeze({
     scope,
-    launch(cdpPort, userDataDir) {
-      return spawnPackagedApp(appPath, env, cdpPort, userDataDir, diagnosticArgs, spawnProcess);
+    launch(cdpPort, userDataDir, { stderrPath } = {}) {
+      return spawnPackagedApp(appPath, env, cdpPort, userDataDir, diagnosticArgs, spawnProcess, stderrPath);
     },
   });
 }
 
-function spawnPackagedApp(appPath, env, cdpPort, userDataDir, diagnosticArgs = [], spawnProcess = spawn) {
+function spawnPackagedApp(appPath, env, cdpPort, userDataDir, diagnosticArgs = [], spawnProcess = spawn, stderrPath) {
   const executable = join(appPath, 'Contents', 'MacOS', APP_NAME);
-  const child = spawnProcess(executable, [`--user-data-dir=${userDataDir}`, `--remote-debugging-port=${cdpPort}`, ...diagnosticArgs], {
-    cwd: dirname(appPath),
-    env,
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
+  const args = [`--user-data-dir=${userDataDir}`, `--remote-debugging-port=${cdpPort}`, ...diagnosticArgs];
+  const options = { cwd: dirname(appPath), env };
+  if (stderrPath !== undefined) {
+    // Helpers can keep the short-lived activation process's pipes open past
+    // its exit. A private file captures its final writes without waiting for EOF.
+    const fd = openSync(stderrPath, 'wx', 0o600);
+    try {
+      const child = spawnProcess(executable, args, { ...options, stdio: ['ignore', 'ignore', fd] });
+      return { child, executable, stderrPath };
+    } finally {
+      closeSync(fd);
+    }
+  }
+  const child = spawnProcess(executable, args, { ...options, stdio: ['ignore', 'pipe', 'pipe'] });
   let stdout = '';
   let stderr = '';
   child.stdout.on('data', (chunk) => { stdout += chunk.toString(); });
@@ -764,13 +766,20 @@ async function closePackagedApp(browser, child, bundleId) {
   }
 }
 
-export async function assertPackagedIpcHandlers({ child, output }, phase) {
-  // A child can emit 'exit' before the last shutdown messages reach the pipe.
-  await finished(child.stderr, { cleanup: true, signal: AbortSignal.timeout(10_000) });
-  const missing = new Set(Array.from(output.stderr.matchAll(/No handler registered for ['"]([^'"\r\n]+)['"]/g), match => match[1]));
+export async function assertPackagedIpcHandlers({ child, output, stderrPath }, phase) {
+  let stderr;
+  if (stderrPath !== undefined) {
+    assert.equal(child.exitCode, 0, `${phase} must exit successfully before reading stderr`);
+    stderr = readFileSync(stderrPath, 'utf8');
+  } else {
+    // A child can emit 'exit' before the last shutdown messages reach the pipe.
+    await finished(child.stderr, { cleanup: true, signal: AbortSignal.timeout(10_000) });
+    stderr = output.stderr;
+  }
+  const missing = new Set(Array.from(stderr.matchAll(/No handler registered for ['"]([^'"\r\n]+)['"]/g), match => match[1]));
   assert.ok(missing.size === 0, `${phase} missing IPC handlers: ${[...missing].join(', ')}`);
-  assert.doesNotMatch(output.stderr, /MaxListenersExceededWarning/, `${phase} exceeded the listener limit`);
-  const failed = new Set(Array.from(output.stderr.matchAll(/Error occurred in handler for ['"](lingxi:[^'"\r\n]+)['"]/g), match => match[1]));
+  assert.doesNotMatch(stderr, /MaxListenersExceededWarning/, `${phase} exceeded the listener limit`);
+  const failed = new Set(Array.from(stderr.matchAll(/Error occurred in handler for ['"](lingxi:[^'"\r\n]+)['"]/g), match => match[1]));
   assert.ok(failed.size === 0, `${phase} failed IPC handlers: ${[...failed].join(', ')}`);
   log(`${phase} IPC handler check passed`);
 }
@@ -2270,7 +2279,9 @@ export async function runPackagedAppSmoke(root = packageRoot, outputRoot = proce
     await verifySideRestart(page, customProbe, sideRestart);
     await assertScheduledPersistenceAfterRestart(page, scheduledRecords, join(tempHome, '.lingxi-workspaces'));
     await assertColdSessionOpen(page, coldSession, async () => {
-      const activation = appLauncher.launch(cdpPort, runtimePaths.userDataDir);
+      const activation = appLauncher.launch(cdpPort, runtimePaths.userDataDir, {
+        stderrPath: join(tempRoot, 'second-instance.stderr.log'),
+      });
       try {
         await waitForPackagedAppExit(activation.child, async () => {});
         assert.equal(activation.child.exitCode, 0, 'second launch must hand off to the existing instance');

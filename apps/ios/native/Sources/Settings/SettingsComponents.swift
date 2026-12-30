@@ -36,6 +36,23 @@ struct SettingsConfirmAction: ToolbarContent {
 
 // MARK: - Reusable settings building blocks (Section / Row / RadioList)
 
+/// Shared by the settings index, custom sections and channel picker.
+struct SettingsSymbol: View {
+    let name: String
+    let tint: Color
+
+    var body: some View {
+        Image(systemName: name)
+            .resizable()
+            .scaledToFit()
+            .frame(width: 18, height: 18)
+            .foregroundStyle(tint)
+            .frame(width: 30, height: 30)
+            .background(tint.opacity(0.10), in: .rect(cornerRadius: 8))
+            .accessibilityHidden(true)
+    }
+}
+
 /// Grouped inset card with optional label + footer note.
 struct SettingsSection<Content: View>: View {
     @Environment(\.theme) private var t
@@ -53,10 +70,10 @@ struct SettingsSection<Content: View>: View {
                     .padding(.horizontal, 16).padding(.bottom, 8)
             }
             VStack(spacing: 0) { content }
-                .background(t.surface)
+                .background(Color(uiColor: .secondarySystemGroupedBackground))
                 .clipShape(.rect(cornerRadius: 16))
             if let footer {
-                Text(footer).font(.footnote).foregroundStyle(.secondary)
+                Text(footer).font(.footnote).foregroundStyle(t.text2)
                     .fixedSize(horizontal: false, vertical: true).padding(.horizontal, 16).padding(.top, 8)
             }
         }
@@ -99,7 +116,7 @@ struct SettingsRow<Trailing: View>: View {
     var body: some View {
         if let onTap {
             Button(action: onTap) { content }
-                .buttonStyle(SettingsRowButtonStyle(pressedFill: t.surfaceHover))
+                .buttonStyle(InsetRowButtonStyle(cornerRadius: 0))
         } else {
             content
         }
@@ -109,12 +126,7 @@ struct SettingsRow<Trailing: View>: View {
         VStack(spacing: 0) {
             HStack(spacing: 12) {
                 if let icon {
-                    let c = iconColor ?? t.accent
-                    Image(systemName: icon.settingsSystemImage)
-                        .font(.body.weight(.medium)).foregroundStyle(.white)
-                        .frame(width: 29, height: 29)
-                        .background(c, in: RoundedRectangle(cornerRadius: 7))
-                        .accessibilityHidden(true)
+                    SettingsSymbol(name: icon.settingsSystemImage, tint: iconColor ?? (danger ? t.danger : t.accent))
                 }
                 let layout = typeSize.isAccessibilitySize
                     ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
@@ -129,7 +141,7 @@ struct SettingsRow<Trailing: View>: View {
                         }
                         if let subView { subView }
                         else if let sub {
-                            Text(sub).secondaryTypography().foregroundStyle(.secondary)
+                            Text(sub).secondaryTypography().foregroundStyle(t.text2)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                     }
@@ -144,23 +156,14 @@ struct SettingsRow<Trailing: View>: View {
                     }
                 }
                 if chevron && onTap != nil {
-                    Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary).accessibilityHidden(true)
+                    Image(systemName: "chevron.forward").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary).accessibilityHidden(true)
                 }
             }
             .padding(.horizontal, 16).padding(.vertical, 12)
             .frame(minHeight: 48)
-            if !isLast { Divider().padding(.leading, icon == nil ? 16 : 57) }
+            if !isLast { Divider().padding(.leading, icon == nil ? 16 : 58) }
         }
         .contentShape(Rectangle())
-    }
-}
-
-private struct SettingsRowButtonStyle: ButtonStyle {
-    let pressedFill: Color
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .background(configuration.isPressed ? pressedFill : .clear)
     }
 }
 
@@ -194,23 +197,22 @@ struct RadioList: View {
                         HStack(spacing: 12) {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(o.label).font(LXTypography.body).foregroundStyle(.primary)
-                                if let sub = o.sub { Text(sub).secondaryTypography().foregroundStyle(.secondary) }
+                                if let sub = o.sub { Text(sub).secondaryTypography().foregroundStyle(t.text2) }
                             }
                             Spacer()
                             if value == o.value { Image(systemName: "checkmark").font(.body.weight(.semibold)).foregroundStyle(t.accent) }
                         }
                         .padding(.horizontal, 16).padding(.vertical, 12)
                         .frame(minHeight: 48)
-                        .background(value == o.value ? t.accent.opacity(0.10) : Color.clear)
                         .contentShape(.rect)
                         if i < options.count - 1 { Divider().padding(.leading, 16) }
                     }
                 }
-                .buttonStyle(SettingsRowButtonStyle(pressedFill: t.surfaceHover))
+                .buttonStyle(InsetRowButtonStyle(selected: value == o.value, cornerRadius: 0))
                 .accessibilityAddTraits(value == o.value ? [.isSelected] : [])
             }
         }
-        .background(t.surface)
+        .background(Color(uiColor: .secondarySystemGroupedBackground))
         .clipShape(RoundedRectangle(cornerRadius: 16))
 
     }
@@ -262,9 +264,7 @@ struct SettingsField: View {
         .padding(.vertical, 11).padding(.leading, 12).padding(.trailing, trailingPadding)
         .frame(minHeight: 44)
         .focused($focused)
-        .background(focused ? t.accent.opacity(0.10) : t.surface)
-        .clipShape(RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).stroke(t.border, lineWidth: 0.5))
+        .background(focused ? t.selection : Color(uiColor: .tertiarySystemFill), in: .rect(cornerRadius: 8))
     }
 }
 
@@ -283,7 +283,7 @@ struct FieldHint: View {
     let text: AttributedString
     init(_ s: String) { self.text = (try? AttributedString(markdown: s)) ?? AttributedString(s) }
     var body: some View {
-        Text(text).font(.footnote).foregroundStyle(.secondary)
+        Text(text).font(.footnote).foregroundStyle(t.text2)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.top, 4).padding(.bottom, 14)
     }

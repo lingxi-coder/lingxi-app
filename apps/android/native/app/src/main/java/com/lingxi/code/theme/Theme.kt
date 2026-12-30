@@ -4,6 +4,7 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.TextFieldColors
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
@@ -97,17 +98,23 @@ internal fun Palette.toColorScheme(): ColorScheme {
 }
 
 
-/**
- * Outlined fields keep their resting border when focused. Material's default
- * focused outline is the accent, which draws a blue frame around the field.
- */
+// The fill and label communicate focus without adding a second outline. Keep
+// the native text field, cursor, error state and accessibility semantics.
 @Composable
-fun lingxiOutlinedColors() = OutlinedTextFieldDefaults.colors(
-    focusedBorderColor = LingXiTheme.palette.border,
-    unfocusedBorderColor = LingXiTheme.palette.border,
-    disabledBorderColor = LingXiTheme.palette.border.copy(alpha = 0.38f),
-    errorBorderColor = LingXiTheme.palette.danger,
-)
+fun lingxiOutlinedColors(): TextFieldColors {
+    val t = LingXiTheme.palette
+    return OutlinedTextFieldDefaults.colors(
+        focusedContainerColor = t.selection,
+        unfocusedContainerColor = t.fieldFill,
+        disabledContainerColor = t.fieldFill.copy(alpha = 0.55f),
+        errorContainerColor = MaterialTheme.colorScheme.errorContainer,
+        focusedLabelColor = t.accent,
+        focusedBorderColor = Color.Transparent,
+        unfocusedBorderColor = Color.Transparent,
+        disabledBorderColor = Color.Transparent,
+        errorBorderColor = Color.Transparent,
+    )
+}
 
 /** The ink for content on [tone]: the palette's background or text colour, whichever contrasts more with it. */
 internal fun Palette.onTone(tone: Color): Color = if (contrastRatio(windowBg, tone) >= contrastRatio(text, tone)) windowBg else text

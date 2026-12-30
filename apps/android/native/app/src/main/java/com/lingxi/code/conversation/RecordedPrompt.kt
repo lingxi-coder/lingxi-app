@@ -13,6 +13,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import com.lingxi.code.R
 import com.lingxi.code.teams.TeamVoiceMessageButton
+import com.lingxi.code.theme.lingxiOutlinedColors
 import com.lingxi.code.voice.audio.AndroidAudioServiceProvider
 import com.lingxi.code.voice.audio.AudioOwnerKey
 import com.lingxi.code.voice.audio.DeviceAudioOperation
@@ -143,6 +144,7 @@ private fun RecordingDialog(
                 }
                 Text("WAV · PCM16 · 16 kHz · ≤ 20 s")
                 if (!spoken) OutlinedTextField(value = question, onValueChange = { if (it.length <= 4096) question = it },
+                    colors = lingxiOutlinedColors(),
                     placeholder = { Text(stringResource(R.string.audio_optional_question)) })
                 TeamVoiceMessageButton(enabled = target != null && !busy, limitSeconds = 20,
                     onBusy = { busy = it }, onFile = { file ->

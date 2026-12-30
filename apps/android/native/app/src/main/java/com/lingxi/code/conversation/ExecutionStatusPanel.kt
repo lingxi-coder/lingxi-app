@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -90,14 +91,14 @@ internal fun ExecutionStatusPanel(
             Text(
                 text = stringResource(R.string.chat_execution_status),
                 color = palette.text,
-                fontSize = androidx.compose.material3.MaterialTheme.typography.bodySmall.fontSize,
+                style = MaterialTheme.typography.bodySmall,
                 fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.padding(start = 7.dp),
             )
             Text(
                 text = "${agents.size} · ${tasks.size} · ${planTasks.size}",
                 color = palette.text3,
-                fontSize = androidx.compose.material3.MaterialTheme.typography.labelMedium.fontSize,
+                style = MaterialTheme.typography.labelMedium,
                 modifier = Modifier.padding(start = 6.dp),
             )
             Spacer(Modifier.weight(1f))
@@ -138,7 +139,7 @@ internal fun ExecutionStatusPanel(
 
 @Composable
 private fun SectionLabel(text: String) {
-    Text(text, fontSize = androidx.compose.material3.MaterialTheme.typography.labelMedium.fontSize, fontWeight = FontWeight.SemiBold, color = LingXiTheme.palette.text3)
+    Text(text, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = LingXiTheme.palette.text3)
 }
 
 @Composable
@@ -156,8 +157,8 @@ private fun AgentSummaryRow(agent: SessionAgentUi) {
         if (detailHost != null) detailHost("agent:${agent.agentId}") else details = true
     }, verticalAlignment = Alignment.CenterVertically) {
         com.lingxi.code.theme.AgentAvatar(agentId = agent.agentId, modifier = Modifier.size(18.dp))
-        Text(agent.name.ifBlank { agent.agentId }, modifier = Modifier.padding(start = 9.dp).weight(1f, fill = false), color = palette.text3, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Text(agent.transcriptStatusText(), modifier = Modifier.padding(start = 9.dp), color = if (agent.reportDelivery == "withheld" || agent.status in listOf("failed", "error")) palette.danger else palette.text3, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(agent.name.ifBlank { agent.agentId }, modifier = Modifier.padding(start = 9.dp).weight(1f, fill = false), color = palette.text3, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(agent.transcriptStatusText(), modifier = Modifier.padding(start = 9.dp), color = if (agent.reportDelivery == "withheld" || agent.status in listOf("failed", "error")) palette.danger else palette.text3, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
         com.lingxi.code.components.LXIcon(com.lingxi.code.components.LXIconName.ChevronR, modifier = Modifier.padding(start = 9.dp), size = 12.dp, color = palette.text3)
     }
 }
@@ -183,8 +184,8 @@ private fun TaskSummaryRow(task: BackgroundTaskUi) {
     }, verticalAlignment = Alignment.CenterVertically) {
         BoxStatusDot(task.status.name)
         Column(Modifier.padding(start = 7.dp).weight(1f)) {
-            Text(task.description.ifBlank { task.taskId }, color = palette.text2, fontSize = androidx.compose.material3.MaterialTheme.typography.labelMedium.fontSize, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(taskStatusText(task.status), color = palette.text4, fontSize = androidx.compose.material3.MaterialTheme.typography.labelMedium.fontSize, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(task.description.ifBlank { task.taskId }, color = palette.text2, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(taskStatusText(task.status), color = palette.text4, style = MaterialTheme.typography.labelMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
             // The engine's terminal failure reason (`TaskRowDto.error` /
             // `TaskStatusChanged.error`, carried on `BackgroundTaskUi.error`).
             // This is the ONLY surface a user who was in another session when
@@ -197,7 +198,7 @@ private fun TaskSummaryRow(task: BackgroundTaskUi) {
                 Text(
                     failureReason,
                     color = palette.danger,
-                    fontSize = androidx.compose.material3.MaterialTheme.typography.labelMedium.fontSize,
+                    style = MaterialTheme.typography.labelMedium,
                     maxLines = 3,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(top = 2.dp).testTag(TASK_FAILURE_REASON_TAG),
@@ -250,14 +251,14 @@ private fun RuntimeDetails(title: String, body: String, onClose: () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(title, Modifier.weight(1f), color = palette.text, fontSize = androidx.compose.material3.MaterialTheme.typography.titleLarge.fontSize,
+                Text(title, Modifier.weight(1f), color = palette.text, style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.SemiBold)
                 IconButton(onClick = onClose) {
                     com.lingxi.code.components.LXIcon(com.lingxi.code.components.LXIconName.X,
                         color = palette.text3, contentDescription = stringResource(R.string.chat_run_collapse))
                 }
             }
-            Text(body, color = palette.text2, fontSize = androidx.compose.material3.MaterialTheme.typography.bodyLarge.fontSize, lineHeight = 24.sp)
+            Text(body, color = palette.text2, style = MaterialTheme.typography.bodyLarge, lineHeight = 24.sp)
         }
     }
 }

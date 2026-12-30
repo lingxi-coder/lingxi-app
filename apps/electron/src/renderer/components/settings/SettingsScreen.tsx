@@ -88,7 +88,7 @@ const ProviderCredentials = eagerSettingsPages.ProviderCredentials ?? bindSettin
 const Skills = eagerSettingsPages.Skills ?? bindSettingsPage('Skills', settingsPageLoaders.Skills);
 const ToolsAgent = eagerSettingsPages.ToolsAgent ?? bindSettingsPage('ToolsAgent', settingsPageLoaders.ToolsAgent);
 const Voice = eagerSettingsPages.Voice ?? bindSettingsPage('Voice', settingsPageLoaders.Voice);
-import { provenanceDescription, provenanceLabel, type Provenance } from './rows';
+import { provenanceDescription, provenanceLabel, settingsControlColors, type Provenance } from './rows';
 import { projectDirFromSnapshot, projectDisplayName } from './useEngineSettings';
 import { ExtensionCatalogTabs, extensionHubStyle } from './pages/ExtensionHub';
 import { useProjectSettingsBridge } from './projectSettingsBridge';
@@ -359,7 +359,6 @@ function LayerSwitcher({ value, onChange, hasProject, locked = false }: {
         role="group"
         aria-label={tr('desktop_shell_storage_scope')}
         className="settings-segmented"
-        style={{ display: 'inline-flex', padding: 3, gap: 2, borderRadius: 9, background: t.sidebarBg, border: `0.5px solid ${t.border}` }}
       >
         {VISIBLE_SETTINGS_LAYERS.map((layer) => {
           const active = value === layer;
@@ -373,13 +372,6 @@ function LayerSwitcher({ value, onChange, hasProject, locked = false }: {
               disabled={disabled}
               aria-describedby={disabled ? LAYER_DISABLED_REASON_ID : undefined}
               onClick={() => onChange(layer)}
-              style={{
-                padding: '5px 14px', borderRadius: 7, border: 'none', fontFamily: 'inherit',
-                cursor: disabled ? 'not-allowed' : 'pointer',
-                background: active ? t.surface : 'transparent',
-                color: active ? t.text : disabled ? t.text4 : t.text3,
-                fontSize: 12.5, fontWeight: active ? 600 : 500,
-              }}
             >
               {provenanceLabel(layer)}
             </button>
@@ -507,10 +499,9 @@ function LayerContext({ bridge, layer, projectDir, locked, onProject }: {
 }
 
 function NavIcon({ name, pageId }: { name: string; pageId: string }) {
-  const t = useT();
   const extensionGlyph = pageId === 'plugins' ? 'plugin' : pageId === 'skills' ? 'skills' : pageId === 'mcp' ? 'mcp' : pageId === 'tools-agent' ? 'tools' : null;
-  if (extensionGlyph) return <ExtensionGlyph name={extensionGlyph} size={15} color={t.text3} />;
-  return <Icon name={name} size={15} color="currentColor" stroke={1.7} style={{ color: t.text3 }} />;
+  if (extensionGlyph) return <ExtensionGlyph name={extensionGlyph} size={16} color="currentColor" />;
+  return <Icon name={name} size={16} color="currentColor" stroke={1.7} />;
 }
 
 export function SettingsScreen({
@@ -576,6 +567,11 @@ export function SettingsScreen({
     contentScrollRef.current?.scrollTo(0, 0);
   }, [page]);
 
+  // Quick links and deep links can select a page below the sidebar fold.
+  useEffect(() => {
+    panelRef.current?.querySelector('[data-nav-page][aria-current="page"]')?.scrollIntoView({ block: 'nearest' });
+  }, [page, nav]);
+
   // Editing a layer that just became unavailable (the project closed) falls
   // back to `user` — the one layer that is always editable — rather than
   // leaving the switcher pointed at a now-disabled tab.
@@ -620,7 +616,7 @@ export function SettingsScreen({
       if (panelRef.current?.querySelector('dialog[open]')) return;
       if (event.key === 'Escape') {
         // Escape cancels a pointer or keyboard reorder before it can dismiss Settings.
-        if (event.defaultPrevented || panelRef.current?.querySelector('[popover=auto]:popover-open, .pa-account[data-dragging=true]')) return;
+        if (event.isComposing || event.defaultPrevented || panelRef.current?.querySelector('[popover=auto]:popover-open, .pa-account[data-dragging=true]')) return;
         event.preventDefault();
         if (closeRequestRef.current) closeRequestRef.current();
         else onCloseRef.current();
@@ -742,23 +738,21 @@ export function SettingsScreen({
         position: 'absolute', inset: 0, zIndex: 60, display: 'flex', flexDirection: 'column',
         background: t.windowBg, color: t.text,
         colorScheme: t.dark ? 'dark' : 'light',
-        '--settings-accent': t.accent,
-        '--settings-text': t.text,
+        ...settingsControlColors(t),
+        '--settings-link': t.accent2,
       } as CSSProperties}
     >
       <div className="settings-window-drag-region drag-region" aria-hidden="true" />
       <div style={{ flex: 1, minHeight: 0, display: 'flex' }}>
         <nav aria-label={tr('desktop_settings_categories')} style={{
-          width: 240, flexShrink: 0, display: 'flex', flexDirection: 'column',
-          borderRight: `0.5px solid ${t.border}`, background: t.sidebarBg, overflow: 'hidden',
+          width: 'clamp(12rem, 32%, 15rem)', flexShrink: 0, display: 'flex', flexDirection: 'column',
+          borderInlineEnd: `0.5px solid ${t.border}`, background: t.sidebarBg, overflow: 'hidden',
         }}>
           <div className="settings-sidebar-controls">
             <button ref={backRef} type="button" aria-label={tr('desktop_back')} onClick={requestClose}
               className="settings-back-button"
-              style={{ minHeight: 36, display: 'flex', alignItems: 'center', gap: 9,
-                marginBottom: 8, padding: '7px 10px', border: 0, borderRadius: 8, background: t.surfaceActive,
-                color: t.text, font: 'inherit', fontSize: 14, textAlign: 'left', cursor: 'pointer' }}>
-              <Icon name="arrowLeft" size={17} stroke={1.8} />
+            >
+              <Icon name="chevronL" size={16} stroke={2} />
               <span>{tr('desktop_back')}</span>
             </button>
             <div className="settings-search" style={{
@@ -767,7 +761,13 @@ export function SettingsScreen({
             }}>
               <Icon name="search" size={14} color={t.text3} stroke={1.8} />
               <input
+                type="search"
                 value={query}
+                onKeyDown={event => {
+                  if (event.key !== 'Escape' || !query || event.nativeEvent.isComposing) return;
+                  event.preventDefault();
+                  setQuery('');
+                }}
                 onChange={(event) => setQuery(event.target.value)}
                 placeholder={tr('desktop_settings_search')}
                 aria-label={tr('desktop_settings_search')}
@@ -780,15 +780,13 @@ export function SettingsScreen({
           </div>
           <div className="settings-nav-scroll settings-scroll-area">
             {nav.length === 0 && (
-              <div data-testid="nav-empty-state" style={{ padding: '18px 6px', color: t.text4, fontSize: 12 }}>
+              <div role="status" data-testid="nav-empty-state" style={{ padding: '18px 6px', color: t.text4, fontSize: 12 }}>
                 {tr('desktop_shell_settings_no_match')}
               </div>
             )}
             {nav.map((section) => (
-              <div key={section.group} style={{ marginBottom: 14 }}>
-                <div style={{ padding: '10px 8px 4px', fontSize: 'var(--ui-caption-size)', fontWeight: 'var(--ui-medium-weight)', color: t.text4, lineHeight: 1.5 }}>
-                  {navGroupLabel(section.group)}
-                </div>
+              <div key={section.group} className="settings-nav-group">
+                <h2>{navGroupLabel(section.group)}</h2>
                 {section.pages.map((navPage) => {
                   const active = navPage.id === activePage.id;
                   return (
@@ -798,16 +796,10 @@ export function SettingsScreen({
                       data-nav-page={navPage.id}
                       aria-current={active ? 'page' : undefined}
                       onClick={() => requestNavigatePage(navPage.id)}
-                      style={{
-                        width: '100%', display: 'flex', alignItems: 'center', gap: 9,
-                        padding: '7px 8px', borderRadius: 7, border: 'none', textAlign: 'left',
-                        background: active ? t.surfaceActive : 'transparent',
-                        color: active ? t.text : t.text2,
-                        fontSize: 'var(--ui-label-size)', fontWeight: active ? 'var(--ui-semibold-weight)' : 'var(--ui-body-weight)', lineHeight: 1.4, fontFamily: 'inherit', cursor: 'pointer',
-                      }}
+                      className="settings-nav-item"
                     >
                       <NavIcon name={navPage.icon} pageId={navPage.id} />
-                      <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{navPageLabel(navPage)}</span>
+                      <span>{navPageLabel(navPage)}</span>
                       {!navPage.implemented && (
                         <span style={{ fontSize: 9.5, color: t.text4, fontWeight: 600 }}>WIP</span>
                       )}
@@ -830,10 +822,7 @@ export function SettingsScreen({
                 '--tools-active': t.accent2, '--tools-selection': t.accentBg,
               } as CSSProperties : undefined}>
               {page !== 'computer-use' && page !== 'provider-credentials' && page !== 'im-channels' && <div className="settings-page-header" style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'flex-start', justifyContent: 'space-between', gap: 16, marginBottom: isExtensionPage ? 10 : 18 }}>
-                <div>
-                  {toolsPage ? <h1 className="settings-page-title">{pageTitle}</h1>
-                    : <div className="settings-page-title">{pageTitle}</div>}
-                </div>
+                <h1 className="settings-page-title">{pageTitle}</h1>
                 {!toolsPage && layerSwitcher}
               </div>}
               {toolsPage && <PendingMessages bridge={liveBridge} />}

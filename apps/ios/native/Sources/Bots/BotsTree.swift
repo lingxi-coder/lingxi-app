@@ -59,7 +59,7 @@ struct BotsHostSection: View {
                 let collapsed = store.collapsedHosts.contains(host.hostId)
                 Button { store.toggleHost(host.hostId) } label: {
                     HStack {
-                        Image(systemName: collapsed ? "chevron.right" : "chevron.down").accessibilityHidden(true)
+                        Image(systemName: collapsed ? "chevron.forward" : "chevron.down").accessibilityHidden(true)
                         Image(systemName: "desktopcomputer").accessibilityHidden(true)
                         VStack(alignment: .leading) {
                             Text(host.name).font(.headline).foregroundStyle(.primary)
@@ -184,7 +184,7 @@ private struct BotsTreeBot: View {
                                 .foregroundStyle(.orange).accessibilityLabel(Text("remote_bot_waiting \(bot.waitingThreads)"))
                         }
                     }
-                    Image(systemName: expanded ? "chevron.down" : "chevron.right").font(.caption).accessibilityHidden(true)
+                    Image(systemName: expanded ? "chevron.down" : "chevron.forward").font(.caption).accessibilityHidden(true)
                 }.frame(minHeight: 44).contentShape(Rectangle()).opacity(dimmed ? 0.55 : 1)
             }
             .buttonStyle(.plain)

@@ -25,8 +25,7 @@ struct DiffView: View {
     /// header already names the file.
     var showsFilePath: Bool = false
 
-    private static let fontSize: CGFloat = 11.5
-    private static let rowFont = Font.system(size: 11.5, design: .monospaced)
+    private static let rowFont = Font.footnote.monospaced()
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -56,9 +55,8 @@ struct DiffView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(.vertical, 2)
-        .background(t.windowBg.opacity(0.55))
+        .background(t.windowBg)
         .clipShape(RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).stroke(t.border, lineWidth: 0.5))
         .accessibilityElement(children: .contain)
         .accessibilityLabel(accessibilitySummary)
     }
@@ -127,7 +125,7 @@ struct DiffView: View {
 
     private var truncatedRow: some View {
         Text("chat_diff_more_rows \(Int(diff.truncatedRows))")
-            .font(.system(size: 11))
+            .font(.footnote)
             .foregroundColor(t.text4)
             .padding(.horizontal, 8)
             .padding(.top, 3)
@@ -138,19 +136,19 @@ struct DiffView: View {
         HStack(spacing: 8) {
             FileTypeIcon(path: path)
             Text(path)
-                .font(.system(size: 11, weight: .medium, design: .monospaced))
+                .font(.footnote.monospaced().weight(.medium))
                 .foregroundColor(t.text3)
                 .lineLimit(1)
                 .truncationMode(.middle)
             Spacer(minLength: 4)
             if diff.additions > 0 {
                 Text("+\(diff.additions)")
-                    .font(.system(size: 11, weight: .medium))
+                    .font(.footnote.weight(.medium))
                     .foregroundColor(t.diffAddGutter)
             }
             if diff.removals > 0 {
                 Text("-\(diff.removals)")
-                    .font(.system(size: 11, weight: .medium))
+                    .font(.footnote.weight(.medium))
                     .foregroundColor(t.diffRemoveGutter)
             }
         }

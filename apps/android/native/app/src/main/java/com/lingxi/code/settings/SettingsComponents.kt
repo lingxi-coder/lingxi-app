@@ -35,8 +35,8 @@ fun SettingsSection(
         if (label != null) Text(label, color = t.text2,
             style = MaterialTheme.typography.titleSmall,
             modifier = Modifier.semantics { heading() }.padding(horizontal = 16.dp).padding(bottom = 8.dp))
-        Surface(color = t.surface,
-            shape = MaterialTheme.shapes.large) {
+        Surface(color = t.groupedSurface,
+            shape = LXRadius.card) {
             Column(Modifier.fillMaxWidth()) { content() }
         }
         if (footer != null) Text(footer, color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -62,7 +62,7 @@ fun SettingsRow(
                 headlineContent = { Text(label, color = if (danger) t.danger else t.text) },
                 supportingContent = if (sub != null || value != null) {{
                     Column {
-                        sub?.let { Text(it, color = t.text2) }
+                        sub?.let { Text(it, color = t.text2, style = MaterialTheme.typography.bodySmall) }
                         value?.let { Text(it, color = valueColor ?: t.text2) }
                     }
                 }} else null,
@@ -70,14 +70,14 @@ fun SettingsRow(
                 trailingContent = if (trailing != null || (chevron && onTap != null)) {{
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         CompositionLocalProvider(LocalControlLabel provides label) { trailing?.invoke() }
-                        if (chevron && onTap != null) LXIcon(LXIconName.ChevronR)
+                        if (chevron && onTap != null) LXIcon(LXIconName.ChevronR, size = 18.dp, color = t.text3)
                     }
                 }} else null,
                 colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                 modifier = Modifier.fillMaxWidth().then(if (onTap != null) Modifier.clickable(role = Role.Button, onClick = onTap) else Modifier),
             )
         }
-        if (!isLast) HorizontalDivider(color = t.border,
+        if (!isLast) HorizontalDivider(color = t.border, thickness = 0.5.dp,
             modifier = Modifier.padding(start = if (icon != null || leading != null) 56.dp else 16.dp, end = 16.dp))
     }
 }
@@ -90,17 +90,18 @@ fun RadioList(options: List<RadioOption>, selected: String, onSelect: (String) -
     Column(modifier.fillMaxWidth().selectableGroup()) {
         options.forEach { option ->
             Row(verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
                     .background(if (selected == option.value) LingXiTheme.palette.selection else Color.Transparent)
                     .selectable(
                     selected = selected == option.value, role = Role.RadioButton,
                     onClick = { onSelect(option.value) }).padding(horizontal = 16.dp, vertical = 8.dp)) {
-                RadioButton(selected = selected == option.value, onClick = null)
-                Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f).padding(vertical = 4.dp)) {
                     Text(option.label, style = MaterialTheme.typography.bodyLarge)
-                    option.sub?.let { Text(it, style = MaterialTheme.typography.bodyMedium,
+                    option.sub?.let { Text(it, style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                }
+                Box(Modifier.width(32.dp), contentAlignment = Alignment.CenterEnd) {
+                    if (selected == option.value) LXIcon(LXIconName.Check, size = 20.dp, color = LingXiTheme.palette.accent)
                 }
             }
         }
@@ -115,8 +116,8 @@ fun Blurb(text: String, modifier: Modifier = Modifier) {
 
 @Composable
 fun DashedAddButton(title: String, modifier: Modifier = Modifier, onClick: () -> Unit = {}) {
-    OutlinedButton(onClick, modifier.fillMaxWidth().heightIn(min = 48.dp)) {
-        LXIcon(LXIconName.Plus)
+    FilledTonalButton(onClick, modifier.fillMaxWidth().heightIn(min = 48.dp), shape = LXRadius.field) {
+        LXIcon(LXIconName.Plus, color = LocalContentColor.current)
         Spacer(Modifier.width(8.dp))
         Text(title)
     }

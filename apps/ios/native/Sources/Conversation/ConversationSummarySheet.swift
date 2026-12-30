@@ -226,6 +226,7 @@ private struct ConversationTurnRecoveryList: View {
 /// category. Agent selection dismisses this overview before the parent
 /// presents the child transcript sheet.
 struct ConversationSummarySheet: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openLocalApp) private var openLocalApp
     @Environment(\.theme) private var t
@@ -257,12 +258,12 @@ struct ConversationSummarySheet: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 14) {
+                LazyVStack(alignment: .leading, spacing: 16) {
                     contextHeader
                     categoryContent
                 }
-                .padding(.horizontal, 18)
-                .padding(.top, 14)
+                .padding(.horizontal, 16)
+                .padding(.top, 16)
                 .padding(.bottom, 28)
             }
             .scrollIndicators(.hidden)
@@ -305,11 +306,11 @@ struct ConversationSummarySheet: View {
     private var contextHeader: some View {
         VStack(alignment: .leading, spacing: 3) {
             Text(session.title)
-                .font(.system(size: 15, weight: .semibold))
+                .font(.title3.weight(.semibold))
                 .foregroundStyle(t.text)
                 .lineLimit(2)
             Text(session.id)
-                .font(.system(size: 10.5, design: .monospaced))
+                .font(.footnote.monospaced())
                 .foregroundStyle(t.text4)
                 .lineLimit(1)
                 .textSelection(.enabled)
@@ -395,30 +396,33 @@ struct ConversationSummarySheet: View {
                             }
                         VStack(alignment: .leading, spacing: 2) {
                             Text(agent.name)
-                                .font(.system(size: 13.5, weight: .medium))
+                                .font(.callout.weight(.medium))
                                 .foregroundStyle(t.text)
-                                .lineLimit(1)
+                                .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
                             Text(AgentStatusPresentation(rawValue: agent.status).label)
-                                .font(.system(size: 11))
+                                .font(.footnote)
                                 .foregroundStyle(AgentStatusPresentation(rawValue: agent.status).color(using: t))
                             if let activity = agent.latestActivity?.nilIfBlank {
                                 Text(activity)
-                                    .font(.system(size: 11))
+                                    .font(.footnote)
                                     .foregroundStyle(t.text3)
-                                    .lineLimit(1)
+                                    .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
                             }
                         }
                         Spacer(minLength: 4)
                         if selectedAgentID == agent.id {
                             Image(systemName: "checkmark")
-                                .font(.system(size: 12.5, weight: .semibold))
+                                .font(.body.weight(.semibold))
                                 .foregroundStyle(t.accent)
                         }
                     }
-                    .contentShape(Rectangle())
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .frame(minHeight: 44)
+                    .contentShape(.rect)
                 }
-                .buttonStyle(.plain)
-                .frame(minHeight: 42)
+                .buttonStyle(InsetRowButtonStyle(selected: selectedAgentID == agent.id))
+                .accessibilityAddTraits(selectedAgentID == agent.id ? .isSelected : [])
                 .accessibilityIdentifier("conversation.summary.agent.\(agent.id)")
             }
 
@@ -432,21 +436,24 @@ struct ConversationSummarySheet: View {
     }
 
     private func backgroundTaskRow(_ task: BackgroundTaskSnapshot) -> some View {
-        HStack(alignment: .top, spacing: 10) {
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+            : AnyLayout(HStackLayout(alignment: .top, spacing: 12))
+        return layout {
             Image(systemName: task.status.isTerminal ? "checkmark.circle" : "clock.arrow.circlepath")
                 .foregroundStyle(taskColor(task.status))
                 .frame(width: 22)
             VStack(alignment: .leading, spacing: 3) {
                 Text(task.descriptionText.nilIfBlank ?? task.id)
-                    .font(.system(size: 13.5, weight: .medium))
+                    .font(.callout.weight(.medium))
                     .foregroundStyle(t.text)
                     .lineLimit(2)
                 Text(statusLabel(task.status))
-                    .font(.system(size: 11))
+                    .font(.footnote)
                     .foregroundStyle(taskColor(task.status))
                 if let error = task.errorText?.nilIfBlank {
                     Text(error)
-                        .font(.system(size: 11))
+                        .font(.footnote)
                         .foregroundStyle(t.danger)
                         .lineLimit(3)
                 }
@@ -469,11 +476,10 @@ struct ConversationSummarySheet: View {
                 }
                 #endif
             }
-            Spacer(minLength: 0)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(10)
+        .padding(12)
         .background(t.surface, in: .rect(cornerRadius: 12))
-        .overlay { RoundedRectangle(cornerRadius: 12).stroke(t.border, lineWidth: 0.7) }
     }
 
     private var resourcesContent: some View {
@@ -520,17 +526,17 @@ struct ConversationSummarySheet: View {
                 .foregroundStyle(t.accent)
                 .frame(width: 22)
             VStack(alignment: .leading, spacing: 2) {
-                Text(resource.title).font(.system(size: 13.5, weight: .medium)).foregroundStyle(t.text)
-                Text(resource.detail).font(.system(size: 11)).foregroundStyle(t.text3)
+                Text(resource.title).font(.callout.weight(.medium)).foregroundStyle(t.text)
+                Text(resource.detail).font(.footnote).foregroundStyle(t.text3)
             }
             Spacer(minLength: 0)
-            Image(systemName: "chevron.right")
-                .font(.caption2.weight(.semibold))
+            Image(systemName: "chevron.forward")
+                .font(.footnote.weight(.semibold))
+                .accessibilityHidden(true)
                 .foregroundStyle(t.text4)
         }
-        .padding(10)
+        .padding(12)
         .background(t.surface, in: .rect(cornerRadius: 12))
-        .overlay { RoundedRectangle(cornerRadius: 12).stroke(t.border, lineWidth: 0.7) }
     }
 
     private var planContent: some View {
@@ -551,13 +557,12 @@ struct ConversationSummarySheet: View {
             Image(systemName: systemImage)
                 .foregroundStyle(t.text3)
             Text(title)
-                .font(.system(size: 12.5))
+                .font(.callout)
                 .foregroundStyle(t.text3)
             Spacer(minLength: 0)
         }
         .padding(12)
         .background(t.surface, in: .rect(cornerRadius: 12))
-        .overlay { RoundedRectangle(cornerRadius: 12).stroke(t.border, lineWidth: 0.7) }
     }
 
     private func taskColor(_ status: BackgroundTaskSnapshot.Status) -> Color {
@@ -655,7 +660,7 @@ private struct AttachmentPreview: View {
             } else {
                 ScrollView {
                     Text(resource.url)
-                        .font(.system(size: 12, design: .monospaced))
+                        .font(.callout.monospaced())
                         .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding()

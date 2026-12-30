@@ -33,6 +33,20 @@ class DesignTokensTest {
         }
     }
 
+    @Test fun groupedRowsAndFocusedFieldsStayDistinctAndReadable() {
+        for (dark in listOf(false, true)) for (accent in Accents.all) {
+            val p = resolvePalette(dark, accent.id)
+            assertTrue(p.groupedSurface.luminance() > p.groupedBackground.luminance())
+            assertNotEquals(p.groupedSurface, p.fieldFill)
+            assertNotEquals(p.fieldFill, p.selection)
+            for (surface in listOf(p.groupedBackground, p.groupedSurface, p.fieldFill, p.selection)) {
+                for (ink in listOf(p.text, p.text2, p.text3, p.accent)) {
+                    assertTrue("Unreadable field in dark=$dark for ${accent.id}", contrast(ink, surface) >= 4.5f)
+                }
+            }
+        }
+    }
+
     @Test fun messageSizeScalesLeadingAndLimitsPersistedValues() {
         assertEquals(16f, AppearancePrefs().fontSize, 0f)
         assertEquals(LXTypography.bodyLarge, messageTextStyle(AppearancePrefs().fontSize))

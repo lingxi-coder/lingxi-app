@@ -52,7 +52,7 @@ struct TeamSwitcherSheet: View {
                                 }
                                 if team.id == workspace.selectedTeamID {
                                     // The selected team is said by the trait below, not by the picture.
-                                    Image(systemName: "checkmark").foregroundStyle(Color.accentColor).accessibilityHidden(true)
+                                    Image(systemName: "checkmark").foregroundStyle(.tint).accessibilityHidden(true)
                                 }
                             }
                             .contentShape(Rectangle())
@@ -192,6 +192,7 @@ struct JoinTeamSheet: View {
 /// `NewConversationDialog` and `NewBotDmDialog`). Creating needs a connection; every chosen Bot must still be
 /// usable when the conversation is created.
 struct NewConversationSheet: View {
+    @Environment(\.theme) private var theme
     @Environment(TeamsWorkspace.self) private var workspace
     @Environment(\.dismiss) private var dismiss
     let mode: TeamsSheet
@@ -251,7 +252,7 @@ struct NewConversationSheet: View {
                                 ChannelCheckbox(checked: chosen)
                             } else {
                                 Image(systemName: chosen ? "checkmark.circle.fill" : "circle")
-                                    .foregroundStyle(chosen ? Color.accentColor : Color.secondary)
+                                    .foregroundStyle(chosen ? theme.accent : Color.secondary)
                                     .accessibilityHidden(true)
                             }
                         }
@@ -279,7 +280,7 @@ struct NewConversationSheet: View {
                                 if kind == "channel" {
                                     ChannelCheckbox(checked: chosen)
                                 } else {
-                                    Image(systemName: chosen ? "checkmark.circle.fill" : "circle").foregroundStyle(chosen ? Color.accentColor : Color.secondary)
+                                    Image(systemName: chosen ? "checkmark.circle.fill" : "circle").foregroundStyle(chosen ? theme.accent : Color.secondary)
                                         .accessibilityHidden(true)
                                 }
                             }
@@ -387,7 +388,7 @@ struct NewConversationSheet: View {
                 } label: {
                     Text(LocalizedStringKey(existing != nil ? "teams_new_bot_open" : "teams_new_bot_start")).minimumHitTarget(minWidth: 0)
                 }
-                .buttonStyle(.borderedProminent)
+                .accentButtonStyle()
                 if existing != nil {
                     Button { Task { await openBot(bot, fresh: true) } } label: { Text("remote_bot_new_chat").minimumHitTarget(minWidth: 0) }
                         .buttonStyle(.bordered)
@@ -406,6 +407,7 @@ struct NewConversationSheet: View {
 }
 
 private struct ChannelCheckbox: View {
+    @Environment(\.theme) private var theme
     @Environment(\.isEnabled) private var isEnabled
     @ScaledMetric(relativeTo: .body) private var size: CGFloat = 20
     let checked: Bool
@@ -413,7 +415,7 @@ private struct ChannelCheckbox: View {
     var body: some View {
         Image(systemName: checked ? "checkmark.square.fill" : "square")
             .font(.system(size: size, weight: .medium))
-            .foregroundStyle(checked ? Color.accentColor : Color.secondary)
+            .foregroundStyle(checked ? theme.accent : Color.secondary)
             .frame(width: size, height: size)
             .opacity(isEnabled ? 1 : 0.5)
             .accessibilityHidden(true)

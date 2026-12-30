@@ -195,7 +195,7 @@ fun SettingsHost(
     val goBack: () -> Unit = inlinePage?.onBack ?: { guardExit(leavePage) }
 
     androidx.compose.material3.Surface(
-        color = t.windowBg,
+        color = t.groupedBackground,
         contentColor = t.text,
         modifier = modifier.fillMaxSize(),
     ) {
@@ -273,7 +273,7 @@ fun SettingsHost(
                         var archiveError by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf<String?>(null) }
                         val archiveScope = androidx.compose.runtime.rememberCoroutineScope()
                         Column {
-                            archiveError?.let { Text(it, color = androidx.compose.material3.MaterialTheme.colorScheme.error) }
+                            archiveError?.let { Text(it, Modifier.padding(16.dp), color = t.danger) }
                             Box(Modifier.weight(1f)) {
                                 com.lingxi.code.project.ArchivedSettingsPage(
                                     state = projects,
@@ -294,7 +294,10 @@ fun SettingsHost(
                                 )
                             }
                         }
-                    } else Text(settingsLabel("Project storage is unavailable. Reopen settings after the application finishes loading."))
+                    } else Blurb(
+                        settingsLabel("Project storage is unavailable. Reopen settings after the application finishes loading."),
+                        modifier = Modifier.padding(16.dp),
+                    )
                 }
                 page(SettingsRoutes.PROJECTS) {
                     Column {
@@ -303,8 +306,11 @@ fun SettingsHost(
                             if (projects.projects.isEmpty()) Text(settingsLabel("No projects saved on this device."))
                             projects.projects.forEach { project ->
                                 SettingsSection(label = project.record.name) {
-                                    Text(project.workspace.hostPath)
-                                    Text(settingsLabel("${project.sessions.size} conversations · ${project.record.syncState.label}"))
+                                    SettingsRow(
+                                        label = project.workspace.hostPath,
+                                        sub = settingsLabel("${project.sessions.size} conversations · ${project.record.syncState.label}"),
+                                        isLast = true,
+                                    )
                                 }
                             }
                         }

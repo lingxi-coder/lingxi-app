@@ -42,7 +42,7 @@
 .mcp-options > summary { cursor: pointer; font-size: 12px; font-weight: 500; color: var(--mcp-text); line-height: 24px; }
 .mcp-options > summary > span { margin-left: 8px; font-size: 11px; color: var(--mcp-muted); font-weight: 400; }
 .mcp-options[open] > :not(summary) { margin-top: 14px; }
-.mcp-options > summary:focus-visible { outline: 2px solid var(--mcp-text); outline-offset: 4px; border-radius: 3px; }
+.mcp-options > summary:focus-visible { background: var(--settings-selection); border-radius: .375rem; }
 .mcp-raw-config { border: 1px solid var(--mcp-border); padding: 12px 16px; border-radius: 10px; }
 .mcp-editor-actions { display: flex; gap: 8px; padding-top: 4px; }
 .mcp-editor-actions button { min-height: 36px; min-width: 84px; justify-content: center; }

@@ -122,6 +122,7 @@ test('all settings pages fit macOS windows and name their switches', async () =>
     const widePages = pagesAt(1000);
     assert.ok(['skills', 'plugins', 'mcp'].every(page => widePages.includes(page)));
     assert.deepEqual(pagesAt(760), widePages);
+    assert.deepEqual(states.filter(state => state.activePageHidden || state.clippedLabels.length), [], `${theme}: settings navigation`);
     assert.deepEqual(states.filter(state => state.overflow || state.bottomOverflow || state.unnamedSwitches || state.placeholder), [], `${theme}: layout or accessible names`);
   }
 });

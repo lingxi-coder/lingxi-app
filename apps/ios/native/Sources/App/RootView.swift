@@ -125,7 +125,14 @@ struct RootView: View {
     @Environment(AppState.self) private var app
     @Environment(LocalizationManager.self) private var localization
     @Environment(\.theme) private var theme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.scenePhase) private var scenePhase
+
+    private var overlayMaterial: AnyShapeStyle {
+        reduceTransparency || contrast == .increased
+            ? AnyShapeStyle(theme.composerBg) : AnyShapeStyle(.regularMaterial)
+    }
 
     @State private var settingsStore: SettingsStore
     @State private var navigation: AppNavigationModel
@@ -965,10 +972,15 @@ struct RootView: View {
                 HStack {
                     Button("inbox_notice", systemImage: "bell") { Task { await inbox.open(notice) } }
                     Spacer()
-                    Button("inbox_dismiss", systemImage: "xmark") { inbox.clearNotice() }.labelStyle(.iconOnly)
+                    Button { inbox.clearNotice() } label: {
+                        Label("inbox_dismiss", systemImage: "xmark")
+                            .labelStyle(.iconOnly)
+                            .frame(width: 44, height: 44)
+                            .contentShape(.rect)
+                    }
                 }
-                .padding(.horizontal).padding(.vertical, 8)
-                .background(.regularMaterial)
+                .padding(.leading, 16).padding(.trailing, 8)
+                .background(overlayMaterial)
             }
         }
         #if canImport(harness_runtimeFFI)
@@ -1246,7 +1258,7 @@ struct RootView: View {
                     Text(uiTestGateProbe).accessibilityIdentifier("test.gate.probe")
                 }
                 .padding(8)
-                .background(.regularMaterial)
+                .background(overlayMaterial)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
                 .padding(.top, 90)
                 .zIndex(200)
@@ -1643,7 +1655,7 @@ struct RootView: View {
                         Text(String(localized: "deep_link_draft_warning"))
                         Button(String(localized: "deep_link_keep_editing"), role: .cancel) {
                             externalActionApproval = nil
-                        }.buttonStyle(.borderedProminent)
+                        }.accentButtonStyle()
                         Button(String(localized: "onboarding_cta_continue")) {
                             externalActionApproval = nil
                             guard actionOwner.owns(request) else { return }
@@ -1980,7 +1992,7 @@ struct RootView: View {
                         }
                     }
                     .padding(12)
-                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+                    .background(overlayMaterial, in: .rect(cornerRadius: 12))
                     Spacer()
                 }
                 .padding(.top, 60)
@@ -2005,7 +2017,7 @@ struct RootView: View {
                         Button("common_close") { pendingHandoffDrafts.removeAll { $0.id == handoff.id } }
                     }
                     .padding(12)
-                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+                    .background(overlayMaterial, in: .rect(cornerRadius: 12))
                     Spacer()
                 }
                 .padding(.top, pendingSessionFork == nil ? 60 : 120)
@@ -2016,7 +2028,7 @@ struct RootView: View {
             if projectSwitching {
                 ProgressView(String(localized: "project_switching_message"))
                     .padding(18)
-                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+                    .background(overlayMaterial, in: .rect(cornerRadius: 12))
                     .zIndex(90)
             }
         }

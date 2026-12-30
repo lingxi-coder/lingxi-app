@@ -65,7 +65,7 @@
 }
 .slash-command-menu .slash-command-row[aria-selected='true'] { background: var(--slash-hover); }
 .slash-command-menu .slash-command-row:active { background: var(--slash-active); transition-duration: 0ms; }
-.slash-command-menu .slash-command-row:focus-visible { outline: 2px solid var(--slash-focus); outline-offset: -2px; }
+.slash-command-menu .slash-command-row:focus-visible { outline: none; box-shadow: inset 0 0 0 3rem color-mix(in srgb, var(--slash-focus) 14%, transparent); }
 /* Context mention menus share this tile treatment with the command menu. */
 .slash-command-icon {
   display: grid;

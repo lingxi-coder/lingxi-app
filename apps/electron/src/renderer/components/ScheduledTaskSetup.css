@@ -19,7 +19,7 @@
 
 .scheduled-setup-header h2 {
   margin: 0;
-  font-size: 1.5em;
+  font-size: 1.25rem;
   font-weight: 600;
   line-height: 1.2;
   letter-spacing: -.02em;
@@ -62,7 +62,7 @@
   display: block;
   margin-bottom: 6px;
   color: var(--scheduled-secondary);
-  font-size: .875em;
+  font-size: .8125rem;
   font-weight: 500;
 }
 
@@ -73,7 +73,7 @@
   width: 100%;
   padding: 9px 12px;
   border: 1px solid var(--scheduled-border);
-  border-radius: 10px;
+  border-radius: 8px;
   color: var(--scheduled-text);
   background: color-mix(in srgb, var(--scheduled-secondary) 3%, var(--scheduled-bg));
   font: inherit;
@@ -105,7 +105,7 @@
 
 .scheduled-setup-options h3 {
   margin: 0 0 8px;
-  font-size: .929em;
+  font-size: .8125rem;
   font-weight: 600;
 }
 
@@ -114,7 +114,7 @@
   border: 1px solid var(--scheduled-border);
   border-radius: 12px;
   background: color-mix(in srgb, var(--scheduled-secondary) 3%, var(--scheduled-bg));
-  font-size: .929em;
+  font-size: .8125rem;
 }
 
 .scheduled-setup-field {
@@ -122,6 +122,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  overflow-wrap: anywhere;
   min-height: 40px;
   box-sizing: border-box;
   padding-block: 4px;
@@ -137,7 +138,7 @@
   max-width: 70%;
   padding: 5px 7px;
   border: 1px solid transparent;
-  border-radius: 6px;
+  border-radius: 8px;
   color: var(--scheduled-text);
   background: transparent;
   text-align: end;
@@ -166,7 +167,7 @@
 .scheduled-setup-disclosure {
   margin: 8px 0 0;
   color: var(--scheduled-secondary);
-  font-size: .857em;
+  font-size: .75rem;
   line-height: 1.5;
   overflow-wrap: anywhere;
 }
@@ -185,10 +186,10 @@
 .scheduled-setup .scheduled-setup-suggestion {
   padding: 5px 7px;
   border: 0;
-  border-radius: 6px;
+  border-radius: 8px;
   background: transparent;
   color: var(--scheduled-accent);
-  font-size: .857em;
+  font-size: .75rem;
   text-align: start;
 }
 
@@ -208,6 +209,13 @@
   padding-block: 10px 14px;
   background: var(--scheduled-bg);
 }
+.scheduled-setup-footer::before {
+  content: "";
+  position: absolute;
+  inset: -12px 0 100%;
+  background: linear-gradient(transparent, var(--scheduled-bg));
+  pointer-events: none;
+}
 
 @media (prefers-reduced-transparency: no-preference) and (prefers-contrast: no-preference) {
   .scheduled-setup-footer {
@@ -220,8 +228,10 @@
   flex: 1 1 180px;
   min-width: 0;
   margin: 0;
-  color: #d44949;
-  font-size: .929em;
+  max-height: 20vh;
+  overflow-y: auto;
+  color: var(--scheduled-danger);
+  font-size: .8125rem;
   overflow-wrap: anywhere;
 }
 
@@ -231,11 +241,16 @@
   padding: 8px 16px;
   border: 0;
   border-radius: 8px;
-  color: var(--scheduled-bg);
-  background: var(--scheduled-text);
+  color: white;
+  background: color-mix(in srgb, var(--scheduled-fill) 82%, black);
   font-weight: 600;
 }
 
-.scheduled-setup-submit:enabled:active {
-  opacity: .8;
+.scheduled-setup .scheduled-setup-submit:disabled {
+  background: var(--scheduled-hover);
+  color: var(--scheduled-muted);
+  opacity: 1;
+}
+.scheduled-setup .scheduled-setup-submit:enabled:is(:hover, :focus-visible) {
+  background: color-mix(in srgb, var(--scheduled-fill) 68%, black);
 }

@@ -106,7 +106,7 @@ struct MainSettingsPage: View {
                     Section {
                         ForEach(matches) { entry in
                             SettingsNavigationRow(title: entry.title, symbol: entry.systemImage,
-                                                  color: entry.mobileGroup?.symbolColor ?? .gray) {
+                                                  group: entry.mobileGroup) {
                                 host.push(entry.page)
                             }
                             .accessibilityIdentifier(entry.accessibilityID)
@@ -125,7 +125,7 @@ struct MainSettingsPage: View {
                 Section {
                     ForEach(SettingsGroup.allCases) { group in
                         SettingsNavigationRow(title: group.title, symbol: group.systemImage,
-                                              color: group.symbolColor) {
+                                              group: group) {
                             host.push(group.directPage ?? .group(group))
                         }
                         .accessibilityIdentifier("settings.group.\(group.rawValue)")
@@ -152,7 +152,7 @@ struct SettingsGroupPage: View {
         List {
             Section {
                 ForEach(entries) { entry in
-                    SettingsNavigationRow(title: entry.title, symbol: entry.systemImage, color: group.symbolColor) {
+                    SettingsNavigationRow(title: entry.title, symbol: entry.systemImage, group: group) {
                         host.push(entry.page)
                     }
                     .accessibilityIdentifier(entry.accessibilityID)
@@ -166,23 +166,19 @@ struct SettingsGroupPage: View {
 }
 
 private struct SettingsNavigationRow: View {
+    @Environment(\.theme) private var theme
     let title: String
     let symbol: String
-    let color: Color
+    let group: SettingsGroup?
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
             HStack(spacing: 12) {
-                Image(systemName: symbol)
-                    .font(.body.weight(.medium))
-                    .foregroundStyle(.white)
-                    .frame(width: 29, height: 29)
-                    .background(color, in: RoundedRectangle(cornerRadius: 7))
-                    .accessibilityHidden(true)
+                SettingsSymbol(name: symbol, tint: group?.symbolColor(in: theme) ?? theme.text2)
                 Text(title).foregroundStyle(Color.primary).frame(maxWidth: .infinity, alignment: .leading)
                     .fixedSize(horizontal: false, vertical: true)
-                Image(systemName: "chevron.right")
+                Image(systemName: "chevron.forward")
                     .font(.footnote.weight(.semibold)).foregroundStyle(Color(uiColor: .tertiaryLabel))
                     .accessibilityHidden(true)
             }
@@ -213,7 +209,7 @@ private struct SettingsAccountCard: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                Image(systemName: "chevron.right")
+                Image(systemName: "chevron.forward")
                     .font(.footnote.weight(.semibold)).foregroundStyle(Color(uiColor: .tertiaryLabel))
                     .accessibilityHidden(true)
             }
@@ -238,16 +234,14 @@ private extension SettingsGroup {
         case .about: "info.circle.fill"
         }
     }
-    var symbolColor: Color {
+    func symbolColor(in theme: Palette) -> Color {
         switch self {
-        case .models: .indigo
-        case .voice: .pink
-        case .connect: .blue
-        case .modes: .orange
-        case .phone: .green
-        case .general: .gray
-        case .data: .blue
-        case .about: .gray
+        case .models: theme.accent2
+        case .voice: theme.accent3
+        case .connect, .data: theme.accent
+        case .modes: theme.statusTesting
+        case .phone: theme.ok
+        case .general, .about: theme.text2
         }
     }
 }

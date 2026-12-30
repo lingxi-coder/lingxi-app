@@ -187,7 +187,7 @@ fun ProviderListPage(
                     }
                 }
             }
-            SettingsSection {
+            SettingsSection(modifier = Modifier.padding(top = 16.dp)) {
                 SettingsRow(
                     label = stringResource(R.string.settings_section_advanced),
                     chevron = false,

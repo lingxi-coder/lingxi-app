@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 /// groups, with the unread state, a message preview and the time of each. The data is the selected team's
 /// `TeamMessagingModel`; the rules (grouping, order, labels, previews, search) are `TeamsListLogic`.
 struct TeamsListView: View {
+    @Environment(\.theme) private var theme
     @Environment(TeamsWorkspace.self) private var workspace
     @Environment(\.locale) private var locale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -246,7 +247,7 @@ struct TeamsListView: View {
             } label: {
                 Text("teams_conversation_new")
             }
-            .buttonStyle(.borderedProminent)
+            .accentButtonStyle()
             .disabled(workspace.messaging?.offline ?? true)
         }
     }
@@ -334,18 +335,18 @@ struct TeamsListView: View {
                     ConversationLead(conversation: conversation, label: label, participants: participants, size: 56)
                 }
             } badges: {
-                TeamsUnreadBadge(count: unread.count, manual: unread.manual, color: .conversationUnread)
+                TeamsUnreadBadge(count: unread.count, manual: unread.manual)
             }
         }
         .buttonStyle(ConversationRowButtonStyle())
-        .listRowBackground(conversation.id == selectedConversation ? Color.accentColor.opacity(0.12) : Color.clear)
+        .listRowBackground(conversation.id == selectedConversation ? theme.selection : Color.clear)
         .accessibilityAddTraits(conversation.id == selectedConversation ? .isSelected : [])
         .swipeActions(edge: .leading, allowsFullSwipe: true) {
             if unread.isUnread && context.online {
                 Button("teams_mark_read", systemImage: "checkmark.circle") {
                     Task { await workspace.markRead(conversation.id) }
                 }
-                .tint(.accentColor)
+                .tint(theme.accent)
             }
         }
         .accessibilityIdentifier("teams.row.\(conversation.id)")

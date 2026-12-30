@@ -62,6 +62,25 @@ final class NativeAppearanceTests: XCTestCase {
         }
     }
 
+    func testSettingsAndStatusLabelsGrowAtAccessibilitySizes() {
+        func height<V: View>(_ content: V, _ size: DynamicTypeSize) -> CGFloat {
+            let view = content
+                .environment(\.theme, DesignTokens.light)
+                .dynamicTypeSize(size)
+                .frame(width: 300)
+                .fixedSize(horizontal: false, vertical: true)
+            return ImageRenderer(content: view).uiImage?.size.height ?? 0
+        }
+
+        let row = SettingsRow(icon: .plug, label: "Discord", sub: "Configured", value: "Enabled")
+        let pill = Pill(text: "Running", color: DesignTokens.light.accent)
+        let badge = TeamsUnreadBadge(count: 120)
+        XCTAssertGreaterThanOrEqual(height(row, .large), 44)
+        XCTAssertGreaterThan(height(row, .accessibility2), height(row, .large))
+        XCTAssertGreaterThan(height(pill, .accessibility2), height(pill, .large))
+        XCTAssertGreaterThan(height(badge, .accessibility2), height(badge, .large))
+    }
+
     func testSystemAppearanceTracksTheEffectiveScheme() {
         let name = "NativeAppearanceTests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: name)!

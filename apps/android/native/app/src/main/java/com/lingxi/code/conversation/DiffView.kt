@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -27,7 +28,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.lingxi.code.R
 import com.lingxi.code.theme.LingXiTheme
 import com.lingxi.code.theme.LocalCodeStyle
@@ -107,7 +107,7 @@ internal fun DiffView(
             Text(
                 text = stringResource(R.string.chat_diff_more_rows_label, diff.truncatedRows),
                 color = t.text4,
-                fontSize = 11.5f.sp,
+                style = MaterialTheme.typography.bodySmall,
                 fontFamily = FontFamily.Monospace,
                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
             )
@@ -130,16 +130,16 @@ private fun DiffCaption(diff: StructuredDiffUi) {
             Text(
                 text = it,
                 color = t.text3,
-                fontSize = 11.5f.sp,
+                style = MaterialTheme.typography.bodySmall,
                 fontFamily = FontFamily.Monospace,
                 modifier = Modifier.weight(1f, fill = false),
             )
         }
         if (diff.additions > 0) {
-            Text(text = "+${diff.additions}", color = t.ok, fontSize = 11.5f.sp, fontFamily = FontFamily.Monospace)
+            Text(text = "+${diff.additions}", color = t.ok, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
         }
         if (diff.removals > 0) {
-            Text(text = "−${diff.removals}", color = t.danger, fontSize = 11.5f.sp, fontFamily = FontFamily.Monospace)
+            Text(text = "−${diff.removals}", color = t.danger, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
         }
     }
 }

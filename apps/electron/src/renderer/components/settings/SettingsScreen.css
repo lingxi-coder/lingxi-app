@@ -26,7 +26,55 @@
 .settings-back-button {
   --settings-back-offset: max(0px, calc(var(--settings-window-controls-end) - 14px));
   margin-inline-start: var(--settings-back-offset);
-  width: calc(100% - var(--settings-back-offset));
+  max-width: calc(100% - var(--settings-back-offset));
+  display: flex;
+  align-items: center;
+  gap: .375rem;
+  min-height: 2.25rem;
+  margin-bottom: .5rem;
+  padding: .375rem .5rem;
+  border: 0;
+  border-radius: .5rem;
+  background: transparent;
+  color: var(--settings-link);
+  font: inherit;
+  font-weight: 500;
+  text-align: start;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.settings-nav-group + .settings-nav-group { margin-top: .75rem; }
+.settings-nav-group h2 {
+  padding: .375rem .5625rem .25rem;
+  font-size: var(--ui-caption-size);
+  line-height: 1.5;
+  font-weight: var(--ui-medium-weight);
+  color: var(--settings-muted);
+}
+.settings-nav-item {
+  display: flex;
+  align-items: center;
+  gap: .5625rem;
+  width: 100%;
+  min-height: 2rem;
+  padding: .375rem .5625rem;
+  border: none;
+  border-radius: .5rem;
+  background: transparent;
+  color: var(--settings-secondary);
+  text-align: start;
+  font: inherit;
+  font-size: var(--ui-label-size);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+:is(.settings-back-button, .settings-nav-item) > svg { flex: none; }
+.settings-nav-item > span { text-wrap: balance; }
+.settings-nav-item[aria-current="page"] {
+  background: var(--settings-selection);
+  color: var(--settings-link);
+  font-weight: 600;
 }
 
 .settings-page-header {
@@ -111,18 +159,17 @@
   .settings-model-popup [role="option"][data-highlighted] { background: Highlight; color: HighlightText; forced-color-adjust: none; }
 }
 
+.settings-search { min-height: 2rem; }
 .settings-search:focus-within {
-  outline: none;
-  background-color: color-mix(in srgb, currentColor 10%, transparent) !important;
+  background-color: color-mix(in srgb, var(--settings-accent) 12%, var(--settings-fill)) !important;
 }
-
-.settings-search input:focus-visible { outline: none !important; }
 
 .settings-screen button:not(:disabled):hover {
   box-shadow: inset 0 0 0 100vmax rgb(128 128 128 / .08);
 }
 
 .settings-screen button:not(:disabled):active {
+  transition: none;
   box-shadow: inset 0 0 0 100vmax rgb(128 128 128 / .16);
 }
 
@@ -130,18 +177,79 @@
 
 .settings-card > :first-child { border-top: 0 !important; }
 
-.settings-row { flex-wrap: wrap; }
-.settings-row-label { overflow-wrap: anywhere; }
-.settings-row-label > div:first-child { flex-wrap: wrap; }
+.settings-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .5rem 1.25rem;
+  margin-inline: 1rem;
+  padding-block: .75rem;
+  min-height: 3rem;
+  border-top: .5px solid var(--settings-divider);
+  overflow-wrap: anywhere;
+}
+.settings-row-label { flex: 1 1 11.25rem; min-width: 0; }
+.settings-row-label > div:first-child { display: flex; align-items: center; flex-wrap: wrap; gap: .25rem .5rem; }
 .settings-row-control { flex: 0 1 auto; min-width: 0; max-width: 100%; }
+.settings-row-control:empty { display: none; }
+.settings-row:has(.settings-toggle:focus-visible) { background: var(--settings-selection); }
 .settings-row-control > * { max-width: 100%; }
 .settings-row-control :is(input, select, textarea) { min-width: 0; max-width: 100%; }
 .settings-row-control > div { min-width: 0; }
 .settings-inline-fields { flex-wrap: wrap; }
 .settings-inline-fields > input { flex: 1 1 120px; }
 
+.settings-segmented {
+  display: inline-flex;
+  max-width: 100%;
+  gap: .125rem;
+  padding: .1875rem;
+  border-radius: .625rem;
+  background: var(--settings-fill);
+}
+.settings-segmented button {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 1.75rem;
+  padding: .25rem .75rem;
+  border: none;
+  border-radius: .4375rem;
+  background: transparent;
+  color: var(--settings-secondary);
+  font: inherit;
+  font-size: .8125rem;
+  font-weight: 500;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.settings-segmented button:disabled { color: var(--settings-muted); }
 .settings-segmented button[aria-pressed="true"] {
+  background: var(--settings-segment);
+  color: var(--settings-text);
+  font-weight: 600;
   box-shadow: 0 1px 3px rgb(0 0 0 / .12);
+}
+@media (forced-colors: none) {
+  .settings-nav-item[aria-current="page"]:is(:hover, :active, :focus-visible) {
+    color: color-mix(in srgb, var(--settings-link) 72%, var(--settings-text));
+  }
+  .settings-segmented button:focus-visible {
+    outline: none;
+    background: color-mix(in srgb, var(--settings-accent) 15%, var(--settings-segment));
+  }
+}
+@media (pointer: coarse) {
+  .settings-screen :is(.settings-back-button, .settings-nav-item, .settings-search, .settings-segmented button) {
+    min-height: 2.75rem;
+  }
+  .settings-screen .settings-toggle::after {
+    content: '';
+    position: absolute;
+    inset: 50% auto auto 50%;
+    width: 2.75rem;
+    height: 2.75rem;
+    transform: translate(-50%, -50%);
+  }
 }
 
 
@@ -193,8 +301,16 @@
 .settings-screen :is(button, summary, a[href], input:not([type="checkbox"], [type="radio"]), select, textarea):focus-visible {
   box-shadow: inset 0 0 0 100vmax color-mix(in srgb, var(--settings-accent) 14%, transparent);
 }
-.settings-screen .im-settings :is(input, button):focus-visible { box-shadow: none; }
+/* Search fields, Connect controls and segments already have a focus fill. */
+.settings-screen .settings-search input:focus-visible,
+.settings-screen .im-settings :is(input, button):focus-visible,
+.settings-screen .settings-segmented button:focus-visible { box-shadow: none; }
 .settings-screen [role="alert"] { overflow-wrap: anywhere; line-height: 1.5; }
 @media (forced-colors: active) {
   .settings-screen :is(button, input, textarea, summary, select, a[href]):focus-visible { outline: 2px solid Highlight; }
+  .settings-nav-item[aria-current="page"], .settings-segmented button[aria-pressed="true"] {
+    background: Highlight;
+    color: HighlightText;
+    forced-color-adjust: none;
+  }
 }

@@ -40,7 +40,7 @@ struct InboxNoticePreviewView: View {
                         }
                     }
                     Button("inbox_open_conversation") { openConversation(message?.id ?? preview.target.messageId) }
-                        .buttonStyle(.borderedProminent)
+                        .accentButtonStyle()
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding()

@@ -1,7 +1,6 @@
 package com.lingxi.code.drawer
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
@@ -45,6 +44,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.testTag
@@ -224,21 +224,24 @@ private fun HomeActions(mode: SessionMode, actions: SessionHomeActions) {
 
 @Composable
 private fun SearchBar(query: String, placeholder: String, onQueryChange: (String) -> Unit) {
+    var focused by remember { mutableStateOf(false) }
     val t = LingXiTheme.palette
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 8.dp)
-            .clip(LXRadius.field).background(t.surface).border(0.5.dp, t.border, LXRadius.field)
+            .clip(LXRadius.field).background(if (focused) t.selection else t.fieldFill)
             .heightIn(min = 48.dp).padding(start = 14.dp),
     ) {
         LXIcon(name = LXIconName.Search, size = 16.dp, color = t.text4, stroke = 2f)
-        Box(Modifier.weight(1f)) {
+        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
             if (query.isEmpty()) Text(placeholder, color = t.text4, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             BasicTextField(
                 value = query, onValueChange = onQueryChange, singleLine = true,
                 textStyle = MaterialTheme.typography.bodyMedium.copy(color = t.text), cursorBrush = SolidColor(t.accent),
-                modifier = Modifier.fillMaxWidth().testTag(UiTags.HOME_SEARCH),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                    .onFocusChanged { focused = it.isFocused }.testTag(UiTags.HOME_SEARCH),
+                decorationBox = { inner -> Box(contentAlignment = Alignment.CenterStart) { inner() } },
             )
         }
         if (query.isNotEmpty()) IconButton(onClick = { onQueryChange("") }) {
@@ -572,7 +575,7 @@ private fun SessionTitleDialog(
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 BasicTextField(
                     value = draft, onValueChange = { draft = it }, singleLine = true, enabled = !saving,
-                    modifier = Modifier.fillMaxWidth().background(if (t.isDark) t.surfaceHover else t.surfaceActive, LXRadius.field).padding(12.dp)
+                    modifier = Modifier.fillMaxWidth().background(t.fieldFill, LXRadius.field).padding(12.dp)
                         .testTag("home.rename.input"),
                     textStyle = MaterialTheme.typography.bodyLarge.copy(color = t.text), cursorBrush = SolidColor(t.accent),
                 )

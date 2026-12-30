@@ -35,6 +35,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.rememberCoroutineScope
+import com.lingxi.code.theme.lingxiOutlinedColors
 import kotlinx.coroutines.launch
 import com.lingxi.code.voice.audio.AndroidAudioServiceProvider
 import androidx.compose.ui.Modifier
@@ -346,6 +347,7 @@ fun VoicePage(
                 ) { cloud -> onChange { it.copy(conversation = it.conversation.copy(cloud = cloud, voice = null)) } }
                 if ((voice.conversation.cloud.modelId ?: capability.providerRealtime?.modelId)?.startsWith("qwen") == true) {
                     androidx.compose.material3.OutlinedTextField(
+                        colors = lingxiOutlinedColors(),
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
                         value = voice.conversation.cloud.workspaceId.orEmpty(), singleLine = true,
                         label = { androidx.compose.material3.Text(stringResource(R.string.audio_qwen_workspace)) },

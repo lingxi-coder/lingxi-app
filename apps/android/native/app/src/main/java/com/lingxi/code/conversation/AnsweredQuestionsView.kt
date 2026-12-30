@@ -3,9 +3,9 @@ package com.lingxi.code.conversation
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
@@ -45,23 +45,23 @@ internal fun parseQuestionAnswers(tool: String, json: String): List<AnsweredQues
 @Composable
 internal fun AnsweredQuestionsView(rows: List<AnsweredQuestion>, expanded: Boolean, onToggle: () -> Unit, modifier: Modifier = Modifier) {
     val t = LingXiTheme.palette
-    val summaryColor = if (t.appBg.luminance() < 0.5f) t.text2 else t.text3
+    val summaryColor = t.text2
     val state = stringResource(if (expanded) R.string.chat_question_expanded else R.string.chat_question_collapsed)
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(
-            modifier = Modifier.heightIn(min = 44.dp).clickable(role = Role.Button, onClick = onToggle)
+            modifier = Modifier.heightIn(min = 48.dp).clickable(role = Role.Button, onClick = onToggle)
                 .semantics { stateDescription = state },
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Icon(painterResource(R.drawable.ic_codex_question), contentDescription = null, tint = summaryColor, modifier = Modifier.size(18.dp))
-            Text(pluralStringResource(R.plurals.chat_asked_questions, rows.size, rows.size), color = summaryColor.copy(alpha = 0.85f), fontSize = 14.sp, modifier = Modifier.weight(1f, fill = false))
+            Text(pluralStringResource(R.plurals.chat_asked_questions, rows.size, rows.size), color = summaryColor, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f, fill = false))
             LXIcon(if (expanded) LXIconName.Chevron else LXIconName.ChevronR, size = 12.dp, color = summaryColor)
         }
         if (expanded) rows.forEach { row ->
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(row.question, color = summaryColor.copy(alpha = 0.85f), fontSize = 14.sp, lineHeight = 23.sp)
-                Text(row.answer ?: stringResource(R.string.chat_question_no_answer), color = summaryColor.copy(alpha = 0.5f), fontSize = 14.sp, lineHeight = 23.sp)
+                Text(row.question, color = summaryColor, style = MaterialTheme.typography.bodyMedium, lineHeight = 23.sp)
+                Text(row.answer ?: stringResource(R.string.chat_question_no_answer), color = t.text3, style = MaterialTheme.typography.bodyMedium, lineHeight = 23.sp)
             }
         }
     }

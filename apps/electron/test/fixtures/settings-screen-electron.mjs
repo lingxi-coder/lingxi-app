@@ -2002,7 +2002,7 @@ async function main() {
   const scenario = process.env.LINGXI_SETTINGS_SCREEN_SCENARIO ?? 'layer-switcher';
   const withNativeTitlebar = ['window-chrome', 'tools-layout', 'extension-recommendations', 'extension-project-tabs', 'back-click'].includes(scenario);
   const window = new BrowserWindow({
-    show: false, useContentSize: true, width: 1000, height: 720, webPreferences: { sandbox: true },
+    show: false, useContentSize: true, width: 1000, height: 720, webPreferences: { sandbox: true, backgroundThrottling: false },
     ...(withNativeTitlebar && process.platform === 'darwin' && {
       titleBarStyle: 'hiddenInset', titleBarOverlay: true, trafficLightPosition: { x: 14, y: 14 },
     }),
@@ -2012,6 +2012,9 @@ async function main() {
     const { webContents } = window;
     if (scenario === 'customize' || scenario === 'skills-discard' || scenario === 'localization') await configureFixtureWindow(window);
     webContents.focus();
+    // loadURL can resolve before the cold Vite renderer mounts. Give startup
+    // its own budget without extending any settings or interaction checks.
+    await waitFor(webContents, 'Boolean(window.__settingsScreenTest)', 30_000);
     // The fixture starts in zh-Hans. Its settings snapshot may precede the locale chunk.
     await waitFor(webContents, 'Boolean(window.__settingsScreenTest?.state().settingsSnapshotReady && document.querySelector(\'[role="dialog"][aria-label="设置"]\'))');
     if (withNativeTitlebar) await webContents.executeJavaScript(

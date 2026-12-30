@@ -22,6 +22,7 @@ async function runScenario(scenario, fixtureTheme = process.env.LINGXI_SETTINGS_
   const vite = await createServer({
     root: fixtureRoot,
     cacheDir: viteCacheDir,
+    optimizeDeps: { entries: ['settings-screen-fixture.html'] },
     configFile: false,
     logLevel: 'error',
     server: {

@@ -12,6 +12,8 @@
   "connect_destination": "Official account ID",
   "connect_bot_token": "Bot token",
   "connect_app_token": "App token",
+  "connect_tenant_id": "Tenant ID",
+  "connect_audience": "HTTP endpoint URL (audience)",
   "connect_app_id": "App ID",
   "connect_app_secret": "App secret",
   "connect_bot_id": "Bot ID",

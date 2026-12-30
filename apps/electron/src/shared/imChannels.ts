@@ -9,7 +9,14 @@ export type Channel = {
   senderHint?: string;
 };
 // The same field order and identifiers drive both native configuration sheets.
-export const channels = catalog as Channel[];
+export const channels: Channel[] = [
+  ...catalog as Channel[],
+  // Desktop-only callback transports. Mobile settings consume catalog directly.
+  { id: 'qq', label: 'QQ Bot · C2C', kind: 'hook', fields: ['ALLOW', 'APP_ID', 'APP_SECRET', 'PORT'], senderHint: 'author.user_openid' },
+  { id: 'teams', label: 'Microsoft Teams · Personal', kind: 'hook', fields: ['ALLOW', 'TENANT_ID', 'APP_ID', 'APP_SECRET', 'PORT'], senderHint: 'from.aadObjectId' },
+  { id: 'googlechat', label: 'Google Chat · DM', kind: 'hook', fields: ['ALLOW', 'AUDIENCE', 'PORT'], senderHint: 'users/123456789' },
+];
+const guid = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i;
 export const secretField = (key: string) => /(TOKEN|SECRET|API_KEY)$/.test(key);
 export const validImPort = (value: string) => /^\d+$/.test(value) && Number(value) >= 1024 && Number(value) <= 65535;
 export const numericSenderChannels = new Set(['telegram', 'discord', 'zulip']);
@@ -21,9 +28,15 @@ export function validImValue(channel: string, field: string, value: string): boo
     const numeric = field === 'ALLOW' && numericSenderChannels.has(channel);
     return value.split(',').every(raw => {
       const id = raw.trim();
+      if (channel === 'teams') return guid.test(id);
+      if (channel === 'googlechat') return /^users\/\d+$/.test(id) && id.length <= 2048;
+      if (channel === 'qq') return /^[\w-]+$/.test(id) && id.length <= 2048;
       return !!id && id.length <= 2048 && id !== '*' && (!numeric || /^\d+$/.test(id));
     });
   }
+  if (field === 'TENANT_ID' || (channel === 'teams' && field === 'APP_ID')) return guid.test(value);
+  if (field === 'APP_ID' && channel === 'qq') return /^\d+$/.test(value);
+  if (field === 'AUDIENCE') return /^https:\/\/[\w.-]+(?:\/[^?#\s]*)?$/.test(value) && URL.canParse(value);
   if (field === 'SERVER') {
     const match = /^https:\/\/([A-Za-z0-9.-]+|\[[A-Fa-f0-9:.]+\])(?::[1-9][0-9]{0,4})?\/?$/.exec(value);
     if (!match || !URL.canParse(value)) return false;

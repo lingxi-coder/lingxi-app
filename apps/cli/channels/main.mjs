@@ -8,7 +8,7 @@ import { webhook } from './webhooks.mjs'
 import { isAbsolute } from 'node:path'
 
 const mcp = ['telegram', 'discord', 'imessage', 'fakechat']
-const hooks = ['line', 'whatsapp', 'messenger', 'instagram', 'viber']
+const hooks = ['qq', 'teams', 'googlechat', 'line', 'whatsapp', 'messenger', 'instagram', 'viber']
 const sockets = ['slack', 'wecom', 'feishu', 'lark', 'dingtalk']
 const names = [...mcp, ...sockets, ...hooks, 'weixin', 'matrix', 'zulip']
 const name = process.argv[2]
@@ -119,6 +119,7 @@ async function start() {
     const server = Bun.serve({
       hostname: '127.0.0.1',
       port,
+      ...(name === 'googlechat' && { idleTimeout: 35 }),
       maxRequestBodySize: 1048576,
       fetch: webhook(name, get, receive),
     })

@@ -12,6 +12,8 @@
   "connect_destination": "公式アカウント ID",
   "connect_bot_token": "ボットトークン",
   "connect_app_token": "アプリトークン",
+  "connect_tenant_id": "テナント ID",
+  "connect_audience": "HTTP エンドポイント URL（対象）",
   "connect_app_id": "アプリ ID",
   "connect_app_secret": "アプリシークレット",
   "connect_bot_id": "ボット ID",

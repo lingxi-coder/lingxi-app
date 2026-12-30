@@ -61,6 +61,7 @@ function ChannelIcon({ channel }: { channel: Channel }) {
       </span>
   );
   const colors: Record<string, string> = {
+    qq: '#1277c0', teams: '#514ca6', googlechat: '#137a56',
     weixin: '#149e5f', telegram: '#1684bb', slack: '#6c376f', discord: '#5865cc', imessage: '#178849',
     wecom: '#256fc6', feishu: '#3266d7', lark: '#168e92', dingtalk: '#2671d8', whatsapp: '#17804c',
     messenger: '#3654df', instagram: '#c83f75', line: '#168344', viber: '#7954ad', matrix: '#353539', zulip: '#1a7984',
@@ -187,6 +188,9 @@ function fieldHint(key: string, channel: Channel, saved: boolean) {
   if (key === 'ALLOW') return channel.senderHint;
   if (key === 'SERVER') return 'https://…';
   if (key === 'GRAPH_VERSION') return 'vXX.X';
+  if (key === 'AUDIENCE') return 'https://chat.example.org/events';
+  if (key === 'APP_ID' && channel.id === 'qq') return '123456789';
+  if (key === 'TENANT_ID' || (key === 'APP_ID' && channel.id === 'teams')) return 'xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx';
   if (key === 'APP_ID') return 'cli_0123456789abcdef';
   return '';
 }

@@ -12,6 +12,8 @@
   "connect_destination": "官方账号 ID",
   "connect_bot_token": "机器人令牌",
   "connect_app_token": "应用令牌",
+  "connect_tenant_id": "租户 ID",
+  "connect_audience": "HTTP 端点网址（受众）",
   "connect_app_id": "应用 ID",
   "connect_app_secret": "应用密钥",
   "connect_bot_id": "机器人 ID",

@@ -12,6 +12,8 @@
   "connect_destination": "공식 계정 ID",
   "connect_bot_token": "봇 토큰",
   "connect_app_token": "앱 토큰",
+  "connect_tenant_id": "테넌트 ID",
+  "connect_audience": "HTTP 엔드포인트 URL (대상)",
   "connect_app_id": "앱 ID",
   "connect_app_secret": "앱 시크릿",
   "connect_bot_id": "봇 ID",

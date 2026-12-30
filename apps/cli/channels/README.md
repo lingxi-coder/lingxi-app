@@ -45,6 +45,9 @@ bun --no-install --no-env-file main.mjs fakechat --simulate
 
 | 入口及协议 | 变量后缀 | 白名单 ID 和适用边界 |
 |---|---|---|
+| [qq](https://github.com/tencent-connect/botgo) | APP_ID、APP_SECRET | QQ 官方机器人单聊事件 C2C_MESSAGE_CREATE，填 author.user_openid，不能用 QQ 号。仅被动文本回复 |
+| [teams](https://learn.microsoft.com/en-us/azure/bot-service/rest-api/bot-framework-rest-connector-authentication?view=azure-bot-service-4.0) | TENANT_ID、APP_ID、APP_SECRET | Microsoft Teams 公有云单租户机器人，填 from.aadObjectId，个人会话文本 |
+| [googlechat](https://developers.google.com/workspace/chat/verify-requests-from-chat) | AUDIENCE | 普通 Google Chat 应用，填 users/数字，真人私聊，HTTP 同步回复 |
 | [weixin](https://github.com/Tencent/openclaw-weixin/blob/ffc7ae1686e84da944579af37f4fbef522183688/docs/protocol.md) | BOT_TOKEN | iLink 已绑定机器人，from_user_id 私聊，回传 context_token。仅默认主机，无扫码、续期或群聊。不能访问任意个人微信会话 |
 | [telegram](https://core.telegram.org/bots/api) | BOT_TOKEN | 数字 user ID，Bot 长轮询私聊。需独占更新流，不要和已有 webhook 或轮询器混用 |
 | [discord](https://discord.com/developers/docs/events/gateway) | BOT_TOKEN | 数字用户 ID，Gateway 私信，需启用插件所需的 Message Content Intent |
@@ -61,7 +64,17 @@ bun --no-install --no-env-file main.mjs fakechat --simulate
 | [instagram](https://developers.facebook.com/docs/instagram-platform/) | 同上，改用 ACCOUNT_ID 替代 PHONE_ID | Instagram Login 专业账号，发信人 IGSID，需消息权限 |
 | [viber](https://developers.viber.com/docs/api/rest-bot-api/) | BOT_TOKEN | 可用机器人账号，sender.id，单聊文本 |
 
-微信和 Matrix 需另给 LINGXI_IM_STATE 指向仅当前用户可访问的绝对目录，保存按账号区分的同步游标。不要并行启动同一账号。LINE、WhatsApp、Messenger、Instagram、Viber 监听 127.0.0.1:8787/events，每进程通过 LINGXI_IM_PORT 指定不同端口。需自行提供平台可达的 HTTPS 转发，保留原始请求体及验签头。Meta 的 GRAPH_VERSION 格式为 v数字.数字，使用应用支持的版本，订阅 messages 并完成 GET 挑战。验证 POST 签名和目标账号后异步处理。以上操作没有在本次验证中执行。
+微信和 Matrix 需另给 LINGXI_IM_STATE 指向仅当前用户可访问的绝对目录，保存按账号区分的同步游标。不要并行启动同一账号。LINE、WhatsApp、Messenger、Instagram、Viber、QQ、Teams 和 Google Chat 监听 127.0.0.1:8787/events，每进程通过 LINGXI_IM_PORT 指定不同端口。需自行提供平台可达的 HTTPS 转发，保留原始请求体及验签头。Meta 的 GRAPH_VERSION 格式为 v数字.数字，使用应用支持的版本，订阅 messages 并完成 GET 挑战。验证 POST 签名和目标账号后异步处理。以上操作没有在本次验证中执行。
+
+### QQ、Teams 与 Google Chat
+
+这三项在桌面「连接」和 CLI 可用，移动端暂未添加。选择不同的本地端口，保存后启动，把各自的外部 HTTPS 回调转到对应的本机 /events。代理需保留原始正文、签名头和 Authorization，禁止记录令牌。监听状态不代表公网可达或平台授权成功。实际使用须已有相应平台应用、授权和可信转发环境。
+
+- QQ Bot 需开放平台回调及单聊权限。平台回调与验证挑战都校验 Ed25519 签名，机器时间偏差需小于五分钟。使用 AppID 和 AppSecret 换取应用令牌，按原消息 ID 回复。超出平台被动回复时限、额度或内容限制会失败。没有群、频道或个人号登录。
+- Microsoft Teams 需已启用 Teams 渠道的单租户 Azure Bot，使用 Entra 租户和应用的 GUID 及客户端密钥值。仅接受签名密钥带 msteams 声明且 serviceUrl 匹配的 smba.trafficmanager.net 单段区域地址。仅支持个人范围、收件人为 28:应用ID 的消息。不支持多租户、政府云、群组、Graph 或单向通知连接器。
+- Google Chat 需使用非 Workspace 插件的 HTTP 互动事件，身份验证受众选择 HTTP endpoint URL。AUDIENCE 完整填写配置的公网 HTTPS 地址，路径和结尾斜杠必须一致，不带查询参数。验证 Google 签发的 ID 令牌和 chat@system.gserviceaccount.com。同步回复在平台 30 秒期限内预留 5 秒，包含验签、排队和模型时间。超时返回空响应，迟到的结果不会补发，模型会话仍可能更新。不支持项目编号受众、异步 API、空间群聊或卡片。
+
+离线测试使用模拟事件、签名验证替身和模拟出站 HTTP。LOCAL_MCP_TEST=1 还会启动临时桌面工作进程，检查监听、拒绝未授权请求及停止后的端口释放。未验证平台实际签发的合法令牌、QQ 正向验签、公网转发、平台审核和投递。
 
 ## 设计和交付边界
 
@@ -75,7 +88,6 @@ CLI 通过 stdin 接收消息，-p --output-format json 取最终文本，--resu
 
 ## 未覆盖
 
-- [QQ 官方机器人](https://github.com/tencent-connect/botpy) 的包元数据写 Tencent，未据此认定可复制。需单独验证回调签名、应用权限和被动回复规则。微信公众平台、企业微信应用回调、个人号自动化与现有两种微信机器人协议不同。
-- [Teams](https://learn.microsoft.com/en-us/microsoftteams/platform/agents-in-teams/incoming-request-authentication) 和 [Google Chat](https://developers.google.com/workspace/chat/authenticate-authorize) 需要不同的身份验证、租户配置和异步回复流程，未实现。
-- [Signal 的 signal-cli](https://github.com/AsamK/signal-cli) 属非官方 GPL-3.0 客户端，需额外软件及设备绑定，未复制。WhatsApp 个人设备协议也未采用。
+- 微信公众平台、企业微信应用回调、个人号自动化与现有两种微信机器人协议不同。WhatsApp 个人设备协议也未采用。
+- Signal 未查到适合此场景的官方双向机器人接口。[服务条款](https://signal.org/legal/)对自动消息有限制。[signal-cli](https://github.com/AsamK/signal-cli) 是非官方 GPL-3.0 客户端，需要额外软件和注册或设备绑定。官方 libsignal 是协议库，不能替代服务授权。没有复制、安装或提供占位入口。
 - Mattermost、Rocket.Chat、钉钉群机器人、KakaoTalk、XMPP、IRC、短信和其他地区平台未实现。没有对未纳入的所有第三方插件逐一作许可结论。无双向消息事件的单向 webhook 不计为连接。

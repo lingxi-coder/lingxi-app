@@ -267,7 +267,7 @@ export function verifyPackage(root = packageRoot, outputRoot = process.env[PACKA
     ...[...TEAM_BINARIES, 'lingxi-cli'].map(name => `${APP_NAME}.app/Contents/Resources/bin/${name}`),
     ...(internal ? [`${APP_NAME}.app/Contents/Resources/bin/${DATA_HOST_BINARY}`] : []),
     `${APP_NAME}.app/Contents/Resources/bin/bun`,
-    ...['main.mjs','sessions.mjs','NOTICE.md','vendor/WEIXIN-LICENSE','vendor/telegram/LICENSE','vendor/discord/LICENSE','vendor/imessage/LICENSE','vendor/fakechat/LICENSE'].map(name => `${APP_NAME}.app/Contents/Resources/bin/channels/${name}`),
+    ...['main.mjs','sessions.mjs','bot-hooks.mjs','NOTICE.md','vendor/BOTGO-LICENSE','node_modules/jose/LICENSE.md','vendor/WEIXIN-LICENSE','vendor/telegram/LICENSE','vendor/discord/LICENSE','vendor/imessage/LICENSE','vendor/fakechat/LICENSE'].map(name => `${APP_NAME}.app/Contents/Resources/bin/channels/${name}`),
     `${APP_NAME}.app/Contents/Resources/mod-bun.json`,
     `${APP_NAME}.app/Contents/Resources/Bun-LICENSE.md`,
     `${APP_NAME}.app/Contents/Resources/${AUDIO_HELPER_APP}/Contents/Info.plist`,

@@ -14,6 +14,8 @@ const files = [
   'mcp.mjs',
   'polling.mjs',
   'webhooks.mjs',
+  'bot-hooks.mjs',
+  'vendor/BOTGO-LICENSE',
   'bridge.mjs',
   'sockets.mjs',
   'NOTICE.md',
@@ -91,7 +93,7 @@ export function stageIm(
       '-e',
       `
     for (const name of ['@modelcontextprotocol/sdk/client/stdio.js','@modelcontextprotocol/sdk/server/index.js',
-      'zod','@slack/socket-mode','@wecom/aibot-node-sdk','@larksuiteoapi/node-sdk','dingtalk-stream','grammy','discord.js']) await import(name)
+      'zod','jose','@slack/socket-mode','@wecom/aibot-node-sdk','@larksuiteoapi/node-sdk','dingtalk-stream','grammy','discord.js']) await import(name)
   `,
     ],
     { cwd: dest, stdio: 'inherit' },

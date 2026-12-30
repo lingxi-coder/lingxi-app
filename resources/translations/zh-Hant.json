@@ -12,6 +12,8 @@
   "connect_destination": "官方帳號 ID",
   "connect_bot_token": "機器人權杖",
   "connect_app_token": "應用程式權杖",
+  "connect_tenant_id": "租用戶 ID",
+  "connect_audience": "HTTP 端點網址（目標對象）",
   "connect_app_id": "應用程式 ID",
   "connect_app_secret": "應用程式密鑰",
   "connect_bot_id": "機器人 ID",

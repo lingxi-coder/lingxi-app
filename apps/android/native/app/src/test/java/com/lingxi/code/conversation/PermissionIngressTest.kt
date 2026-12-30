@@ -1,6 +1,5 @@
 package com.lingxi.code.conversation
 
-import com.lingxi.code.bindings.client.AutoModePromptDto
 import com.lingxi.code.bindings.client.PermissionKindDto
 import com.lingxi.code.bindings.client.PermissionRequest
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -18,7 +17,6 @@ class PermissionIngressTest {
         worker = null,
         owner = null,
         suppressAlwaysAllowRule = false,
-        autoModePrompt = null,
     )
 
     @Test
@@ -72,16 +70,5 @@ class PermissionIngressTest {
         ingress.resolve(99uL)
 
         assertEquals(permissionRequestToPrompt(current), permissions.value)
-    }
-
-    @Test
-    fun autoModePromptRequest_isPublishedVerbatim() {
-        val permissions = MutableStateFlow<PermissionPromptState?>(null)
-        val ingress = PermissionIngress(permissions)
-        val auto = request(7uL, "pwd").copy(autoModePrompt = AutoModePromptDto.WORKFLOW_BASH)
-
-        ingress.publish(auto)
-
-        assertEquals(permissionRequestToPrompt(auto), permissions.value)
     }
 }

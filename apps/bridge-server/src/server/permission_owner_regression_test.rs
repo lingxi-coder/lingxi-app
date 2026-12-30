@@ -146,7 +146,7 @@ async fn background_permissions_survive_main_cancel_and_normal_terminal_but_not_
         handshake(&mut socket).await;
         gate.set_session_id(Some("session-a".into()));
         let (generation, token) = connection.active_turn.begin(Some(7));
-        let foreground = check(&gate, "/tmp/foreground", false, Some("main_workflow"));
+        let foreground = check(&gate, "/tmp/foreground", false, Some("foreground_worker"));
         let main_request = permission(&mut socket).await;
         assert_eq!(main_request.owner.as_ref().unwrap().turn_id, Some(7));
         assert_eq!(
@@ -328,7 +328,7 @@ async fn delayed_foreground_permission_cannot_attach_to_a_successor_main_owner()
     ));
     assert_eq!(gate.pending_count().await, 0);
     assert!(!new_token.is_cancelled());
-    let successor = check(&gate, "/tmp/new", false, Some("main_workflow"));
+    let successor = check(&gate, "/tmp/new", false, Some("foreground_worker"));
     let successor_request = permission(&mut socket).await;
     assert_eq!(successor_request.owner.unwrap().turn_id, Some(8));
     assert_eq!(gate.pending_count().await, 1);

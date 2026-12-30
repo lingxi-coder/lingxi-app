@@ -70,7 +70,6 @@ const ICON_BY_COMMAND: Readonly<Record<string, CommandPaletteIconName>> = {
   copy: 'copy',
   cron: 'clock',
   dataviz: 'activity',
-  'deep-research': 'search',
   diagnostics: 'activity',
   diff: 'code',
   doctor: 'shieldCheck',
@@ -131,7 +130,6 @@ const ICON_BY_COMMAND: Readonly<Record<string, CommandPaletteIconName>> = {
   theme: 'sun',
   usage: 'gauge',
   verify: 'shieldCheck',
-  workflows: 'tasks',
   worktree: 'branch',
 
   'copy-last-response': 'copy',

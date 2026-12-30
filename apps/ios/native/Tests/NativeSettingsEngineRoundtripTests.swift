@@ -20,7 +20,6 @@ private actor SettingsRoundtripListener: IosEventListener {
         default: break
         }
     }
-    func onWorkflowProgress(originSessionId: String, taskId: String, runId: String, progress: WorkflowProgressDto) async {}
     func pop() -> Reply? { replies.isEmpty ? nil : replies.removeFirst() }
 }
 

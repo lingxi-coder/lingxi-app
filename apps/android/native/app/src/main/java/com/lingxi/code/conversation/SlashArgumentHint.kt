@@ -60,7 +60,7 @@ internal fun ConversationSlashCommand.messagePlacement(): SlashMessagePlacement 
     if (source != "builtin") return SlashMessagePlacement.Conditional
     return when (name.lowercase()) {
         "compact", "goal", "fusion", "init", "insights", "security-review", "team-onboarding" -> SlashMessagePlacement.Messages
-        "help", "status", "usage", "cost", "stats", "recap", "context", "doctor", "model", "permissions", "effort", "fast", "theme", "config", "copy", "clear", "resume", "agents", "mcp", "skills", "tasks", "hooks", "files", "workflows", "export", "rename", "reload-skills", "reload-plugins", "autocompact", "brief", "diff", "output-style", "powerup", "stop" -> SlashMessagePlacement.Temporary
+        "help", "status", "usage", "cost", "stats", "recap", "context", "doctor", "model", "permissions", "effort", "fast", "theme", "config", "copy", "clear", "resume", "agents", "mcp", "skills", "tasks", "hooks", "files", "export", "rename", "reload-skills", "reload-plugins", "autocompact", "brief", "diff", "output-style", "powerup", "stop" -> SlashMessagePlacement.Temporary
         else -> SlashMessagePlacement.Conditional
     }
 }

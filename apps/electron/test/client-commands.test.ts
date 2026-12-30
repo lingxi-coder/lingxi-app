@@ -84,7 +84,6 @@ test('the allowlists are the exposed subset of the exhaustive desktop dispositio
   assert.equal(CLIENT_COMMAND_DISPOSITIONS.initialize_proactivity, 'exposed');
   assert.equal(CLIENT_COMMAND_DISPOSITIONS.set_proactivity_level, 'exposed');
   assert.equal(CLIENT_COMMAND_DISPOSITIONS.request_exit, 'not_applicable');
-  assert.equal(CLIENT_COMMAND_DISPOSITIONS.resume_workflow, 'not_applicable');
   assert.equal(CLIENT_EVENT_DISPOSITIONS.turn_recovery_state, 'degraded');
   assert.equal(CLIENT_EVENT_DISPOSITIONS.terminal_api_error, 'exposed');
   assert.equal(CLIENT_EVENT_DISPOSITIONS.workspace_changed, 'not_applicable');

@@ -9,7 +9,6 @@ import org.junit.Test
 class AiCommandAdmissionTest {
     @Test fun continuationsRecheckSharingButCancellationStaysAvailable() {
         assertTrue(requiresAiSharing(ClientCommand.AnswerAskUserQuestion(2uL, AskUserQuestionAnswersDto(emptyList()))))
-        assertTrue(requiresAiSharing(ClientCommand.ResumeWorkflow("task")))
         assertTrue(requiresAiSharing(ClientCommand.ResumeTurn(2uL)))
         assertTrue(requiresAiSharing(ClientCommand.ForceCompact))
         assertFalse(requiresAiSharing(ClientCommand.CancelAskUserQuestion(2uL)))

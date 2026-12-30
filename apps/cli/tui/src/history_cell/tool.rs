@@ -108,7 +108,7 @@ pub(crate) fn tool_use_lines(
 }
 
 /// Presentation-only families. Questions, permissions, skills and unrelated MCP calls
-/// never join a task fold. Discovery joins only for an explicit workflow selection.
+/// never join a task fold. Discovery joins only for an explicit task tool selection.
 pub(crate) fn activity_fold_key(tool: &str, input: &serde_json::Value) -> Option<&'static str> {
     let lower = tool.to_ascii_lowercase();
     if matches!(
@@ -117,7 +117,7 @@ pub(crate) fn activity_fold_key(tool: &str, input: &serde_json::Value) -> Option
     ) {
         return Some("agents");
     }
-    fn workflow(tool: &str) -> bool {
+    fn is_task_tool(tool: &str) -> bool {
         matches!(
             tool.to_ascii_lowercase().replace('_', "").as_str(),
             "taskcreate"
@@ -130,7 +130,7 @@ pub(crate) fn activity_fold_key(tool: &str, input: &serde_json::Value) -> Option
                 | "sendmessage"
         )
     }
-    if workflow(tool) {
+    if is_task_tool(tool) {
         return Some("tasks");
     }
     if tool == "ToolSearch" {
@@ -147,7 +147,7 @@ pub(crate) fn activity_fold_key(tool: &str, input: &serde_json::Value) -> Option
             if !names.is_empty()
                 && names
                     .iter()
-                    .all(|name| workflow(name.trim_start_matches('+')))
+                    .all(|name| is_task_tool(name.trim_start_matches('+')))
             {
                 return Some("tasks");
             }

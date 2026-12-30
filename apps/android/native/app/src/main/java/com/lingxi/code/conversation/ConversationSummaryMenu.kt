@@ -20,7 +20,7 @@ import com.lingxi.code.components.LXIconName
 internal enum class ConversationSummaryCategory(val title: Int, val empty: Int, val icon: LXIconName) {
     Changes(R.string.chat_summary_changes, R.string.chat_summary_changes_empty, LXIconName.Edit),
     Tools(R.string.chat_summary_tools, R.string.chat_summary_tools_empty, LXIconName.AppBuilder),
-    Agents(R.string.chat_summary_agents, R.string.chat_summary_agents_empty, LXIconName.Workflow),
+    Agents(R.string.chat_summary_agents, R.string.chat_summary_agents_empty, LXIconName.Branch),
     Resources(R.string.chat_summary_resources, R.string.chat_summary_resources_empty, LXIconName.Paperclip),
     Plan(R.string.chat_summary_plan, R.string.chat_summary_plan_empty, LXIconName.ListChecks),
 }
@@ -38,7 +38,6 @@ internal fun summaryToolCalls(state: ChatState): List<ToolCallUi> = buildList {
 @Composable
 internal fun ConversationSummaryMenu(
     state: ChatState,
-    onResumeWorkflow: (String) -> Unit = {},
     onToggleToolCall: (String) -> Unit = {},
     onOpenFiles: (() -> Unit)? = null,
     onOpenComputerUseSettings: (() -> Unit)? = null,
@@ -119,8 +118,7 @@ internal fun ConversationSummaryMenu(
                     }
                     ConversationSummaryCategory.Agents -> {
                         val agentRun = agentRunForBottomPanel(state)
-                        if (state.sessionAgents.isEmpty() && state.backgroundTasks.isEmpty() &&
-                            state.workflowRuns.isEmpty() && agentRun == null) {
+                        if (state.sessionAgents.isEmpty() && state.backgroundTasks.isEmpty() && agentRun == null) {
                             item { SummaryEmpty(category) }
                         } else {
                             item {
@@ -130,13 +128,10 @@ internal fun ConversationSummaryMenu(
                                 }) {
                                     ExecutionStatusPanel(
                                         tasks = state.backgroundTasks.values.toList(),
-                                        workflows = state.workflowRuns.values.toList(),
                                         agents = state.sessionAgents,
                                         planTasks = emptyList(),
                                         planExpanded = false,
                                         onTogglePlan = {},
-                                        onResumeWorkflow = onResumeWorkflow,
-                                        resumeState = state.workflowResumeState,
                                         agentRun = agentRun,
                                         expandedToolCalls = state.expandedToolCalls,
                                         onToggleToolCall = onToggleToolCall,

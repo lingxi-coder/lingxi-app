@@ -2,7 +2,7 @@
 // Do not edit. Run scripts/checks/generate-client-protocol.py after updating the pin.
 // Nested DTOs and semantic validation remain in protocol.ts and validation.ts.
 
-// Custom Serde fingerprints (review changes): command=42b97d850372f8cd event=b5e0d772b9960a19 text=1acbc32f445c6249 answers=df0dfa8225164476 credential=e30228f13e5454fd command_source=81a8642281a3ffc7 event_source=d95cf14732b3b6a4
+// Custom Serde fingerprints (review changes): command=42b97d850372f8cd event=2e382f403283867d text=1acbc32f445c6249 answers=df0dfa8225164476 credential=e30228f13e5454fd command_source=d56e22134ac3c1a3 event_source=a0694b8dc6a10675
 
 import type {
   AccountUsageRowDto,
@@ -83,7 +83,6 @@ export interface TaskRowDto {
   task_type: string;
   status: TaskStatusDto;
   description: string;
-  can_resume?: boolean;
   started_at_ms?: number;
   error?: string;
   stage?: string;
@@ -131,7 +130,6 @@ export type ClientCommand =
   | { type: 'task_list'; status_filter?: TaskStatusDto | null; request_id?: string | null }
   | { type: 'task_output'; task_id: string; offset: number }
   | { type: 'task_stop'; task_id: string }
-  | { type: 'resume_workflow'; task_id: string }
   | { type: 'request_exit' }
   | { type: 'get_conversation_controls' }
   | { type: 'set_reasoning_selection'; selection: ReasoningSelectionDto }
@@ -250,7 +248,6 @@ export type ClientEvent =
   | { type: 'attachment'; attachment: AttachmentDto }
   | { type: 'api_retry'; message: string; attempt: number; max_retries: number; delay_ms: number }
   | { type: 'plan_updated'; tasks: Array<PlanTaskDto> }
-  | { type: 'workflow_resumed'; previous_task_id: string; task: TaskRowDto; run_id: string; origin_session_id?: string }
   | { type: 'conversation_controls_changed'; controls: ConversationControlsDto }
   | { type: 'fast_mode_changed'; enabled: boolean }
   | { type: 'decision_request'; request_id: string; input_json: string; timeout_ms: number }
@@ -550,12 +547,6 @@ const CLIENT_EVENT_FIELDS: Record<ClientEvent['type'], readonly BasicField[]> = 
   ],
   plan_updated: [
     ['tasks', 'array', false, false, false],
-  ],
-  workflow_resumed: [
-    ['previous_task_id', 'string', false, false, false],
-    ['task', 'opaque', false, false, false],
-    ['run_id', 'string', false, false, false],
-    ['origin_session_id', 'string', true, false, true],
   ],
   conversation_controls_changed: [
     ['controls', 'opaque', false, false, false],
@@ -900,7 +891,6 @@ export const ALL_CLIENT_COMMAND_TYPES: Record<ClientCommand['type'], true> = {
   task_list: true,
   task_output: true,
   task_stop: true,
-  resume_workflow: true,
   request_exit: true,
   get_conversation_controls: true,
   set_reasoning_selection: true,
@@ -1019,7 +1009,6 @@ export const ALL_CLIENT_EVENT_TYPES: Record<ClientEvent['type'], true> = {
   attachment: true,
   api_retry: true,
   plan_updated: true,
-  workflow_resumed: true,
   conversation_controls_changed: true,
   fast_mode_changed: true,
   decision_request: true,

@@ -123,6 +123,6 @@ export function slashMessagePlacement(command: SlashCommandDto): 'messages' | 't
   if (ALL_DESKTOP_COMMANDS.some((entry) => entry.name === name || entry.aliases?.includes(name))
     || ['agents', 'auto-mode-setup', 'autocompact', 'brief', 'context', 'diff', 'doctor', 'export', 'files',
       'hooks', 'ide', 'keybindings', 'mcp', 'output-style', 'powerup', 'recap', 'release-notes',
-      'reload-skills', 'rename', 'skill-doctor', 'skills', 'status', 'stickers', 'stop', 'usage', 'cost', 'stats', 'workflows'].includes(name)) return 'temporary';
+      'reload-skills', 'rename', 'skill-doctor', 'skills', 'status', 'stickers', 'stop', 'usage', 'cost', 'stats'].includes(name)) return 'temporary';
   return 'conditional';
 }

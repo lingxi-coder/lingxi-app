@@ -7,7 +7,7 @@
 //!
 //! One view covers all three [`PermissionRequest`] variants:
 //! - `ToolUseConfirm` — a 2- or 3-option select dialog (allow once / optional
-//!   persistence-or-auto row / deny) over the tool name + input preview.
+//!   persistence row / deny) over the tool name + input preview.
 //! - `ExitPlanMode` — approve the plan or keep planning, preserving permissions.
 //! - `BypassPermissionsMode` — the typed-`yes` confirmation (the locked
 //!   `LingXi` friction step: Enter resolves `AllowOnce` only after typing `yes`).
@@ -64,7 +64,7 @@ const BYPASS_BODY_2: &str = "By proceeding, you accept all responsibility for ac
 /// The variant-specific interaction model behind the shared response channel.
 enum Prompt {
     /// `ToolUseConfirm` / `ExitPlanMode`: a select dialog whose tool option
-    /// order is allow-once / (allow-always or auto) / deny. The persistent
+    /// order is allow-once / optional allow-always / deny. The persistent
     /// option is omitted when the request carries the suppression flag.
     Select {
         dialog: DialogView,
@@ -74,8 +74,6 @@ enum Prompt {
         /// `false` ⇒ the dialog was built with 2 rows (allow-once / deny), so
         /// a `Selected(1)` outcome means Deny, not a second approval action.
         second_approval_offered: bool,
-        /// Engine-computed optional Auto action; clients must not infer it.
-        auto_mode_prompt: Option<permission::gate::AutoModePrompt>,
     },
     /// `BypassPermissionsMode`: type `yes` + Enter to enable (`AllowOnce`);
     /// `Esc`/`n` deny. The buffer keeps typos visible for Backspace editing.
@@ -187,7 +185,6 @@ impl PermissionView {
             } => {
                 let suppress_always_allow_rule =
                     exchange.suppress_always_allow_rule || *request_suppression;
-                let auto_mode_prompt = exchange.auto_mode_prompt;
                 let mut input = tool_input
                     .to_json_string()
                     .expect("permission tool input projection is valid JSON");
@@ -226,15 +223,7 @@ impl PermissionView {
                 // `showAlwaysAllow:...&&e.tool.suppressesAlwaysAllowRule?.(e.input)!==!0&&...`)
                 // — a persisted rule would be written but then ignored by a
                 // tool that needs fresh interaction on every call.
-                let rows = if let Some(auto_mode_prompt) =
-                    auto_mode_prompt.filter(|_| !suppress_always_allow_rule)
-                {
-                    vec![
-                        "Yes".to_string(),
-                        auto_mode_prompt.label().to_string(),
-                        deny_row,
-                    ]
-                } else if !suppress_always_allow_rule {
+                let rows = if !suppress_always_allow_rule {
                     if let Some(permission_persistence_row) = permission_persistence_row {
                         vec!["Yes".to_string(), permission_persistence_row, deny_row]
                     } else {
@@ -255,7 +244,6 @@ impl PermissionView {
                     ),
                     fixed_height: Some(VIEWPORT_HEIGHT),
                     second_approval_offered,
-                    auto_mode_prompt,
                 }
             }
             PermissionRequest::ExitPlanMode { plan } => {
@@ -281,7 +269,6 @@ impl PermissionView {
                     dialog: DialogView::new("Ready to code?", body, rows),
                     fixed_height: None,
                     second_approval_offered: false,
-                    auto_mode_prompt: None,
                 }
             }
             PermissionRequest::BypassPermissionsMode => Prompt::TypedConfirm {
@@ -488,7 +475,6 @@ impl BottomPaneView for PermissionView {
             Prompt::Select {
                 dialog,
                 second_approval_offered,
-                auto_mode_prompt,
                 ..
             } => {
                 // `n`/`N` denies (iocraft dialog parity); Ctrl chords stay
@@ -500,14 +486,7 @@ impl BottomPaneView for PermissionView {
                         DialogOutcome::Pending => None,
                         DialogOutcome::Selected(idx) => Some(match idx {
                             0 => PermissionResponse::AllowOnce,
-                            // §27b: row 1 is "Yes, allow always" only when
-                            // the second approval row exists, and Auto takes
-                            // over that slot when present.
-                            // present. A suppressed dialog has only 2 rows,
-                            // so idx 1 there is the deny row.
-                            1 if *second_approval_offered && auto_mode_prompt.is_some() => {
-                                PermissionResponse::AllowAuto
-                            }
+                            // A suppressed prompt maps the second row to Deny.
                             1 if *second_approval_offered => PermissionResponse::AllowAlways,
                             _ => PermissionResponse::Deny,
                         }),
@@ -702,7 +681,6 @@ mod tests {
                 worker: None,
                 suppress_always_allow_rule: false,
                 permission_persistence: None,
-                auto_mode_prompt: None,
                 background_owned: false,
             },
             resp_rx,
@@ -751,12 +729,6 @@ mod tests {
             suppress_always_allow_rule: true,
         });
         exchange.suppress_always_allow_rule = true;
-        (exchange, resp_rx)
-    }
-
-    fn auto_tool_exchange() -> (PermissionExchange, oneshot::Receiver<PermissionResponse>) {
-        let (mut exchange, resp_rx) = tool_exchange();
-        exchange.auto_mode_prompt = Some(permission::gate::AutoModePrompt::WorkflowBash);
         (exchange, resp_rx)
     }
 
@@ -831,23 +803,6 @@ mod tests {
         assert_eq!(
             resp_rx.blocking_recv().unwrap(),
             PermissionResponse::AllowAlways
-        );
-    }
-
-    #[test]
-    fn eligible_workflow_bash_renders_exact_auto_row_and_response() {
-        let (exchange, resp_rx) = auto_tool_exchange();
-        let mut view = settled_view(exchange);
-        let text = buffer_text(&view, Rect::new(0, 0, 80, 9));
-        assert!(text.contains("Yes, and switch to auto mode"), "{text}");
-        assert!(!text.contains("don't ask again"), "{text}");
-        assert!(matches!(
-            view.handle_key(press(KeyCode::Char('2'))),
-            ViewOutcome::PermissionResponse(PermissionResponse::AllowAuto)
-        ));
-        assert_eq!(
-            resp_rx.blocking_recv().unwrap(),
-            PermissionResponse::AllowAuto
         );
     }
 

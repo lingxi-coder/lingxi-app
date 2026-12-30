@@ -4,7 +4,6 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import com.lingxi.code.bindings.client.AutoModePromptDto
 import com.lingxi.code.components.UiTags
 import com.lingxi.code.theme.LingXiTheme
 import org.junit.Rule
@@ -53,22 +52,5 @@ class PermissionPromptDialogUiTest {
         }
 
         rule.onNodeWithTag(UiTags.PERMISSION_ALLOW_ALWAYS).assertIsDisplayed()
-    }
-
-    @Test
-    fun autoModeRequest_replacesAllowAlways() {
-        rule.setContent {
-            LingXiTheme(darkTheme = true) {
-                PermissionPromptDialog(
-                    state = state.copy(autoModePrompt = AutoModePromptDto.WORKFLOW_BASH),
-                    onApprove = { _, _ -> },
-                    onDeny = {},
-                )
-            }
-        }
-
-        rule.onNodeWithTag(UiTags.PERMISSION_ALLOW_ALWAYS).assertDoesNotExist()
-        rule.onNodeWithTag(UiTags.PERMISSION_ALLOW_AUTO).assertIsDisplayed()
-        rule.onNodeWithTag(UiTags.PERMISSION_ALLOW_ONCE).assertIsDisplayed()
     }
 }

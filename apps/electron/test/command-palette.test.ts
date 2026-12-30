@@ -25,7 +25,7 @@ test('slash command popup gives known commands stable semantic icons', () => {
 
 test('slash command popup categorizes extensions and keeps a visible fallback', () => {
   assert.equal(commandPaletteIcon('team-agents'), 'users');
-  assert.equal(commandPaletteIcon('deep-research'), 'search');
+  assert.equal(commandPaletteIcon('topic-research'), 'search');
   assert.equal(commandPaletteIcon('format-code'), 'code');
   assert.equal(commandPaletteIcon('third-party-command'), 'terminal');
 });

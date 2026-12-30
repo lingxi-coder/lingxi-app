@@ -201,7 +201,7 @@ export function BotSkillsPanel({ controller, profile = { mode: 'code' }, pending
             </div>
             <div className="bots-row-actions">
               <button type="button" disabled={busy || skill.requiresPlugin || state.catalog?.managedOnly} aria-label={`${tr('bots_skills_import_action')}: ${skill.originalName ?? skill.name}`} onClick={() => onAdd(skill)}>
-                {skill.requiresPlugin ? tr(skill.origin === 'workflow' ? 'bots_skills_workflow_host' : 'bots_skills_needs_plugin') : importing.busy === (skill.importKey ?? skill.name) ? tr('bots_skills_importing') : tr('bots_skills_import_action')}
+                {skill.requiresPlugin ? tr('bots_skills_needs_plugin') : importing.busy === (skill.importKey ?? skill.name) ? tr('bots_skills_importing') : tr('bots_skills_import_action')}
               </button>
             </div>
           </li>)}

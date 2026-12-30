@@ -191,7 +191,7 @@ export function selectedSkills(profile: BotSkillProfile, entries: readonly BotSk
       }
     }
     if (!entry.name.includes('/') && original.has(entry.name) && entry.source !== 'account'
-        && !entry.id.startsWith('user-workflow/') && !entry.id.startsWith('user-command/')) {
+        && !entry.id.startsWith('user-command/')) {
       selected.delete(entry.name);
       selected.add(entry.id);
     }

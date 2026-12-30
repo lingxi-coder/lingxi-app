@@ -7,7 +7,7 @@ import { SessionThumbnail } from '../../../../packages/chat-ui/SessionThumbnail'
 import type { Locale } from '../utils/locale';
 import { Markdown } from './markdown';
 import { imageRefOf, itemsWithExtras, type ExtraRow, type PromptMeta, type Transcript } from './sessionModel';
-import { AGENT_AVATARS, agentAvatarIndex, anchorTranscriptAgents, placeTranscriptAgents, toolImages, isImageInspectionTool, isTaskProgressTool, isTaskWorkflowTool, toolGroupSummary, transcriptRows, toolDisplayHeader, toolHasBody, toolTruncationNotice, type RunItem, type ToolRunItem, type AgentTranscriptRow } from './reuse';
+import { AGENT_AVATARS, agentAvatarIndex, anchorTranscriptAgents, placeTranscriptAgents, toolImages, isImageInspectionTool, isTaskProgressTool, isTaskCoordinationTool, toolGroupSummary, transcriptRows, toolDisplayHeader, toolHasBody, toolTruncationNotice, type RunItem, type ToolRunItem, type AgentTranscriptRow } from './reuse';
 import { t, toolSummaryText } from './strings';
 import { displayText } from './text';
 
@@ -325,14 +325,14 @@ function AgentGroup({ locale, agents, launches }: { locale: Locale; agents: read
 function ToolGroup({ locale, tools, trimmed, fetchImage }: { fetchImage: FetchImage; locale: Locale; tools: ToolRunItem[]; trimmed: ReadonlySet<string> }) {
   const [open, setOpen] = useDisclosure(`group:${tools[0]!.id}`, false);
   if (tools.length === 1) return <ToolCard fetchImage={fetchImage} locale={locale} tool={tools[0]!} trimmed={trimmed.has(tools[0]!.id)} />;
-  const workflow = tools.every(isTaskWorkflowTool);
+  const taskCoordination = tools.every(isTaskCoordinationTool);
   const first = tools[0]!;
   const running = tools.some(tool => tool.status === 'running');
   const failed = tools.every(tool => tool.status === 'error');
   const label = toolGroupSummary(tools, key => toolSummaryText(locale, key));
   return <div className="rc-tools">
     <button className="rc-inline-row" type="button" aria-expanded={open} onClick={() => setOpen(!open)}>
-      <ToolGlyph tool={workflow ? { ...first, tool: 'TaskList' } : first} />
+      <ToolGlyph tool={taskCoordination ? { ...first, tool: 'TaskList' } : first} />
       <span className="rc-inline-label" title={label}>{label}</span>{' '}
       <span className="rc-inline-state rc-tool-group-status" role="status">{running ? t(locale, 'toolRunning') : failed ? t(locale, 'toolFailed') : ''}</span>
       <span className="rc-inline-arrow" aria-hidden="true">{open ? '⌄' : '›'}</span>

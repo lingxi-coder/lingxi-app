@@ -287,7 +287,6 @@ final class SecureStorageReplacementTests: XCTestCase {
 #if canImport(harness_runtimeFFI)
 private final class AccountRoundtripListener: IosEventListener, @unchecked Sendable {
     func onEvent(event: ClientEvent) async {}
-    func onWorkflowProgress(originSessionId: String, taskId: String, runId: String, progress: WorkflowProgressDto) async {}
 }
 
 private final class AccountRoundtripPermissions: IosPermissionSink, @unchecked Sendable {

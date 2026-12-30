@@ -5,7 +5,7 @@
 //! the iocraft `components::permissions::worker` module; the `TuiPermissionGate`
 //! that produces these exchanges stays in `tui`.
 
-use permission::gate::{AutoModePrompt, PermissionRequest, PermissionResponse};
+use permission::gate::{PermissionRequest, PermissionResponse};
 use tokio::sync::oneshot;
 
 /// Worker identity carried on a pending permission (TUI-side; not on the wire).
@@ -46,9 +46,6 @@ pub struct PermissionExchange {
     /// recomputing a different rule.
     pub permission_persistence:
         Option<permission::allow_suggestion::PermissionPersistenceSuggestion>,
-    /// Engine-computed optional Auto action. `None` means the transport must
-    /// not render an Auto row; clients must not infer this from the request.
-    pub auto_mode_prompt: Option<AutoModePrompt>,
     /// (Finding 22) Mirrors
     /// `lingxi_core::host::permission_gate::PermissionCheckContext::background_owned`:
     /// `true` only for a dispatch issued through an invoker the composition

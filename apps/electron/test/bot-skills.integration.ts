@@ -701,15 +701,14 @@ test('a save during first Bot startup applies before reporting the new selection
   t.diagnostic('Process launches: ' + JSON.stringify(launches) + '. New turn had no stale skill.');
 });
 
-test('workflow preview, workspace labels, live startup, reload and close stay synchronized', { timeout: 120_000 }, async t => {
+test('skill preview, workspace labels, live startup, reload and close stay synchronized', { timeout: 120_000 }, async t => {
   const f = isolatedBots(t);
   const workspaces = ['alpha', 'beta'].map(label => ({ label, mode: 'read' as const, path: f.folder(label + '/repo') }));
   for (const { path, label } of workspaces) {
     writeSkill(join(path, '.lingxi'), 'notes', 'Notes for ' + label);
-    fixtureFile(join(path, '.lingxi/workflows/release-report.js'),
-      'export const meta = { name: "release-report", description: "' + label + '" };\nawait agent("report");\n');
+    writeSkill(join(path, '.lingxi'), 'release-report', 'Report for ' + label);
   }
-  const bot = f.service.create({ name: 'Workflows', sandbox, workspaces });
+  const bot = f.service.create({ name: 'Workspace skills', sandbox, workspaces });
   const id = bot.bot_id;
   const panel = f.panel(id);
   await panel.load();
@@ -719,12 +718,10 @@ test('workflow preview, workspace labels, live startup, reload and close stay sy
     assert.deepEqual(rows.map(row => row.workspace), ['alpha', 'beta']);
     assert.notEqual(rows[0]!.id, rows[1]!.id);
   }
-  const workflows = view().entries.filter(row => row.name === 'release-report');
-  const first = workflows[0]!.id;
+  const reportSkills = view().entries.filter(row => row.name === 'release-report');
+  const first = reportSkills[0]!.id;
   assert.equal(view().sessions, 0);
-  const legacy = { mode: 'custom' as const, enabled: ['project/release-report'] };
-  assert.deepEqual(selectedSkills(legacy, view().entries), new Set(workflows.map(row => row.id)));
-  await f.save(id, legacy);
+  await f.save(id, { mode: 'custom', enabled: reportSkills.map(row => row.id) });
   const refs = [];
   for (const folder of bot.workspaces) refs.push(await f.service.openSession(id, undefined, undefined, true, folder.id));
   await until(() => view().sessions === 2 && view().entries.filter(row => row.name === 'release-report' && row.loaded).length === 2,
@@ -740,7 +737,7 @@ test('workflow preview, workspace labels, live startup, reload and close stay sy
   await until(() => view().entries.some(row => row.name === 'reloaded-notes'), 'Reload did not notify the panel');
   await f.manager.closeSession({ projectPath: ref.projectPath, sessionId: ref.sessionId, mode: 'code' });
   await until(() => view().sessions === 1, 'Close did not notify the panel');
-  t.diagnostic('Independent workspace workflows, subscribed panel went from 0 to 2 to 1 session.');
+  t.diagnostic('Independent workspace skills, subscribed panel went from 0 to 2 to 1 session.');
 });
 
 
@@ -1348,12 +1345,11 @@ test('import never reenables a disabled namesake command and manual-only slash s
   assert.ok(!requests[start]!.includes('no active invocation in the current context'));
 });
 
-test('Bot reloading unchanged commands preserves directory skill precedence over workflows', { timeout: 80_000 }, async t => {
+test('Bot reloading keeps unchanged directory skills and removes deleted skills', { timeout: 80_000 }, async t => {
   const f = isolatedBots(t);
   const id = f.service.create({ name: 'Reload collision', sandbox }).bot_id;
   const home = f.store.homeDir(id);
   writeSkill(home, 'weekly', 'Directory version');
-  fixtureFile(join(home, 'workflows/weekly.js'), 'export const meta = { name: "weekly", description: "Workflow version" };\nawait agent("report");\n');
   const ref = await f.service.openSession(id);
   const runtime = f.manager.get(ref.sessionId)!;
   const selected = async () => (await f.service.skillCatalog(id)).entries.find(row => row.id === 'user/weekly');
@@ -1370,9 +1366,7 @@ test('Bot reloading unchanged commands preserves directory skill precedence over
   panel.askDelete('weekly');
   await panel.confirmDelete();
   await f.service.settled();
-  const workflow = (await f.service.skillCatalog(id)).entries.find(row => row.name === 'weekly');
-  assert.equal(workflow?.id, 'user-workflow/weekly');
-  assert.equal(workflow?.loaded, 0);
+  assert.equal(await selected(), undefined);
 });
 
 test('removing the last workspace in an import draft releases its names', { timeout: 60_000 }, async t => {

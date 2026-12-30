@@ -75,7 +75,7 @@ enum SlashMessagePlacement {
         guard command.source == "builtin" else { return .conditional }
         switch command.name.lowercased() {
         case "compact", "goal", "fusion", "init", "insights", "security-review", "team-onboarding": return .messages
-        case "help", "status", "usage", "cost", "stats", "recap", "context", "doctor", "model", "permissions", "effort", "fast", "theme", "config", "copy", "clear", "resume", "agents", "mcp", "skills", "tasks", "hooks", "files", "workflows", "export", "rename", "reload-skills", "reload-plugins", "autocompact", "brief", "diff", "output-style", "powerup", "stop": return .temporary
+        case "help", "status", "usage", "cost", "stats", "recap", "context", "doctor", "model", "permissions", "effort", "fast", "theme", "config", "copy", "clear", "resume", "agents", "mcp", "skills", "tasks", "hooks", "files", "export", "rename", "reload-skills", "reload-plugins", "autocompact", "brief", "diff", "output-style", "powerup", "stop": return .temporary
         default: return .conditional
         }
     }
@@ -402,7 +402,7 @@ struct SlashCommandOutputCard: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 LXIcon(
-                    name: output.isError ? .warning : .workflow,
+                    name: output.isError ? .warning : .branch,
                     size: 12,
                     color: output.isError ? t.danger : t.accent,
                     stroke: 1.8

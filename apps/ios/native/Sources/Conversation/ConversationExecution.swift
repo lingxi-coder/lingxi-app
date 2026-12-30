@@ -247,7 +247,7 @@ enum ConversationToolVerb: Equatable, Hashable {
 /// the legacy raw-tool fallback in one place.
 enum ConversationToolIcon: Equatable, Hashable {
     /// Mirrors the Rust `ToolIconDto` variants one-for-one.
-    case read, search, list, edit, terminal, globe, workflow, listChecks, sparkles, plug, output, stop, wrench
+    case read, search, list, edit, terminal, globe, agent, listChecks, sparkles, plug, output, stop, wrench
 
     static func resolve(verb: ConversationToolVerb?, tool: String) -> Self {
         if let verb {
@@ -259,7 +259,7 @@ enum ConversationToolIcon: Equatable, Hashable {
             case .output: return .output
             case .kill: return .stop
             case .fetch: return .globe
-            case .task: return .workflow
+            case .task: return .agent
             case .skill: return .sparkles
             case .todo: return .listChecks
             case .generic: break
@@ -271,7 +271,7 @@ enum ConversationToolIcon: Equatable, Hashable {
         if normalized.contains("read") || normalized.contains("file") || normalized.contains("grep") { return .read }
         if normalized.contains("search") || normalized.contains("documentation") || normalized.contains("docs") { return .search }
         if normalized.contains("write") || normalized.contains("create") || normalized.contains("edit") || normalized.contains("update") { return .edit }
-        if normalized.contains("task") || normalized.contains("agent") || normalized.contains("workflow") { return .workflow }
+        if normalized.contains("task") || normalized.contains("agent") { return .agent }
         if normalized.contains("skill") { return .sparkles }
         if normalized.contains("todo") || normalized.contains("plan") { return .listChecks }
         if normalized.contains("kill") || normalized.contains("stop") || normalized.contains("cancel") { return .stop }
@@ -481,8 +481,7 @@ struct ConversationAskQuestion: Equatable, Hashable {
     var sourceQuestionCodeUnits: [UInt16]? = nil
 }
 
-/// One background task announced by the engine — a Workflow build segment,
-/// a background bash job, … — the row the pinned tasks panel renders. Fed by
+/// Background task state comes from
 /// `TaskRow` (TaskList replies, which carry the description) and
 /// `TaskStatusChanged` pushes (which may arrive first — the panel shows the
 /// bare id until the row backfills). A failed row additionally carries the
@@ -503,9 +502,7 @@ struct BackgroundTaskSnapshot: Identifiable, Equatable, Hashable {
             }
         }
 
-        /// A paused workflow is durable checkpoint state awaiting an explicit
-        /// resume, not work that can make forward progress under an iOS
-        /// background assertion.
+        /// Paused tasks do not need an iOS background execution lease.
         var requiresExecutionLease: Bool {
             switch self {
             case .pending, .running: return true
@@ -519,9 +516,6 @@ struct BackgroundTaskSnapshot: Identifiable, Equatable, Hashable {
     /// Human-readable description; empty until a `TaskRow` supplies it.
     var descriptionText: String
     var status: Status
-    /// Host capability for paused workflows. Ordinary failed workflows never
-    /// receive this capability.
-    var canResume: Bool = false
     var startedAtMs: UInt64? = nil
     /// Terminal failure reason reported by the engine (`TaskRowDto.error` /
     /// `TaskStatusChanged.error`). Only a `.failed` row carries one; the panel
@@ -530,229 +524,7 @@ struct BackgroundTaskSnapshot: Identifiable, Equatable, Hashable {
     /// for a task whose origin session is no longer the visible one is dropped
     /// by design — the row list is how the user still learns why).
     var errorText: String? = nil
-    /// Structured Claude-style workflow progress for this task when the
-    /// engine exposes it as connection-scoped events.
-    var workflow: ConversationWorkflowRunSnapshot? = nil
     var taskType: String? = nil
-
-    var canResumeWorkflow: Bool {
-        canResume && (status == .paused || status == .failed)
-    }
-}
-
-enum WorkflowResumeState: Equatable {
-    case idle
-    case resuming(taskID: String)
-    case succeeded(taskID: String)
-    case failed(taskID: String, message: String)
-}
-
-enum ConversationWorkflowProgressKind: String, Equatable, Hashable {
-    case workflowPhase = "workflow_phase"
-    case workflowLog = "workflow_log"
-    case workflowAgent = "workflow_agent"
-}
-
-enum ConversationWorkflowAgentState: String, Equatable, Hashable {
-    case start
-    case progress
-    case done
-    case error
-    case cached
-
-    var isTerminal: Bool {
-        switch self {
-        case .done, .error, .cached:
-            return true
-        case .start, .progress:
-            return false
-        }
-    }
-
-    var isSuccessLike: Bool {
-        switch self {
-        case .done, .cached:
-            return true
-        case .start, .progress, .error:
-            return false
-        }
-    }
-
-    var label: String {
-        switch self {
-        case .start: return String(localized: "cron_status_queued")
-        case .progress: return String(localized: "chat_status_running")
-        case .done: return String(localized: "common_done")
-        case .error: return String(localized: "cron_error_section")
-        case .cached: return String(localized: "chat_workflow_agent_cached")
-        }
-    }
-}
-
-struct ConversationWorkflowProgressPayload: Equatable, Hashable {
-    var kind: ConversationWorkflowProgressKind
-    var index: UInt64?
-    var title: String?
-    var message: String?
-    var label: String?
-    var phaseIndex: UInt32?
-    var phaseTitle: String?
-    var agentId: String?
-    var agentType: String?
-    var model: String?
-    var fallbackModel: String?
-    var state: ConversationWorkflowAgentState?
-    var error: String?
-    var toolUseId: String?
-    var startedAtMs: UInt64?
-    var queuedAtMs: UInt64?
-    var lastProgressAtMs: UInt64?
-    var attempt: UInt32?
-    var lastAttemptReason: String?
-    var tokens: UInt64?
-    var toolCalls: UInt64?
-    var lastToolName: String?
-    var lastToolSummary: String?
-    var promptPreview: String?
-}
-
-struct ConversationWorkflowPhaseSnapshot: Identifiable, Equatable, Hashable {
-    let id: String
-    var index: UInt32?
-    var title: String
-    var label: String?
-    var message: String?
-    var updatedAtMs: UInt64?
-}
-
-struct ConversationWorkflowLogSnapshot: Identifiable, Equatable, Hashable {
-    let id: String
-    var phaseIndex: UInt32?
-    var phaseTitle: String?
-    var label: String?
-    var message: String?
-    var updatedAtMs: UInt64?
-}
-
-struct ConversationWorkflowAgentSnapshot: Identifiable, Equatable, Hashable {
-    let id: String
-    var index: UInt64
-    var title: String?
-    var message: String?
-    var label: String?
-    var phaseIndex: UInt32?
-    var phaseTitle: String?
-    var agentId: String?
-    var agentType: String?
-    var model: String?
-    var fallbackModel: String?
-    var state: ConversationWorkflowAgentState
-    var error: String?
-    var toolUseId: String?
-    var startedAtMs: UInt64?
-    var queuedAtMs: UInt64?
-    var lastProgressAtMs: UInt64?
-    var attempt: UInt32?
-    var lastAttemptReason: String?
-    var tokens: UInt64?
-    var toolCalls: UInt64?
-    var lastToolName: String?
-    var lastToolSummary: String?
-    var promptPreview: String?
-
-    var displayTitle: String {
-        if let title, !title.isEmpty { return title }
-        if let agentType, !agentType.isEmpty { return agentType }
-        if let agentId, !agentId.isEmpty { return agentId }
-        return String(localized: "chat_workflow_agent_fallback \(index + 1)")
-    }
-
-    var activityLine: String? {
-        if let error, !error.isEmpty { return error }
-        if let message, !message.isEmpty { return message }
-        if let lastToolSummary, !lastToolSummary.isEmpty { return lastToolSummary }
-        if let lastToolName, !lastToolName.isEmpty { return lastToolName }
-        if let label, !label.isEmpty { return label }
-        return nil
-    }
-
-    func durationMs(nowMs: UInt64) -> UInt64? {
-        let start = startedAtMs ?? queuedAtMs
-        guard let start else { return nil }
-        let end = state.isTerminal ? (lastProgressAtMs ?? nowMs) : nowMs
-        guard end >= start else { return nil }
-        return end - start
-    }
-}
-
-struct ConversationWorkflowRunSnapshot: Equatable, Hashable {
-    let taskId: String
-    var runId: String
-    var phases: [ConversationWorkflowPhaseSnapshot] = []
-    var logs: [ConversationWorkflowLogSnapshot] = []
-    var agents: [ConversationWorkflowAgentSnapshot] = []
-    var lastUpdatedAtMs: UInt64?
-
-    var totalAgents: Int { agents.count }
-    var queuedAgents: Int { agents.filter { $0.state == .start }.count }
-    var runningAgents: Int { agents.filter { $0.state == .progress }.count }
-    var succeededAgents: Int { agents.filter { $0.state.isSuccessLike }.count }
-    var failedAgents: Int { agents.filter { $0.state == .error }.count }
-    /// Compatibility spelling retained for callers that render a compact
-    /// success fraction. Errors are deliberately excluded.
-    var doneAgents: Int { succeededAgents }
-
-    var currentPhaseTitle: String? {
-        if let running = agents
-            .filter({ !$0.state.isTerminal })
-            .sorted(by: Self.agentSort)
-            .first,
-           let phaseTitle = running.phaseTitle ?? phase(for: running.phaseIndex)?.title,
-           !phaseTitle.isEmpty {
-            return phaseTitle
-        }
-        return sortedPhases.last?.title
-    }
-
-    var sortedPhases: [ConversationWorkflowPhaseSnapshot] {
-        phases.sorted { lhs, rhs in
-            switch (lhs.index, rhs.index) {
-            case let (left?, right?) where left != right:
-                return left < right
-            case (.some, .none):
-                return true
-            case (.none, .some):
-                return false
-            default:
-                return lhs.title.localizedCaseInsensitiveCompare(rhs.title) == .orderedAscending
-            }
-        }
-    }
-
-    var sortedAgents: [ConversationWorkflowAgentSnapshot] {
-        agents.sorted(by: Self.agentSort)
-    }
-
-    func phase(for index: UInt32?) -> ConversationWorkflowPhaseSnapshot? {
-        guard let index else { return nil }
-        return phases.first { $0.index == index }
-    }
-
-    static func agentSort(
-        _ lhs: ConversationWorkflowAgentSnapshot,
-        _ rhs: ConversationWorkflowAgentSnapshot
-    ) -> Bool {
-        switch (lhs.phaseIndex, rhs.phaseIndex) {
-        case let (left?, right?) where left != right:
-            return left < right
-        case (.some, .none):
-            return true
-        case (.none, .some):
-            return false
-        default:
-            return lhs.index < rhs.index
-        }
-    }
 }
 
 /// One pending interactive `AskUserQuestion` request — mirrors
@@ -922,7 +694,7 @@ extension ConversationToolTrace {
         tool.range(of: "^(Task_?(Create|Get|Update|List)|Todo_?Write|List_?Checks|update_plan)$", options: [.regularExpression, .caseInsensitive]) != nil
     }
 
-    var isTaskWorkflow: Bool {
+    var isTaskCoordination: Bool {
         func member(_ value: String) -> Bool {
             Self.isTaskProgressTool(value) || ["sendmessage", "send_message"].contains(value.lowercased())
         }
@@ -939,7 +711,7 @@ extension ConversationToolTrace {
               !["agent", "task", "spawn_agent", "fork_agent", "askuserquestion", "exitplanmode", "enterplanmode", "submitplan"].contains(name),
               !name.contains("permission") else { return nil }
         if name == "skill" || header?.verb == .skill { return "skill" }
-        if isTaskWorkflow { return "task-workflow" }
+        if isTaskCoordination { return "task-coordination" }
         if header?.verb == .task || header?.verb == .todo { return nil }
         if name.hasPrefix("mcp") { return tool }
         if let verb = header?.verb, verb != .generic { return String(describing: verb) }

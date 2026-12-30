@@ -105,7 +105,7 @@ final class RemoteControlTests: XCTestCase {
             })
         let permission = PermissionRequest(requestId: 1,
             kind: .toolUseConfirm(toolName: "tool", toolInputJson: "{}", defaultAllow: false),
-            worker: nil, owner: nil, suppressAlwaysAllowRule: true, autoModePrompt: nil)
+            worker: nil, owner: nil, suppressAlwaysAllowRule: true)
         let update = RemoteSessionUpdateFfi(
             sessionId: id, sessionMode: nil, phase: .live, error: nil, replace: true,
             messages: [], olderMessages: [], firstMessageIndex: 0, records: [],
@@ -147,7 +147,7 @@ final class RemoteControlTests: XCTestCase {
             })
         let permission = PermissionRequest(requestId: 7,
             kind: .toolUseConfirm(toolName: "tool", toolInputJson: "{}", defaultAllow: false),
-            worker: nil, owner: nil, suppressAlwaysAllowRule: true, autoModePrompt: nil)
+            worker: nil, owner: nil, suppressAlwaysAllowRule: true)
         remote.receive(RemoteSessionUpdateFfi(
             sessionId: id, sessionMode: nil, phase: .live, error: nil, replace: true,
             messages: [], olderMessages: [], firstMessageIndex: 0, records: [],
@@ -175,7 +175,7 @@ final class RemoteControlTests: XCTestCase {
             })
         let permission = PermissionRequest(requestId: 8,
             kind: .toolUseConfirm(toolName: "tool", toolInputJson: "{}", defaultAllow: false),
-            worker: nil, owner: nil, suppressAlwaysAllowRule: true, autoModePrompt: nil)
+            worker: nil, owner: nil, suppressAlwaysAllowRule: true)
         let update = RemoteSessionUpdateFfi(
             sessionId: id, sessionMode: nil, phase: .live, error: nil, replace: true,
             messages: [], olderMessages: [], firstMessageIndex: 0, records: [],
@@ -206,7 +206,7 @@ final class RemoteControlTests: XCTestCase {
                 })
             let permission = PermissionRequest(requestId: 8,
                 kind: .toolUseConfirm(toolName: "tool", toolInputJson: "{}", defaultAllow: false),
-                worker: nil, owner: nil, suppressAlwaysAllowRule: true, autoModePrompt: nil)
+                worker: nil, owner: nil, suppressAlwaysAllowRule: true)
             let update = RemoteSessionUpdateFfi(
                 sessionId: id, sessionMode: nil, phase: .live, error: nil, replace: true,
                 messages: [], olderMessages: [], firstMessageIndex: 0, records: [],
@@ -230,7 +230,7 @@ final class RemoteControlTests: XCTestCase {
         let id = "team-approval:" + String(repeating: "c", count: 32)
         let permission = PermissionRequest(requestId: 1,
             kind: .toolUseConfirm(toolName: "tool", toolInputJson: "{}", defaultAllow: false),
-            worker: nil, owner: nil, suppressAlwaysAllowRule: true, autoModePrompt: nil)
+            worker: nil, owner: nil, suppressAlwaysAllowRule: true)
         func update(mode: SessionModeDto? = nil, running: Bool = false,
                     turnId: UInt64? = nil, first: UInt64 = 0, hasOlder: Bool = false,
                     loadingOlder: Bool = false) -> RemoteSessionUpdateFfi {
@@ -575,7 +575,7 @@ final class RemoteControlTests: XCTestCase {
         let remote = RemoteConversationSource(hostID: host, sessionID: session, uid: "A")
         let permission = PermissionRequest(requestId: 42,
             kind: .toolUseConfirm(toolName: "Read", toolInputJson: "{}", defaultAllow: false),
-            worker: nil, owner: nil, suppressAlwaysAllowRule: true, autoModePrompt: nil)
+            worker: nil, owner: nil, suppressAlwaysAllowRule: true)
         func update(first: UInt64, base: [MessageDto]? = nil, older: [MessageDto] = [],
                     records: [RemoteSeqRecordFfi] = [], running: Bool = true) -> RemoteSessionUpdateFfi {
             RemoteSessionUpdateFfi(

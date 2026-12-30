@@ -31,7 +31,7 @@ internal enum class SettingsGroup(
     ),
     Connect("connect", R.string.settings_group_connect, R.string.settings_group_connect_summary, LXIconName.Plug,
         directRoute = SettingsRoutes.CONNECT),
-    Modes("modes", R.string.settings_group_modes, R.string.settings_group_modes_summary, LXIconName.Workflow),
+    Modes("modes", R.string.settings_group_modes, R.string.settings_group_modes_summary, LXIconName.Branch),
     Phone("phone", R.string.settings_group_phone, R.string.settings_group_phone_summary, LXIconName.Terminal),
     General("general", R.string.settings_group_general, R.string.settings_group_general_summary, LXIconName.Cog),
     Data("data", R.string.settings_group_data, R.string.settings_group_data_summary, LXIconName.Folder),

@@ -48,7 +48,7 @@ export { isPermissionModeId } from '@lingxi/electron/shared/permission';
 
 export { anchorTranscriptAgents, placeTranscriptAgents } from '@lingxi/electron/renderer/components/transcriptAgentPlacement';
 export type { AgentAnchors, AgentTranscriptRow } from '@lingxi/electron/renderer/components/transcriptAgentPlacement';
-export { isTaskProgressTool, isTaskWorkflowTool, transcriptToolKey } from '@lingxi/electron/renderer/model/toolGrouping';
+export { isTaskProgressTool, isTaskCoordinationTool, transcriptToolKey } from '@lingxi/electron/renderer/model/toolGrouping';
 export { AGENT_AVATARS, agentAvatarIndex, teamBotAvatarId } from '@lingxi/electron/renderer/components/agentAvatarArt';
 
 export { fileTypeIcon } from '@lingxi/electron/renderer/model/fileTypeIcon';

@@ -83,16 +83,6 @@ pub trait IosEventListener: Send + Sync {
     /// Swift host. Implementations enqueue onto the UI's event stream and return
     /// promptly — they must not block the engine turn loop.
     async fn on_event(&self, event: client::protocol::events::ClientEvent);
-
-    /// Deliver one structured workflow/subagent progress update without
-    /// reconstructing live state from transcript events.
-    async fn on_workflow_progress(
-        &self,
-        origin_session_id: String,
-        task_id: String,
-        run_id: String,
-        progress: client::protocol::listings::WorkflowProgressDto,
-    );
 }
 
 /// Flat cancellation error for the iOS-local `AudioService` callback.
@@ -225,18 +215,6 @@ pub(super) struct IosListenerBridge {
 impl ClientEventListener for IosListenerBridge {
     async fn on_event(&self, event: client::protocol::events::ClientEvent) {
         self.inner.on_event(event).await;
-    }
-
-    async fn on_workflow_progress(
-        &self,
-        origin_session_id: String,
-        task_id: String,
-        run_id: String,
-        progress: client::protocol::listings::WorkflowProgressDto,
-    ) {
-        self.inner
-            .on_workflow_progress(origin_session_id, task_id, run_id, progress)
-            .await;
     }
 }
 

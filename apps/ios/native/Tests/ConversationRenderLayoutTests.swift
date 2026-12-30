@@ -162,7 +162,7 @@ final class ConversationRenderLayoutTests: XCTestCase {
         XCTAssertEqual(ConversationToolIcon.resolve(verb: nil, tool: "unknown"), .wrench)
         XCTAssertEqual(ConversationToolIcon.resolve(verb: .read, tool: "Read"), .read)
         XCTAssertEqual(ConversationToolIcon.resolve(verb: .search, tool: "Search"), .search)
-        XCTAssertEqual(ConversationToolIcon.resolve(verb: .task, tool: "Task"), .workflow)
+        XCTAssertEqual(ConversationToolIcon.resolve(verb: .task, tool: "Task"), .agent)
         XCTAssertEqual(ConversationToolIcon.resolve(verb: .todo, tool: "Todo"), .listChecks)
         XCTAssertEqual(ConversationToolIcon.resolve(verb: .skill, tool: "Skill"), .sparkles)
         XCTAssertEqual(ConversationToolIcon.resolve(verb: .output, tool: "Output"), .output)

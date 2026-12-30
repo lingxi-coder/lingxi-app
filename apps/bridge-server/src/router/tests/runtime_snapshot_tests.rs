@@ -227,7 +227,7 @@ async fn runtime_snapshot_contains_all_live_task_kinds_and_terminal_rows() {
     let tasks = Arc::new(SnapshotTasks::default());
     *tasks.records.lock().unwrap() = [
         ("shell", "local_bash", "running"),
-        ("workflow", "local_workflow", "paused"),
+        ("agent", "local_agent", "paused"),
         ("fusion", "local_fusion", "pending"),
         ("done", "local_bash", "completed"),
     ]
@@ -261,9 +261,9 @@ async fn runtime_snapshot_contains_all_live_task_kinds_and_terminal_rows() {
         .collect::<Vec<_>>();
     let available = crate::router::FUSION_AVAILABLE;
     if available {
-        assert_eq!(task_ids, vec!["shell", "workflow", "fusion", "done"]);
+        assert_eq!(task_ids, vec!["shell", "agent", "fusion", "done"]);
     } else {
-        assert_eq!(task_ids, vec!["shell", "workflow", "done"]);
+        assert_eq!(task_ids, vec!["shell", "agent", "done"]);
         assert_eq!(tasks.records.lock().unwrap().len(), 4);
     }
     assert!(matches!(events.last(), Some(ClientEvent::TaskListComplete {

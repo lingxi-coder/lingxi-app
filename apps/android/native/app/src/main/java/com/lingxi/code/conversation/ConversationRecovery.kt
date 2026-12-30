@@ -545,10 +545,6 @@ internal class RecoveringConversationSource(
     override suspend fun snapshotForQueuedHandoff(): List<Message>? = retainedSource?.snapshotForQueuedHandoff()
     override fun hasQueuedTurnRecovery(): Boolean = retainedSource?.hasQueuedTurnRecovery() == true
 
-    override val workflowProgress: Flow<WorkflowProgressUpdate> = flow {
-        pendingSource.await()?.workflowProgress?.let { emitAll(it) }
-    }
-
     internal fun bindAudioOwner(owner: com.lingxi.code.voice.audio.AudioOwnerKey) {
         delegateScope.launch { pendingSource.await()?.bindAudioOwner(owner) }
     }

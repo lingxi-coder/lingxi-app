@@ -42,7 +42,6 @@ class TeamApprovalContentUiTest {
         rule.onNodeWithTag(UiTags.PERMISSION_ALLOW_ONCE).assertIsDisplayed().performClick()
         rule.onNodeWithTag(UiTags.PERMISSION_DENY).assertIsDisplayed().performClick()
         rule.onNodeWithTag(UiTags.PERMISSION_ALLOW_ALWAYS).assertDoesNotExist()
-        rule.onNodeWithTag(UiTags.PERMISSION_ALLOW_AUTO).assertDoesNotExist()
         rule.onNodeWithTag(UiTags.COMPOSER_SEND).assertDoesNotExist()
         rule.onNodeWithTag(UiTags.COMPOSER_STOP).assertDoesNotExist()
         rule.onNodeWithTag(UiTags.MODEL_PICKER_CHIP).assertDoesNotExist()

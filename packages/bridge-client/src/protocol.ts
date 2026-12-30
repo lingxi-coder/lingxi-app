@@ -75,7 +75,7 @@ export type {
 export const BRIDGE_PROTOCOL_VERSION = '0.2.0';
 
 /** `client-protocol` DTO contract version this SDK speaks. */
-export const CLIENT_PROTOCOL_VERSION = '34.0.0';
+export const CLIENT_PROTOCOL_VERSION = '35.0.0';
 
 /**
  * The largest single WebSocket frame the engine will read
@@ -690,7 +690,7 @@ export type ToolVerbDto =
 /** Stable semantic icon identity for one tool-call header. */
 export type ToolIconDto =
   | 'read' | 'search' | 'list' | 'edit' | 'terminal' | 'globe'
-  | 'workflow' | 'list_checks' | 'sparkles' | 'plug' | 'output'
+  | 'agent' | 'list_checks' | 'sparkles' | 'plug' | 'output'
   | 'stop' | 'wrench';
 
 /** A second header line with its own glyph, e.g. `$ cargo test`. */
@@ -908,11 +908,7 @@ export interface PermissionRequest {
   owner?: PermissionOwnerDto;
   /** True when the client must not offer or persist an always-allow rule. */
   suppress_always_allow_rule?: boolean;
-  /** Engine-computed Auto action; clients must not infer eligibility. */
-  auto_mode_prompt?: AutoModePromptDto;
 }
-
-export type AutoModePromptDto = 'workflow_bash';
 
 /** Immutable owner scope for a parked permission request. */
 export interface PermissionOwnerDto {

@@ -9,7 +9,6 @@ private actor AdminRoundtripListener: IosEventListener {
     private var events: [ClientEvent] = []
 
     func onEvent(event: ClientEvent) async { events.append(event) }
-    func onWorkflowProgress(originSessionId: String, taskId: String, runId: String, progress: WorkflowProgressDto) async {}
     func clear() { events.removeAll(keepingCapacity: true) }
     func pop() -> ClientEvent? { events.isEmpty ? nil : events.removeFirst() }
 }

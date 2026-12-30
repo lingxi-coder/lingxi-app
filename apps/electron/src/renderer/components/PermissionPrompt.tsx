@@ -137,7 +137,7 @@ export interface PermissionPromptProps {
   request: PermissionRequest | null;
   allowPersistentRules?: boolean;
   /** Approve the request (defaults to allow-once in the hook). */
-  onApprove(requestId: number, response: { type: 'allow_once' | 'allow_always' | 'allow_auto' }): void;
+  onApprove(requestId: number, response: { type: 'allow_once' | 'allow_always' }): void;
   /** Deny the request. */
   onDeny(requestId: number): void;
 }
@@ -153,16 +153,13 @@ export function PermissionPrompt({ request, onApprove, onDeny, allowPersistentRu
   const { title, summary, detail } = description;
   const worker = request.worker;
   const canChangePolicy = request.kind.type !== 'exit_plan_mode' && !request.suppress_always_allow_rule;
-  const showPersistentRule = canChangePolicy && allowPersistentRules && !request.auto_mode_prompt;
-  const showAutoMode = canChangePolicy && request.auto_mode_prompt === 'workflow_bash';
+  const showPersistentRule = canChangePolicy && allowPersistentRules;
   const elevatedRisk = request.kind.type === 'bypass_permissions_mode';
   const riskCopy = elevatedRisk
     ? tr('desktop_interaction_bypass_risk')
-    : showAutoMode
-      ? tr('desktop_interaction_auto_risk')
-      : showPersistentRule
-        ? tr('desktop_interaction_rule_risk')
-        : tr('permission_prompt_once_risk');
+    : showPersistentRule
+      ? tr('desktop_interaction_rule_risk')
+      : tr('permission_prompt_once_risk');
 
   const dialogVariables = {
     '--dialog-window': t.windowBg,
@@ -226,11 +223,6 @@ export function PermissionPrompt({ request, onApprove, onDeny, allowPersistentRu
           {showPersistentRule && (
             <DesktopDialogButton variant="secondary" onClick={() => onApprove(request.request_id, { type: 'allow_always' })}>
               {tr('desktop_interaction_allow_matching')}</DesktopDialogButton>
-          )}
-          {showAutoMode && (
-            <DesktopDialogButton variant="secondary" onClick={() => onApprove(request.request_id, { type: 'allow_auto' })}>
-              {tr('desktop_interaction_switch_auto')}
-            </DesktopDialogButton>
           )}
           <DesktopDialogButton variant="primary" onClick={() => onApprove(request.request_id, { type: 'allow_once' })}>
             {tr('permission_allow_once')}</DesktopDialogButton>

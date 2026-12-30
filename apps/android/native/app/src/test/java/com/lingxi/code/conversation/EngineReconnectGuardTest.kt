@@ -32,7 +32,7 @@ class EngineReconnectGuardTest {
             idle.copy(compaction = CompactionProgressUi(CompactionProgressStatus.Running)),
             idle.copy(activeBackgroundTaskIds = setOf("task")),
             idle.copy(backgroundTasks = mapOf("task" to BackgroundTaskUi(
-                "task", "shell", "Executing", TaskStatusDto.RUNNING, false, null))),
+                "task", "shell", "Executing", TaskStatusDto.RUNNING, null))),
             idle.copy(agentRun = AgentRunState(1, activeWorkers = 1)),
             idle.copy(cancellationInFlight = true),
             idle.copy(sessionTransitioning = true),
@@ -53,17 +53,14 @@ class EngineReconnectGuardTest {
             .blocksWorkspaceReplacement(false, replacePendingTransition = true))
     }
 
-    @Test fun taskWorkflowAndAgentStatusesBlockWorkspaceReplacementWithoutStreaming() {
+    @Test fun taskAndAgentStatusesBlockWorkspaceReplacementWithoutStreaming() {
         val states = listOf(
             idle.copy(backgroundTasks = mapOf("task" to BackgroundTaskUi(
-                "task", "agent", "Executing", TaskStatusDto.PENDING, false, null))),
-            idle.copy(workflowRuns = mapOf("run" to WorkflowRunUi("s", "task", "run"))),
+                "task", "agent", "Executing", TaskStatusDto.PENDING, null))),
             idle.copy(sessionAgents = listOf(SessionAgentUi("agent", "Agent", "worker", null, "working", null))),
         )
         states.forEach { assertTrue(it.blocksWorkspaceReplacement(false, replacePendingTransition = true)) }
         assertFalse(idle.copy(sessionAgents = listOf(SessionAgentUi("agent", "Agent", "worker", null, "completed", null)))
-            .blocksWorkspaceReplacement(false, replacePendingTransition = true))
-        assertFalse(idle.copy(workflowRuns = mapOf("run" to WorkflowRunUi("s", "task", "run", TaskStatusDto.COMPLETED)))
             .blocksWorkspaceReplacement(false, replacePendingTransition = true))
     }
 }

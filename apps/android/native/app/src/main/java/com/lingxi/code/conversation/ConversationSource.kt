@@ -94,10 +94,6 @@ interface ConversationSource {
         }
     }
 
-    /** Structured workflow/subagent updates, pushed directly by the engine. */
-    val workflowProgress: Flow<WorkflowProgressUpdate>
-        get() = emptyFlow()
-
     /** Submit a non-conversation protocol command through this source. */
     suspend fun submitClientCommand(command: ClientCommand) {}
 

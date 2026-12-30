@@ -100,10 +100,10 @@ git2 = { path = "../harness-runtime/third_party/git2-rs/git2" }`,
         title: t('Choose a composition profile', '选择组合配置'),
         bullets: [
           t('engine — enabled by default; exposes the shared Harness, builder, session handle, and execution components.', 'engine — 默认启用，提供 Harness、构建器、会话句柄和共享执行组件。'),
-          t('desktop — includes engine and desktop assembly, tools, client adapters, platform services, Fusion, workflow, and collaboration.', 'desktop — 包含 engine 及桌面组装、工具、客户端适配器、平台服务、Fusion、工作流与协作。'),
+          t('desktop — includes engine and desktop assembly, tools, client adapters, platform services, Fusion and collaboration.', 'desktop — 包含 engine 及桌面组装、工具、客户端适配器、平台服务、Fusion 与协作。'),
           t('mobile — includes engine and the shared iOS/Android Rust composition; the host supplies device and platform capabilities.', 'mobile — 包含 engine 及 iOS/Android 共享 Rust 组合；设备与平台能力由宿主注入。'),
           t('uniffi — includes mobile and native binding metadata. android-computer-use also includes mobile.', 'uniffi — 包含 mobile 及原生绑定元数据。android-computer-use 同样包含 mobile。'),
-          t('realtime-websocket — enables realtime WebSocket support in the model runtime. fusion, workflow, and collaboration can also be selected explicitly.', 'realtime-websocket — 启用模型运行时的实时 WebSocket 支持。fusion、workflow 和 collaboration 也可单独选择。'),
+          t('realtime-websocket — enables realtime WebSocket support in the model runtime. fusion and collaboration can also be selected explicitly.', 'realtime-websocket — 启用模型运行时的实时 WebSocket 支持。fusion 和 collaboration 也可单独选择。'),
         ],
         note: t(
           'The current Cargo feature is engine. Older README examples that call it core do not describe this revision; use the feature names in crates/runtime/Cargo.toml.',
@@ -588,8 +588,8 @@ async fn headless_prompt(
         title: t('Plugin components', '插件组件'),
         paragraphs: [
           t(
-            'The plugin crate exports PluginManifest, PluginComponents, PluginSource, PluginState, PluginManager, strict policy, trust, and discovery helpers. Declared components include commands, agents, skills, hooks, output styles, MCP servers, LSP servers, and workflows. The manager materializes these into the host’s registries.',
-            'plugin crate 导出 PluginManifest、PluginComponents、PluginSource、PluginState、PluginManager、严格策略、信任与发现辅助接口。可声明组件包括命令、智能体、skills、hooks、输出样式、MCP 服务器、LSP 服务器和工作流。管理器将其装配到宿主注册表。',
+            'The plugin crate exports PluginManifest, PluginComponents, PluginSource, PluginState, PluginManager, strict policy, trust, and discovery helpers. Declared components include commands, agents, skills, hooks, output styles, MCP servers and LSP servers. The manager materializes these into the host’s registries.',
+            'plugin crate 导出 PluginManifest、PluginComponents、PluginSource、PluginState、PluginManager、严格策略、信任与发现辅助接口。可声明组件包括命令、智能体、skills、hooks、输出样式、MCP 和 LSP 服务器。管理器将其装配到宿主注册表。',
           ),
           t(
             'The host supplies registry, filesystem, and related dependencies when constructing PluginManager. This is a companion crate interface; Harness does not expose a mutable plugin registry.',
@@ -902,7 +902,7 @@ mod lifecycle_example {
       id: 'teardown-recovery', title: t('Refresh and recover registry ownership', '更新注册表并恢复其归属'),
       paragraphs: [
         t('Enablement contributes components through the production manager; disabling must remove those exact contributions and stop owned workers. A DisablingFailed plugin stays visible to loaded_plugin_ids for retry, but is not authority for replaying a live Mod. Keep the failure and retry teardown before claiming the plugin is unloaded.', '启用经生产管理器贡献组件；禁用必须删除这些对应组件并停止所属 worker。DisablingFailed 插件继续出现在 loaded_plugin_ids 中以便重试，但不具备重放活动 Mod 的权限。保留失败并重试清理，之后才能宣称插件已卸载。'),
-        t('A refreshed MCP or LSP catalog is a live registry update, not a second builtin copy. Plugin-supplied workflows enter the same workflow registry used by the runtime launcher. Marketplace parsing, trust policy and successful runtime activation are separate checkpoints.', '更新后的 MCP 或 LSP 目录是活动注册表更新，不是复制一组内置工具。插件工作流进入运行时 launcher 使用的同一个工作流注册表。市场解析、信任策略与运行时成功激活是独立检查点。'),
+        t('A refreshed MCP or LSP catalog is a live registry update, not a second builtin copy. Marketplace parsing, trust policy and successful runtime activation are separate checkpoints.', '更新后的 MCP 或 LSP 目录是活动注册表更新，不是复制一组内置工具。市场解析、信任策略与运行时成功激活是独立检查点。'),
       ],
       code: [{ label: t('Plugin unit and LSP registration checks', '插件单元与 LSP 注册检查'), language: 'bash', verification: 'manual', code: 'cargo test --locked -p plugin --lib\ncargo test --locked -p lsp --test plugin_only_registration_test' }],
       note: t('Existing tests exercise component cleanup, failure retention and verified-plugin-only LSP registration. Installing an actual third-party package additionally requires host trust, transport and process cleanup acceptance.', '现有测试覆盖组件清理、失败保留及仅允许已验证插件注册 LSP。安装真实第三方包还需验收宿主信任、传输与进程清理。'),
@@ -1139,7 +1139,7 @@ fn completed_summary() -> ToolCallResult {
       id: 'permission-roundtrip', title: t('Complete the permission request round trip', '完成权限请求与响应闭环'),
       steps: [
         t('Receive the permission request from the host-owned PermissionRequestSink and store its connection-scoped request_id with the rendered card.', '从宿主持有的 PermissionRequestSink 接收权限请求，将连接级 request_id 与展示的卡片一起保存。'),
-        t('Display the requested operation and the engine-provided actions. Respect suppress_always_allow_rule and auto_mode_prompt; the client must not infer eligibility for broader permission.', '展示请求操作及引擎提供的动作。遵守 suppress_always_allow_rule 与 auto_mode_prompt，客户端不能自行推导更大权限的资格。'),
+        t('Display the requested operation and the engine-provided actions. Respect suppress_always_allow_rule. Only offer broader permissions when the engine allows them.', '展示请求操作及引擎提供的动作。遵守 suppress_always_allow_rule，只有引擎允许时才展示更大范围的授权选项。'),
         t('Send ApprovePermission or DenyPermission with that request_id through the connection that owns the parked request.', '通过持有该挂起请求的连接，发送带该 request_id 的 ApprovePermission 或 DenyPermission。'),
         t('Remove or settle the card when PermissionRequestResolved arrives. Approved, Denied, Cancelled and Expired are terminal states; a stale click can lose a race with cancellation.', '收到 PermissionRequestResolved 后移除或确定卡片状态。Approved、Denied、Cancelled 与 Expired 都是终态；过期点击可能在取消竞态中失效。'),
       ],

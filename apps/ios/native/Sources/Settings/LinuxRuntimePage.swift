@@ -430,7 +430,7 @@ struct LinuxRuntimePage: View {
 
     private var statusSection: some View {
         SettingsSection(label: String(localized: "settings_linux_section_status")) {
-            SettingsRow(icon: .workflow, iconColor: Color(srgb: 0.3503,0.6649,0.9741),
+            SettingsRow(icon: .branch, iconColor: Color(srgb: 0.3503,0.6649,0.9741),
                         label: String(localized: "settings_linux_current_backend"),
                         value: store.linuxRuntime.backend, chevron: false)
             SettingsRow(label: "Rootfs", sub: store.linuxRuntime.detail,

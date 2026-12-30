@@ -58,7 +58,7 @@ test('generic tool recognition preserves unknown fallback and explicit verbs', (
 
 
 test('engine semantic icons select Codex artwork including generic MCP tools', () => {
-  const icons = { read: 'file', search: 'search', list: 'list', edit: 'compose', terminal: 'terminal', globe: 'globe', workflow: 'workflow', list_checks: 'tasks', sparkles: 'spark', plug: 'plug', output: 'output', stop: 'stop', wrench: 'mcp-fallback' } as const;
+  const icons = { read: 'file', search: 'search', list: 'list', edit: 'compose', terminal: 'terminal', globe: 'globe', agent: 'agent', list_checks: 'tasks', sparkles: 'spark', plug: 'plug', output: 'output', stop: 'stop', wrench: 'mcp-fallback' } as const;
   for (const [semantic, expected] of Object.entries(icons)) {
     const item: ToolRunItem = { type: 'tool', id: semantic, tool: 'mcp__tools__custom', status: 'done', view: { verb: 'generic', icon: semantic as keyof typeof icons, label: semantic, title: semantic } };
     const render = (node: React.ReactElement) => renderToStaticMarkup(React.createElement(Theme.Provider, { value: tokens(false) }, node));

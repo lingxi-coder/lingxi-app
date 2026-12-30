@@ -3252,7 +3252,6 @@ internal fun RootScreen(
                     },
                     onAnswerQuestion = chatViewModel::answerQuestion,
                     onCancelQuestion = chatViewModel::cancelQuestion,
-                    onResumeWorkflow = chatViewModel::resumeWorkflow,
                     visualizationHost = visualizationHost,
                     localAppCardLinks = localAppCardLinks,
                     onVisualizationFollowup = chatViewModel::offerVisualizationFollowup,

@@ -1387,11 +1387,11 @@ export const settingsCatalog: Record<string, Record<string, string>> = {
     "ko": "Fusion 자동 사용"
   },
   "desktop_settings_3e0c173617": {
-    "zh-Hans": "允许 Agent 和工作流使用 Fusion",
-    "zh-Hant": "允許 Agent 與工作流程使用 Fusion",
-    "en": "Allow agents and workflows to use Fusion",
-    "ja": "AgentとワークフローでFusionを許可",
-    "ko": "Agent와 워크플로의 Fusion 사용 허용"
+    "zh-Hans": "允许 Agent 使用 Fusion",
+    "zh-Hant": "允許 Agent 使用 Fusion",
+    "en": "Allow agents to use Fusion",
+    "ja": "AgentでFusionを許可",
+    "ko": "Agent의 Fusion 사용 허용"
   },
   "desktop_settings_4dde14c665": {
     "zh-Hans": "适用于所有 Fusion 策略",

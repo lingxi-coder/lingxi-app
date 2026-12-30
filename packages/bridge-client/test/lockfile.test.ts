@@ -135,7 +135,7 @@ test('owner-only discovery reads a private lockfile and refuses unsafe file meta
 });
 
 test('client DTO protocol version tracks the source contract major', () => {
-  assert.equal(CLIENT_PROTOCOL_VERSION, '34.0.0');
+  assert.equal(CLIENT_PROTOCOL_VERSION, '35.0.0');
 });
 
 test('versionCompatible matches the Rust major-version rule (fail-closed)', () => {

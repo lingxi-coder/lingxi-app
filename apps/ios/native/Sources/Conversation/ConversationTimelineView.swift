@@ -629,7 +629,7 @@ private struct ConversationToolBatchRow: View {
 
     private var batchIcon: LXIconName {
         guard let first = tools.first else { return .sparkles }
-        if tools.allSatisfy({ $0.isTaskWorkflow }) { return .listChecks }
+        if tools.allSatisfy({ $0.isTaskCoordination }) { return .listChecks }
         return ToolDisplayText.icon(header: first.header, tool: first.tool)
     }
 }
@@ -777,7 +777,7 @@ enum ConversationDesktopTimeline {
             let done = calls.allSatisfy { $0.status == .completed }
             let label: String
             switch action {
-            case "task-workflow":
+            case "task-coordination":
                 label = String(localized: calls.allSatisfy { ConversationToolTrace.isTaskProgressTool($0.tool) }
                     ? "chat_tool_group_tasks" : "chat_tool_group_coordination")
             case "read", "update", "create", "search", "fetch", "shell", "image":
@@ -796,7 +796,7 @@ enum ConversationDesktopTimeline {
     }
 
     private static func summaryAction(_ trace: ConversationToolTrace) -> String {
-        if trace.isTaskWorkflow { return "task-workflow" }
+        if trace.isTaskCoordination { return "task-coordination" }
         let tool = trace.tool.lowercased()
         if isImageInspectionTool(trace.tool) { return "image" }
         switch trace.header?.verb {

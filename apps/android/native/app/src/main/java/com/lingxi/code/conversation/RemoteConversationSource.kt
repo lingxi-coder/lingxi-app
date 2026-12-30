@@ -597,7 +597,7 @@ class RemoteFeedMapper(
      */
     fun permissionPrompt(update: RemoteSessionUpdateFfi): PermissionPromptState? =
         update.pending.permissions.firstOrNull { it.kind !is PermissionKindDto.BypassPermissionsMode }?.let {
-            permissionRequestToPrompt(it, strings).copy(suppressAlwaysAllowRule = true, autoModePrompt = null)
+            permissionRequestToPrompt(it, strings).copy(suppressAlwaysAllowRule = true)
         }
 
     private fun readiness(update: RemoteSessionUpdateFfi): ExternalFeedItem.Readiness = when (update.phase) {

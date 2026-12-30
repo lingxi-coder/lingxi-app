@@ -136,13 +136,6 @@ pub struct TuiBuild {
     /// bridge pump. `TurnSender` is `Clone`, so cloning it here does not
     /// disturb the `BridgeOutputStream` that owns the original.
     pub turn_tx: tui_core::orchestrator_bridge::TurnSender,
-    /// Event-driven workflow lifecycle/progress feed. The TUI merges these
-    /// updates into `turn_tx`; this is deliberately separate from the
-    /// orchestrator output receiver so workflow pushes cannot be starved by a
-    /// slow transcript renderer.
-    pub workflow_events: Option<
-        tokio::sync::mpsc::UnboundedReceiver<harness_runtime::desktop::DesktopWorkflowEvent>,
-    >,
     /// (TUI-PERM) Receiver for the injected `TuiPermissionGate`'s exchanges.
     /// Threaded into `session::Runtime::with_permission_rx` so the TUI's
     /// permission pump drives the interactive dialog.
@@ -2154,15 +2147,16 @@ async fn build_runtime_for_tui_inner_with_parent_impl(
             .map_err(|error| error.to_string())
     });
     let resume_transcript_path = cfg.session_transcript_path.clone();
-    let mut runtime = build_cli_runtime_from_config(cfg, bridge, argv).await?;
+    let runtime = build_cli_runtime_from_config(cfg, bridge, argv).await?;
     bind_tui_permission_gate(&gate, &runtime);
     bridge_output.bind_plan_session(&runtime.orchestrator.session());
     #[cfg(test)]
-    {
+    let runtime = {
+        let mut runtime = runtime;
         runtime.test_home = test_home;
-    }
+        runtime
+    };
     auto_connect_ide_if_requested(argv, &runtime).await;
-    let workflow_events = runtime.workflow_events.take();
     crate::startup_trace::mark("tui_runtime_build_end");
     let settings = load_scoped_settings_at(&permission_paths.cwd, argv, flag_settings.as_ref());
     let company_announcements = settings.company_announcements;
@@ -2199,7 +2193,6 @@ async fn build_runtime_for_tui_inner_with_parent_impl(
         auto_available,
         bridge_rx,
         turn_tx,
-        workflow_events,
         permission_rx: perm_rx,
         ask_user_question_rx,
         computer_access_rx,
@@ -2679,20 +2672,12 @@ mod tests {
     }
 
     #[test]
-    fn cli_runtime_keeps_workflow_feed_and_watcher_until_shutdown() {
+    fn cli_runtime_keeps_settings_watcher_until_shutdown() {
         run_on_supported_runtime_stack(|| async {
             let home = tempfile::tempdir().unwrap();
             let cwd = tempfile::tempdir().unwrap();
-            let mut runtime = fixture_cli_runtime(home.path(), cwd.path()).await;
+            let runtime = fixture_cli_runtime(home.path(), cwd.path()).await;
 
-            // The TUI takes the sole receiver; the engine must retain its sender and
-            // the settings watcher while the session is mounted.
-            let mut workflow = runtime.workflow_events.take().expect("workflow feed");
-            assert!(runtime.workflow_events.take().is_none());
-            assert!(matches!(
-                workflow.try_recv(),
-                Ok(_) | Err(tokio::sync::mpsc::error::TryRecvError::Empty)
-            ));
             let watcher = runtime.settings_watcher.clone();
             assert!(watcher.task_count() > 0, "fixture home should be watched");
 
@@ -3739,14 +3724,14 @@ mod tests {
                 .as_deref(),
             Some(source)
         );
-        let inline = parse_flag_settings(Some(r#"{"workflowSizeGuideline":"large"}"#)).unwrap();
-        assert_eq!(inline.workflow_size_guideline.as_deref(), Some("large"));
+        let inline = parse_flag_settings(Some(r#"{"model":"large"}"#)).unwrap();
+        assert_eq!(inline.model.as_deref(), Some("large"));
 
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("flag-settings.json");
-        std::fs::write(&path, r#"{"workflowSizeGuideline":"small"}"#).unwrap();
+        std::fs::write(&path, r#"{"model":"small"}"#).unwrap();
         let from_file = parse_flag_settings(path.to_str()).unwrap();
-        assert_eq!(from_file.workflow_size_guideline.as_deref(), Some("small"));
+        assert_eq!(from_file.model.as_deref(), Some("small"));
     }
 
     #[test]

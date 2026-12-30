@@ -107,7 +107,7 @@
 - [会话标识与持久化存储](session-storage.md) — 理解 JSONL 图、稳定 UUID、冷恢复、分支及上下文压缩与对话存储回收的区别。
 - [工具、Skills、Hooks、MCP 与 LSP](extensions-lifecycle.md) — 经可信注册表发现扩展，并在激活、更新、调用和清理过程中保持权限归属。
 - [子 Agent 与后台任务](agents-background.md) — 区分前台与脱离前台工作中的 Agent 池准入、任务归属、邮箱交付与终态发布。
-- [Cron、Workflow 与 Fusion](automation-workflows-fusion.md) — 理解计划任务、脚本 Agent 编排及多模型证据工作的实际执行路径。
+- [Cron 与 Fusion](automation-workflows-fusion.md) — 理解计划任务及多模型证据工作的实际执行路径。
 - [附件、音频与实时宿主](multimodal-host.md) — 经显式供应商能力与原生资源负责人路由多模态输入和音频。
 - [内联可视化集成](runtime-visualization.md) — 发布不可变可视化 revision，并在 Electron、Android 与 iOS 中经同一授权服务挂载。
 - [系统架构与责任边界](system-overview.md) — 理解产品宿主、共享 Agent 运行时、模型 SDK 和本地执行层的关系，以及各层的责任与实现边界。

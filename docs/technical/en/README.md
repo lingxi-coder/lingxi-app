@@ -107,7 +107,7 @@ Bilingual system and SDK documentation for the current working tree. Generated f
 - [Session identity and durable storage](session-storage.md) — Understand JSONL graphs, stable UUIDs, cold restoration, forks and the difference between context compaction and transcript reclamation.
 - [Tools, skills, hooks, MCP and LSP](extensions-lifecycle.md) — Discover extensions through trusted registries and retain authority across activation, refresh, invocation and teardown.
 - [Subagents and background tasks](agents-background.md) — Separate agent-pool admission, task ownership, mailbox delivery and terminal publication across foreground and detached work.
-- [Cron, Workflow and Fusion](automation-workflows-fusion.md) — Understand the live execution paths for schedules, scripted agent orchestration and evidence-based multi-model work.
+- [Cron and Fusion](automation-workflows-fusion.md) — Understand the live execution paths for schedules and evidence-based multi-model work.
 - [Attachments, audio and realtime hosts](multimodal-host.md) — Route multimodal input and audio through explicit provider capability and native resource owners.
 - [Inline visualization integration](runtime-visualization.md) — Publish immutable visualization revisions and mount them through one shared authorized service on Electron, Android and iOS.
 - [System architecture & ownership](system-overview.md) — Follow the product hosts, shared Agent runtime, model SDK and local execution layer, with explicit ownership and implementation boundaries.

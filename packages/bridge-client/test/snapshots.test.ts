@@ -180,7 +180,6 @@ function validateTaskRow(v: unknown): void {
       isString(task['description']),
   );
   validateTaskStatus(task['status']);
-  if ('can_resume' in task) assert.ok(isBool(task['can_resume']));
   if ('started_at_ms' in task) assert.ok(isNumber(task['started_at_ms']));
   if ('error' in task) assert.ok(isString(task['error']));
   if ('stage' in task) assert.ok(isString(task['stage']));
@@ -209,7 +208,7 @@ const TOOL_VERBS = [
 ];
 
 const TOOL_ICONS = [
-  'read', 'search', 'list', 'edit', 'terminal', 'globe', 'workflow',
+  'read', 'search', 'list', 'edit', 'terminal', 'globe', 'agent',
   'list_checks', 'sparkles', 'plug', 'output', 'stop', 'wrench',
 ];
 
@@ -957,9 +956,6 @@ function validateCommand(name: string, v: unknown): void {
     case 'task_message':
       assert.ok(isString(o['task_id']) && isString(o['message']));
       break;
-    case 'resume_workflow':
-      assert.ok(isString(o['task_id']));
-      break;
     case 'update_settings':
       validateSettingsDestination(o['destination']);
       assert.ok(isString(o['patch_json']));
@@ -1560,14 +1556,6 @@ function validateEvent(name: string, v: unknown): void {
     case 'task_status_changed':
       assert.ok(isString(o['task_id']));
       validateTaskStatus(o['status']);
-      if ('origin_session_id' in o) assert.ok(isString(o['origin_session_id']));
-      break;
-    case 'workflow_resumed':
-      assert.ok(
-        isString(o['previous_task_id']) &&
-          isString(o['run_id']),
-      );
-      validateTaskRow(o['task']);
       if ('origin_session_id' in o) assert.ok(isString(o['origin_session_id']));
       break;
     case 'coordinator_status':

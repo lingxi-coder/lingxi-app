@@ -252,7 +252,7 @@ test('archive rechecks workers after cron cleanup before persisting its archive 
   } finally { resume.resolve(); await fixture.cleanup(); }
 });
 
-for (const taskType of ['local_bash', 'local_workflow', 'local_fusion']) {
+for (const taskType of ['local_bash', 'local_fusion']) {
   test(`${taskType} blocks archive, close, restart and real Git discard after the foreground ends`, async () => {
     const fixture = await hostFixture();
     const git = new GitService({ isBusy: () => fixture.manager.hasActiveWork(fixture.projectPath) });

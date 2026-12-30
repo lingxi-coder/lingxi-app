@@ -102,7 +102,7 @@ class AppFlowUiTest {
     }
 
     @Test
-    fun conversation_doesNotShowPrototypeWorkflowTabs() {
+    fun conversation_doesNotShowPrototypeTabs() {
         rule.onNodeWithText("理解需求").assertDoesNotExist()
         rule.onNodeWithText("检索 Claude iOS").assertDoesNotExist()
         rule.onNodeWithText("抽屉/侧栏组件").assertDoesNotExist()

@@ -279,7 +279,7 @@ pub enum TaskAction {
     Message { task_id: String, message: String },
     /// Stop the running background task with this 9-char id.
     Kill {
-        /// The `[bartwmdksf][0-9a-z]{8}` task id to stop.
+        /// The `[bartmdksfe][0-9a-z]{8}` task id to stop.
         task_id: String,
     },
 }
@@ -447,9 +447,7 @@ pub trait BottomPaneView: Renderable {
     /// Fold owner-managed live state into this view without reopening it.
     fn refresh_from_owner(&mut self, _update: OwnerViewUpdate) {}
 
-    /// Fold a pushed multi-agent lifecycle update into this view. Most views
-    /// are unrelated and keep the default no-op; workflow list/detail views
-    /// override it so an already-open `/workflows` screen stays live.
+    /// Fold a pushed multi-agent lifecycle update into this view.
     fn apply_multiagent_event(&mut self, _event: &tui_core::multiagent::MultiAgentEvent) {}
 
     /// Whether the status line (and the composer beneath) should still render

@@ -53,8 +53,7 @@
     "/terminal-setup": "Set up Shift+Enter for newlines",
     "/theme": "Change the theme",
     "/tui": "Set the terminal UI renderer (classic | fullscreen)",
-    "/usage": "Show session cost, plan usage, and activity stats",
-    "/workflows": "Browse running and completed workflows"
+    "/usage": "Show session cost, plan usage, and activity stats"
   },
   "hints": {
     "/add-dir": "<path>",
@@ -68,7 +67,7 @@
     "/config": "[key=value]",
     "/context": "[all]",
     "/copy": "",
-    "/effort": "[low|medium|high|xhigh|max|auto|ultracode [on|off]]",
+    "/effort": "[low|medium|high|xhigh|max|auto]",
     "/export": "[filename]",
     "/fast": "[on|off]",
     "/focus": "",

@@ -37,7 +37,7 @@ struct DesktopSettingsEntry: Identifiable {
         case "permissions": .check
         case "tools-agent": .wrench
         case "skills": .skill
-        case "hooks": .workflow
+        case "hooks": .branch
         case "diagnostics": .listChecks
         case "about": .book
         default: .cog

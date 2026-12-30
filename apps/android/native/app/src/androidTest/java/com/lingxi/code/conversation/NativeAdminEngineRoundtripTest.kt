@@ -42,7 +42,6 @@ class NativeAdminEngineRoundtripTest {
                 physicalMemoryBytes = 0u, hostEnvironment = null),
             listener = object : AndroidEventListener {
                 override suspend fun onEvent(event: ClientEvent) { events.trySend(event) }
-                override suspend fun onWorkflowProgress(originSessionId: String, taskId: String, runId: String, progress: WorkflowProgressDto) {}
             },
             mediaHost = AndroidNativeMediaHostProvider.get(context.applicationContext), share = AndroidShareAdapter(),
             location = AndroidLocationAdapter(), notifications = AndroidNotificationAdapter(), clipboard = AndroidClipboardAdapter(),

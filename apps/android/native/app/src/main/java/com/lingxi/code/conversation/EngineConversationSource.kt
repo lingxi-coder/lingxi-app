@@ -138,8 +138,6 @@ class EngineConversationSource internal constructor(
     private val mediaContextBindings: MediaAudioSessionContextBindings<MobileEngineHandle>,
     private val events: SharedFlow<ClientEvent>,
     private val eventRelay: LosslessEventRelay<ClientEvent>,
-    private val workflowEvents: SharedFlow<WorkflowProgressUpdate>,
-    private val workflowRelay: LosslessEventRelay<WorkflowProgressUpdate>,
     private val eventScope: CoroutineScope,
     private val permissions: MutableStateFlow<PermissionPromptState?>,
     private val permissionIngress: PermissionIngress,
@@ -388,7 +386,6 @@ class EngineConversationSource internal constructor(
     }
 
     override val clientEvents: Flow<ClientEvent> = events
-    override val workflowProgress: Flow<WorkflowProgressUpdate> = workflowEvents
 
     override fun queuedExecutorFor(event: ClientEvent): Long? = queuedTurns.executorFor(event)
     internal fun queuedOwnerFor(event: ClientEvent): Long? = queuedTurns.ownerFor(event)
@@ -947,8 +944,7 @@ class EngineConversationSource internal constructor(
         // Narrow `Cancel(turnId = null)` cancels the current turn (bindings doc:
         // "None cancels the current one"). The engine emits `TurnEnded`, which
         // flows back through the active `submit` stream as `ReplyEvent.End`.
-        // Do not clear permission UI speculatively here: a background workflow
-        // child can own the prompt while the main turn is being cancelled. The
+        // Do not clear permission UI speculatively here: a background agent can own the prompt while the main turn is being cancelled. The
         // correlated PermissionRequestResolved event is the only authority that
         // removes a parked request.
         // The host intentionally returns Ok for a stale id or when no turn is
@@ -978,7 +974,6 @@ class EngineConversationSource internal constructor(
         mediaContextBindings.close()
         ConversationHeadlessRecovery.unregister(recoverySpec.ownerKey, this)
         eventRelay.close()
-        workflowRelay.close()
         eventScope.cancel()
         runCatching { handle.destroy() }
     }
@@ -1146,7 +1141,6 @@ class EngineConversationSource internal constructor(
             // suspend behind a slow collector without ever stalling Rust's event
             // callback or dropping assistant text / terminal events.
             val eventScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-            val workflowRelay = LosslessEventRelay<WorkflowProgressUpdate>(eventScope)
             // Resolves user-facing copy in the app's actual selected language
             // (via Context.getString, so it honors AppLanguageStore's locale
             // wrap) for every non-Composable emission site below.
@@ -1160,7 +1154,7 @@ class EngineConversationSource internal constructor(
             // The head parked permission request. The engine's outbound
             // `AndroidPermissionSink.onRequest` pushes each request here (mapped
             // to the UI render model); PermissionIngress retains all concurrent
-            // workflow-child requests FIFO and advances this StateFlow when the
+            // child requests FIFO and advances this StateFlow when the
             // engine emits the correlated resolved event.
             val permissions = MutableStateFlow<PermissionPromptState?>(null)
             val permissionIngress = PermissionIngress(permissions, strings)
@@ -1342,16 +1336,6 @@ class EngineConversationSource internal constructor(
                                 eventScope.launch { sourceReady.await().repairQueuedDelivery() }
                             }
                         },
-                        onWorkflowProgress = { originSessionId, taskId, runId, progress ->
-                            workflowRelay.send(
-                                WorkflowProgressUpdate(
-                                    originSessionId = originSessionId,
-                                    taskId = taskId,
-                                    runId = runId,
-                                    progress = progress,
-                                ),
-                            )
-                        },
                         onPermission = { request ->
                             permissionIngress.publish(request)
                         },
@@ -1362,7 +1346,6 @@ class EngineConversationSource internal constructor(
                     ConversationHeadlessRecovery.releaseUiReservation(recoverySpec.ownerKey)
                 }
                 eventRelay.close()
-                workflowRelay.close()
                 eventScope.cancel()
                 return UnavailableConversationSource(
                     context.getString(R.string.chat_engine_build_failed),
@@ -1391,7 +1374,6 @@ class EngineConversationSource internal constructor(
                 runCatching { handle.destroy() }
                 if (reuseProcessSource) ConversationHeadlessRecovery.releaseUiReservation(recoverySpec.ownerKey)
                 eventRelay.close()
-                workflowRelay.close()
                 eventScope.cancel()
                 return UnavailableConversationSource(failure.message ?: context.getString(R.string.chat_engine_build_failed))
             }
@@ -1452,8 +1434,6 @@ class EngineConversationSource internal constructor(
                 mediaContextBindings = mediaContextBindings,
                 events = eventRelay.events,
                 eventRelay = eventRelay,
-                workflowEvents = workflowRelay.events,
-                workflowRelay = workflowRelay,
                 eventScope = eventScope,
                 permissions = permissions,
                 permissionIngress = permissionIngress,

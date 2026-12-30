@@ -51,12 +51,6 @@ final class EngineListener: IosEventListener, @unchecked Sendable {
     private enum PendingItem: Sendable {
         case event(ClientEvent)
         case permission(PermissionRequest)
-        case workflowProgress(
-            originSessionId: String,
-            taskId: String,
-            runId: String,
-            progress: WorkflowProgressDto
-        )
     }
 
     /// Keep actual event boundaries. In particular every text delta has its
@@ -105,7 +99,7 @@ final class EngineListener: IosEventListener, @unchecked Sendable {
             readOffset += count + 8
             return record
         }
-        static func encode(_ item: PendingItem) throws -> Data {
+        static func encode(_ item: PendingItem) -> Data {
             var buffer = [UInt8]()
             switch item {
             case .event(let event):
@@ -114,10 +108,6 @@ final class EngineListener: IosEventListener, @unchecked Sendable {
             case .permission(let request):
                 buffer.append(1)
                 FfiConverterTypePermissionRequest.write(request, into: &buffer)
-            case let .workflowProgress(session, task, run, progress):
-                buffer.append(2)
-                FfiConverterTypeWorkflowProgressDto.write(progress, into: &buffer)
-                buffer.append(contentsOf: try JSONEncoder().encode([session, task, run]))
             }
             return Data(buffer)
         }
@@ -126,11 +116,6 @@ final class EngineListener: IosEventListener, @unchecked Sendable {
             switch data.first {
             case 0: return .event(try FfiConverterTypeClientEvent.read(from: &input))
             case 1: return .permission(try FfiConverterTypePermissionRequest.read(from: &input))
-            case 2:
-                let progress = try FfiConverterTypeWorkflowProgressDto.read(from: &input)
-                let keys = try JSONDecoder().decode([String].self, from: data[input.offset...])
-                guard keys.count == 3 else { throw CocoaError(.fileReadCorruptFile) }
-                return .workflowProgress(originSessionId: keys[0], taskId: keys[1], runId: keys[2], progress: progress)
             default: throw CocoaError(.fileReadCorruptFile)
             }
         }
@@ -206,21 +191,6 @@ final class EngineListener: IosEventListener, @unchecked Sendable {
         enqueue(.permission(request))
     }
 
-    func onWorkflowProgress(
-        originSessionId: String,
-        taskId: String,
-        runId: String,
-        progress: WorkflowProgressDto
-    ) async {
-        if enqueue(.workflowProgress(
-            originSessionId: originSessionId,
-            taskId: taskId,
-            runId: runId,
-            progress: progress
-        )) { await waitUntilIdle() }
-    }
-
-
     /// Wait for all callbacks enqueued before this call to be applied. This
     /// is also used by durable reattach so terminal recovery state is seen
     /// before replay envelopes can project onto the restored transcript.
@@ -249,7 +219,7 @@ final class EngineListener: IosEventListener, @unchecked Sendable {
         // earlier input. Queue order is established by admission under the lock.
         let encoded: Data?
         if case .event(.textDelta) = item { encoded = nil }
-        else { encoded = try? Overflow.encode(item) }
+        else { encoded = Overflow.encode(item) }
         queueLock.lock()
         guard !detached else { queueLock.unlock(); return false }
         let size: Int
@@ -401,13 +371,6 @@ final class EngineListener: IosEventListener, @unchecked Sendable {
             case let .permission(request):
                 guard !resolvedPermissionIDs.contains(request.requestId) else { continue }
                 source.enqueuePermission(request)
-            case let .workflowProgress(originSessionId, taskId, runId, progress):
-                source.applyWorkflowProgress(
-                    originSessionId: originSessionId,
-                    taskId: taskId,
-                    runId: runId,
-                    progress: progress
-                )
             }
         }
 

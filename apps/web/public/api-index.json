@@ -7,8 +7,8 @@
       "revision": "9ca485d48fd28ce33f31a64bfe6ebf273e814b18",
       "sourceUrl": "https://github.com/lingxi-coder/harness-runtime",
       "published": true,
-      "dirty": false,
-      "treeFingerprint": "sha256:90a19466978b7e5c2e433fb24c28d72b534a693d5153dfc1966bef74f5182a48",
+      "dirty": true,
+      "treeFingerprint": "sha256:1cb47eabb8a7a1de9f1e52601d605dc02b6dba8c3956586492d5d883632802aa",
       "productPinnedRevision": "9ca485d48fd28ce33f31a64bfe6ebf273e814b18"
     },
     {
@@ -34,8 +34,8 @@
       "revision": "9b21fc4d2fbf161af2477844f53059e752499413",
       "sourceUrl": "https://github.com/lingxi-coder/lingxi-app",
       "published": true,
-      "dirty": false,
-      "treeFingerprint": "sha256:ad02e7f2e88796add3edb801362103047ab4194c2a27657006c7b0cacffe37fc"
+      "dirty": true,
+      "treeFingerprint": "sha256:861eafd3316f14c2be875a91fb4dbb7c3db371636d5455931a73d88514577498"
     }
   ],
   "entries": [
@@ -280,17 +280,6 @@
       "line": 240,
       "sourceState": "committed",
       "url": "https://github.com/lingxi-coder/lingxi-app/blob/9b21fc4d2fbf161af2477844f53059e752499413/packages/bridge-client/src/protocol.ts#L240"
-    },
-    {
-      "sdk": "bridge",
-      "name": "AutoModePromptDto",
-      "kind": "type",
-      "signature": "export type AutoModePromptDto = 'workflow_bash';",
-      "summary": "",
-      "file": "packages/bridge-client/src/protocol.ts",
-      "line": 915,
-      "sourceState": "committed",
-      "url": "https://github.com/lingxi-coder/lingxi-app/blob/9b21fc4d2fbf161af2477844f53059e752499413/packages/bridge-client/src/protocol.ts#L915"
     },
     {
       "sdk": "bridge",
@@ -1055,12 +1044,11 @@
       "sdk": "bridge",
       "name": "CLIENT_PROTOCOL_VERSION",
       "kind": "const",
-      "signature": "export const CLIENT_PROTOCOL_VERSION = '34.0.0';",
+      "signature": "export const CLIENT_PROTOCOL_VERSION = '35.0.0';",
       "summary": "`client-protocol` DTO contract version this SDK speaks.",
       "file": "packages/bridge-client/src/protocol.ts",
       "line": 78,
-      "sourceState": "committed",
-      "url": "https://github.com/lingxi-coder/lingxi-app/blob/9b21fc4d2fbf161af2477844f53059e752499413/packages/bridge-client/src/protocol.ts#L78"
+      "sourceState": "working-tree"
     },
     {
       "sdk": "bridge",
@@ -2870,12 +2858,11 @@
       "sdk": "bridge",
       "name": "ToolIconDto",
       "kind": "type",
-      "signature": "export type ToolIconDto =\n  | 'read' | 'search' | 'list' | 'edit' | 'terminal' | 'globe'\n  | 'workflow' | 'list_checks' | 'sparkles' | 'plug' | 'output'\n  | 'stop' | 'wrench';",
+      "signature": "export type ToolIconDto =\n  | 'read' | 'search' | 'list' | 'edit' | 'terminal' | 'globe'\n  | 'agent' | 'list_checks' | 'sparkles' | 'plug' | 'output'\n  | 'stop' | 'wrench';",
       "summary": "Stable semantic icon identity for one tool-call header.",
       "file": "packages/bridge-client/src/protocol.ts",
       "line": 691,
-      "sourceState": "committed",
-      "url": "https://github.com/lingxi-coder/lingxi-app/blob/9b21fc4d2fbf161af2477844f53059e752499413/packages/bridge-client/src/protocol.ts#L691"
+      "sourceState": "working-tree"
     },
     {
       "sdk": "bridge",
@@ -4243,17 +4230,6 @@
     },
     {
       "sdk": "harness",
-      "name": "AutoModePromptDto",
-      "kind": "enum",
-      "signature": "pub enum AutoModePromptDto",
-      "summary": "Stable wire description of an engine-approved Auto prompt action.",
-      "file": "crates/client/src/protocol/permission.rs",
-      "line": 67,
-      "sourceState": "committed",
-      "url": "https://github.com/lingxi-coder/harness-runtime/blob/9ca485d48fd28ce33f31a64bfe6ebf273e814b18/crates/client/src/protocol/permission.rs#L67"
-    },
-    {
-      "sdk": "harness",
       "name": "BASE_THEME_NAMES",
       "kind": "const",
       "signature": "pub const BASE_THEME_NAMES: [&str; 6] = [\n    \"dark\",\n    \"light\",\n    \"light-daltonized\",\n    \"dark-daltonized\",\n    \"light-ansi\",\n    \"dark-ansi\",\n];",
@@ -4784,12 +4760,11 @@
       "sdk": "harness",
       "name": "CLIENT_PROTOCOL_VERSION",
       "kind": "const",
-      "signature": "pub const CLIENT_PROTOCOL_VERSION: &str = \"34.0.0\";",
+      "signature": "pub const CLIENT_PROTOCOL_VERSION: &str = \"35.0.0\";",
       "summary": "The client::protocol contract version, pinned for the M10 foundation (decision §0.10). A change here is a deliberate, reviewed bump.",
       "file": "crates/client/src/protocol/version.rs",
-      "line": 198,
-      "sourceState": "committed",
-      "url": "https://github.com/lingxi-coder/harness-runtime/blob/9ca485d48fd28ce33f31a64bfe6ebf273e814b18/crates/client/src/protocol/version.rs#L198"
+      "line": 201,
+      "sourceState": "working-tree"
     },
     {
       "sdk": "harness",
@@ -4845,17 +4820,6 @@
       "line": 54,
       "sourceState": "committed",
       "url": "https://github.com/lingxi-coder/harness-runtime/blob/9ca485d48fd28ce33f31a64bfe6ebf273e814b18/crates/client/src/adapter/listener.rs#L54"
-    },
-    {
-      "sdk": "harness",
-      "name": "ClientEventListener::on_workflow_progress",
-      "kind": "method",
-      "signature": "async fn on_workflow_progress(\n        &self,\n        _origin_session_id: String,\n        _task_id: String,\n        _run_id: String,\n        _progress: WorkflowProgressDto,\n    );",
-      "summary": "Deliver one structured workflow progress update directly to the host.",
-      "file": "crates/client/src/adapter/listener.rs",
-      "line": 62,
-      "sourceState": "committed",
-      "url": "https://github.com/lingxi-coder/harness-runtime/blob/9ca485d48fd28ce33f31a64bfe6ebf273e814b18/crates/client/src/adapter/listener.rs#L62"
     },
     {
       "sdk": "harness",
@@ -10755,17 +10719,6 @@
     },
     {
       "sdk": "harness",
-      "name": "PluginManager::shares_plugin_workflows",
-      "kind": "method",
-      "signature": "pub fn shares_plugin_workflows(\n        &self,\n        registry: &Arc<workflow::PluginWorkflowRegistry>,\n    ) -> bool",
-      "summary": "Composition-test seam for confirming consumers share one live workflow registry allocation.",
-      "file": "crates/plugin/src/manager.rs",
-      "line": 665,
-      "sourceState": "committed",
-      "url": "https://github.com/lingxi-coder/harness-runtime/blob/9ca485d48fd28ce33f31a64bfe6ebf273e814b18/crates/plugin/src/manager.rs#L665"
-    },
-    {
-      "sdk": "harness",
       "name": "PluginManager::with_agent_catalog",
       "kind": "method",
       "signature": "pub fn with_agent_catalog(mut self, catalog: Arc<RwLock<Vec<agent::AgentDefinition>>>) -> Self",
@@ -10873,17 +10826,6 @@
       "line": 705,
       "sourceState": "committed",
       "url": "https://github.com/lingxi-coder/harness-runtime/blob/9ca485d48fd28ce33f31a64bfe6ebf273e814b18/crates/plugin/src/manager.rs#L705"
-    },
-    {
-      "sdk": "harness",
-      "name": "PluginManager::with_plugin_workflows",
-      "kind": "method",
-      "signature": "pub fn with_plugin_workflows(\n        mut self,\n        registry: Arc<workflow::PluginWorkflowRegistry>,\n    ) -> Self",
-      "summary": "Share the host's live plugin-workflow registry with the plugin lifecycle. The SAME `Arc` must also be handed to `tool_workflow::WorkflowTool::with_plugin_workflows` and `tasks::handlers::local_workflow::LocalWorkflowHandler::with_plugin_workflows` so a plugin's saved workflow, once materialized here, is resolvable by name through the SAME `Workflow` tool call and `workflow()` nested-call path as a built-in/project/user workflow.",
-      "file": "crates/plugin/src/manager.rs",
-      "line": 653,
-      "sourceState": "committed",
-      "url": "https://github.com/lingxi-coder/harness-runtime/blob/9ca485d48fd28ce33f31a64bfe6ebf273e814b18/crates/plugin/src/manager.rs#L653"
     },
     {
       "sdk": "harness",
@@ -12517,12 +12459,11 @@
       "sdk": "harness",
       "name": "RESTRICTED_DEFAULT_BUILTIN_DENY",
       "kind": "const",
-      "signature": "pub const RESTRICTED_DEFAULT_BUILTIN_DENY: &[&str] = &[\n    \"Agent\",\n    \"Bash\",\n    \"CronCreate\",\n    \"PowerShell\",\n    \"REPL\",\n    \"RemoteTrigger\",\n    \"WebFetch\",\n    \"Workflow\",\n];",
+      "signature": "pub const RESTRICTED_DEFAULT_BUILTIN_DENY: &[&str] = &[\n    \"Agent\",\n    \"Bash\",\n    \"CronCreate\",\n    \"PowerShell\",\n    \"REPL\",\n    \"RemoteTrigger\",\n    \"WebFetch\",\n];",
       "summary": "Built-in tools that can execute commands/code, plus WebFetch's explicitly restricted network surface. Dynamic MCP/LSP/plugin tools are intentionally left alone; they have their own policy/provenance controls.",
       "file": "crates/tool-api/src/registry.rs",
       "line": 33,
-      "sourceState": "committed",
-      "url": "https://github.com/lingxi-coder/harness-runtime/blob/9ca485d48fd28ce33f31a64bfe6ebf273e814b18/crates/tool-api/src/registry.rs#L33"
+      "sourceState": "working-tree"
     },
     {
       "sdk": "harness",
@@ -16497,17 +16438,6 @@
     },
     {
       "sdk": "harness",
-      "name": "validated_plugin_workflows",
-      "kind": "fn",
-      "signature": "pub async fn validated_plugin_workflows(\n    manifest: &PluginManifest,\n    install_dir: &Path,\n) -> Vec<workflow::PluginWorkflowEntry>",
-      "summary": "Shared by metadata-only discovery and live installation.",
-      "file": "crates/plugin/src/manager.rs",
-      "line": 2533,
-      "sourceState": "committed",
-      "url": "https://github.com/lingxi-coder/harness-runtime/blob/9ca485d48fd28ce33f31a64bfe6ebf273e814b18/crates/plugin/src/manager.rs#L2533"
-    },
-    {
-      "sdk": "harness",
       "name": "ValidationError",
       "kind": "struct",
       "signature": "pub struct ValidationError(\n    /// Human-readable validation error message as an exact root-string source.\n    pub Utf16JsonProjection,\n);",
@@ -16604,17 +16534,6 @@
       "line": 129,
       "sourceState": "committed",
       "url": "https://github.com/lingxi-coder/harness-runtime/blob/9ca485d48fd28ce33f31a64bfe6ebf273e814b18/crates/client/src/protocol/permission.rs#L129"
-    },
-    {
-      "sdk": "harness",
-      "name": "WorkflowProgressDto",
-      "kind": "struct",
-      "signature": "pub struct WorkflowProgressDto",
-      "summary": "Connection-scoped live workflow/subagent progress row.",
-      "file": "crates/client/src/protocol/listings.rs",
-      "line": 540,
-      "sourceState": "committed",
-      "url": "https://github.com/lingxi-coder/harness-runtime/blob/9ca485d48fd28ce33f31a64bfe6ebf273e814b18/crates/client/src/protocol/listings.rs#L540"
     },
     {
       "sdk": "harness",

@@ -37,7 +37,7 @@ function snapshot(tasks: ClientEvent[] = []): ClientEvent[] {
   ];
 }
 
-for (const type of ['local_bash', 'local_workflow', 'local_fusion', 'local_agent']) {
+for (const type of ['local_bash', 'local_fusion', 'local_agent']) {
   test(`${type} guards survive foreground completion and release on terminal task status`, () => {
     const tracker = new GitActivityTracker();
     for (const status of ['pending', 'running', 'paused'] as const) {
@@ -84,7 +84,7 @@ test('unrelated or malformed SDK lifecycle records do not release task ownership
 test('ordinary filtered or failed task lists cannot clear missing live tasks', () => {
   const tracker = new GitActivityTracker();
   tracker.accept(taskRow('shell'));
-  tracker.accept(taskRow('other', 'local_workflow', 'completed'));
+  tracker.accept(taskRow('other', 'local_agent', 'completed'));
   tracker.accept({ type: 'task_list_complete', request_id: 'filtered-list', active_count: 0 });
   tracker.accept({ type: 'session_agent_list', session_id: 's', agents: [] });
   tracker.accept({ type: 'coordinator_status', active_workers: 0 });
@@ -100,16 +100,11 @@ test('ordinary filtered or failed task lists cannot clear missing live tasks', (
 
 test('authoritative task snapshots retain live tasks and independent coordinator ownership', () => {
   const tracker = new GitActivityTracker();
-  tracker.replaceSnapshot(snapshot([taskRow('workflow', 'local_workflow')]));
+  tracker.replaceSnapshot(snapshot([taskRow('agent', 'local_agent')]));
   assert.equal(tracker.active, true);
   tracker.accept({ type: 'coordinator_status', active_workers: 1 });
-  tracker.accept(lifecycle('workflow', 'task_notification', { status: 'completed' }));
+  tracker.accept(lifecycle('agent', 'task_notification', { status: 'completed' }));
   assert.equal(tracker.active, true);
   tracker.accept({ type: 'coordinator_status', active_workers: 0 });
   assert.equal(tracker.active, false);
-  tracker.accept(taskRow('previous', 'local_workflow', 'paused'));
-  tracker.accept({ type: 'workflow_resumed', previous_task_id: 'previous', run_id: 'new-run',
-    task: { task_id: 'next', task_type: 'local_workflow', description: 'next run', status: { type: 'running' } } });
-  tracker.accept({ type: 'task_status_changed', task_id: 'next', status: { type: 'completed' } });
-  assert.equal(tracker.active, false, 'resuming transfers ownership away from the old paused run');
 });

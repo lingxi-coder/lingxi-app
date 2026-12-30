@@ -46,7 +46,6 @@ struct ConversationSummarySheet: View {
     let session: SessionRef
     let selectedAgentID: String
     let onSelectAgent: (String) -> Void
-    let onResumeWorkflow: (String) -> Void
     @ObservedObject private var convo: ConversationModel
 
     init(
@@ -54,14 +53,12 @@ struct ConversationSummarySheet: View {
         session: SessionRef,
         source: any ConversationSource,
         selectedAgentID: String,
-        onSelectAgent: @escaping (String) -> Void,
-        onResumeWorkflow: @escaping (String) -> Void
+        onSelectAgent: @escaping (String) -> Void
     ) {
         self.category = category
         self.session = session
         self.selectedAgentID = selectedAgentID
         self.onSelectAgent = onSelectAgent
-        self.onResumeWorkflow = onResumeWorkflow
         self.convo = source.model
     }
 
@@ -264,52 +261,12 @@ struct ConversationSummarySheet: View {
                         .foregroundStyle(t.danger)
                         .lineLimit(3)
                 }
-                resumeFailure(for: task.id)
             }
             Spacer(minLength: 0)
-            if task.canResumeWorkflow {
-                Button {
-                    onResumeWorkflow(task.id)
-                } label: {
-                    if isResuming(task.id) {
-                        ProgressView().controlSize(.small)
-                    } else {
-                        Label {
-                            Text("chat_workflow_resume")
-                        } icon: {
-                            Image(systemName: "play.fill")
-                        }
-                        .font(.system(size: 11.5, weight: .medium))
-                    }
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(t.accent)
-                .disabled(isResuming(task.id))
-                .accessibilityIdentifier("conversation.summary.resume.\(task.id)")
-            }
         }
         .padding(10)
         .background(t.surface, in: .rect(cornerRadius: 12))
         .overlay { RoundedRectangle(cornerRadius: 12).stroke(t.border, lineWidth: 0.7) }
-    }
-
-    private func isResuming(_ taskID: String) -> Bool {
-        if case let .resuming(activeTaskID) = convo.workflowResumeState {
-            return activeTaskID == taskID
-        }
-        return false
-    }
-
-    @ViewBuilder
-    private func resumeFailure(for taskID: String) -> some View {
-        if case let .failed(failedTaskID, message) = convo.workflowResumeState,
-           failedTaskID == taskID,
-           !message.isEmpty {
-            Text(message)
-                .font(.system(size: 11))
-                .foregroundStyle(t.danger)
-                .lineLimit(3)
-        }
     }
 
     private var resourcesContent: some View {

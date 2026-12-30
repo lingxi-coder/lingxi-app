@@ -741,7 +741,6 @@ final class EngineConversationSource: ConversationSource {
         model.pendingPermissions = update.pending.permissions.map { request in
             var request = request
             request.suppressAlwaysAllowRule = true
-            request.autoModePrompt = nil
             return PendingPermission(request: request)
         }
         model.pendingQuestions = update.pending.questions.map(Self.pendingQuestion(from:))
@@ -1000,7 +999,6 @@ final class EngineConversationSource: ConversationSource {
         model.planTasks = []
         model.expandedToolCalls = []
         model.backgroundTasks = []
-        model.workflowResumeState = .idle
     }
 
     private func invalidateTurnContext() {
@@ -1430,7 +1428,7 @@ final class EngineConversationSource: ConversationSource {
     }
 
     /// Settle only the main run correlated with the durable recovery. A
-    /// replay can contain tool/run envelopes from another workflow task;
+    /// replay can contain tool/run envelopes from another background task;
     /// those rows and their background lease must remain untouched. The
     /// guard is also important because `finishActiveRun` would otherwise
     /// create a synthetic run while a recovery snapshot has no main run.
@@ -1498,7 +1496,7 @@ final class EngineConversationSource: ConversationSource {
     private func acceptTurnEvent(_ event: ClientEvent) -> Bool {
         switch event {
         case .askUserQuestion, .askUserQuestionResolved, .permissionRequestResolved,
-             .taskStatusChanged, .taskRow, .workflowResumed, .planUpdated, .coordinatorStatus,
+             .taskStatusChanged, .taskRow, .planUpdated, .coordinatorStatus,
              .compactionStatus, .compactionCompleted:
             // Deliberately OUTSIDE the turn gate: the engine's broker
             // replays a still-pending AskUserQuestion (and resolves it)
@@ -2217,7 +2215,7 @@ final class EngineConversationSource: ConversationSource {
         try Task.checkCancellation()
         let ownsTurnAdmission: Bool
         switch command {
-        case .sendPrompt, .sendAudioPrompt, .runSlashCommand, .startRealtimeAudio, .realtimeAudioInput, .resumeWorkflow, .forceCompact:
+        case .sendPrompt, .sendAudioPrompt, .runSlashCommand, .startRealtimeAudio, .realtimeAudioInput, .forceCompact:
             guard isAvailableForPrompts else { throw LocalAppServiceFailure("AUTHORING_PENDING", "The app authoring binding is not ready.") }
             ownsTurnAdmission = true
         case .newSession, .resumeSession, .clearSession:
@@ -3342,36 +3340,6 @@ final class EngineConversationSource: ConversationSource {
         }
     }
 
-    func resumeWorkflow(_ taskID: String) {
-        guard !taskID.isEmpty, !model.sessionTransitionPending,
-              model.backgroundTasks.contains(where: { $0.id == taskID && $0.canResumeWorkflow })
-        else { return }
-        if case let .resuming(activeTaskID) = model.workflowResumeState,
-           activeTaskID == taskID { return }
-        let originSessionID = model.activeSessionId
-        model.workflowResumeState = .resuming(taskID: taskID)
-        Task { [weak self] in
-            guard let self else { return }
-            guard !self.model.sessionTransitionPending,
-                  self.model.activeSessionId == originSessionID,
-                  self.model.backgroundTasks.contains(where: { $0.id == taskID && $0.canResumeWorkflow })
-            else {
-                if self.model.workflowResumeState == .resuming(taskID: taskID) {
-                    self.model.workflowResumeState = .idle
-                }
-                return
-            }
-            do {
-                try await self.submitCommand(.resumeWorkflow(taskId: taskID))
-            } catch {
-                self.model.workflowResumeState = .failed(
-                    taskID: taskID,
-                    message: String(describing: error)
-                )
-            }
-        }
-    }
-
     func handleBackground() {
         guard !isSideChat, handle != nil else { return }
         Task { try? await submitEngineCommand(.refreshProviderCatalog(trigger: "background")) }
@@ -3634,7 +3602,7 @@ final class EngineConversationSource: ConversationSource {
                 // is populated before the first turn.
                 try? await handle.submit(command: .listSessionAgents)
                 // Seed the pinned tasks panel: a re-opened scope may already
-                // have a Workflow build running; its rows arrive as `TaskRow`
+                // have a background task running; its rows arrive as `TaskRow`
                 // events (zero rows ⇒ zero events). Best-effort — unlike the
                 // model/session listings above, the panel is not worth
                 // failing the whole handle over (it self-heals on pushes).
@@ -3825,7 +3793,6 @@ final class EngineConversationSource: ConversationSource {
         id: String,
         description: String?,
         status: BackgroundTaskSnapshot.Status,
-        canResume: Bool? = nil,
         startedAtMs: UInt64? = nil,
         errorText: String? = nil,
         taskType: String? = nil
@@ -3833,21 +3800,11 @@ final class EngineConversationSource: ConversationSource {
         let reason = errorText.flatMap { $0.isEmpty ? nil : $0 }
         if let index = model.backgroundTasks.firstIndex(where: { $0.id == id }) {
             if let taskType { model.backgroundTasks[index].taskType = taskType }
-            let previousStatus = model.backgroundTasks[index].status
             if !(model.backgroundTasks[index].status.isTerminal && !status.isTerminal) {
                 model.backgroundTasks[index].status = status
             }
             if let description, !description.isEmpty {
                 model.backgroundTasks[index].descriptionText = description
-            }
-            // A capability belongs to its snapshot's status. A paused
-            // workflow's old capability cannot authorize a later failure;
-            // only the Host can grant Create recovery on a failed row.
-            if previousStatus != model.backgroundTasks[index].status {
-                model.backgroundTasks[index].canResume = false
-            }
-            if let canResume, status == model.backgroundTasks[index].status {
-                model.backgroundTasks[index].canResume = canResume
             }
             model.backgroundTasks[index].startedAtMs = startedAtMs ?? model.backgroundTasks[index].startedAtMs
             // Never clear a reason already learned from the other source
@@ -3861,292 +3818,11 @@ final class EngineConversationSource: ConversationSource {
                 id: id,
                 descriptionText: description ?? "",
                 status: status,
-                canResume: canResume ?? false,
                 startedAtMs: startedAtMs,
                 errorText: reason,
-                workflow: nil,
                 taskType: taskType
             ))
         }
-    }
-
-    private func upsertWorkflowProgress(
-        taskId: String,
-        runId: String,
-        progress: ConversationWorkflowProgressPayload
-    ) {
-        let known = model.backgroundTasks.contains { $0.id == taskId }
-        let nowMs = Self.currentWallClockMs()
-
-        if let index = model.backgroundTasks.firstIndex(where: { $0.id == taskId }) {
-            var task = model.backgroundTasks[index]
-            if task.status.isTerminal,
-               progress.kind == .workflowAgent,
-               !(progress.state?.isTerminal ?? false) {
-                return
-            }
-            if !task.status.isTerminal {
-                task.status = .running
-            }
-            task.workflow = Self.updatedWorkflowRun(
-                taskId: taskId,
-                existing: task.workflow,
-                runId: runId,
-                progress: progress,
-                nowMs: nowMs
-            )
-            model.backgroundTasks[index] = task
-        } else {
-            model.backgroundTasks.append(BackgroundTaskSnapshot(
-                id: taskId,
-                descriptionText: "",
-                status: .running,
-                workflow: Self.updatedWorkflowRun(
-                    taskId: taskId,
-                    existing: nil,
-                    runId: runId,
-                    progress: progress,
-                    nowMs: nowMs
-                )
-            ))
-        }
-
-        if !known {
-            refreshBackgroundTasks()
-        }
-    }
-
-    private static func currentWallClockMs() -> UInt64 {
-        UInt64(Date().timeIntervalSince1970 * 1_000)
-    }
-
-    private static func updatedWorkflowRun(
-        taskId: String,
-        existing: ConversationWorkflowRunSnapshot?,
-        runId: String,
-        progress: ConversationWorkflowProgressPayload,
-        nowMs: UInt64
-    ) -> ConversationWorkflowRunSnapshot {
-        var run = existing?.runId == runId
-            ? (existing ?? ConversationWorkflowRunSnapshot(taskId: taskId, runId: runId))
-            : ConversationWorkflowRunSnapshot(taskId: taskId, runId: runId)
-        run.lastUpdatedAtMs = max(run.lastUpdatedAtMs ?? 0, workflowEventMoment(progress, nowMs: nowMs))
-
-        switch progress.kind {
-        case .workflowPhase:
-            upsertWorkflowPhase(&run, progress: progress, nowMs: nowMs)
-        case .workflowLog:
-            appendWorkflowLog(&run, progress: progress, nowMs: nowMs)
-        case .workflowAgent:
-            upsertWorkflowAgent(&run, progress: progress, nowMs: nowMs)
-        }
-        return run
-    }
-
-    private static func upsertWorkflowPhase(
-        _ run: inout ConversationWorkflowRunSnapshot,
-        progress: ConversationWorkflowProgressPayload,
-        nowMs: UInt64
-    ) {
-        let title = progress.phaseTitle ?? progress.title ?? progress.label ?? progress.message ?? "Phase"
-        let id = workflowPhaseID(
-            index: progress.phaseIndex,
-            title: title
-        )
-        let updatedAtMs = workflowEventMoment(progress, nowMs: nowMs)
-        if let index = run.phases.firstIndex(where: { $0.id == id }) {
-            run.phases[index].index = run.phases[index].index ?? progress.phaseIndex
-            if !title.isEmpty { run.phases[index].title = title }
-            if let label = progress.label, !label.isEmpty { run.phases[index].label = label }
-            if let message = progress.message, !message.isEmpty { run.phases[index].message = message }
-            run.phases[index].updatedAtMs = max(run.phases[index].updatedAtMs ?? 0, updatedAtMs)
-        } else {
-            run.phases.append(ConversationWorkflowPhaseSnapshot(
-                id: id,
-                index: progress.phaseIndex,
-                title: title,
-                label: progress.label,
-                message: progress.message,
-                updatedAtMs: updatedAtMs
-            ))
-        }
-    }
-
-    private static func appendWorkflowLog(
-        _ run: inout ConversationWorkflowRunSnapshot,
-        progress: ConversationWorkflowProgressPayload,
-        nowMs: UInt64
-    ) {
-        let updatedAtMs = workflowEventMoment(progress, nowMs: nowMs)
-        let id = workflowLogID(progress: progress, nowMs: nowMs)
-        if run.logs.contains(where: { $0.id == id }) {
-            return
-        }
-        run.logs.append(ConversationWorkflowLogSnapshot(
-            id: id,
-            phaseIndex: progress.phaseIndex,
-            phaseTitle: progress.phaseTitle,
-            label: progress.label,
-            message: progress.message ?? progress.title,
-            updatedAtMs: updatedAtMs
-        ))
-        if run.logs.count > 24 {
-            run.logs.removeFirst(run.logs.count - 24)
-        }
-        if progress.phaseIndex != nil || progress.phaseTitle != nil {
-            upsertWorkflowPhase(&run, progress: progress, nowMs: nowMs)
-        }
-    }
-
-    private static func upsertWorkflowAgent(
-        _ run: inout ConversationWorkflowRunSnapshot,
-        progress: ConversationWorkflowProgressPayload,
-        nowMs: UInt64
-    ) {
-        let resolvedIndex = progress.index ?? UInt64(run.agents.count)
-        let incoming = ConversationWorkflowAgentSnapshot(
-            id: "workflow-agent-\(resolvedIndex)",
-            index: resolvedIndex,
-            title: progress.title,
-            message: progress.message,
-            label: progress.label,
-            phaseIndex: progress.phaseIndex,
-            phaseTitle: progress.phaseTitle,
-            agentId: progress.agentId,
-            agentType: progress.agentType,
-            model: progress.model,
-            fallbackModel: progress.fallbackModel,
-            state: progress.state ?? .progress,
-            error: progress.error,
-            toolUseId: progress.toolUseId,
-            startedAtMs: progress.startedAtMs,
-            queuedAtMs: progress.queuedAtMs,
-            lastProgressAtMs: progress.lastProgressAtMs ?? workflowEventMoment(progress, nowMs: nowMs),
-            attempt: progress.attempt,
-            lastAttemptReason: progress.lastAttemptReason,
-            tokens: progress.tokens,
-            toolCalls: progress.toolCalls,
-            lastToolName: progress.lastToolName,
-            lastToolSummary: progress.lastToolSummary,
-            promptPreview: progress.promptPreview
-        )
-
-        if let index = run.agents.firstIndex(where: { $0.index == resolvedIndex }) {
-            run.agents[index] = mergeWorkflowAgent(
-                current: run.agents[index],
-                incoming: incoming,
-                nowMs: nowMs
-            )
-        } else {
-            run.agents.append(incoming)
-        }
-
-        if progress.phaseIndex != nil || progress.phaseTitle != nil {
-            upsertWorkflowPhase(&run, progress: progress, nowMs: nowMs)
-        }
-    }
-
-    private static func mergeWorkflowAgent(
-        current: ConversationWorkflowAgentSnapshot,
-        incoming: ConversationWorkflowAgentSnapshot,
-        nowMs: UInt64
-    ) -> ConversationWorkflowAgentSnapshot {
-        // Once a child is terminal, no later start/progress payload may
-        // mutate either its state or its final metadata. This also closes
-        // the window where an out-of-order beacon could inflate counters
-        // while the row still displayed as done/error.
-        if current.state.isTerminal && !incoming.state.isTerminal {
-            return current
-        }
-
-        var merged = current
-        let currentMoment = workflowAgentMoment(current, nowMs: nowMs)
-        let incomingMoment = workflowAgentMoment(incoming, nowMs: nowMs)
-        let shouldAdvanceState: Bool
-        if current.state.isTerminal {
-            // Terminal is sticky. A later progress/start beacon must never
-            // reopen a finished child; a newer terminal may still refine it.
-            shouldAdvanceState = incoming.state.isTerminal && incomingMoment >= currentMoment
-        } else {
-            // A terminal always wins. Otherwise use event time to reject an
-            // out-of-order start/progress update.
-            shouldAdvanceState = incoming.state.isTerminal || incomingMoment >= currentMoment
-        }
-
-        if shouldAdvanceState {
-            merged.state = incoming.state
-        }
-        merged.lastProgressAtMs = max(current.lastProgressAtMs ?? 0, incoming.lastProgressAtMs ?? 0)
-        if shouldAdvanceState {
-            merged.error = incoming.error ?? merged.error
-        }
-
-        merged.title = incoming.title ?? merged.title
-        merged.message = shouldAdvanceState ? (incoming.message ?? merged.message) : merged.message
-        merged.label = incoming.label ?? merged.label
-        merged.phaseIndex = merged.phaseIndex ?? incoming.phaseIndex
-        if let phaseIndex = incoming.phaseIndex, phaseIndex >= (merged.phaseIndex ?? 0) {
-            merged.phaseIndex = phaseIndex
-        }
-        merged.phaseTitle = incoming.phaseTitle ?? merged.phaseTitle
-        merged.agentId = incoming.agentId ?? merged.agentId
-        merged.agentType = incoming.agentType ?? merged.agentType
-        merged.model = incoming.model ?? merged.model
-        merged.fallbackModel = incoming.fallbackModel ?? merged.fallbackModel
-        merged.toolUseId = incoming.toolUseId ?? merged.toolUseId
-        merged.startedAtMs = merged.startedAtMs ?? incoming.startedAtMs
-        merged.queuedAtMs = merged.queuedAtMs ?? incoming.queuedAtMs
-        if let attempt = incoming.attempt, attempt >= (merged.attempt ?? 0) {
-            merged.attempt = attempt
-            merged.lastAttemptReason = incoming.lastAttemptReason ?? merged.lastAttemptReason
-        }
-        if let tokens = incoming.tokens, tokens >= (merged.tokens ?? 0) {
-            merged.tokens = tokens
-        }
-        if let toolCalls = incoming.toolCalls, toolCalls >= (merged.toolCalls ?? 0) {
-            merged.toolCalls = toolCalls
-        }
-        merged.lastToolName = incoming.lastToolName ?? merged.lastToolName
-        merged.lastToolSummary = incoming.lastToolSummary ?? merged.lastToolSummary
-        merged.promptPreview = incoming.promptPreview ?? merged.promptPreview
-        if shouldAdvanceState, let error = incoming.error, !error.isEmpty {
-            merged.error = error
-        }
-        return merged
-    }
-
-    private static func workflowPhaseID(index: UInt32?, title: String?) -> String {
-        if let index {
-            return "phase-\(index)"
-        }
-        return "phase-\((title ?? "phase").lowercased())"
-    }
-
-    private static func workflowLogID(
-        progress: ConversationWorkflowProgressPayload,
-        nowMs: UInt64
-    ) -> String {
-        let moment = progress.lastProgressAtMs ?? nowMs
-        return [
-            progress.phaseIndex.map(String.init) ?? "phase",
-            progress.label ?? "",
-            progress.message ?? progress.title ?? "",
-            String(moment),
-        ].joined(separator: "|")
-    }
-
-    private static func workflowEventMoment(
-        _ progress: ConversationWorkflowProgressPayload,
-        nowMs: UInt64
-    ) -> UInt64 {
-        progress.lastProgressAtMs ?? progress.startedAtMs ?? progress.queuedAtMs ?? nowMs
-    }
-
-    private static func workflowAgentMoment(
-        _ agent: ConversationWorkflowAgentSnapshot,
-        nowMs: UInt64
-    ) -> UInt64 {
-        agent.lastProgressAtMs ?? agent.startedAtMs ?? agent.queuedAtMs ?? nowMs
     }
 
     private static func backgroundTaskStatus(
@@ -4462,54 +4138,6 @@ final class EngineConversationSource: ConversationSource {
         Task { [handle] in
             try? await handle.submit(command: .listSessionAgents)
         }
-    }
-
-    private static func workflowProgressPayload(
-        from progress: WorkflowProgressDto
-    ) -> ConversationWorkflowProgressPayload? {
-        guard let kind = ConversationWorkflowProgressKind(rawValue: progress.kind) else {
-            return nil
-        }
-        return ConversationWorkflowProgressPayload(
-            kind: kind,
-            index: progress.index,
-            title: progress.title,
-            message: progress.message,
-            label: progress.label,
-            phaseIndex: progress.phaseIndex,
-            phaseTitle: progress.phaseTitle,
-            agentId: progress.agentId,
-            agentType: progress.agentType,
-            model: progress.model,
-            fallbackModel: progress.fallbackModel,
-            state: progress.state.flatMap(ConversationWorkflowAgentState.init(rawValue:)),
-            error: progress.error,
-            toolUseId: progress.toolUseId,
-            startedAtMs: progress.startedAtMs,
-            queuedAtMs: progress.queuedAtMs,
-            lastProgressAtMs: progress.lastProgressAtMs,
-            attempt: progress.attempt,
-            lastAttemptReason: progress.lastAttemptReason,
-            tokens: progress.tokens,
-            toolCalls: progress.toolCalls,
-            lastToolName: progress.lastToolName,
-            lastToolSummary: progress.lastToolSummary,
-            promptPreview: progress.promptPreview
-        )
-    }
-
-    func applyWorkflowProgress(
-        originSessionId: String,
-        taskId: String,
-        runId: String,
-        progress: WorkflowProgressDto
-    ) {
-        guard !originSessionId.isEmpty,
-              originSessionId == model.activeSessionId,
-              !model.sessionTransitionPending
-        else { return }
-        guard let payload = Self.workflowProgressPayload(from: progress) else { return }
-        upsertWorkflowProgress(taskId: taskId, runId: runId, progress: payload)
     }
 
     private static func isTerminalRecoveryState(_ state: TurnRecoveryStateDto) -> Bool {
@@ -4956,32 +4584,11 @@ final class EngineConversationSource: ConversationSource {
                     id: task.taskId,
                     description: task.description.displayText,
                     status: mapped,
-                    canResume: task.canResume,
                     startedAtMs: task.startedAtMs,
                     errorText: task.error,
                     taskType: task.taskType
                 )
             }
-
-        case let .workflowResumed(previousTaskId, task, runId, originSessionId):
-            guard acceptTurnEvent(event) else { return }
-            if let originSessionId {
-                guard originSessionId == model.activeSessionId,
-                      !model.sessionTransitionPending else { return }
-            }
-            model.backgroundTasks.removeAll { $0.id == previousTaskId }
-            if let mapped = Self.backgroundTaskStatus(task.status) {
-                upsertBackgroundTask(
-                    id: task.taskId,
-                    description: task.description.displayText,
-                    status: mapped,
-                    canResume: task.canResume,
-                    startedAtMs: task.startedAtMs,
-                    taskType: task.taskType
-                )
-            }
-            model.workflowResumeState = .succeeded(taskID: task.taskId)
-            model.statusLine = String(localized: "chat_workflow_resumed \(runId)")
 
         case let .planUpdated(tasks):
             // The model's working plan. FULL-LIST replace — an empty list
@@ -5004,19 +4611,14 @@ final class EngineConversationSource: ConversationSource {
             }
             if let mapped = Self.backgroundTaskStatus(status) {
                 let known = model.backgroundTasks.contains { $0.id == taskId }
-                let becameFailed = mapped == .failed
-                    && model.backgroundTasks.first(where: { $0.id == taskId })?.status != .failed
                 upsertBackgroundTask(
                     id: taskId,
                     description: nil,
                     status: mapped,
                     errorText: taskError
                 )
-                if !known || becameFailed {
-                    // First sighting via a push — pull the row list so
-                    // the panel can show the human description. A failed
-                    // Create run also needs the Host's recovery capability,
-                    // which is carried only by full TaskRow snapshots.
+                if !known {
+                    // A status push can precede the row with the task description.
                     refreshBackgroundTasks()
                 }
             }
@@ -5193,14 +4795,6 @@ final class EngineConversationSource: ConversationSource {
                     ? String(localized: "chat_tool_cancelled \(tool)")
                     : (isError ? String(localized: "chat_tool_failed \(tool)") : String(localized: "chat_tool_completed \(tool)"))
                 model.updateMainAgent(status: "working", latestActivity: model.statusLine)
-            }
-            if !isError,
-               tool.trimmingCharacters(in: .whitespacesAndNewlines)
-                .caseInsensitiveCompare("Workflow") == .orderedSame {
-                // Workflow returns as soon as the background task is
-                // launched. Pull its registry row now; later terminal
-                // transitions arrive through TaskStatusChanged.
-                refreshBackgroundTasks()
             }
 
         case let .usageUpdate(_, inputTokens, outputTokens, cacheReadTokens, cacheCreationTokens):
@@ -5762,9 +5356,6 @@ final class EngineConversationSource: ConversationSource {
                     )
                 model.compactionStatus = .failed(detail: detail.isEmpty ? displayMessage : detail)
             }
-            if case let .resuming(taskID) = model.workflowResumeState {
-                model.workflowResumeState = .failed(taskID: taskID, message: displayMessage)
-            }
             // PR-4 item 4: a terminal error is a persistent, kind-aware banner.
             finishActiveRun(.failed)
             model.updateMainAgent(status: "failed", latestActivity: displayMessage)
@@ -5999,7 +5590,6 @@ final class EngineConversationSource: ConversationSource {
             model.restoreTranscriptDisclosures()
             model.backgroundTasks = []
             model.planTasks = []
-            model.workflowResumeState = .idle
             model.isNew = messages.isEmpty
             model.streaming = false
             model.turnCompletion = nil
@@ -6021,7 +5611,6 @@ final class EngineConversationSource: ConversationSource {
             hasConfirmedSessionState = false
             model.clearAgentState()
             model.backgroundTasks = []
-            model.workflowResumeState = .idle
             setPendingSessionTransition(nil)
             invalidateTurnContext()
             model.turnCompletion = nil
@@ -6082,27 +5671,6 @@ final class EngineConversationSource: ConversationSource {
     /// this before injecting the authoritative SessionResumed reply.
     func expectSessionResumeForTesting(_ sessionID: String) {
         _ = beginSessionTransition(.resume(sessionID))
-    }
-
-    func applyWorkflowProgressForTesting(
-        taskId: String,
-        runId: String,
-        progress: ConversationWorkflowProgressPayload
-    ) {
-        upsertWorkflowProgress(taskId: taskId, runId: runId, progress: progress)
-    }
-
-    func applyWorkflowProgressForTesting(
-        originSessionId: String,
-        taskId: String,
-        runId: String,
-        progress: ConversationWorkflowProgressPayload
-    ) {
-        guard !originSessionId.isEmpty,
-              originSessionId == model.activeSessionId,
-              !model.sessionTransitionPending
-        else { return }
-        upsertWorkflowProgress(taskId: taskId, runId: runId, progress: progress)
     }
 
     private func applySlashCommandCatalog(_ commands: [SlashCommandDto]) {
@@ -6391,7 +5959,7 @@ final class EngineConversationSource: ConversationSource {
         case .edit: return .edit
         case .terminal: return .terminal
         case .globe: return .globe
-        case .workflow: return .workflow
+        case .agent: return .agent
         case .listChecks: return .listChecks
         case .sparkles: return .sparkles
         case .plug: return .plug
@@ -7262,7 +6830,7 @@ final class EngineConversationSource: ConversationSource {
         model.statusLine = nil
         publishActiveTurnCompletion(.failed)
         // Permission requests are engine-scoped, not owned by this main turn.
-        // A background workflow can still be parked after the visible turn
+        // A background task can still be parked after the visible turn
         // fails, so only an explicit approve/deny (or engine teardown) may
         // remove its request from the queue.
         clearTurnPointers(keepEpoch: false)
@@ -8049,7 +7617,7 @@ final class EngineConversationSource: ConversationSource {
         case "edit": return .edit
         case "terminal": return .terminal
         case "globe": return .globe
-        case "workflow": return .workflow
+        case "agent": return .agent
         case "list_checks": return .listChecks
         case "sparkles": return .sparkles
         case "plug": return .plug
@@ -8110,7 +7678,7 @@ final class EngineConversationSource: ConversationSource {
 
     /// Enqueue one outbound permission request (called on the main actor by the
     /// sink). De-dupes by `requestId` so a re-delivered request can't stack two
-    /// prompts. Requests are engine-scoped: a background workflow worker can
+    /// prompts. Requests are engine-scoped: a background agent can
     /// ask after the main conversation turn has ended, so main-turn streaming
     /// and cancellation state must not decide whether the request is retained.
     func enqueuePermission(_ request: PermissionRequest) {

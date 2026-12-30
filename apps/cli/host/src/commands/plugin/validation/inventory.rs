@@ -365,7 +365,7 @@ impl Inventory {
 
     pub(super) fn project(&mut self, manifest: &Value) -> (Value, Value, Value) {
         let mut provides = json!({"modules": [], "hooks": self.hooks, "mcpServers": [], "lspServers": [], "monitors": [],
-            "skills": [], "commands": [], "agents": [], "outputStyles": [], "themes": [], "workflows": [], "bin": []});
+            "skills": [], "commands": [], "agents": [], "outputStyles": [], "themes": [], "bin": []});
         let mut runs = empty_runs();
         let mut named = BTreeMap::<String, Vec<Value>>::new();
         let mut unread = Vec::new();

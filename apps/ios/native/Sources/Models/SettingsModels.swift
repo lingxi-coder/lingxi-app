@@ -191,11 +191,6 @@ enum NotificationKind: String, CaseIterable, Equatable, Sendable {
 /// `taskCompleteNotifEnabled`, `messageIdleNotifThresholdMs`) so the three GUI
 /// clients cannot drift into three vocabularies for one concept.
 ///
-/// This replaces a placeholder with `workflows`/`mentions`/`crons`/`marketing`
-/// fields that was never persisted and that nothing ever read — and two of
-/// whose four names this app has no concept of (there are no @-mentions and no
-/// marketing push; every notification here is a local one).
-///
 /// Deliberately absent: `preferredNotifChannel` (every value but
 /// `notifications_disabled` names a terminal escape sequence — `enabled` is the
 /// GUI equivalent of that one meaningful distinction) and

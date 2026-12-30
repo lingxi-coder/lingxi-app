@@ -1052,7 +1052,7 @@ class ChatViewModelReducerTest {
 
         vm.reduceClientEvent(
             ClientEvent.TaskRow(
-                TaskRowDto("task-1", "agent", TaskStatusDto.RUNNING, "Reindex the docs".toClientTextDto(), false, null, null),
+                TaskRowDto("task-1", "agent", TaskStatusDto.RUNNING, "Reindex the docs".toClientTextDto(), null, null),
             ),
         )
         vm.reduceClientEvent(ClientEvent.TaskStatusChanged("task-1", TaskStatusDto.COMPLETED, null, null))
@@ -1430,7 +1430,7 @@ class ChatViewModelReducerTest {
         )
         vm.reduceClientEvent(
             ClientEvent.TaskRow(
-                TaskRowDto("workflow-1", "workflow", TaskStatusDto.RUNNING, "review".toClientTextDto(), false, null, null),
+                TaskRowDto("agent-1", "local_agent", TaskStatusDto.RUNNING, "review".toClientTextDto(), null, null),
             ),
         )
         val waiting = TurnRecoverySnapshotDto(
@@ -1454,18 +1454,18 @@ class ChatViewModelReducerTest {
         assertTrue(vm.state.value.requiresBackgroundExecution)
 
         // ResumeTurn's state closes the retained replay window. It must settle
-        // the recovered main run/tool, but keep an unrelated workflow lease.
+        // the recovered main run/tool, but keep an unrelated agent lease.
         vm.reduceClientEvent(ClientEvent.TurnRecoveryState(waiting))
 
         assertTrue(vm.state.value.durableRecoveryBlocked)
         assertFalse(vm.state.value.agentRun?.active == true)
         assertTrue(vm.state.value.agentRun?.tools.orEmpty().all { it.status != AgentToolStatus.Running })
-        assertTrue(vm.state.value.activeBackgroundTaskIds.contains("workflow-1"))
+        assertTrue(vm.state.value.activeBackgroundTaskIds.contains("agent-1"))
         assertTrue(vm.state.value.requiresBackgroundExecution)
-        // The remaining lease is the unrelated workflow task, not the parked
+        // The remaining lease is the unrelated agent task, not the parked
         // recovered turn's unmatched tool/run state.
         vm.reduceClientEvent(
-            ClientEvent.TaskStatusChanged("workflow-1", TaskStatusDto.PAUSED, null, null),
+            ClientEvent.TaskStatusChanged("agent-1", TaskStatusDto.PAUSED, null, null),
         )
         runCurrent()
         assertFalse(vm.state.value.requiresBackgroundExecution)
@@ -1698,7 +1698,7 @@ class ChatViewModelReducerTest {
 
         vm.reduceClientEvent(
             ClientEvent.TaskRow(
-                TaskRowDto("task-1", "shell", TaskStatusDto.RUNNING, "npm test".toClientTextDto(), false, null, null),
+                TaskRowDto("task-1", "shell", TaskStatusDto.RUNNING, "npm test".toClientTextDto(), null, null),
             ),
         )
         runCurrent()
@@ -1706,7 +1706,7 @@ class ChatViewModelReducerTest {
 
         vm.reduceClientEvent(
             ClientEvent.TaskRow(
-                TaskRowDto("task-1", "shell", TaskStatusDto.COMPLETED, "npm test".toClientTextDto(), false, null, null),
+                TaskRowDto("task-1", "shell", TaskStatusDto.COMPLETED, "npm test".toClientTextDto(), null, null),
             ),
         )
         runCurrent()

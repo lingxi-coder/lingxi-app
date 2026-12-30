@@ -587,8 +587,7 @@ struct ChatView: View {
                 session: session,
                 source: source,
                 selectedAgentID: convo.selectedAgentID,
-                onSelectAgent: { id in pendingAgentDetailID = id },
-                onResumeWorkflow: source.resumeWorkflow
+                onSelectAgent: { id in pendingAgentDetailID = id }
             )
             .environment(\.theme, t)
             .presentationDetents([.medium, .large], selection: $summaryDetent)

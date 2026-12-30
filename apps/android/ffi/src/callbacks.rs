@@ -977,15 +977,6 @@ pub trait AndroidEventListener: Send + Sync {
     /// Kotlin host. Implementations enqueue onto the UI's event stream and return
     /// promptly — they must not block the engine turn loop.
     async fn on_event(&self, event: client::protocol::events::ClientEvent);
-
-    /// Deliver one session-owned workflow progress update.
-    async fn on_workflow_progress(
-        &self,
-        origin_session_id: String,
-        task_id: String,
-        run_id: String,
-        progress: client::protocol::listings::WorkflowProgressDto,
-    );
 }
 
 /// Flat cancellation error for the Android-local `AudioService` callback.
@@ -1119,17 +1110,5 @@ pub(super) struct AndroidListenerBridge {
 impl ClientEventListener for AndroidListenerBridge {
     async fn on_event(&self, event: client::protocol::events::ClientEvent) {
         self.inner.on_event(event).await;
-    }
-
-    async fn on_workflow_progress(
-        &self,
-        origin_session_id: String,
-        task_id: String,
-        run_id: String,
-        progress: client::protocol::listings::WorkflowProgressDto,
-    ) {
-        self.inner
-            .on_workflow_progress(origin_session_id, task_id, run_id, progress)
-            .await;
     }
 }

@@ -42,7 +42,6 @@ struct DeepLinkRuntimeDetail: View {
                 Text(task.descriptionText).font(.headline)
                 Text(String(describing: task.status))
                 if let error = task.errorText { Text(error).foregroundStyle(.red) }
-                if task.canResumeWorkflow { Button("chat_workflow_resume") { source.resumeWorkflow(task.id) } }
             } else if let task = convo.planTasks.first(where: { $0.id == identifier }) {
                 Text(task.subject).font(.headline)
                 Text(task.state.label)

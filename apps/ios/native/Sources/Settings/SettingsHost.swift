@@ -7,7 +7,7 @@ enum SettingsPage: Hashable {
     case general, customProviders, fusion, permissions, toolsAgent, hooks, plugins, diagnostics, about, archivedChats, projectsTrust
     case providerList(ProviderKindBox)
     case providerEdit(ProviderKindBox, String)
-    case voice, linuxRuntime, browser, knowledge, memory, workflows
+    case voice, linuxRuntime, browser, knowledge, memory
     case appearance, language, notifications, input, appIntegration, privacy, permissionMode, typescriptLsp
     case skills, skillDetail(String)
     case pluginDetail(String), pluginsAdvanced, skillDirectory
@@ -420,7 +420,6 @@ struct SettingsHost: View {
         case .browser: return String(localized: "settings_browser_title")
         case .knowledge: return String(localized: "settings_knowledge")
         case .memory: return String(localized: "settings_memory")
-        case .workflows: return String(localized: "settings_title_workflows")
         case .appearance: return String(localized: "settings_appearance")
         case .language: return String(localized: "settings_language_title")
         case .notifications: return String(localized: "settings_notifications")

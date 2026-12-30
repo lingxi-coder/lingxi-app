@@ -55,7 +55,6 @@ class ProviderAccountsNativeRoundtripTest {
                 ),
                 listener = object : AndroidEventListener {
                     override suspend fun onEvent(event: ClientEvent) {}
-                    override suspend fun onWorkflowProgress(originSessionId: String, taskId: String, runId: String, progress: WorkflowProgressDto) {}
                 },
                 mediaHost = AndroidNativeMediaHostProvider.get(context.applicationContext), share = AndroidShareAdapter(),
                 location = AndroidLocationAdapter(), notifications = AndroidNotificationAdapter(), clipboard = AndroidClipboardAdapter(),

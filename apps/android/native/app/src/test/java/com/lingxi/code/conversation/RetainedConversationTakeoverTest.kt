@@ -145,7 +145,6 @@ class RetainedConversationTakeoverTest {
     fun pendingUiReceivesResumeDispositionBeforeSourcePublication() = runTest(dispatcher) {
         val sourceScope = CoroutineScope(SupervisorJob() + dispatcher)
         val relay = LosslessEventRelay<ClientEvent>(sourceScope)
-        val workflows = LosslessEventRelay<WorkflowProgressUpdate>(sourceScope)
         val commands = mutableListOf<ClientCommand>()
         val handle = object : MobileEngineHandle(com.lingxi.code.bindings.runtime.NoHandle) {
             override suspend fun submit(command: ClientCommand) { commands += command }
@@ -157,7 +156,7 @@ class RetainedConversationTakeoverTest {
         val spec = ConversationRecoverySpec(null, null, SessionMode.Code, LinuxRuntimeMode.MobileLinux)
         val source = EngineConversationSource(
             handle = handle, mediaHost = media, mediaContextBindings = MediaAudioSessionContextBindings<MobileEngineHandle> { _, _ -> },
-            events = relay.events, eventRelay = relay, workflowEvents = workflows.events, workflowRelay = workflows,
+            events = relay.events, eventRelay = relay,
             eventScope = sourceScope, permissions = permissions, permissionIngress = PermissionIngress(permissions),
             models = MutableStateFlow(EngineModelState()), sessions = MutableStateFlow(EngineSessionState.loading()),
             workspace = MutableStateFlow(com.lingxi.code.project.SessionWorkspaceState("session-a", "/home", "/home", emptyList(), "/home/session-a.jsonl")),
@@ -228,14 +227,13 @@ class RetainedConversationTakeoverTest {
 
     private fun headlessSource(sourceScope: CoroutineScope, handle: MobileEngineHandle): EngineConversationSource {
         val relay = LosslessEventRelay<ClientEvent>(sourceScope)
-        val workflows = LosslessEventRelay<WorkflowProgressUpdate>(sourceScope)
         val media = AndroidNativeMediaHost(com.lingxi.code.bindings.android.NoHandle)
         val permissions = MutableStateFlow<PermissionPromptState?>(null)
         val durable = DurableConversationTurnClientStore(FakeSharedPreferences(), "global#code", initialSessionId = "session-a")
         durable.begin("session-a", 42L)
         return EngineConversationSource(
             handle = handle, mediaHost = media, mediaContextBindings = MediaAudioSessionContextBindings<MobileEngineHandle> { _, _ -> },
-            events = relay.events, eventRelay = relay, workflowEvents = workflows.events, workflowRelay = workflows,
+            events = relay.events, eventRelay = relay,
             eventScope = sourceScope, permissions = permissions, permissionIngress = PermissionIngress(permissions),
             models = MutableStateFlow(EngineModelState()), sessions = MutableStateFlow(EngineSessionState.loading()),
             workspace = MutableStateFlow(com.lingxi.code.project.SessionWorkspaceState("session-a", "/home", "/home", emptyList(), "/home/session-a.jsonl")),
@@ -267,7 +265,6 @@ class RetainedConversationTakeoverTest {
     ) {
         val sourceScope = CoroutineScope(SupervisorJob() + dispatcher)
         val relay = LosslessEventRelay<ClientEvent>(sourceScope)
-        val workflows = LosslessEventRelay<WorkflowProgressUpdate>(sourceScope)
         val gate = DurableTurnReplayGate()
         val commands = mutableListOf<ClientCommand>()
         val releaseAttach = CompletableDeferred<Unit>()
@@ -361,8 +358,6 @@ class RetainedConversationTakeoverTest {
             mediaContextBindings = MediaAudioSessionContextBindings<MobileEngineHandle> { _, _ -> },
             events = relay.events,
             eventRelay = relay,
-            workflowEvents = workflows.events,
-            workflowRelay = workflows,
             eventScope = sourceScope,
             permissions = permissions,
             permissionIngress = PermissionIngress(permissions),

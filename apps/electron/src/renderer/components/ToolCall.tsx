@@ -5,7 +5,7 @@ import { tr } from '../i18n/locale';
 import { useI18n } from '../i18n/useI18n';
 import { LocalAppCard } from './LocalApps';
 import { localAppReference } from '../model/localAppReference';
-import { isImageInspectionTool, isTaskProgressTool, isTaskWorkflowTool, toolRowPresentation } from './toolPresentation';
+import { isImageInspectionTool, isTaskProgressTool, isTaskCoordinationTool, toolRowPresentation } from './toolPresentation';
 /**
  * One tool call in the transcript.
  *
@@ -87,7 +87,7 @@ export function formatElapsed(ms: number): string {
 
 const SEMANTIC_TOOL_ICONS = {
   read: 'file', search: 'search', list: 'list', edit: 'compose', terminal: 'terminal',
-  globe: 'globe', workflow: 'workflow', list_checks: 'tasks', sparkles: 'spark',
+  globe: 'globe', agent: 'agent', list_checks: 'tasks', sparkles: 'spark',
   plug: 'plug', output: 'output', stop: 'stop', wrench: 'box',
 } satisfies Record<ToolIconDto, string>;
 
@@ -173,7 +173,7 @@ export const ToolCall = memo(function ToolCall({ item, modUiSessionId, open, onS
         <span dir="ltr">{`${view.label}(`}</span>
         {/* LRM-fenced: `direction: rtl` would otherwise send the leading `/` of
             an absolute path to the far right. */}
-        <span className="tool-row-argument" title={view.primary} style={{ ...TITLE_STYLE, direction: /web|fetch/.test(item.view.verb) || isTaskWorkflowTool(item) || item.tool === 'ToolSearch' ? 'ltr' : 'rtl' }}>{ltrAnchored(view.primary)}</span>
+        <span className="tool-row-argument" title={view.primary} style={{ ...TITLE_STYLE, direction: /web|fetch/.test(item.view.verb) || isTaskCoordinationTool(item) || item.tool === 'ToolSearch' ? 'ltr' : 'rtl' }}>{ltrAnchored(view.primary)}</span>
         <span dir="ltr">{`)${view.qualifier ?? ''}`}</span>
       </>
     )

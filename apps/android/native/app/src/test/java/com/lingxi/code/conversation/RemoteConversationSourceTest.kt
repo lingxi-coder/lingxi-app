@@ -325,7 +325,6 @@ class RemoteConversationSourceTest {
         worker = null,
         owner = null,
         suppressAlwaysAllowRule = false,
-        autoModePrompt = null,
     )
 
     private fun toolRequest() = PermissionRequest(
@@ -334,7 +333,6 @@ class RemoteConversationSourceTest {
         worker = null,
         owner = null,
         suppressAlwaysAllowRule = false,
-        autoModePrompt = null,
     )
 
     @Test fun teamApprovalRequiresAnExactAsciiBase64UrlNonce() {
@@ -365,7 +363,6 @@ class RemoteConversationSourceTest {
         assertNull(source.meta.value.sessionMode)
         assertEquals(3uL, source.pendingPermission.value?.requestId)
         assertTrue(source.pendingPermission.value!!.suppressAlwaysAllowRule)
-        assertNull(source.pendingPermission.value!!.autoModePrompt)
         assertTrue(received.all { it is ExternalFeedItem.Readiness && !it.ready })
         assertEquals(0, port.modelListRequests)
 
@@ -532,7 +529,6 @@ class RemoteConversationSourceTest {
         val prompt = mapper.permissionPrompt(remoteUpdate(pending = RemotePendingFfi(listOf(toolRequest()), emptyList(), emptyList())))!!
         assertEquals(3uL, prompt.requestId)
         assertTrue(prompt.suppressAlwaysAllowRule)
-        assertNull(prompt.autoModePrompt)
     }
 
     @Test fun aBypassRequestIsNotShownAndExplainsItself() {

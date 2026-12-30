@@ -226,8 +226,6 @@ fun ChatScreen(
     onAnswerQuestion: (requestId: ULong, answers: AskUserQuestionAnswersDto) -> Unit = { _, _ -> },
     /** Dismiss the pending questionnaire card. */
     onCancelQuestion: (requestId: ULong) -> Unit = {},
-    /** Resume a paused workflow directly from the execution card. */
-    onResumeWorkflow: (String) -> Unit = {},
     /**
      * Expand / collapse one tool call's result body or diff, by tool-use id.
      * The expanded set lives in [ChatState] (not row-local state) because every
@@ -480,7 +478,6 @@ fun ChatScreen(
                     }
                     ConversationSummaryMenu(
                         state = state,
-                        onResumeWorkflow = onResumeWorkflow,
                         onToggleToolCall = onToggleToolCall,
                         onOpenFiles = onOpenFiles,
                         onOpenComputerUseSettings = onOpenComputerUseSettings,

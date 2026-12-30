@@ -382,11 +382,7 @@ class ChatViewModel(
     /** Parent job for all out-of-band flows of the currently owned source. */
     private var sourceBindingJob: Job? = null
 
-    /** Structured runs remain partitioned by their immutable origin session. */
     private val disclosureBySession = decodeDisclosures(savedState?.get<String>(KEY_DISCLOSURES))
-    private val workflowRunsBySession = mutableMapOf<String, Map<String, WorkflowRunUi>>()
-    /** Task status can arrive before the first workflow callback on a separate bridge. */
-    private val workflowStatusesBySession = mutableMapOf<String, Map<String, TaskStatusDto>>()
 
     /** Serializes Project/global Source transactions across rapid drawer taps. */
     private val workspaceSwitchMutex = Mutex()
@@ -770,11 +766,6 @@ class ChatViewModel(
                 }
             }
             launch {
-                boundSource.workflowProgress.collect { update ->
-                    if (sourceGeneration == generation) reduceWorkflowProgress(update)
-                }
-            }
-            launch {
                 boundSource.mcpServers.collect { servers ->
                     if (sourceGeneration == generation) _mcpServers.value = servers
                 }
@@ -1077,22 +1068,6 @@ class ChatViewModel(
                 }
                 if (backgroundTurnActive) reportBackgroundTurnState()
             }
-            is ClientEvent.WorkflowResumed -> {
-                _state.update { state ->
-                    val origin = event.originSessionId?.let(::canonicalSessionId)
-                    if (origin != null && origin != canonicalSessionId(state.session.id)) return@update state
-                    val task = event.task.toBackgroundTaskUi()
-                    state.copy(
-                        backgroundTasks = state.backgroundTasks - event.previousTaskId + (task.taskId to task),
-                        activeBackgroundTaskIds = state.activeBackgroundTaskIds
-                            .minus(event.previousTaskId)
-                            .withTaskStatus(task.taskId, task.status),
-                        workflowResumeState = WorkflowResumeUiState.Succeeded,
-                        statusLine = "Workflow resumed: ${event.runId}",
-                    )
-                }
-                if (backgroundTurnActive) reportBackgroundTurnState()
-            }
             is ClientEvent.SessionAgentList -> _state.update { state ->
                 if (canonicalSessionId(event.sessionId) != canonicalSessionId(state.session.id)) {
                     state
@@ -1163,9 +1138,6 @@ class ChatViewModel(
                     )
                 }
                 if (backgroundTurnActive) reportBackgroundTurnState()
-                event.originSessionId?.let { origin ->
-                    updateWorkflowTaskStatus(origin, event.taskId, event.status)
-                }
             }
             is ClientEvent.CoordinatorStatus -> updateCoordinatorWorkers(
                 event.activeWorkers.toInt(),
@@ -1728,22 +1700,6 @@ class ChatViewModel(
         }
     }
 
-    internal fun reduceWorkflowProgress(update: WorkflowProgressUpdate) {
-        val origin = canonicalSessionId(update.originSessionId)
-        if (origin.isBlank()) return
-        val sessionRuns = workflowRunsBySession[origin].orEmpty()
-        var reduced = reduceWorkflowProgress(sessionRuns[update.taskId], update.copy(originSessionId = origin))
-            ?: return
-        workflowStatusesBySession[origin]?.get(update.taskId)?.let { status ->
-            reduced = reduced.copy(status = status)
-        }
-        val nextRuns = sessionRuns + (update.taskId to reduced)
-        workflowRunsBySession[origin] = nextRuns
-        if (canonicalSessionId(_state.value.session.id) == origin) {
-            _state.update { it.copy(workflowRuns = nextRuns) }
-        }
-    }
-
     /** Keep a failed cold resume actionable instead of reopening the composer. */
     private fun preserveDurableRecoveryAfterAttachFailure(error: Throwable) {
         val failure = error as? DurableAttachFailure ?: return
@@ -1789,7 +1745,7 @@ class ChatViewModel(
      * A recovered checkpoint has no local executor. Retained envelopes can
      * still arrive after its WaitingForUser/Paused state and leave the main
      * run or shell cards looking active. Settle only rows correlated through
-     * this recovered run's token; workflow/background-task state has separate
+     * this recovered run's token; background task state has separate
      * ownership and must remain untouched.
      */
     private fun settleInactiveRecoveredTurn(
@@ -1862,24 +1818,6 @@ class ChatViewModel(
     }
 
     internal fun durableReplayCursorForTesting(): Long = durableTurnUiSequence
-
-    private fun updateWorkflowTaskStatus(
-        originSessionId: String,
-        taskId: String,
-        status: TaskStatusDto,
-    ) {
-        val origin = canonicalSessionId(originSessionId)
-        if (origin.isBlank()) return
-        workflowStatusesBySession[origin] =
-            workflowStatusesBySession[origin].orEmpty() + (taskId to status)
-        val sessionRuns = workflowRunsBySession[origin] ?: return
-        val run = sessionRuns[taskId] ?: return
-        val nextRuns = sessionRuns + (taskId to run.copy(status = status))
-        workflowRunsBySession[origin] = nextRuns
-        if (canonicalSessionId(_state.value.session.id) == origin) {
-            _state.update { it.copy(workflowRuns = nextRuns) }
-        }
-    }
 
     private fun updateCoordinatorWorkers(activeWorkers: Int, team: String?) {
         _state.update { state ->
@@ -2061,25 +1999,6 @@ class ChatViewModel(
     private fun cancelDurableDiscardWatchdog() {
         durableDiscardWatchdogJob?.cancel()
         durableDiscardWatchdogJob = null
-    }
-
-    /** Resume one paused workflow without creating a new conversation turn. */
-    fun resumeWorkflow(taskId: String) {
-        val task = _state.value.backgroundTasks[taskId] ?: return
-        if (!task.canResume || task.status != TaskStatusDto.PAUSED || !admitSharing()) return
-        _state.update { it.copy(workflowResumeState = WorkflowResumeUiState.Resuming) }
-        viewModelScope.launch {
-            runCatching {
-                source.submitClientCommand(ClientCommand.ResumeWorkflow(taskId))
-            }.onFailure { error ->
-                _state.update {
-                    it.copy(
-                        workflowResumeState = WorkflowResumeUiState.Failed,
-                        statusLine = error.message ?: "Workflow resume failed",
-                    )
-                }
-            }
-        }
     }
 
     /** Re-pull durable execution rows after an Android foreground transition. */
@@ -2292,8 +2211,6 @@ class ChatViewModel(
         _sessions.value = EngineSessionState.loading()
         _pendingPermission.value = null
         _mcpServers.value = emptyList()
-        workflowRunsBySession.clear()
-        workflowStatusesBySession.clear()
         // A questionnaire's request_id is a CONNECTION-scoped correlator, so a
         // replaced engine source invalidates every parked card.
         _state.update {
@@ -2302,8 +2219,6 @@ class ChatViewModel(
                 activeBackgroundTaskIds = emptySet(),
                 backgroundTasks = emptyMap(),
                 sessionAgents = emptyList(),
-                workflowResumeState = WorkflowResumeUiState.Idle,
-                workflowRuns = emptyMap(),
                 liveTurnWaitingForUser = false,
                 sessionMode = null,
             )
@@ -2470,8 +2385,6 @@ class ChatViewModel(
         _sessions.value = EngineSessionState.loading()
         _pendingPermission.value = null
         _mcpServers.value = emptyList()
-        workflowRunsBySession.clear()
-        workflowStatusesBySession.clear()
         // Parked questionnaires die with the connection they were parked on.
         _state.update {
             it.copy(
@@ -2479,8 +2392,6 @@ class ChatViewModel(
                 activeBackgroundTaskIds = emptySet(),
                 backgroundTasks = emptyMap(),
                 sessionAgents = emptyList(),
-                workflowResumeState = WorkflowResumeUiState.Idle,
-                workflowRuns = emptyMap(),
                 sessionMode = null,
             )
         }
@@ -2720,14 +2631,12 @@ class ChatViewModel(
                 activeBackgroundTaskIds = emptySet(),
                 backgroundTasks = emptyMap(),
                 sessionAgents = emptyList(),
-                workflowResumeState = WorkflowResumeUiState.Idle,
                 // The plan and every expansion belong to the session that was
                 // just replaced; carrying them across would attribute one
                 // session's checklist to another.
                 planTasks = emptyList(),
                 planExpanded = false,
                 expandedToolCalls = disclosureBySession[canonicalSessionId(restored.sessionId)].orEmpty(),
-                workflowRuns = workflowRunsBySession[canonicalSessionId(restored.sessionId)].orEmpty(),
             )
         }
         reportBackgroundTurnState()
@@ -3002,7 +2911,6 @@ class ChatViewModel(
                 planTasks = emptyList(),
                 planExpanded = false,
                 expandedToolCalls = if (newSession) emptySet() else disclosureBySession[canonicalSessionId(target.id)].orEmpty(),
-                workflowRuns = workflowRunsBySession[canonicalSessionId(target.id)].orEmpty(),
             )
         }
         sessionTransitionJob = viewModelScope.launch {
@@ -4127,7 +4035,6 @@ class ChatViewModel(
                     expandedToolCalls = current.expandedToolCalls,
                     activeBackgroundTaskIds = current.activeBackgroundTaskIds,
                     backgroundTasks = current.backgroundTasks,
-                    workflowRuns = current.workflowRuns,
                     pendingQuestions = current.pendingQuestions,
                 ))
             } else retainedProjection(current, backgroundSnapshot.turnId, 0L)

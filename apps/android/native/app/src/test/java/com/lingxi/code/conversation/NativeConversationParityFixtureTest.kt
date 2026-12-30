@@ -61,36 +61,11 @@ class NativeConversationParityFixtureTest {
             val prompt = permissionRequestToPrompt(PermissionRequest(
                 row.getLong("request_id").toULong(),
                 PermissionKindDto.ToolUseConfirm(row.getString("tool"), row.getString("input_json"), false),
-                null, null, row.getBoolean("suppress_always_allow"), null,
+                null, null, row.getBoolean("suppress_always_allow"),
             ))
             assertEquals(row.getLong("request_id").toULong(), prompt.requestId)
             assertEquals(row.getString("input_json"), prompt.detail)
             assertEquals(row.getBoolean("suppress_always_allow"), prompt.suppressAlwaysAllowRule)
-        }
-    }
-
-    @Test fun sharedWorkflowEventsRejectLateProgressAndForeignSessions() {
-        for (scenario in scenarios().filter { it.has("workflow_updates") }) {
-            val vm = ChatViewModel()
-            vm.applyActivatedSession(ActivatedSession(scenario.getString("active_session"), emptyList(),
-                SessionActivationKind.Started, com.lingxi.code.model.SessionMode.Code))
-            val updates = scenario.getJSONArray("workflow_updates")
-            for (index in 0 until updates.length()) {
-                val row = updates.getJSONObject(index)
-                vm.reduceWorkflowProgress(WorkflowProgressUpdate(row.getString("origin"), "fixture-task", row.getString("run"),
-                    WorkflowProgressDto(kind = "workflow_agent", index = 0u, title = "Fixture agent",
-                        message = row.getString("message"), label = null, phaseIndex = 0u, phaseTitle = "Test",
-                        agentId = "fixture-agent", agentType = "test", model = null, fallbackModel = null,
-                        state = row.getString("state"), error = null, toolUseId = null, queuedAtMs = 1u,
-                        startedAtMs = 2u, lastProgressAtMs = row.getLong("time").toULong(), attempt = 1u,
-                        lastAttemptReason = null, tokens = null, toolCalls = null, lastToolName = null,
-                        lastToolSummary = null, promptPreview = null)))
-            }
-            val expected = scenario.getJSONObject("expected_workflow")
-            val run = requireNotNull(vm.state.value.workflowRuns["fixture-task"])
-            assertEquals(expected.getString("run"), run.runId)
-            assertEquals(expected.getString("message"), run.agents.single().activity)
-            assertEquals(expected.getString("state"), run.agents.single().status.wireValue)
         }
     }
 }

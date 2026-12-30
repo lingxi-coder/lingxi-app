@@ -144,7 +144,6 @@ const NATIVE_295_BUILTIN_COMMAND_NAMES = [
   'usage-credits',
   'version',
   'voice',
-  'workflows',
 ] as const;
 
 test('the extraction actually reads the engine registry', () => {

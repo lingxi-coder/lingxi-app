@@ -51,29 +51,24 @@ import com.lingxi.code.theme.LingXiTheme
 @Composable
 internal fun ExecutionStatusPanel(
     tasks: List<BackgroundTaskUi>,
-    workflows: List<WorkflowRunUi>,
     agents: List<SessionAgentUi>,
     planTasks: List<PlanTaskUi>,
     planExpanded: Boolean,
     onTogglePlan: () -> Unit,
-    onResumeWorkflow: (String) -> Unit,
-    resumeState: WorkflowResumeUiState,
     agentRun: AgentRunState? = null,
     expandedToolCalls: Set<String> = emptySet(),
     onToggleToolCall: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
-    if (tasks.isEmpty() && workflows.isEmpty() && agents.isEmpty() && planTasks.isEmpty() && agentRun == null) return
+    if (tasks.isEmpty() && agents.isEmpty() && planTasks.isEmpty() && agentRun == null) return
     val palette = LingXiTheme.palette
     var collapsed by remember { mutableStateOf(false) }
-    val taskIds = remember(tasks) { tasks.mapTo(hashSetOf()) { it.taskId } }
     val attentionKey = remember(tasks) {
         tasks.filter { it.status.isAttentionStatus() }
             .joinToString("|") { "${it.taskId}:${it.status}" }
     }
     LaunchedEffect(attentionKey) { if (attentionKey.isNotEmpty()) collapsed = false }
-    val active = tasks.count { it.status == TaskStatusDto.PENDING || it.status == TaskStatusDto.RUNNING } +
-        workflows.count { it.status == TaskStatusDto.PENDING || it.status == TaskStatusDto.RUNNING }
+    val active = tasks.count { it.status == TaskStatusDto.PENDING || it.status == TaskStatusDto.RUNNING }
 
     Column(
         verticalArrangement = Arrangement.spacedBy(7.dp),
@@ -100,7 +95,7 @@ internal fun ExecutionStatusPanel(
                 modifier = Modifier.padding(start = 7.dp),
             )
             Text(
-                text = "${agents.size} · ${tasks.size + workflows.count { it.taskId !in taskIds }} · ${planTasks.size}",
+                text = "${agents.size} · ${tasks.size} · ${planTasks.size}",
                 color = palette.text3,
                 fontSize = androidx.compose.material3.MaterialTheme.typography.labelMedium.fontSize,
                 modifier = Modifier.padding(start = 6.dp),
@@ -129,53 +124,14 @@ internal fun ExecutionStatusPanel(
             }
             if (tasks.isNotEmpty()) {
                 SectionLabel(stringResource(R.string.chat_execution_tasks))
-                val workflowByTask = workflows.associateBy { it.taskId }
                 tasks.sortedWith(compareBy<BackgroundTaskUi> { it.status.isTerminal() }.thenByDescending { it.startedAtMs ?: 0u })
                     // The summary sheet scrolls: retain completed tasks and their details too.
-                    .forEach { task ->
-                        TaskSummaryRow(
-                            task = task,
-                            workflow = workflowByTask[task.taskId],
-                            onResume = onResumeWorkflow,
-                            resuming = resumeState == WorkflowResumeUiState.Resuming,
-                        )
-                    }
-            }
-            val workflowOnly = workflows.filter { workflow -> tasks.none { it.taskId == workflow.taskId } }
-            if (workflowOnly.isNotEmpty()) {
-                SectionLabel(stringResource(R.string.chat_execution_tasks))
-                workflowOnly.sortedByDescending { it.lastUpdatedAtMs }.forEach { workflow ->
-                    WorkflowOnlyRow(workflow)
-                }
+                    .forEach { task -> TaskSummaryRow(task) }
             }
             if (planTasks.isNotEmpty()) {
                 SectionLabel(stringResource(R.string.chat_execution_plan))
                 PlanTasksPanel(planTasks, planExpanded, onTogglePlan)
             }
-        }
-    }
-}
-
-@Composable
-private fun WorkflowOnlyRow(workflow: WorkflowRunUi) {
-    val palette = LingXiTheme.palette
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        BoxStatusDot(workflow.status.name)
-        Column(Modifier.padding(start = 7.dp).weight(1f)) {
-            Text(
-                workflow.currentPhaseTitle ?: workflow.taskId,
-                color = palette.text2,
-                fontSize = androidx.compose.material3.MaterialTheme.typography.labelMedium.fontSize,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                workflow.latestLog ?: "Workflow ${workflow.runId}",
-                color = palette.text4,
-                fontSize = androidx.compose.material3.MaterialTheme.typography.labelMedium.fontSize,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
         }
     }
 }
@@ -213,19 +169,13 @@ private fun AgentSummaryRow(agent: SessionAgentUi) {
 internal const val TASK_FAILURE_REASON_TAG: String = "tag.executionStatusTaskFailureReason"
 
 @Composable
-private fun TaskSummaryRow(
-    task: BackgroundTaskUi,
-    workflow: WorkflowRunUi?,
-    onResume: (String) -> Unit,
-    resuming: Boolean,
-) {
+private fun TaskSummaryRow(task: BackgroundTaskUi) {
     val palette = LingXiTheme.palette
     val detailHost = LocalConversationDetail.current
     var details by remember(task.taskId) { mutableStateOf(false) }
     if (details) RuntimeDetails(
         title = task.description.ifBlank { task.taskId },
-        body = listOfNotNull(task.taskId, taskStatusText(task.status), workflow?.currentPhaseTitle,
-            workflow?.latestLog, task.error).joinToString("\n\n"),
+        body = listOfNotNull(task.taskId, taskStatusText(task.status), task.error).joinToString("\n\n"),
         onClose = { details = false },
     )
     Row(Modifier.fillMaxWidth().heightIn(min = 44.dp).clickable {
@@ -233,8 +183,8 @@ private fun TaskSummaryRow(
     }, verticalAlignment = Alignment.CenterVertically) {
         BoxStatusDot(task.status.name)
         Column(Modifier.padding(start = 7.dp).weight(1f)) {
-            Text(task.description.ifBlank { workflow?.currentPhaseTitle ?: task.taskId }, color = palette.text2, fontSize = androidx.compose.material3.MaterialTheme.typography.labelMedium.fontSize, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(workflow?.latestLog ?: taskStatusText(task.status), color = palette.text4, fontSize = androidx.compose.material3.MaterialTheme.typography.labelMedium.fontSize, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(task.description.ifBlank { task.taskId }, color = palette.text2, fontSize = androidx.compose.material3.MaterialTheme.typography.labelMedium.fontSize, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(taskStatusText(task.status), color = palette.text4, fontSize = androidx.compose.material3.MaterialTheme.typography.labelMedium.fontSize, maxLines = 2, overflow = TextOverflow.Ellipsis)
             // The engine's terminal failure reason (`TaskRowDto.error` /
             // `TaskStatusChanged.error`, carried on `BackgroundTaskUi.error`).
             // This is the ONLY surface a user who was in another session when
@@ -242,8 +192,6 @@ private fun TaskSummaryRow(
             // `statusLine` notice is suppressed for a non-visible origin
             // session (ChatViewModel `TaskStatusChanged`), while the durable
             // row re-delivered as `ClientEvent.TaskRow` still carries `error`.
-            // Mirrors iOS TasksStatusPanel.workflowRows (the bare reason in
-            // danger under a `.failed` row).
             val failureReason = task.error?.takeIf { it.isNotBlank() }
             if (task.status == TaskStatusDto.FAILED && failureReason != null) {
                 Text(
@@ -254,12 +202,6 @@ private fun TaskSummaryRow(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(top = 2.dp).testTag(TASK_FAILURE_REASON_TAG),
                 )
-            }
-        }
-        if (task.canResume && task.status == TaskStatusDto.PAUSED) {
-            IconButton(onClick = { onResume(task.taskId) }, enabled = !resuming) {
-                if (resuming) CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 1.5.dp)
-                else Icon(Icons.Rounded.PlayArrow, stringResource(R.string.chat_workflow_resume), tint = palette.accent, modifier = Modifier.size(18.dp))
             }
         }
     }

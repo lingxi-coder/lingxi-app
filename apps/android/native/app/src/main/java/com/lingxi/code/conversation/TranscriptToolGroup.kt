@@ -55,7 +55,7 @@ private val messageTools = setOf("sendmessage", "send_message")
 
 internal fun isAgentLaunchTool(tool: String): Boolean = tool.lowercase() in agentLaunchers
 internal fun isTaskProgressTool(tool: String): Boolean = taskProgress.matches(tool)
-internal fun isTaskWorkflow(call: ToolCallUi): Boolean {
+internal fun isTaskCoordination(call: ToolCallUi): Boolean {
     fun member(name: String) = isTaskProgressTool(name) || name.lowercase() in messageTools
     if (member(call.tool)) return true
     if (call.tool != "ToolSearch") return false
@@ -71,7 +71,7 @@ internal fun toolGroupingKey(call: ToolCallUi): String? {
         call.tool.lowercase() in setOf("agent", "task", "spawn_agent", "fork_agent", "askuserquestion", "exitplanmode", "enterplanmode", "submitplan") ||
         call.tool.contains("permission", ignoreCase = true)) return null
     if (call.tool.equals("Skill", ignoreCase = true) || call.header?.verb == ToolVerbUi.Skill) return "skill"
-    if (isTaskWorkflow(call)) return "task-workflow"
+    if (isTaskCoordination(call)) return "task-coordination"
     if (call.header?.verb in setOf(ToolVerbUi.Task, ToolVerbUi.Todo)) return null
     if (call.tool.startsWith("mcp", ignoreCase = true)) return call.tool
     return call.header?.verb?.takeIf { it != ToolVerbUi.Generic }?.name ?: call.tool.takeIf { it.isNotEmpty() }
@@ -80,8 +80,8 @@ internal fun toolGroupingKey(call: ToolCallUi): String? {
 internal fun isImageInspectionTool(name: String): Boolean =
     name.substringAfterLast("__").lowercase() in setOf("view_image", "viewimage", "read_image", "readimage")
 
-private fun summaryAction(call: ToolCallUi, workflow: Boolean): String? {
-    if (workflow) return "task-workflow"
+private fun summaryAction(call: ToolCallUi, coordination: Boolean): String? {
+    if (coordination) return "task-coordination"
     if (isImageInspectionTool(call.tool)) return "image"
     return when (call.header?.verb) {
         ToolVerbUi.Read -> "read"
@@ -107,7 +107,7 @@ private val routineActions = setOf("read", "search", "update", "create", "fetch"
 
 private fun activityGroupingKey(call: ToolCallUi): String? {
     val key = toolGroupingKey(call) ?: return null
-    if (key == "task-workflow") return key
+    if (key == "task-coordination") return key
     return if (!call.tool.startsWith("mcp", ignoreCase = true) && summaryAction(call, false) in routineActions) "file-and-command-activity" else key
 }
 
@@ -171,7 +171,7 @@ internal fun toolIconName(verb: ToolVerbUi?, tool: String = "") = when {
     ToolVerbUi.Update, ToolVerbUi.Create -> LXIconName.Edit
     ToolVerbUi.Shell, ToolVerbUi.Output, ToolVerbUi.Kill -> LXIconName.Terminal
     ToolVerbUi.Fetch -> LXIconName.Link
-    ToolVerbUi.Task -> LXIconName.Workflow
+    ToolVerbUi.Task -> LXIconName.Branch
     ToolVerbUi.Todo -> LXIconName.Check
     ToolVerbUi.Skill -> LXIconName.Skill
     else -> LXIconName.Plug
@@ -207,11 +207,11 @@ internal fun ToolGroupView(group: TranscriptBlock.Tools, expandedIds: Set<String
     val focused by interaction.collectIsFocusedAsState()
     val hovered by interaction.collectIsHoveredAsState()
     val first = group.calls.first()
-    var workflow = true
+    var coordination = true
     val labels = mutableListOf<String>()
     val actions = group.calls.groupBy { call ->
-        val isTask = isTaskWorkflow(call)
-        if (!isTask) workflow = false
+        val isTask = isTaskCoordination(call)
+        if (!isTask) coordination = false
         summaryAction(call, isTask) ?: call.tool
     }
     for ((action, calls) in actions) {
@@ -224,7 +224,7 @@ internal fun ToolGroupView(group: TranscriptBlock.Tools, expandedIds: Set<String
             "fetch" -> stringResource(if (done) R.string.chat_tool_group_fetch_done else R.string.chat_tool_group_fetch)
             "shell" -> stringResource(if (done) R.string.chat_tool_group_shell_done else R.string.chat_tool_group_shell)
             "image" -> stringResource(if (done) R.string.chat_tool_group_image_done else R.string.chat_tool_group_image)
-            "task-workflow" -> stringResource(if (calls.all { isTaskProgressTool(it.tool) }) R.string.chat_tool_group_tasks else R.string.chat_tool_group_coordination)
+            "task-coordination" -> stringResource(if (calls.all { isTaskProgressTool(it.tool) }) R.string.chat_tool_group_tasks else R.string.chat_tool_group_coordination)
             else -> calls.first().let { it.header?.label ?: it.tool }
         }
     }
@@ -242,8 +242,8 @@ internal fun ToolGroupView(group: TranscriptBlock.Tools, expandedIds: Set<String
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            LXIcon(if (workflow) LXIconName.ListChecks else toolIconName(first.header?.verb, first.tool), size = 18.dp, color = t.text3)
-            Text(if (open || workflow || group.running || group.summary.header == null) labels.distinct().joinToString(", ")
+            LXIcon(if (coordination) LXIconName.ListChecks else toolIconName(first.header?.verb, first.tool), size = 18.dp, color = t.text3)
+            Text(if (open || coordination || group.running || group.summary.header == null) labels.distinct().joinToString(", ")
                 else toolCallTitle(group.summary),
                 modifier = Modifier.weight(1f, fill = false), color = if (open || focused || hovered) t.text else t.text3,
                 fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)

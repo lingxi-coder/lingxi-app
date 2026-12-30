@@ -199,8 +199,6 @@ struct PendingPermission: Identifiable, Equatable {
     let worker: WorkerInfoDto?
     /// When true, the prompt must not offer or persist an AllowAlways rule.
     let suppressAlwaysAllowRule: Bool
-    /// Engine-owned optional Auto action for the primary approval button.
-    let autoModePrompt: AutoModePromptDto?
 
     var id: UInt64 { requestId }
 
@@ -209,7 +207,6 @@ struct PendingPermission: Identifiable, Equatable {
         self.kind = request.kind
         self.worker = request.worker
         self.suppressAlwaysAllowRule = request.suppressAlwaysAllowRule
-        self.autoModePrompt = request.autoModePrompt
     }
 
     static func == (lhs: PendingPermission, rhs: PendingPermission) -> Bool {
@@ -705,15 +702,8 @@ final class ConversationModel: ObservableObject {
     /// answered/cancelled requests are dropped when the engine confirms with
     /// `askUserQuestionResolved`, and the queue is cleared on session end.
     @Published var pendingQuestions: [ConversationPendingQuestion] = []
-    /// Background tasks announced by this scope's engine (Workflow builds,
-    /// background jobs), oldest first. Engine-scoped: switching sessions
-    /// within the scope keeps the panel; a scope switch builds a fresh
-    /// source and starts empty. Drives the pinned tasks panel above the
-    /// composer.
+    /// Engine-scoped jobs shown in the conversation summary, oldest first.
     @Published var backgroundTasks: [BackgroundTaskSnapshot] = []
-    /// Direct workflow resume feedback. Kept separate from task status so a
-    /// rejected resume can be retried without mutating the paused row.
-    @Published var workflowResumeState: WorkflowResumeState = .idle
     /// The model's own working plan (TodoWrite / Task checklist), replaced
     /// WHOLESALE on every `PlanUpdated` — the engine emits the complete ordered
     /// list and an empty list clears it. Drives `PlanTasksPanel`, pinned closest

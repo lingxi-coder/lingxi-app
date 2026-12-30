@@ -450,8 +450,7 @@ import UIKit
 
                     actionStack(
                         requestId: pending.requestId,
-                        suppressAlwaysAllowRule: pending.suppressAlwaysAllowRule,
-                        autoModePrompt: pending.autoModePrompt
+                        suppressAlwaysAllowRule: pending.suppressAlwaysAllowRule
                     )
                     .padding(.horizontal, 20)
                     .padding(.vertical, 16)
@@ -519,19 +518,12 @@ import UIKit
         /// At larger text sizes, the action row becomes a vertical stack.
         private func actionStack(
             requestId: UInt64,
-            suppressAlwaysAllowRule: Bool,
-            autoModePrompt: AutoModePromptDto?
+            suppressAlwaysAllowRule: Bool
         ) -> some View {
             VStack(alignment: .trailing, spacing: 10) {
-                if !suppressAlwaysAllowRule && autoModePrompt == nil {
+                if !suppressAlwaysAllowRule {
                     promptButton(String(localized: "permission_allow_always")) {
                         onApprove(requestId, .allowAlways)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                if !suppressAlwaysAllowRule, autoModePrompt != nil {
-                    promptButton("Yes, and switch to auto mode") {
-                        onApprove(requestId, .allowAuto)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -691,10 +683,7 @@ import UIKit
             if isElevatedRisk(pending) {
                 return "This can expose or modify sensitive data. Continue only if you trust the current session."
             }
-            if pending.autoModePrompt != nil, !pending.suppressAlwaysAllowRule {
-                return "Auto mode can approve future actions without asking. Review the requested scope carefully."
-            }
-            if !pending.suppressAlwaysAllowRule, pending.autoModePrompt == nil {
+            if !pending.suppressAlwaysAllowRule {
                 return "Allow matching actions saves a rule for this workspace. Use it only when you trust future matching requests."
             }
             return "This decision applies only to the current request."

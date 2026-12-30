@@ -2409,7 +2409,7 @@ fn seed_session_agent_transcript(
         &session_id.as_uuid().to_string(),
     );
     let dir = if nested {
-        base.join("workflows").join("wf_test")
+        base.join("nested").join("session")
     } else {
         base
     };
@@ -4471,36 +4471,6 @@ async fn attach_turn_without_a_sequence_is_rejected_the_same_way() {
     );
 }
 
-/// The sibling rejection this arm was modelled on, pinned so the two stay one
-/// convention: `resume_workflow` is likewise a host capability this bridge does
-/// not have, and likewise answers rather than drops.
-#[tokio::test]
-async fn resume_workflow_is_explicitly_rejected() {
-    let router = router_with(
-        Arc::new(MockOrchestratorHandle::new()),
-        Arc::new(MockTaskRegistry { rows: vec![] }),
-    );
-    let sink = CapturingSink::arc();
-
-    router
-        .route(
-            ClientCommand::ResumeWorkflow {
-                task_id: "wf-1".to_string(),
-            },
-            sink.clone(),
-        )
-        .await;
-
-    assert_eq!(
-        sink.events().await,
-        vec![ClientEvent::Error {
-            kind: ErrorKindDto::Rejected,
-            message: "resume_workflow is unavailable on this bridge"
-                .to_string()
-                .into(),
-        }]
-    );
-}
 fn bridge_source<T: serde::Serialize>(
     value: &T,
 ) -> lingxi_core::types::utf16_json::Utf16JsonProjection {

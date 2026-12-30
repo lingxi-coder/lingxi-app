@@ -335,28 +335,12 @@ import Combine
                 ),
                 worker: nil,
                 owner: nil,
-                suppressAlwaysAllowRule: true,
-                autoModePrompt: nil
+                suppressAlwaysAllowRule: true
             )
 
             let pending = PendingPermission(request: request)
 
             XCTAssertTrue(pending.suppressAlwaysAllowRule)
-        }
-
-        func testAutoModePromptPropagatesToPendingModel() {
-            let request = PermissionRequest(
-                requestId: 124,
-                kind: .toolUseConfirm(toolName: "Bash", toolInputJson: #"{"command":"pwd"}"#, defaultAllow: false),
-                worker: nil,
-                owner: nil,
-                suppressAlwaysAllowRule: false,
-                autoModePrompt: .workflowBash
-            )
-
-            let pending = PendingPermission(request: request)
-
-            XCTAssertEqual(pending.autoModePrompt, .workflowBash)
         }
 
         func testBypassWarningIsSkippedOnlyAfterUserSuppressesIt() {
@@ -507,7 +491,7 @@ import Combine
         }
 
         #if DEBUG
-        func testPlanUsesOnlyTheWorkflowCommandInLocalAndSideChats() async {
+        func testPlanUsesOnlySetPlanModeInLocalAndSideChats() async {
             for side in [false, true] {
                 let source = makeSource(memoryOnly: side)
                 if side {
@@ -1258,8 +1242,7 @@ import Combine
                 ),
                 worker: nil,
                 owner: nil,
-                suppressAlwaysAllowRule: false,
-                autoModePrompt: nil
+                suppressAlwaysAllowRule: false
             ))
             source.setCommandSubmitterForTesting { command in
                 if case .cancel = command { throw CancelFailure.rejected }
@@ -1288,8 +1271,7 @@ import Combine
                 ),
                 worker: WorkerInfoDto(name: "design", color: "design", team: nil),
                 owner: nil,
-                suppressAlwaysAllowRule: false,
-                autoModePrompt: nil
+                suppressAlwaysAllowRule: false
             ))
             var releaseCancellation: CheckedContinuation<Void, Never>?
             source.setCommandSubmitterForTesting { command in
@@ -1323,8 +1305,7 @@ import Combine
                 ),
                 worker: WorkerInfoDto(name: "review", color: "review", team: nil),
                 owner: nil,
-                suppressAlwaysAllowRule: false,
-                autoModePrompt: nil
+                suppressAlwaysAllowRule: false
             ))
             source.beginTurnForTesting(turnId: 48, sessionId: "session-a")
             source.model.pendingPermissions = [permission]
@@ -1346,8 +1327,7 @@ import Combine
                 ),
                 worker: WorkerInfoDto(name: "design", color: "design", team: nil),
                 owner: nil,
-                suppressAlwaysAllowRule: false,
-                autoModePrompt: nil
+                suppressAlwaysAllowRule: false
             ))
 
             let resumedSource = makeSource()
@@ -1784,8 +1764,8 @@ import Combine
         func testPausedTaskDoesNotHoldBackgroundExecutionLease() {
             let source = makeSource()
             source.model.backgroundTasks = [BackgroundTaskSnapshot(
-                id: "workflow-paused",
-                descriptionText: "Paused workflow",
+                id: "job-paused",
+                descriptionText: "Paused task",
                 status: .paused
             )]
 
@@ -1823,8 +1803,7 @@ import Combine
                 ),
                 worker: WorkerInfoDto(name: "design", color: "design", team: nil),
                 owner: nil,
-                suppressAlwaysAllowRule: false,
-                autoModePrompt: nil
+                suppressAlwaysAllowRule: false
             )
 
             let listener = EngineListener(source: source)
@@ -1846,8 +1825,7 @@ import Combine
                 ),
                 worker: nil,
                 owner: nil,
-                suppressAlwaysAllowRule: false,
-                autoModePrompt: nil
+                suppressAlwaysAllowRule: false
             ))
             let second = PendingPermission(request: PermissionRequest(
                 requestId: 202,
@@ -1858,8 +1836,7 @@ import Combine
                 ),
                 worker: nil,
                 owner: nil,
-                suppressAlwaysAllowRule: false,
-                autoModePrompt: nil
+                suppressAlwaysAllowRule: false
             ))
             source.model.pendingPermissions = [first, second]
 
@@ -1884,8 +1861,7 @@ import Combine
                 ),
                 worker: WorkerInfoDto(name: "design", color: "design", team: nil),
                 owner: nil,
-                suppressAlwaysAllowRule: false,
-                autoModePrompt: nil
+                suppressAlwaysAllowRule: false
             ))
             source.setCommandSubmitterForTesting { _ in
                 throw SubmitFailure.rejected
@@ -1928,8 +1904,7 @@ import Combine
                 ),
                 worker: WorkerInfoDto(name: "review", color: "review", team: nil),
                 owner: nil,
-                suppressAlwaysAllowRule: false,
-                autoModePrompt: nil
+                suppressAlwaysAllowRule: false
             ))
             source.beginTurnForTesting(turnId: 49, sessionId: "session-a")
             source.model.pendingPermissions = [permission]
@@ -1980,8 +1955,7 @@ import Combine
                 ),
                 worker: WorkerInfoDto(name: "design", color: "design", team: nil),
                 owner: nil,
-                suppressAlwaysAllowRule: false,
-                autoModePrompt: nil
+                suppressAlwaysAllowRule: false
             ))]
 
             // `DispatchQueue.main.async` retries need an actual run-loop turn;

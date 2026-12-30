@@ -38,7 +38,7 @@ internal inline fun submitTurnCancellation(
 }
 
 /**
- * Process-wide FIFO for permission callbacks. Workflow children can request
+ * Process-wide FIFO for permission callbacks. Child agents can request
  * permission while the main turn is idle, so main-turn lifecycle events must
  * not suppress or clear their prompts. The engine's correlated
  * `PermissionRequestResolved` event removes the exact request that completed.
@@ -47,7 +47,7 @@ internal class PermissionIngress(
     private val permissions: MutableStateFlow<PermissionPromptState?>,
     private val strings: ConversationStrings = DefaultConversationStrings,
 ) {
-    /** Multiple workflow children can park independently; preserve callback order. */
+    /** Multiple child agents can park independently; preserve callback order. */
     private val queued = linkedMapOf<ULong, PermissionPromptState>()
 
     internal class CancellationSnapshot internal constructor()

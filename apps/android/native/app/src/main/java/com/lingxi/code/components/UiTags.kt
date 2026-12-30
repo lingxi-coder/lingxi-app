@@ -69,8 +69,6 @@ object UiTags {
     /** The transcript's floating "back to the newest output" control. */
     const val CHAT_JUMP_TO_LATEST = "tag.chatJumpToLatest"
 
-    /** Event-driven workflow/subagent progress panel above the composer. */
-    const val WORKFLOW_STATUS_PANEL = "tag.workflowStatusPanel"
     const val EXECUTION_STATUS_PANEL = "tag.executionStatusPanel"
 
     /** The latest turn's expandable reasoning/tool/retry/usage timeline. */
@@ -84,9 +82,6 @@ object UiTags {
 
     /** The permission prompt's Allow-always action. */
     const val PERMISSION_ALLOW_ALWAYS = "tag.permissionAllowAlways"
-
-    /** The permission prompt's Allow-auto action. */
-    const val PERMISSION_ALLOW_AUTO = "tag.permissionAllowAuto"
 
     /** The permission prompt's Deny action. */
     const val PERMISSION_DENY = "tag.permissionDeny"

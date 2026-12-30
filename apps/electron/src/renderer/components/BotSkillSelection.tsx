@@ -14,7 +14,6 @@ function sourceLabel(source: string, tr: Translate): string {
     case 'mcp': return 'MCP';
     case 'user': return tr('bots_skills_own');
     case 'account': return 'lingxi.ai';
-    case 'workflow': return tr('bots_skills_workflow');
     case 'personal': return tr('bots_skills_personal');
     case 'command': return tr('bots_skills_command');
     default: return source;
@@ -131,7 +130,7 @@ const SkillRow = memo(function SkillRow({ row, selection, disabled, lockSelectio
       <button type="button" data-variant="quiet" disabled={disabled} onClick={() => onEdit(entry.name)}>{tr('bots_skills_edit')}</button> : null}
     {queued.has(entry.id) ? <button type="button" data-variant="quiet" disabled={disabled}
       onClick={() => onRemove?.(entry.name)}>{tr('common_cancel')}</button> : null}
-    {entry.requiresPlugin ? <span className="bots-muted">{tr(entry.source === 'workflow' ? 'bots_skills_workflow_host' : 'bots_skills_needs_plugin')}</span> :
+    {entry.requiresPlugin ? <span className="bots-muted">{tr('bots_skills_needs_plugin')}</span> :
     entry.importKey ? <button type="button" disabled={disabled || !onAdd || catalog.managedOnly}
       aria-label={`${tr('bots_skills_add')} ${entry.originalName ?? entry.name}`} onClick={() => onAdd?.(entry)}>
       {tr('bots_skills_add')}

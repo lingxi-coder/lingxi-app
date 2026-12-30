@@ -63,7 +63,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
 enum class LXIconName {
-    Menu, SideChat, Edit, Search, Sparkle, Book, Workflow, Cog, Plus, Mic, AudioWave, Paperclip,
+    Menu, SideChat, Edit, Search, Sparkle, Book, Branch, Cog, Plus, Mic, AudioWave, Paperclip,
     Chevron, Sun, Moon, Check, Pin, Brain, ArrowUp, Folder, Clock, Message, Bell,
     ChevronR, Play, Pause, X, Skill, Plug, Dream, Link, Copy, Share, ListChecks, Send,
     ShieldTerminal, ArrowRight, Terminal, Lightbulb, Apps, AppBuilder, McpFallback, Globe, Computer,
@@ -130,7 +130,7 @@ val LXIconName.materialIcon: ImageVector get() = when (this) {
     LXIconName.Search -> Icons.Outlined.Search
     LXIconName.Sparkle -> Icons.Outlined.AutoAwesome
     LXIconName.Book -> Icons.AutoMirrored.Outlined.MenuBook
-    LXIconName.Workflow -> Icons.Outlined.AccountTree
+    LXIconName.Branch -> Icons.Outlined.AccountTree
     LXIconName.Cog -> Icons.Outlined.Settings
     LXIconName.Plus -> Icons.Outlined.Add
     LXIconName.Mic -> Icons.Outlined.Mic

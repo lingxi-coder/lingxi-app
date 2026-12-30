@@ -141,8 +141,6 @@ protocol ConversationSource: AnyObject {
     /// Refresh the current session's agent roster.  The command is out of band
     /// from the active turn and is safe to call whenever the agent picker opens.
     func listSessionAgents()
-    /// Resume a paused local workflow directly from its task row.
-    func resumeWorkflow(_ taskID: String)
     /// Select one agent for the message list.  Child agents are read-only on
     /// iOS; selecting the main agent restores the composer.
     func selectAgent(_ id: String)
@@ -204,7 +202,6 @@ extension ConversationSource {
     func resumeSession(_ uuid: String) {}
     func refreshMcpServers() {}
     func listSessionAgents() {}
-    func resumeWorkflow(_ taskID: String) {}
     func selectAgent(_ id: String) {
         guard model.agentSummaries.contains(where: { $0.id == id }) else { return }
         model.markAgentTranscriptLoading(id)

@@ -8,10 +8,10 @@ export function visibleDocPage(page: DocPage): DocPage {
   if (page.id === 'automation-workflows-fusion') {
     return {
       ...page,
-      title: { en: 'Cron and Workflow', zh: 'Cron 与 Workflow' },
+      title: { en: 'Cron schedules', zh: 'Cron 计划任务' },
       description: {
-        en: 'Follow scheduled tasks and scripted agent workflows.',
-        zh: '了解计划任务与脚本化 Agent 工作流的执行过程。',
+        en: 'Follow scheduled tasks on desktop and mobile.',
+        zh: '了解计划任务在桌面端和移动端的执行过程。',
       },
       sections: page.sections.filter(section => section.id !== 'fusion-lifecycle').map(section => {
         if (section.id === 'execution-matrix') {
@@ -27,7 +27,7 @@ export function visibleDocPage(page: DocPage): DocPage {
           ...section,
           bullets: section.bullets?.filter(bullet => !bullet.en.startsWith('Fusion ')),
           code: section.code?.map(block => ({
-            ...block, label: { en: 'Workflow checks', zh: 'Workflow 检查' },
+            ...block, label: { en: 'Cron checks', zh: 'Cron 检查' },
             code: block.code.split('\n').filter(line => !line.includes('fusion')).join('\n'),
           })),
         };
@@ -38,8 +38,8 @@ export function visibleDocPage(page: DocPage): DocPage {
     return { ...page, sections: page.sections.map(section => section.id !== 'features' ? section : {
       ...section,
       bullets: section.bullets?.map(bullet => ({
-        en: bullet.en.replace('Fusion, ', '').replace('fusion, workflow', 'Workflow'),
-        zh: bullet.zh.replace('Fusion、', '').replace('fusion、workflow', 'workflow'),
+        en: bullet.en.replace(', Fusion and collaboration', ' and collaboration').replace('fusion and collaboration can also be selected explicitly.', 'Collaboration can also be selected explicitly.'),
+        zh: bullet.zh.replace('、Fusion 与协作', '与协作').replace('fusion 和 collaboration', 'collaboration'),
       })),
     }) };
   }

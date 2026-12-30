@@ -13,7 +13,7 @@ test('native fixture covers required scenarios with unambiguous tool identities'
   assert.equal(fixture.version, 1);
   assert.deepEqual(fixture.scenarios.map(scenario => scenario.id), [
     'tools_running', 'tools_settled', 'tools_error', 'tools_cancel', 'hidden_reasoning_grouping',
-    'permission', 'agent_updates', 'history_session_switch',
+    'permission', 'history_session_switch',
   ]);
   for (const scenario of fixture.scenarios) {
     const tools = scenario.events.filter(event => event.kind === 'tool');

@@ -472,14 +472,6 @@ impl ClientEventListener for FakeListener {
     async fn on_event(&self, event: ClientEvent) {
         self.received.lock().await.push(event);
     }
-    async fn on_workflow_progress(
-        &self,
-        _origin_session_id: String,
-        _task_id: String,
-        _run_id: String,
-        _progress: client::protocol::listings::WorkflowProgressDto,
-    ) {
-    }
 }
 
 /// A [`PermissionRequestSink`] that records the gate's outbound requests.

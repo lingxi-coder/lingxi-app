@@ -60,7 +60,7 @@
 - [mobile-linux-runtime/crates/mobile-linux-api/src/mobile_linux.rs](https://github.com/lingxi-coder/mobile-linux-runtime/blob/455b198a945b67bbfff0f9dbdceb1b629fdeb3e5/crates/mobile-linux-api/src/mobile_linux.rs) — 已提交源码 (455b198a945b67bbfff0f9dbdceb1b629fdeb3e5)
 
 - lingxi-app: HEAD cbdc6314301a1bbfeb6a3198c8043b5849144216; 所据文件指纹 sha256:bd3c78f949462a5adbd025ee1dbd941db4f28bfee5404eedd925a6d53897a607
-- harness-runtime: HEAD 9ca485d48fd28ce33f31a64bfe6ebf273e814b18; 所据文件指纹 sha256:e58f0ab535d98df1c86012cc359341b241f0b86fdca92dbbb4e43a847f0de6be; 产品固定版本 9ca485d48fd28ce33f31a64bfe6ebf273e814b18
+- harness-runtime: HEAD 9ca485d48fd28ce33f31a64bfe6ebf273e814b18; 所据文件指纹 sha256:e4b2c853abb2109e8d1b76cf85d94139da192de9a2998aa359bbddb90abf730b; 产品固定版本 9ca485d48fd28ce33f31a64bfe6ebf273e814b18
 - llm-client: HEAD 1f61bec550ffaca5960c353bc29243384d1433f9; 所据文件指纹 sha256:d793df6a7bfc09f0447d0d3dcb714428c2ae05bc593225a79bae76d8d259e98b; 产品固定版本 1f61bec550ffaca5960c353bc29243384d1433f9
 - mobile-linux-runtime: HEAD 455b198a945b67bbfff0f9dbdceb1b629fdeb3e5; 所据文件指纹 sha256:a61556f07637e5ac65fc8fcd57dd3bc8aa43a2e77bcc2ed169840baf75bf4a35; 产品固定版本 455b198a945b67bbfff0f9dbdceb1b629fdeb3e5
 

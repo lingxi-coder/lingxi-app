@@ -378,7 +378,7 @@ private struct StructuredAIBlocks: View {
 
     private func compactBoundary(before: Int, after: Int) -> some View {
         HStack(spacing: 8) {
-            LXIcon(name: .workflow, size: 12, color: t.text3, stroke: 1.7)
+            LXIcon(name: .branch, size: 12, color: t.text3, stroke: 1.7)
             Text(String(localized: "chat_compacted \(before) \(after)"))
                 .font(.system(size: 12))
                 .foregroundColor(t.text3)

@@ -14,7 +14,6 @@ import com.lingxi.code.bindings.android.AndroidShellConfigFfi
 import com.lingxi.code.bindings.android.buildAndroidEngine
 import com.lingxi.code.bindings.client.ClientEvent
 import com.lingxi.code.bindings.client.PermissionRequest
-import com.lingxi.code.bindings.client.WorkflowProgressDto
 import com.lingxi.code.bindings.runtime.MobileEngineHandle
 import com.lingxi.code.clipboard.AndroidClipboardAdapter
 import com.lingxi.code.computeruse.ComputerUseFeatureProvider
@@ -39,10 +38,6 @@ internal data class NativeEngineCallbacks(
     val onEvent: suspend (ClientEvent) -> Unit = { event ->
         Log.d(TAG, "engine event: ${event::class.simpleName}")
     },
-    val onWorkflowProgress: suspend (String, String, String, WorkflowProgressDto) -> Unit =
-        { originSessionId, taskId, runId, _ ->
-            Log.d(TAG, "workflow progress: $originSessionId/$taskId/$runId")
-        },
     val onPermission: suspend (PermissionRequest) -> Unit = { request ->
         Log.w(TAG, "permission request dropped (no prompt UI wired): ${request.requestId}")
     },
@@ -78,13 +73,6 @@ internal fun nativeEngineLaunchPolicy(scenario: NativeEngineScenario): NativeEng
 
 internal fun NativeEngineCallbacks.eventListener(): AndroidEventListener = object : AndroidEventListener {
     override suspend fun onEvent(event: ClientEvent) = this@eventListener.onEvent(event)
-
-    override suspend fun onWorkflowProgress(
-        originSessionId: String,
-        taskId: String,
-        runId: String,
-        progress: WorkflowProgressDto,
-    ) = this@eventListener.onWorkflowProgress(originSessionId, taskId, runId, progress)
 }
 
 internal fun NativeEngineCallbacks.permissionSink(): AndroidPermissionSink = object : AndroidPermissionSink {

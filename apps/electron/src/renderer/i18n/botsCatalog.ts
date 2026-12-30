@@ -1551,20 +1551,6 @@ export const botsCatalog: Record<string, Record<string, string>> = {
     "ja": "管理設定により個人、プロジェクト、アカウントのスキルが制限されています。ローカルへの作成とインポートはできません。",
     "ko": "관리 정책이 개인, 프로젝트 및 계정 스킬을 제한합니다. 로컬 사본을 만들거나 가져올 수 없습니다."
   },
-  "bots_skills_workflow": {
-    "zh-Hans": "工作流",
-    "zh-Hant": "工作流程",
-    "en": "Workflow",
-    "ja": "ワークフロー",
-    "ko": "워크플로"
-  },
-  "bots_skills_workflow_host": {
-    "zh-Hans": "需要原工作流环境，无法单独复制为技能",
-    "zh-Hant": "需要原工作流程環境，無法單獨複製為技能",
-    "en": "Requires the original workflow environment. Cannot be copied as a standalone skill.",
-    "ja": "元のワークフロー環境が必要です。単独のスキルとしてコピーできません。",
-    "ko": "원본 워크플로 환경이 필요하여 독립 스킬로 복사할 수 없습니다."
-  },
   "bots_skills_shadows_project": {
     "zh-Hans": "与项目技能同名，当前使用 Bot 副本",
     "zh-Hant": "與專案技能同名，目前使用 Bot 副本",

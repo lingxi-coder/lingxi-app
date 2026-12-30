@@ -586,7 +586,7 @@ internal fun TeamApprovalContent(
         modifier = modifier.fillMaxWidth().padding(16.dp),
     )
     PermissionPromptDialog(
-        state = if (phase == RemoteSessionPhaseFfi.LIVE) permission?.copy(suppressAlwaysAllowRule = true, autoModePrompt = null) else null,
+        state = if (phase == RemoteSessionPhaseFfi.LIVE) permission?.copy(suppressAlwaysAllowRule = true) else null,
         onApprove = onApprove,
         onDeny = onDeny,
     )

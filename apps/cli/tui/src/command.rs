@@ -26,14 +26,11 @@ pub use crate::effort_command::effort_argument_hint;
 pub fn menu_description(
     command: &command_api::SlashCommand,
 ) -> Option<client::protocol::text::ClientTextDto> {
-    use command_api::{CommandSource, NativeSlashKind};
+    use command_api::CommandSource;
     if let Some(menu) = command.menu_description.as_deref() {
         return Some(menu.into());
     }
     let description = command.description.string_at("")?;
-    if command.native_slash_kind == Some(NativeSlashKind::Workflow) {
-        return Some(format!("{description} (dynamic workflow)").into());
-    }
     if command.loaded_from.as_deref() == Some("syncedSkills") {
         return None;
     }
@@ -285,21 +282,6 @@ pub const BUILTIN: &[SlashCommand] = &[
         args: ArgSpec::None,
         advertised: true,
         run: ChatWidget::cmd_tasks,
-    },
-    SlashCommand {
-        // 2.1.205 `name:"workflows"` (`local-jsx`, `immediate`). LingXi ships
-        // the workflow subsystem always-on (the `allow_workflows` /
-        // `tengu_workflows_enabled` / plan gates have no LingXi equivalent — the
-        // Workflow tool is registered unconditionally), so this is advertised
-        // unconditionally too.
-        name: "/workflows",
-        aliases: &[],
-        description: "Browse running and completed workflows",
-        dynamic_description: None,
-        hint: "",
-        args: ArgSpec::None,
-        advertised: true,
-        run: ChatWidget::cmd_workflows,
     },
     SlashCommand {
         name: "/hooks",
@@ -1072,7 +1054,7 @@ mod tests {
             serde_json::from_str(include_str!("../tests/fixtures/commands_2_1_358.json")).unwrap();
         let labels = fixture["labels"].as_object().unwrap();
         let hints = fixture["hints"].as_object().unwrap();
-        assert_eq!((labels.len(), hints.len()), (52, 37));
+        assert_eq!((labels.len(), hints.len()), (51, 37));
         for (name, native) in labels {
             let command = BUILTIN.iter().find(|cmd| cmd.name == name).unwrap();
             assert!(command.advertised, "{name}");
@@ -1110,7 +1092,7 @@ mod tests {
 
     #[test]
     fn menu_source_annotations_do_not_rewrite_the_searchable_description() {
-        use command_api::{CommandSource, NativeSlashKind, SlashCommand};
+        use command_api::{CommandSource, SlashCommand};
         let mut command = SlashCommand {
             name: "probe".into(),
             description: "Test echo".into(),
@@ -1131,11 +1113,6 @@ mod tests {
             "(tools) Test echo"
         );
         command.source = CommandSource::Bundled;
-        command.native_slash_kind = Some(NativeSlashKind::Workflow);
-        assert_eq!(
-            menu_description(&command).unwrap().display(),
-            "Test echo (dynamic workflow)"
-        );
         command.menu_description = Some("Short label".into());
         assert_eq!(menu_description(&command).unwrap().display(), "Short label");
         assert_eq!(command.description.string_at(""), Some("Test echo"));

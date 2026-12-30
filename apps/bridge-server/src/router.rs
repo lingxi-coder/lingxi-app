@@ -3987,20 +3987,6 @@ impl CommandRouter for EngineCommandRouter {
                 }
             }
 
-            // Workflow resume is a mobile host capability. The
-            // desktop bridge has no workflow launcher bound into this router;
-            // surface that fact as a protocol error instead of silently
-            // dropping the command in the catch-all below.
-            ClientCommand::ResumeWorkflow { .. } => {
-                sink.emit(ClientEvent::Error {
-                    kind: ErrorKindDto::Rejected,
-                    message: "resume_workflow is unavailable on this bridge"
-                        .to_string()
-                        .into(),
-                })
-                .await;
-            }
-
             // Durable turn recovery and queue inspection are MOBILE host
             // capabilities: they need the retained
             // per-turn event log and the recovery state machine that
@@ -4013,8 +3999,7 @@ impl CommandRouter for EngineCommandRouter {
             // the client sends it and waits for a `turn_recovery_state` (and,
             // for `attach_turn`, a `turn_event_replay` burst). Dropping them in
             // the catch-all below leaves such a client waiting forever for a
-            // reply that will never come, so answer with the same explicit
-            // typed rejection `ResumeWorkflow` uses. One arm per command so the
+            // reply that will never come. Reject each command explicitly so the
             // message names the command the client actually sent.
             ClientCommand::AttachTurn { .. } => {
                 sink.emit(ClientEvent::Error {

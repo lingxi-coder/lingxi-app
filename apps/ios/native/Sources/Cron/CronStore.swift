@@ -74,7 +74,7 @@ private struct CronExpression {
         case "0 * * * *": return String(localized: "cron_every_hour")
         case "0 9 * * *": return String(localized: "cron_daily_9am")
         case "0 9 * * 1-5": return String(localized: "cron_weekdays_9am")
-        case "0 9 * * 1": return String(localized: "settings_workflow_monday_0900")
+        case "0 9 * * 1": return String(localized: "cron_preset_every_monday_9am")
         default: return raw
         }
     }

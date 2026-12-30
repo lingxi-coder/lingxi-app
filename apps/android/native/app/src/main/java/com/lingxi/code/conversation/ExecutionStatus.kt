@@ -12,7 +12,6 @@ data class BackgroundTaskUi(
     val taskType: String,
     val description: String,
     val status: TaskStatusDto,
-    val canResume: Boolean,
     val startedAtMs: ULong?,
     /**
      * Terminal failure reason reported by the engine (`TaskRowDto.error` /
@@ -34,19 +33,11 @@ data class SessionAgentUi(
     val reportDelivery: String? = null,
 )
 
-enum class WorkflowResumeUiState {
-    Idle,
-    Resuming,
-    Succeeded,
-    Failed,
-}
-
 fun TaskRowDto.toBackgroundTaskUi(): BackgroundTaskUi = BackgroundTaskUi(
     taskId = taskId,
     taskType = taskType,
     description = description.displayText(),
     status = status,
-    canResume = canResume,
     startedAtMs = startedAtMs,
     error = error,
 )

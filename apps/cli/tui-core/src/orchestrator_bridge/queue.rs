@@ -120,11 +120,6 @@ fn payload_bytes(event: &TurnEvent) -> usize {
                         .map_or(0, |text| 2 * text.code_units.capacity())
             })
             .sum(),
-        MultiAgent(crate::multiagent::MultiAgentEvent::WorkflowUpsert(row)) => {
-            row.description.capacity()
-                + row.script.as_ref().map_or(0, String::capacity)
-                + row.args.as_ref().map_or(0, String::capacity)
-        }
         _ => 0,
     };
     // Atomic events larger than the limit are delivered alone, never truncated.

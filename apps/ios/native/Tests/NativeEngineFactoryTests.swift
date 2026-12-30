@@ -494,8 +494,7 @@ final class NativeEngineFactoryTests: XCTestCase {
             kind: .toolUseConfirm(toolName: "Shell", toolInputJson: "{}", defaultAllow: false),
             worker: WorkerInfoDto(name: "background", color: "background", team: nil),
             owner: nil,
-            suppressAlwaysAllowRule: false,
-            autoModePrompt: nil
+            suppressAlwaysAllowRule: false
         ))
         XCTAssertEqual(handle?.deniedRequests(), [201])
         handle = nil
@@ -512,7 +511,6 @@ final class NativeEngineFactoryTests: XCTestCase {
 
 private final class FactoryTestListener: IosEventListener, @unchecked Sendable {
     func onEvent(event: ClientEvent) async {}
-    func onWorkflowProgress(originSessionId: String, taskId: String, runId: String, progress: WorkflowProgressDto) async {}
 }
 
 private actor RejectingCronOwnerAdmission: MobileCronOwnerAdmission {

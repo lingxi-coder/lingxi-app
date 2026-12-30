@@ -119,7 +119,7 @@ impl PermissionGate for TuiPermissionGate {
         worker: Option<PromptWorker>,
     ) -> PermissionDecision {
         match self
-            .check_with_context_impl(name, input, worker, false, None, None, false)
+            .check_with_context_impl(name, input, worker, false, None, false)
             .await
         {
             PermissionOutcome::Allow { .. } | PermissionOutcome::AllowAuto { .. } => {
@@ -141,33 +141,23 @@ impl PermissionGate for TuiPermissionGate {
         input: &Utf16JsonProjection,
         ctx: &PermissionCheckContext,
     ) -> PermissionOutcome {
-        match self
-            .check_with_context_impl(
-                name,
-                input,
-                ctx.worker.clone(),
-                ctx.suppress_always_allow_rule || ctx.requires_user_interaction,
-                ctx.permission_suggestions.as_ref().and_then(|suggestions| {
-                    permission::allow_suggestion::permission_persistence_suggestion(
-                        name,
-                        suggestions,
-                    )
-                }),
-                ctx.auto_mode_prompt,
-                ctx.background_owned,
-            )
-            .await
-        {
-            outcome => outcome,
-        }
+        self.check_with_context_impl(
+            name,
+            input,
+            ctx.worker.clone(),
+            ctx.suppress_always_allow_rule || ctx.requires_user_interaction,
+            ctx.permission_suggestions.as_ref().and_then(|suggestions| {
+                permission::allow_suggestion::permission_persistence_suggestion(name, suggestions)
+            }),
+            ctx.background_owned,
+        )
+        .await
     }
 }
 
 impl TuiPermissionGate {
     /// Shared body behind [`PermissionGate::check_with_worker`] and
-    /// [`PermissionGate::check_with_context`]. Auto eligibility is supplied by
-    /// the engine; this transport validates that the prompt kind agrees with
-    /// the tool name before exposing the row.
+    /// [`PermissionGate::check_with_context`].
     async fn check_with_context_impl(
         &self,
         name: &str,
@@ -177,7 +167,6 @@ impl TuiPermissionGate {
         permission_persistence: Option<
             permission::allow_suggestion::PermissionPersistenceSuggestion,
         >,
-        auto_mode_prompt: Option<permission::gate::AutoModePrompt>,
         // Finding 22: `true` only when `ctx.background_owned` was set by an
         // invoker the composition root built exclusively for a background
         // task (see `PermissionCheckContext::background_owned`). `check`/
@@ -188,13 +177,12 @@ impl TuiPermissionGate {
         // A policy or hook can require approval for entry as well as exit.
         let plan_transition = matches!(name, "EnterPlanMode" | "ExitPlanMode");
         let suppress_always_allow_rule = suppress_always_allow_rule || plan_transition;
-        let auto_mode_prompt = auto_mode_prompt.filter(|_| !plan_transition);
         let permission_persistence = self
             .persistence_enabled
             .load(std::sync::atomic::Ordering::Acquire)
             .then_some(permission_persistence)
             .flatten()
-            .filter(|_| !suppress_always_allow_rule && auto_mode_prompt.is_none());
+            .filter(|_| !suppress_always_allow_rule);
         let allow_always_offered = permission_persistence.is_some();
         // Step 1: consult session rules (content-aware: a narrowed AllowAlways
         // rule only short-circuits a matching command/path/domain). A tool that
@@ -251,7 +239,6 @@ impl TuiPermissionGate {
             worker: worker_info,
             suppress_always_allow_rule,
             permission_persistence: permission_persistence.clone(),
-            auto_mode_prompt,
             background_owned,
         };
         // G006: this deny reason can reach the calling MODEL as a tool-error
@@ -325,11 +312,6 @@ impl TuiPermissionGate {
 
         // Step 5: map to decision.
         match response {
-            PermissionResponse::AllowOnce => PermissionOutcome::Allow {
-                updated_input: None,
-                permission_updates: Vec::new(),
-                decision_classification: None,
-            },
             PermissionResponse::AllowAlways if allow_always_offered => PermissionOutcome::Allow {
                 updated_input: None,
                 permission_updates: selected_persistence
@@ -337,25 +319,10 @@ impl TuiPermissionGate {
                     .unwrap_or_default(),
                 decision_classification: None,
             },
-            // A stale or malicious responder cannot select "don't ask again"
-            // unless the engine supplied a real persistence suggestion. Preserve
-            // the approval as a one-shot grant without recording a rule.
-            PermissionResponse::AllowAlways => PermissionOutcome::Allow {
-                updated_input: None,
-                permission_updates: Vec::new(),
-                decision_classification: None,
-            },
-            PermissionResponse::AllowAuto
-                if auto_mode_prompt.is_some() && !suppress_always_allow_rule =>
-            {
-                PermissionOutcome::AllowAuto {
-                    updated_input: None,
-                }
-            }
-            // A stale or malicious responder cannot select Auto unless the
-            // engine marked this request eligible. Preserve the approval as a
-            // one-shot grant without a mode transition.
-            PermissionResponse::AllowAuto => PermissionOutcome::Allow {
+            // A stale response cannot persist a rule or change the session mode.
+            PermissionResponse::AllowOnce
+            | PermissionResponse::AllowAlways
+            | PermissionResponse::AllowAuto => PermissionOutcome::Allow {
                 updated_input: None,
                 permission_updates: Vec::new(),
                 decision_classification: None,
@@ -726,59 +693,23 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn eligible_auto_response_is_rich_outcome_without_session_rule() {
+    async fn unsolicited_auto_response_allows_once_without_session_rule() {
         let (event_tx, mut event_rx) = mpsc::channel::<PermissionExchange>(4);
         let rules = Arc::new(Mutex::new(Vec::new()));
         let gate = TuiPermissionGate::new(event_tx, rules.clone());
-        let ctx = PermissionCheckContext {
-            auto_mode_prompt: Some(permission::gate::AutoModePrompt::WorkflowBash),
-            ..Default::default()
-        };
+        let ctx = PermissionCheckContext::default();
         let task = tokio::spawn(async move {
             gate.check_with_context("Bash", &source_json(json!({"command": "echo hi"})), &ctx)
                 .await
         });
         let exchange = event_rx.recv().await.unwrap();
-        assert_eq!(
-            exchange.auto_mode_prompt,
-            Some(permission::gate::AutoModePrompt::WorkflowBash)
-        );
         exchange
             .resp_tx
             .send(PermissionResponse::AllowAuto)
             .unwrap();
         assert!(matches!(
             task.await.unwrap(),
-            PermissionOutcome::AllowAuto { .. }
-        ));
-        assert!(rules.lock().await.is_empty());
-    }
-
-    #[tokio::test]
-    async fn tui_gate_maps_eligible_auto_to_rich_outcome_without_persistence() {
-        let (event_tx, mut event_rx) = mpsc::channel::<PermissionExchange>(4);
-        let rules = Arc::new(Mutex::new(Vec::new()));
-        let gate = TuiPermissionGate::new(event_tx, rules.clone());
-        let ctx = permission::gate::PermissionCheckContext {
-            auto_mode_prompt: Some(permission::gate::AutoModePrompt::WorkflowBash),
-            ..Default::default()
-        };
-        let task = tokio::spawn(async move {
-            gate.check_with_context("Bash", &source_json(json!({"command": "echo hi"})), &ctx)
-                .await
-        });
-        let exchange = event_rx.recv().await.unwrap();
-        assert_eq!(
-            exchange.auto_mode_prompt,
-            Some(permission::gate::AutoModePrompt::WorkflowBash)
-        );
-        exchange
-            .resp_tx
-            .send(PermissionResponse::AllowAuto)
-            .unwrap();
-        assert!(matches!(
-            task.await.unwrap(),
-            permission::gate::PermissionOutcome::AllowAuto { .. }
+            PermissionOutcome::Allow { permission_updates, .. } if permission_updates.is_empty()
         ));
         assert!(rules.lock().await.is_empty());
     }
@@ -795,7 +726,6 @@ mod tests {
             PermissionRequest::ExitPlanMode { plan } => assert_eq!(plan, "1. Ship it"),
             other => panic!("unexpected request: {other:?}"),
         }
-        assert_eq!(exchange.auto_mode_prompt, None);
         assert!(exchange.suppress_always_allow_rule);
         exchange
             .resp_tx
@@ -820,7 +750,6 @@ mod tests {
                 let rules = Arc::new(Mutex::new(Vec::new()));
                 let gate = TuiPermissionGate::new(event_tx, rules.clone());
                 let ctx = PermissionCheckContext {
-                    auto_mode_prompt: Some(permission::gate::AutoModePrompt::WorkflowBash),
                     permission_suggestions: Some(source_json(json!([{
                         "type":"addRules","rules":[{"toolName":name}],
                         "behavior":"allow","destination":"session"
@@ -843,7 +772,6 @@ mod tests {
                     ));
                 }
                 assert!(exchange.suppress_always_allow_rule);
-                assert_eq!(exchange.auto_mode_prompt, None);
                 assert_eq!(exchange.permission_persistence, None);
                 exchange.resp_tx.send(response).unwrap();
                 let outcome = task.await.unwrap();

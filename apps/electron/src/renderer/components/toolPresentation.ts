@@ -1,7 +1,7 @@
 import { tr } from '../i18n/locale';
 import { toolDisplayHeader, type ToolRunItem } from '../model/runItem';
 import { PRESENTED_VERBS, toolGroupSummary as summarize } from '../model/toolGrouping';
-export { toolImages, isImageInspectionTool, isTaskProgressTool, isTaskWorkflowTool, transcriptToolKey, transcriptToolGroupingKey } from '../model/toolGrouping';
+export { toolImages, isImageInspectionTool, isTaskProgressTool, isTaskCoordinationTool, transcriptToolKey, transcriptToolGroupingKey } from '../model/toolGrouping';
 
 export function toolGroupSummary(tools: readonly ToolRunItem[], localize: (key: string) => string = tr): string {
   return summarize(tools, localize);

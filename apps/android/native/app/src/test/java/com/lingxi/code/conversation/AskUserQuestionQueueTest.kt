@@ -181,10 +181,9 @@ class AskUserQuestionQueueTest {
                 ClientEvent.TaskRow(
                     TaskRowDto(
                         "abc123def",
-                        "local_workflow",
+                        "local_agent",
                         TaskStatusDto.RUNNING,
                         "创建应用「食谱盒」".toClientTextDto(),
-                        false,
                         null,
                         null,
                     ),

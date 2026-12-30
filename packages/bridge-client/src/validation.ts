@@ -96,7 +96,7 @@ function optionalString(value: unknown, name: string): string | undefined {
 }
 
 const TOOL_VERBS = ['update', 'create', 'read', 'search', 'shell', 'output', 'kill', 'fetch', 'task', 'todo', 'skill', 'generic'];
-const TOOL_ICONS = ['read', 'search', 'list', 'edit', 'terminal', 'globe', 'workflow', 'list_checks', 'sparkles', 'plug', 'output', 'stop', 'wrench'];
+const TOOL_ICONS = ['read', 'search', 'list', 'edit', 'terminal', 'globe', 'agent', 'list_checks', 'sparkles', 'plug', 'output', 'stop', 'wrench'];
 const HEADLINE_KINDS = ['added', 'removed', 'added_removed', 'lines_read', 'lines_read_partial', 'files_found', 'files_found_truncated', 'lines_found', 'matches_found', 'interrupted', 'no_content', 'failed', 'plain'];
 const DIFF_LINE_KINDS = ['add', 'remove', 'context'];
 const SYNTAX_CLASSES = ['plain', 'keyword', 'type_name', 'function', 'string_lit', 'number', 'comment', 'punctuation', 'operator', 'variable', 'constant', 'attribute'];
@@ -302,7 +302,7 @@ function sessionAgentMessageRow(value: unknown): SessionAgentMessageRowDto {
 function taskRow(value: unknown): TaskRowDto {
   const row = object(value, 'task row');
   exactKeys(row, ['task_id', 'task_type', 'status', 'description', 'agent_id',
-    'awaiting_plan_approval', 'can_resume', 'started_at_ms', 'error', 'stage',
+    'awaiting_plan_approval', 'started_at_ms', 'error', 'stage',
     'kind', 'unread', 'model', 'effort'], 'task row');
   string(row['task_id'], 'task id');
   string(row['task_type'], 'task type');
@@ -315,7 +315,7 @@ function taskRow(value: unknown): TaskRowDto {
   for (const key of ['agent_id', 'error', 'stage', 'kind', 'model', 'effort']) {
     if (row[key] !== undefined && typeof row[key] !== 'string') throw new Error(`invalid task ${key}`);
   }
-  for (const key of ['awaiting_plan_approval', 'can_resume', 'unread']) {
+  for (const key of ['awaiting_plan_approval', 'unread']) {
     if (row[key] !== undefined) boolean(row[key], `task ${key}`);
   }
   if (row['started_at_ms'] !== undefined) integer(row['started_at_ms'], 'task start time');
@@ -1620,7 +1620,7 @@ export function validateClientEvent(value: unknown): ClientEvent {
 function sideChatPermissionRequest(value: unknown): PermissionRequest {
   const request = object(value, 'side chat permission request');
   exactKeys(request, [
-    'request_id', 'kind', 'worker', 'owner', 'suppress_always_allow_rule', 'auto_mode_prompt',
+    'request_id', 'kind', 'worker', 'owner', 'suppress_always_allow_rule',
   ], 'side chat permission request');
   integer(request['request_id'], 'side chat permission request id');
 
@@ -1659,10 +1659,6 @@ function sideChatPermissionRequest(value: unknown): PermissionRequest {
   }
   if (request['suppress_always_allow_rule'] !== undefined) {
     boolean(request['suppress_always_allow_rule'], 'side chat permission always-allow suppression');
-  }
-  if (request['auto_mode_prompt'] !== undefined
-    && request['auto_mode_prompt'] !== 'workflow_bash') {
-    throw new Error('invalid side chat auto-mode prompt');
   }
   return request as unknown as PermissionRequest;
 }

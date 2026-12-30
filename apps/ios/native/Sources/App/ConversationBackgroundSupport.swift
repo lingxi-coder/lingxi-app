@@ -317,7 +317,7 @@ final class ConversationBackgroundAlertController {
         let previousQuestionIDs = pendingQuestionIDs
         // `Dictionary(uniqueKeysWithValues:)` TRAPS on a repeated key, and
         // nothing upstream guarantees the engine's task list is unique — a
-        // workflow re-listed after a resume while still present from the live
+        // task re-listed after a resume while still present from the live
         // stream, or two sub-agent rows sharing a run id, would hard-crash the
         // app on the main actor. Last row wins, which matches the live stream's
         // ordering.

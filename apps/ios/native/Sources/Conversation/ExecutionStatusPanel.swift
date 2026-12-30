@@ -6,7 +6,7 @@ import SwiftUI
 struct ExecutionStatusPanel: View {
     enum Group: String, CaseIterable, Hashable, Identifiable {
         case agents
-        case workflow
+        case failedTasks
         case todos
 
         var id: String { rawValue }
@@ -20,15 +20,12 @@ struct ExecutionStatusPanel: View {
     let isReadOnly: Bool
     let tasks: [BackgroundTaskSnapshot]
     let planTasks: [ConversationPlanTask]
-    let workflowResumeState: WorkflowResumeState
     let onSelectAgent: (String?) -> Void
-    let onResumeWorkflow: (String) -> Void
 
     static func visibleGroups(
         agents: [ConversationAgentSummary],
         tasks: [BackgroundTaskSnapshot],
         todos: [ConversationPlanTask],
-        workflowResumeState: WorkflowResumeState = .idle,
         selectedAgentID: String? = "main"
     ) -> [Group] {
         var groups: [Group] = []
@@ -38,8 +35,8 @@ struct ExecutionStatusPanel: View {
         ) {
             groups.append(.agents)
         }
-        if TasksStatusPanel.shouldShowWorkflow(tasks, resumeState: workflowResumeState) {
-            groups.append(.workflow)
+        if tasks.contains(where: { $0.status == .failed }) {
+            groups.append(.failedTasks)
         }
         if todos.contains(where: { $0.state != .completed }) {
             groups.append(.todos)
@@ -70,7 +67,6 @@ struct ExecutionStatusPanel: View {
             agents: agents,
             tasks: tasks,
             todos: planTasks,
-            workflowResumeState: workflowResumeState,
             selectedAgentID: selectedAgentID
         )
     }
@@ -117,13 +113,8 @@ struct ExecutionStatusPanel: View {
                 isReadOnly: isReadOnly,
                 onSelect: onSelectAgent
             )
-        case .workflow:
-            TasksStatusPanel(
-                tasks: tasks,
-                onResume: onResumeWorkflow,
-                showsContainer: false,
-                workflowResumeState: workflowResumeState
-            )
+        case .failedTasks:
+            TasksStatusPanel(tasks: tasks)
         case .todos:
             PlanTasksPanel(tasks: planTasks, showsContainer: false)
         }
@@ -136,9 +127,7 @@ struct ExecutionStatusPanel: View {
         isReadOnly: Bool,
         tasks: [BackgroundTaskSnapshot],
         planTasks: [ConversationPlanTask],
-        workflowResumeState: WorkflowResumeState = .idle,
-        onSelectAgent: @escaping (String?) -> Void,
-        onResumeWorkflow: @escaping (String) -> Void
+        onSelectAgent: @escaping (String?) -> Void
     ) {
         self.agents = agents
         _selectedAgentID = selectedAgentID
@@ -146,8 +135,6 @@ struct ExecutionStatusPanel: View {
         self.isReadOnly = isReadOnly
         self.tasks = tasks
         self.planTasks = planTasks
-        self.workflowResumeState = workflowResumeState
         self.onSelectAgent = onSelectAgent
-        self.onResumeWorkflow = onResumeWorkflow
     }
 }

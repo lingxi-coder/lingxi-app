@@ -484,9 +484,9 @@ fn assert_runtime_command_preview(actual: &str, native: &str) {
     let (actual_names, actual_remainder) = parse_runtime_command_preview(actual);
     let (mut expected_product_names, native_remainder) = parse_runtime_command_preview(native);
 
-    // The desktop catalog replaces Native's API guide with LingXi's guide in
-    // the same position and registers the product document and Bot skills immediately
-    // after plugin-authoring. Keep every other captured name and its order.
+    // Keep the original native capture intact. The product omits the script
+    // authoring guide, replaces the API guide and adds its own bundled skills.
+    expected_product_names.retain(|name| name != "workflow-authoring");
     let guide_positions = expected_product_names
         .iter()
         .enumerate()
@@ -517,7 +517,7 @@ fn assert_runtime_command_preview(actual: &str, native: &str) {
     );
     assert_eq!(
         actual_names, expected_product_names,
-        "the headless preview keeps Native filtering and order with the two documented product changes"
+        "the headless preview preserves the remaining Native order"
     );
     assert_eq!(
         actual_remainder, native_remainder,

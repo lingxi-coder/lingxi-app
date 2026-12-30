@@ -33,10 +33,10 @@ final class ConversationTimelineSegmentsTests: XCTestCase {
     func testTaskCoordinationFoldsWithoutAbsorbingInteractiveTools() {
         let calls = ["TaskList", "TaskUpdate", "SendMessage", "ToolSearch"]
         for tool in calls.prefix(3) {
-            XCTAssertEqual(ConversationToolTrace(id: tool, tool: tool, status: .completed).groupingKey, "task-workflow")
+            XCTAssertEqual(ConversationToolTrace(id: tool, tool: tool, status: .completed).groupingKey, "task-coordination")
         }
         for tool in ["Task", "Agent", "Skill", "TaskOutput", "TaskStop", "AskUserQuestion"] {
-            XCTAssertNotEqual(ConversationToolTrace(id: tool, tool: tool, status: .completed).groupingKey, "task-workflow")
+            XCTAssertNotEqual(ConversationToolTrace(id: tool, tool: tool, status: .completed).groupingKey, "task-coordination")
         }
         XCTAssertEqual(ToolDisplayText.icon(header: nil, tool: "TaskList"), .listChecks)
         XCTAssertEqual(ToolDisplayText.icon(header: nil, tool: "SendMessage"), .send)

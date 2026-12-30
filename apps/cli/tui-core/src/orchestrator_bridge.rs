@@ -525,9 +525,7 @@ pub enum TurnEvent {
         /// Currently live background agents.
         agents: Vec<RunningAgentStatus>,
     },
-    /// Event-driven workflow/task lifecycle update. This shares the same
-    /// render-loop channel as turn output, so an open `/workflows` view updates
-    /// immediately without a timer or registry poll.
+    /// A task or worker update on the turn render channel.
     MultiAgent(crate::multiagent::MultiAgentEvent),
     /// The summary pass started. Retained for direct embedders; production
     /// progress uses `CompactPhase` for separate preparation and summary clocks.

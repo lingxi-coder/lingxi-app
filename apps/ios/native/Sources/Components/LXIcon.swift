@@ -1,7 +1,7 @@
 import SwiftUI
 
 enum LXIconName: String, CaseIterable {
-    case menu, edit, pencil, search, sparkle, sparkles, book, bookOpen, listFiles, workflow, cog, wrench, plus, mic, paperclip
+    case menu, edit, pencil, search, sparkle, sparkles, book, bookOpen, listFiles, branch, cog, wrench, plus, mic, paperclip
     case chevron, sun, moon, check, pin, brain, arrowUp, folder, clock, message
     case chevronR, play, pause, x, skill, plug, dream, link, copy, share, listChecks, send, localApp
     case shieldTerminal, warning, stop, squareStop, arrowRight, audioWave, terminal, globe, appBuilder, mcpFallback, computer
@@ -20,7 +20,7 @@ extension LXIconName {
         case .book: "book"
         case .bookOpen: "book.pages"
         case .listFiles: "doc.text"
-        case .workflow: "point.3.connected.trianglepath.dotted"
+        case .branch: "point.3.connected.trianglepath.dotted"
         case .cog: "gearshape"
         case .wrench: "wrench"
         case .plus: "plus"

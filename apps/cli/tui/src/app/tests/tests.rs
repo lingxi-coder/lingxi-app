@@ -941,7 +941,6 @@ fn tool_exchange() -> (PermissionExchange, oneshot::Receiver<PermissionResponse>
                     r#"[{"type":"addRules","rules":[{"toolName":"Bash","ruleContent":"ls -la"}],"behavior":"allow","destination":"session"}]"#,
                 ),
             ),
-            auto_mode_prompt: None,
             background_owned: false,
         },
         resp_rx,

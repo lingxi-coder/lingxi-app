@@ -38,7 +38,7 @@ final class ConversationSourceReplacementTests: XCTestCase {
         XCTAssertTrue(ConversationSourceReplacementPolicy.allowsReplacement(of: model))
     }
 
-    func testWorkflowWorkersOutliveTerminalMainRun() {
+    func testBackgroundWorkersOutliveTerminalMainRun() {
         let model = ConversationModel()
         var run = ConversationExecutionRun(id: "run", sessionId: "session", turnId: 1, status: .completed)
         run.activeWorkers = 1
@@ -102,8 +102,7 @@ final class ConversationSourceReplacementTests: XCTestCase {
                 kind: .toolUseConfirm(toolName: "Shell", toolInputJson: "{}", defaultAllow: false),
                 worker: worker,
                 owner: nil,
-                suppressAlwaysAllowRule: false,
-                autoModePrompt: nil
+                suppressAlwaysAllowRule: false
             ))
         }
     #endif

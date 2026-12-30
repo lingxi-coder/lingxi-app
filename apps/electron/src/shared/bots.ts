@@ -354,7 +354,7 @@ export interface BotSkillUi {
   renameFrom?: string;
   /** Opaque desktop import option. Only the host knows its source path. */
   importKey?: string;
-  origin?: 'plugin' | 'command' | 'workflow';
+  origin?: 'plugin' | 'command';
   originalName?: string;
   manualOnly?: boolean;
   /** From the `SKILL.md` front matter. */

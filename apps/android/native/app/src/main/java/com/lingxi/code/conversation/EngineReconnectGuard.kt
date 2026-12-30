@@ -7,7 +7,6 @@ internal fun ChatState.blocksEngineReconnect(hasPendingPermission: Boolean): Boo
     requiresBackgroundExecution || durableRecoveryBlocked || sessionTransitioning || cancellationInFlight ||
         hasPendingPermission || pendingQuestions.isNotEmpty() ||
         backgroundTasks.values.any { it.status == TaskStatusDto.PENDING || it.status == TaskStatusDto.RUNNING } ||
-        workflowRuns.values.any { it.status == TaskStatusDto.PENDING || it.status == TaskStatusDto.RUNNING } ||
         sessionAgents.any { it.status.lowercase() in setOf("running", "working", "pending", "queued", "initializing") }
 
 /** The Plan switch affects only its own session, even while another owner is running. */

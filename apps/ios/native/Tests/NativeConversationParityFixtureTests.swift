@@ -5,7 +5,7 @@ import XCTest
 import harness_runtimeFFI
 #endif
 
-/// Shared projection snapshots and real permission/workflow reducer inputs, without engine startup.
+/// Shared projection snapshots and real permission reducer inputs, without engine startup.
 @MainActor
 final class NativeConversationParityFixtureTests: XCTestCase {
     private func scenarios() throws -> [[String: Any]] {
@@ -62,37 +62,9 @@ final class NativeConversationParityFixtureTests: XCTestCase {
             let pending = PendingPermission(request: PermissionRequest(
                 requestId: UInt64(row["request_id"] as! Int),
                 kind: .toolUseConfirm(toolName: row["tool"] as! String, toolInputJson: row["input_json"] as! String, defaultAllow: false),
-                worker: nil, owner: nil, suppressAlwaysAllowRule: row["suppress_always_allow"] as! Bool, autoModePrompt: nil))
+                worker: nil, owner: nil, suppressAlwaysAllowRule: row["suppress_always_allow"] as! Bool))
             XCTAssertEqual(pending.requestId, UInt64(row["request_id"] as! Int))
             XCTAssertEqual(pending.suppressAlwaysAllowRule, row["suppress_always_allow"] as? Bool)
-        }
-    }
-
-    func testSharedWorkflowRejectsLateProgressAndForeignSessions() throws {
-        struct Offline: Error {}
-        for scenario in try scenarios() {
-            guard let updates = scenario["workflow_updates"] as? [[String: Any]] else { continue }
-            let source = EngineConversationSource(config: EngineConfig(
-                apiBase: "https://invalid.example", model: "", appSandboxRoot: NSTemporaryDirectory(),
-                projectCwd: nil, sessionMode: .code, visionDelegationEnabled: false),
-                handleBuilder: { _, _, _, _ in throw Offline() })
-            source.model.activeSessionId = scenario["active_session"] as! String
-            for row in updates {
-                source.applyWorkflowProgressForTesting(originSessionId: row["origin"] as! String,
-                    taskId: "fixture-task", runId: row["run"] as! String,
-                    progress: ConversationWorkflowProgressPayload(kind: .workflowAgent, index: 0, title: "Fixture agent",
-                        message: row["message"] as? String, label: nil, phaseIndex: 0, phaseTitle: "Test",
-                        agentId: "fixture-agent", agentType: "test", model: nil, fallbackModel: nil,
-                        state: ConversationWorkflowAgentState(rawValue: row["state"] as! String), error: nil,
-                        toolUseId: nil, startedAtMs: 2, queuedAtMs: 1, lastProgressAtMs: UInt64(row["time"] as! Int),
-                        attempt: 1, lastAttemptReason: nil, tokens: nil, toolCalls: nil, lastToolName: nil,
-                        lastToolSummary: nil, promptPreview: nil))
-            }
-            let expected = try XCTUnwrap(scenario["expected_workflow"] as? [String: String])
-            let run = try XCTUnwrap(source.model.backgroundTasks.first(where: { $0.id == "fixture-task" })?.workflow)
-            XCTAssertEqual(run.runId, expected["run"])
-            XCTAssertEqual(run.agents.first?.message, expected["message"])
-            XCTAssertEqual(run.agents.first?.state.rawValue, expected["state"])
         }
     }
     #endif

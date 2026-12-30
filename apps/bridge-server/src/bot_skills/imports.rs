@@ -111,31 +111,10 @@ async fn plugin_prompts(home: &Path, batch: Option<(&[String], &Path)>) -> Resul
     // independent personal imports and new skill creation.
     lingxi_core::settings::loader::read_settings_file(&home.join("settings.json"))
         .map_err(|_| anyhow::anyhow!("Desktop plugin settings unavailable"))?;
-    // Use the same read-only plugin discovery and validated workflows as
-    // Bot preview. Scripts cannot be converted to standalone Markdown.
+    // Reuse the read-only plugin discovery from Bot preview.
     let user = dirs::home_dir().unwrap_or_else(|| home.to_owned());
     let sources = harness_runtime::desktop::desktop_skill_sources(home, &user).await?;
     let mut rows = Vec::new();
-    if batch.is_none() {
-        for cmd in sources.registry.list_all() {
-            if cmd.native_slash_kind != Some(command_api::NativeSlashKind::Workflow)
-                || !matches!(source(cmd), "user" | "plugin")
-                || !catalog_skill(cmd)
-            {
-                continue;
-            }
-            let Some(name) = cmd.name.string_at("") else {
-                continue;
-            };
-            let mut row = metadata(cmd, "workflow", name);
-            row["key"] = json!(format!(
-                "desktop:{:x}",
-                Sha256::digest(format!("workflow/{name}"))
-            ));
-            row["requiresPlugin"] = json!(true);
-            rows.push(row);
-        }
-    }
     for (_, manifest, root) in &sources.plugins {
         let (prompts, _) = read_prompts(manifest, root).await;
         for prompt in &prompts {

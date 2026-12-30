@@ -562,7 +562,7 @@ async function requestAction(input, label, resolveRequest = null, allowCancelled
       phase('unexpected-generic-permission', { label, requestId: request.request_id,
         kind: request.kind?.type ?? null, tool: request.kind?.tool_name?.slice(0, 160) ?? null,
         reason: typeof input.reason === 'string' ? input.reason.slice(0, 512) : null,
-        source: { owner: request.owner ?? null, autoModePrompt: request.auto_mode_prompt ?? null,
+        source: { owner: request.owner ?? null,
           defaultAllow: request.kind?.default_allow ?? null, suppressAlwaysAllowRule: request.suppress_always_allow_rule ?? false } });
       await invoke('deny', sessionId, request.request_id);
       throw new Error(`Unexpected generic permission gate before Computer Access: ${label}`);

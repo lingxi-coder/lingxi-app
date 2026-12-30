@@ -55,13 +55,6 @@ export const interactionCatalog: Record<string, Record<string, string>> = {
     "ja": "機密データが公開・変更される可能性があります。現在の会話を信頼できる場合のみ続行してください。",
     "ko": "민감한 데이터가 노출되거나 변경될 수 있습니다. 현재 대화를 신뢰하는 경우에만 계속하세요."
   },
-  "desktop_interaction_auto_risk": {
-    "zh-Hans": "自动模式可以无需询问即批准后续操作。请仔细检查请求的权限范围。",
-    "zh-Hant": "自動模式可以無需詢問即批准後續操作。請仔細檢查要求的權限範圍。",
-    "en": "Auto mode can approve future actions without asking. Review the requested scope carefully.",
-    "ja": "自動モードは今後の操作を確認なしで承認できます。要求された範囲を十分に確認してください。",
-    "ko": "자동 모드는 이후 작업을 묻지 않고 승인할 수 있습니다. 요청된 범위를 주의 깊게 검토하세요."
-  },
   "desktop_interaction_rule_risk": {
     "zh-Hans": "允许匹配操作也会允许此工作区中后续匹配的请求。",
     "zh-Hant": "允許相符操作也會允許此工作區中後續相符的要求。",
@@ -82,13 +75,6 @@ export const interactionCatalog: Record<string, Record<string, string>> = {
     "en": "Allow matching actions",
     "ja": "一致する操作を許可",
     "ko": "일치하는 작업 허용"
-  },
-  "desktop_interaction_switch_auto": {
-    "zh-Hans": "是，并切换到自动模式",
-    "zh-Hant": "是，並切換至自動模式",
-    "en": "Yes, and switch to auto mode",
-    "ja": "はい、自動モードに切り替える",
-    "ko": "예, 자동 모드로 전환"
   },
   "desktop_interaction_answer_all": {
     "zh-Hans": "请回答每个问题后再发送。",

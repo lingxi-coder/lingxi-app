@@ -275,7 +275,7 @@ private extension LXIconName {
         case .sparkle: "sparkles"
         case .cog: "gearshape.fill"
         case .skill: "square.stack.3d.up.fill"
-        case .workflow: "arrow.triangle.branch"
+        case .branch: "arrow.triangle.branch"
         case .listChecks: "checklist"
         case .book: "book.fill"
         default: "slider.horizontal.3"

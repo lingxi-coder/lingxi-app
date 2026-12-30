@@ -55,7 +55,6 @@ internal class SideChatSource(
             override suspend fun onEvent(event: ClientEvent) {
                 receiveEvent(event)
             }
-            override suspend fun onWorkflowProgress(originSessionId: String, taskId: String, runId: String, progress: WorkflowProgressDto) = Unit
         }, object : AndroidPermissionSink {
             override suspend fun onRequest(request: PermissionRequest) {
                 synchronized(this@SideChatSource) { if (!ended && foreground) ingress.publish(request) }

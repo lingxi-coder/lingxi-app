@@ -1509,9 +1509,7 @@ mod tests {
     use client::adapter::{AdapterOutputStream, ClientEventSink, MockSink, TurnTerminalDeferrer};
     use client::protocol::commands::ImageRefDto;
     use client::protocol::events::ClientEvent;
-    use lingxi_core::host::{
-        BudgetError, OrchestratorHandle, WorkflowOutputScope, WorkflowOutputScopes,
-    };
+    use lingxi_core::host::{BudgetError, OrchestratorHandle, TurnOutputScope, TurnOutputScopes};
     use lingxi_core::types::utf16_json::Utf16JsonProjection;
     use lingxi_core::types::{ContentBlock, ConversationMessage};
     use orchestrator::conversation::ImageSource;
@@ -1590,13 +1588,13 @@ mod tests {
     struct RejectingOutputScopes;
 
     #[async_trait::async_trait]
-    impl WorkflowOutputScopes for RejectingOutputScopes {
+    impl TurnOutputScopes for RejectingOutputScopes {
         async fn begin_turn(
             &self,
             _: lingxi_core::types::SessionId,
             _: lingxi_core::types::MessageId,
             _: Option<u64>,
-        ) -> Result<WorkflowOutputScope, BudgetError> {
+        ) -> Result<TurnOutputScope, BudgetError> {
             Err(BudgetError::Internal(
                 "output persistence is unavailable".into(),
             ))
@@ -1605,7 +1603,7 @@ mod tests {
         fn capture(
             &self,
             _: lingxi_core::types::SessionId,
-        ) -> Result<WorkflowOutputScope, BudgetError> {
+        ) -> Result<TurnOutputScope, BudgetError> {
             Err(BudgetError::Internal(
                 "output persistence is unavailable".into(),
             ))
@@ -1614,7 +1612,7 @@ mod tests {
 
     fn build_driver_with_rejected_output_scope() -> OrchestratorTurnDriver {
         let orchestrator = build_orchestrator(streaming_one_turn())
-            .with_workflow_output_scopes(Arc::new(RejectingOutputScopes));
+            .with_turn_output_scopes(Arc::new(RejectingOutputScopes));
         OrchestratorTurnDriver::new(ConversationOrchestrator::into_shared(orchestrator))
     }
 

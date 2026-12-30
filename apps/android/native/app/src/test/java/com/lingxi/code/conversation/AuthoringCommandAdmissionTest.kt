@@ -24,10 +24,9 @@ class AuthoringCommandAdmissionTest {
         assertTrue(restored.observe(a))
     }
 
-    @Test fun pendingOwnerBlocksSideAndWorkflowButAllowsReadOnlyStatus() {
+    @Test fun pendingOwnerBlocksSideButAllowsReadOnlyStatus() {
         assertTrue(runCatching { requireSideChatParentAdmission(false) }.exceptionOrNull() is SideChatNotAdmittedException)
         requireSideChatParentAdmission(true)
-        assertFalse(maySubmitWhileAuthoringPending(ClientCommand.ResumeWorkflow("task")))
         assertFalse(maySubmitWhileAuthoringPending(ClientCommand.ForceCompact))
         assertTrue(maySubmitWhileAuthoringPending(ClientCommand.ListModels))
     }

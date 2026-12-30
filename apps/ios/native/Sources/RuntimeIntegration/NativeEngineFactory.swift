@@ -326,7 +326,6 @@ enum NativeEngineFactory {
 
 private final class HeadlessListener: IosEventListener, @unchecked Sendable {
     func onEvent(event: ClientEvent) async {}
-    func onWorkflowProgress(originSessionId: String, taskId: String, runId: String, progress: WorkflowProgressDto) async {}
 }
 
 /// The engine retains this callback, so it must not retain the engine back.

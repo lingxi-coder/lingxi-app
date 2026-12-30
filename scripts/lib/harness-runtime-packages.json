@@ -80,10 +80,8 @@
     "tool-task",
     "tool-ui",
     "tool-web",
-    "tool-workflow",
     "tool-worktree",
-    "visualization",
-    "workflow"
+    "visualization"
   ],
   "vendored_packages": [
     "git2",

@@ -10,8 +10,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.*
 import com.lingxi.code.testing.createComponentComposeRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import androidx.test.platform.app.InstrumentationRegistry
-import com.lingxi.code.R
 import com.lingxi.code.bindings.client.TaskStatusDto
 import com.lingxi.code.components.UiTags
 import com.lingxi.code.model.EngineModelCatalog
@@ -62,10 +60,9 @@ class IosChatParityUiTest {
         }
     }
 
-    @Test fun executionMovesToSummaryWithoutLosingResumeOrPlan() {
-        var resumed: String? = null
-        val task = BackgroundTaskUi("paused-task", "workflow", "Resume this workflow",
-            TaskStatusDto.PAUSED, true, null)
+    @Test fun executionMovesToSummaryWithoutLosingTasksOrPlan() {
+        val task = BackgroundTaskUi("running-task", "local_agent", "Review changes",
+            TaskStatusDto.RUNNING, null)
         val state = ChatState(
             session = SessionRef("parity", "Chat parity"), messages = emptyList(),
             model = EngineModelCatalog.pending,
@@ -75,16 +72,13 @@ class IosChatParityUiTest {
         rule.setContent {
             LingXiTheme(false) {
                 ChatScreen(state = state, onSend = {}, onNewChat = {}, onSelectModel = {},
-                    isDark = false, onResumeWorkflow = { resumed = it })
+                    isDark = false)
             }
         }
         rule.onNodeWithTag(UiTags.EXECUTION_STATUS_PANEL).assertDoesNotExist()
         rule.onNodeWithTag("conversation.more").performClick()
         rule.onNodeWithTag("conversation.summary.Agents").performClick()
         rule.onNodeWithText(task.description).assertIsDisplayed()
-        val resume = InstrumentationRegistry.getInstrumentation().targetContext.getString(R.string.chat_workflow_resume)
-        rule.onNodeWithContentDescription(resume).performClick()
-        rule.runOnIdle { assertEquals(task.taskId, resumed) }
         rule.onNodeWithTag("conversation.summary.close").performClick()
         rule.onNodeWithTag("conversation.more").performClick()
         rule.onNodeWithTag("conversation.summary.Plan").performClick()

@@ -21,7 +21,6 @@ struct SettingsPages: View {
         case .browser:                    BrowserSettingsPage()
         case .knowledge:                  KnowledgePage()
         case .memory:                     MemoryPage()
-        case .workflows:                  WorkflowsPage()
         case .appearance:                 AppearancePage()
         case .language:                   LanguagePage()
         case .notifications:              NotificationsPage(store: store)

@@ -13,7 +13,7 @@ localStorage.setItem('lingxi.desktop.language', params.get('lang') || 'en');
 const names = ['Claude 319 oracle', 'Compact provider mapping', 'Autocompact core', 'Provider routes', 'Settings review', 'Additional checks'];
 const launch = (index: number): ToolRunItem => ({
   type: 'tool', id: `launch-${index}`, tool: 'Agent', agentId: `worker-${index}`, status: 'done',
-  view: { verb: 'task', icon: 'workflow', label: 'Agent', title: names[index]!, primary: `核对 ${names[index]} 的行为与状态` },
+  view: { verb: 'task', icon: 'agent', label: 'Agent', title: names[index]!, primary: `核对 ${names[index]} 的行为与状态` },
 });
 const read = (id: string): ToolRunItem => ({ type: 'tool', id, tool: 'Read', status: 'done', view: { verb: 'read', icon: 'read', label: 'Read', title: `Read ${id}`, primary: `/project/src/${id}.ts` }, result: { body: 'Configuration and model routing checked.', body_lines: 1 } });
 const message = (id: string, text: string): RunItem => ({ type: 'narration', id, text, role: 'assistant' });
@@ -37,10 +37,10 @@ function Fixture() {
     ...Array.from({ length: count }, (_, index) => launch(index)),
     read('provider-routing'),
     message('progress', '会继续检查压缩前后模型与 provider 路由是否一致，并补齐相关回归。'),
-    { ...launch(0), id: 'settings-launch', agentId: 'settings', view: { verb: 'task', icon: 'workflow', label: 'Agent', title: 'Autocompact settings', primary: '核对自动压缩设置' } },
+    { ...launch(0), id: 'settings-launch', agentId: 'settings', view: { verb: 'task', icon: 'agent', label: 'Agent', title: 'Autocompact settings', primary: '核对自动压缩设置' } },
     read('autocompact-settings'),
     message('after', '已核对设置状态，继续汇总结果。'),
-    { ...launch(0), id: 'verification-launch', agentId: 'verification', view: { verb: 'task', icon: 'workflow', label: 'Agent', title: 'Compact verification', primary: '核对验证结果' } },
+    { ...launch(0), id: 'verification-launch', agentId: 'verification', view: { verb: 'task', icon: 'agent', label: 'Agent', title: 'Compact verification', primary: '核对验证结果' } },
   ];
   return <Theme.Provider value={palette}>
     <main style={{ height: '100vh', display: 'flex', flexDirection: 'column', background: palette.stageBg, color: palette.text }}>

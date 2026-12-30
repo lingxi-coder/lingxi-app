@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "description": "Shared native presentation snapshots and ordered permission/workflow events. Consumers run production projection/reducer helpers; this is not a transport or screenshot replay.",
+  "description": "Shared native presentation snapshots and ordered permission events. Consumers run production projection/reducer helpers; this is not a transport or screenshot replay.",
   "scenarios": [
     {
       "id": "tools_running",
@@ -219,62 +219,6 @@
       }
     },
     {
-      "id": "agent_updates",
-      "events": [
-        {
-          "kind": "tool",
-          "id": "workflow",
-          "name": "Workflow",
-          "status": "running",
-          "input_json": "{\"description\":\"Inspect project\"}",
-          "expected_preview": "Inspect project"
-        }
-      ],
-      "expected_groups": [
-        {
-          "ids": [
-            "workflow"
-          ],
-          "active_ids": [
-            "workflow"
-          ],
-          "summary": "Workflow",
-          "statuses": [
-            "running"
-          ]
-        }
-      ],
-      "active_session": "session-a",
-      "workflow_updates": [
-        {
-          "origin": "session-a",
-          "run": "run-a",
-          "state": "progress",
-          "time": 10,
-          "message": "Working"
-        },
-        {
-          "origin": "session-a",
-          "run": "run-a",
-          "state": "done",
-          "time": 20,
-          "message": "Complete"
-        },
-        {
-          "origin": "session-a",
-          "run": "run-a",
-          "state": "progress",
-          "time": 15,
-          "message": "Late update"
-        }
-      ],
-      "expected_workflow": {
-        "run": "run-a",
-        "state": "done",
-        "message": "Complete"
-      }
-    },
-    {
       "id": "history_session_switch",
       "events": [
         {
@@ -315,28 +259,7 @@
       ],
       "restored": true,
       "previous_session": "session-a",
-      "active_session": "session-b",
-      "workflow_updates": [
-        {
-          "origin": "session-a",
-          "run": "old-run",
-          "state": "progress",
-          "time": 10,
-          "message": "Stale session"
-        },
-        {
-          "origin": "session-b",
-          "run": "new-run",
-          "state": "progress",
-          "time": 20,
-          "message": "Current session"
-        }
-      ],
-      "expected_workflow": {
-        "run": "new-run",
-        "state": "progress",
-        "message": "Current session"
-      }
+      "active_session": "session-b"
     }
   ]
 }

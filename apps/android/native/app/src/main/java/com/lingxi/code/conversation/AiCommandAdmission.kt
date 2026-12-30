@@ -7,6 +7,6 @@ import com.lingxi.code.bindings.client.ClientCommand
 internal fun requiresAiSharing(command: ClientCommand) = when (command) {
     is ClientCommand.SendPrompt, is ClientCommand.SendAudioPrompt, is ClientCommand.RunSlashCommand,
     is ClientCommand.AnswerAskUserQuestion, is ClientCommand.ApprovePermission,
-    is ClientCommand.ResumeWorkflow, is ClientCommand.ResumeTurn, ClientCommand.ForceCompact -> true
+    is ClientCommand.ResumeTurn, ClientCommand.ForceCompact -> true
     else -> false
 }

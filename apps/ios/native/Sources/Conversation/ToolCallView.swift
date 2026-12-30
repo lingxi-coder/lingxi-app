@@ -345,8 +345,8 @@ enum ToolDisplayText {
         if normalized.contains("write") || normalized.contains("create") || normalized.contains("edit") || normalized.contains("update") {
             return .pencil
         }
-        if normalized.contains("task") || normalized.contains("agent") || normalized.contains("workflow") {
-            return .workflow
+        if normalized.contains("task") || normalized.contains("agent") {
+            return .branch
         }
         if normalized.contains("skill") {
             return .sparkles
@@ -371,7 +371,7 @@ enum ToolDisplayText {
         case .edit: return .pencil
         case .terminal: return .terminal
         case .globe: return .globe
-        case .workflow: return .workflow
+        case .agent: return .branch
         case .listChecks: return .listChecks
         case .sparkles: return .sparkles
         case .plug: return .plug

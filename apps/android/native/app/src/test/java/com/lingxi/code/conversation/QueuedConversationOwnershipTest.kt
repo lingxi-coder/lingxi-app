@@ -110,7 +110,6 @@ class QueuedConversationOwnershipTest {
             try { turns.beforeEvent(event) } catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) { false }
         })
-        private val workflow = LosslessEventRelay<WorkflowProgressUpdate>(scope)
         private val permissions = MutableStateFlow<PermissionPromptState?>(null)
         val spec = ConversationRecoverySpec(null, null, SessionMode.Code, LinuxRuntimeMode.MobileLinux,
             workspaceKey = "global", transcriptPath = "/home/session-a.jsonl")
@@ -120,7 +119,7 @@ class QueuedConversationOwnershipTest {
             events = relay.events.onSubscription {
                 val initial = bootstrap; bootstrap = emptyList()
                 initial.forEach { this@Harness.emit(it) }
-            }, eventRelay = relay, workflowEvents = workflow.events, workflowRelay = workflow,
+            }, eventRelay = relay,
             eventScope = scope, permissions = permissions, permissionIngress = PermissionIngress(permissions),
             models = MutableStateFlow(EngineModelState()), sessions = MutableStateFlow(EngineSessionState.loading()),
             workspace = MutableStateFlow(SessionWorkspaceState("session-a", "/home", "/home", emptyList(), "/home/session-a.jsonl")),

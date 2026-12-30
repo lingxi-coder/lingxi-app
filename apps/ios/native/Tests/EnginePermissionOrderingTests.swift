@@ -122,8 +122,7 @@ import XCTest
                 kind: .toolUseConfirm(toolName: "Shell", toolInputJson: "{}", defaultAllow: false),
                 worker: WorkerInfoDto(name: "background", color: "background", team: nil),
                 owner: nil,
-                suppressAlwaysAllowRule: false,
-                autoModePrompt: nil
+                suppressAlwaysAllowRule: false
             )
         }
     }

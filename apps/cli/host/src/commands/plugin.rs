@@ -1790,7 +1790,6 @@ fn validate_plugin_manifest_fields(
         "agents",
         "outputStyles",
         "themes",
-        "workflows",
         "experimental",
         "binaries",
         "monitors",
@@ -2248,24 +2247,6 @@ async fn validate_manifest_component_payloads(
         validate_optional_theme_directory(root, prefix, errors, warnings).await;
     }
 
-    if let Some(value) = map.get("workflows") {
-        validate_extension_paths(
-            root,
-            "workflows",
-            value,
-            "js",
-            prefix,
-            errors,
-            warnings,
-            |path, raw, errors, warnings| {
-                validate_workflow_file(path, raw, prefix, errors, warnings)
-            },
-        )
-        .await;
-    } else {
-        validate_optional_workflow_directory(root, prefix, errors, warnings).await;
-    }
-
     validate_optional_settings_file(root, prefix, errors).await;
 
     if let Some(value) = map.get("userConfig") {
@@ -2713,36 +2694,6 @@ fn validate_theme_file(
     }
 }
 
-fn validate_workflow_file(
-    path: &Path,
-    raw: &str,
-    prefix: &str,
-    errors: &mut Vec<String>,
-    _warnings: &mut Vec<String>,
-) {
-    const MAX_WORKFLOW_SCRIPT_BYTES: usize = 524_288;
-    if raw.len() > MAX_WORKFLOW_SCRIPT_BYTES {
-        push_issue(
-            errors,
-            prefix,
-            &path.display().to_string(),
-            &format!(
-                "Workflow exceeds {} bytes and will be skipped by the runtime loader",
-                MAX_WORKFLOW_SCRIPT_BYTES
-            ),
-        );
-        return;
-    }
-    if workflow::meta_string_value(raw, "name").is_none() {
-        push_issue(
-            errors,
-            prefix,
-            &path.display().to_string(),
-            "Workflow must begin with a literal export const meta containing a non-empty name",
-        );
-    }
-}
-
 async fn validate_optional_theme_directory(
     root: &Path,
     prefix: &str,
@@ -2769,37 +2720,6 @@ async fn validate_optional_theme_directory(
                 prefix,
                 &file.display().to_string(),
                 &format!("Cannot read theme: {error}"),
-            ),
-        }
-    }
-}
-
-async fn validate_optional_workflow_directory(
-    root: &Path,
-    prefix: &str,
-    errors: &mut Vec<String>,
-    warnings: &mut Vec<String>,
-) {
-    let path = root.join("workflows");
-    if !path.exists() {
-        return;
-    }
-    let path = match resolve_safe_path(root, Path::new("workflows")) {
-        Ok(path) => path,
-        Err(error) => {
-            push_safe_path_error(errors, prefix, "workflows", error);
-            return;
-        }
-    };
-    report_nested_symlinks(&path, "workflows", prefix, errors);
-    for file in collect_extension_files(&path, "js") {
-        match std::fs::read_to_string(&file) {
-            Ok(raw) => validate_workflow_file(&file, &raw, prefix, errors, warnings),
-            Err(error) => push_issue(
-                errors,
-                prefix,
-                &file.display().to_string(),
-                &format!("Cannot read workflow: {error}"),
             ),
         }
     }
@@ -5335,13 +5255,7 @@ mod validate_tests {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
         fs::create_dir_all(root.join("themes")).unwrap();
-        fs::create_dir_all(root.join("workflows")).unwrap();
         fs::write(root.join("themes/bad.json"), "[1, 2, 3]").unwrap();
-        fs::write(
-            root.join("workflows/bad.js"),
-            "export const notMeta = true;",
-        )
-        .unwrap();
         fs::write(
             root.join(".lsp.json"),
             "{\"rust\": {\"command\": \"\", \"extensionToLanguage\": {}}}",
@@ -5363,10 +5277,6 @@ mod validate_tests {
             .await;
         assert!(
             errors.iter().any(|error| error.contains("Theme file")),
-            "{errors:?}"
-        );
-        assert!(
-            errors.iter().any(|error| error.contains("Workflow")),
             "{errors:?}"
         );
         assert!(

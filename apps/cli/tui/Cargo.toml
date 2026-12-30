@@ -50,14 +50,7 @@ uuid = { version = "1.10", features = ["v4"] }
 async-trait = { workspace = true }
 session = { workspace = true }
 tracing = { workspace = true }
-# `/workflows` "Save dynamic workflow" (`s` chord) reuses the byte-exact save
-# logic (`save_dynamic_workflow` / `WorkflowScope` / `saved_feedback`) instead of
-# re-implementing the dir resolver + file modes. `tool-workflow` does not depend
-# on `tui`, so this introduces no dependency cycle.
-tool-workflow = { workspace = true }
-# `emit_workflow_saved` (`tengu_workflow_saved`) is fired at the save call site.
 telemetry = { workspace = true }
-# `.lingxi` dir name for the project-scope save preview path.
 branding = { workspace = true }
 secret = { workspace = true }
 memory = { workspace = true }

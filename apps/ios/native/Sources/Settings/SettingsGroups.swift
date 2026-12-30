@@ -39,7 +39,7 @@ enum SettingsGroup: String, CaseIterable, Hashable, Sendable, Identifiable {
         case .models: .sparkle
         case .voice: .mic
         case .connect: .plug
-        case .modes: .workflow
+        case .modes: .branch
         case .phone: .terminal
         case .general: .cog
         case .data: .folder

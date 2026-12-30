@@ -22,7 +22,7 @@ test('the live guide respects Fusion availability without changing the source ma
   for (const locale of ['en', 'zh'] as const) {
     assert.equal(searchDocs('fusion', locale).length > 0, fusionEnabled);
     assert.equal(/fusion/i.test(docMarkdown(visible, locale, 'clipboard')), fusionEnabled);
-    assert.match(visible.title[locale], /Workflow/);
+    assert.match(visible.title[locale], /Cron/);
   }
   assert.equal(visibleApiEntry({ name: 'FusionStrategyDto', file: 'protocol.ts' }), fusionEnabled);
   assert.ok(visibleApiEntry({ name: 'ModelDetailsDto', file: 'protocol.ts' }));

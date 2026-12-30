@@ -153,11 +153,6 @@ data class DreamConfig(
  * (`inputNeededNotifEnabled`, `taskCompleteNotifEnabled`,
  * `messageIdleNotifThresholdMs`) so the three GUI clients cannot drift into
  * three vocabularies for one concept — see [com.lingxi.code.notify.NotificationPolicy].
- *
- * This replaces a placeholder that had `workflows`/`mentions`/`crons`/`marketing`
- * fields: it was never persisted and nothing ever read it, and two of those
- * four named things this app does not have (there are no @-mentions and no
- * marketing push — every notification here is a local one).
  */
 data class NotifConfig(
     /** Master switch; the GUI equivalent of upstream's `notifications_disabled` channel. */

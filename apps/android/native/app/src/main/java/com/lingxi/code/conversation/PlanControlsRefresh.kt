@@ -6,7 +6,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
-/** Read the owning conversation's actual workflow after a successful tool.
+/** Read the owning conversation's Plan mode after a successful tool.
  * Never re-enter the native submit loop from its event callback or infer
  * parent state from a child tool's name. */
 internal class PlanControlsRefresh(

@@ -102,14 +102,12 @@ class AndroidReleaseTest(unittest.TestCase):
             self.assertNotIn(node.get(ANDROID+"name").split(".")[-1], guard.DENIED)
         self.assertEqual(main.find("application").get(ANDROID+"allowBackup"), "false")
 
-    def test_recheck_before_answer_workflow_and_remote_file_dispatch(self):
+    def test_recheck_before_answer_and_remote_file_dispatch(self):
         source = APP / "src/main/java/com/lingxi/code"
         chat = (source / "conversation/ChatViewModel.kt").read_text()
         answer = chat.split("fun answerQuestion(", 1)[1].split("fun cancelQuestion(", 1)[0]
         self.assertLess(answer.index("!admitSharing()"), answer.index("submitClientCommand("))
         self.assertLess(answer.index("submitClientCommand("), answer.index("pendingQuestions.filterNot"))
-        workflow = chat.split("fun resumeWorkflow(", 1)[1].split("fun refreshExecutionStatus(", 1)[0]
-        self.assertLess(workflow.index("!admitSharing()"), workflow.index("WorkflowResumeUiState.Resuming"))
         for name in ("EngineConversationSource", "SideChatSource", "RemoteConversationSource"):
             self.assertIn("requiresAiSharing(command)", (source / f"conversation/{name}.kt").read_text())
         self.assertIn("if (admitSharing()) port.sendPromptWithFiles", (source / "remote/RemoteFilesPanel.kt").read_text())

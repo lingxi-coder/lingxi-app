@@ -66,8 +66,6 @@ fun PermissionPromptDialog(
     }
     val riskCopy = when {
         isBypass -> stringResource(R.string.permission_prompt_bypass_risk)
-        state.autoModePrompt != null && !state.suppressAlwaysAllowRule ->
-            stringResource(R.string.permission_prompt_auto_risk)
         !state.suppressAlwaysAllowRule -> stringResource(R.string.permission_prompt_rule_risk)
         else -> stringResource(R.string.permission_prompt_once_risk)
     }
@@ -180,7 +178,7 @@ fun PermissionPromptDialog(
                     )
                 }
 
-                if (!state.suppressAlwaysAllowRule && state.autoModePrompt == null) {
+                if (!state.suppressAlwaysAllowRule) {
                     OutlinedButton(
                         onClick = { onApprove(state.requestId, PermissionResponseDto.ALLOW_ALWAYS) },
                         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag(UiTags.PERMISSION_ALLOW_ALWAYS),
@@ -189,17 +187,6 @@ fun PermissionPromptDialog(
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.onSurface),
                     ) {
                         Text(stringResource(R.string.permission_allow_always))
-                    }
-                }
-                if (!state.suppressAlwaysAllowRule && state.autoModePrompt != null) {
-                    OutlinedButton(
-                        onClick = { onApprove(state.requestId, PermissionResponseDto.ALLOW_AUTO) },
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag(UiTags.PERMISSION_ALLOW_AUTO),
-                        shape = CircleShape,
-                        border = BorderStroke(1.dp, colors.outlineVariant),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.onSurface),
-                    ) {
-                        Text("Yes, and switch to auto mode")
                     }
                 }
 

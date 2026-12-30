@@ -154,7 +154,7 @@ export const runtimeSystemPages: DocPage[] = [
           [t('Tool', '工具'), t('Canonical operation, schema, enablement, invocation permission, scheduling hints, progress and result.', '规范操作、schema、启用、调用权限、调度提示、进度与结果。')],
           [t('Skill/command', 'Skill／命令'), t('Discovered instruction content and invocation semantics. A skill is not an independent provider network transport.', '发现的指令内容与调用语义。Skill 不是独立供应商网络传输。')],
           [t('Hook', 'Hook'), t('Configured event behavior that can inject context, enforce decisions or run host-owned actions.', '配置的事件行为，可注入上下文、约束决策或执行宿主动作。')],
-          [t('Plugin', '插件'), t('Validated package contributions across tool/command/agent/skill/hook/MCP/LSP/workflow registries.', '经过校验的包贡献，涵盖工具／命令／Agent／skill／hook／MCP／LSP／workflow 注册表。')],
+          [t('Plugin', '插件'), t('Validated package contributions across tool/command/agent/skill/hook/MCP/LSP registries.', '经过校验的包贡献，涵盖工具／命令／Agent／skill／hook／MCP／LSP 注册表。')],
         ] }],
       },
       {
@@ -228,16 +228,15 @@ export const runtimeSystemPages: DocPage[] = [
     ],
   },
   {
-    id: 'automation-workflows-fusion', group: 'system', title: t('Cron, Workflow and Fusion', 'Cron、Workflow 与 Fusion'),
-    description: t('Understand the live execution paths for schedules, scripted agent orchestration and evidence-based multi-model work.', '理解计划任务、脚本 Agent 编排及多模型证据工作的实际执行路径。'),
+    id: 'automation-workflows-fusion', group: 'system', title: t('Cron and Fusion', 'Cron 与 Fusion'),
+    description: t('Understand the live execution paths for schedules and evidence-based multi-model work.', '理解计划任务及多模型证据工作的实际执行路径。'),
     sourceUrl,
-    sources: sources('crates/runtime/src/desktop/assembly.rs', 'crates/runtime/src/desktop/cron_management.rs', 'crates/runtime/src/mobile/host/automation.rs', 'crates/runtime/src/mobile/host/assembly.rs', 'crates/cron/src/run_due.rs', 'crates/tools/workflow/src/lib.rs', 'crates/tools/workflow/src/workflow_input_schema.json', 'crates/workflow/src/lib.rs', 'crates/workflow/src/description.rs', 'crates/tasks/src/handlers/local_workflow.rs', 'crates/runtime/src/desktop/fusion_services.rs', 'crates/runtime/src/desktop/fusion_attempts.rs', 'crates/runtime/src/desktop/fusion_recorder.rs', 'crates/runtime/src/desktop/fusion_implement.rs', 'crates/fusion/src/orchestrator.rs'),
+    sources: sources('crates/runtime/src/desktop/assembly.rs', 'crates/runtime/src/desktop/cron_management.rs', 'crates/runtime/src/mobile/host/automation.rs', 'crates/runtime/src/mobile/host/assembly.rs', 'crates/cron/src/run_due.rs', 'crates/runtime/src/desktop/fusion_services.rs', 'crates/runtime/src/desktop/fusion_attempts.rs', 'crates/runtime/src/desktop/fusion_recorder.rs', 'crates/runtime/src/desktop/fusion_implement.rs', 'crates/fusion/src/orchestrator.rs'),
     sections: [
       {
         id: 'execution-matrix', title: t('Composition support', '组合支持'),
         tables: [{ headers: [t('Capability', '能力'), t('Desktop', '桌面'), t('Mobile', '移动端')], rows: [
           [t('Cron', 'Cron'), t('CronScheduler is built, loaded and started when host scheduler/trust policy and flags permit; child runtimes do not own another scheduler.', '宿主 scheduler／trust 策略与 flag 允许时，构建、加载并启动 CronScheduler；子 runtime 不再拥有重复 scheduler。'), t('Persistent schedules and foreign-host-triggered firing. The Rust mobile composition does not run a continuous CronScheduler.', '持久计划与外部宿主触发执行。Rust 移动组合不运行持续 CronScheduler。')],
-          [t('Workflow', 'Workflow'), t('TaskRegistryWorkflowLauncher and QuickJS-backed local_workflow tasks are wired.', '已接通 TaskRegistryWorkflowLauncher 与 QuickJS 支持的 local_workflow task。'), t('MobileWorkflowLauncher is wired into mobile assembly; OS lifecycle still governs execution opportunities.', 'MobileWorkflowLauncher 接入移动组装；执行机会仍受系统生命周期管理。')],
           [t('Fusion', 'Fusion'), t('Production services connect attempt admission, pricing, evidence, implementation and durable receipts.', '生产服务连接尝试准入、计费、证据、实现与持久回执。'), t('Do not infer a full mobile executor from shared DTO/history projection. Verify the native host entrypoint before offering execution.', '不能由共享 DTO／历史投影推断完整移动执行器。提供执行前应验证原生宿主入口。')],
         ] }],
       },
@@ -249,39 +248,6 @@ export const runtimeSystemPages: DocPage[] = [
         ],
       },
       {
-        id: 'workflow-runtime', title: t('Workflow scripts and resume', 'Workflow 脚本与恢复'),
-        paragraphs: [
-          t('Workflow accepts inline script, named workflow or scriptPath. scriptPath takes precedence and is reopened through its approved rooted identity rather than by an untrusted pathname. Scripts are limited to 512 KiB and run through the QuickJS workflow runtime. A missing launcher reports a clear unwired failure.', 'Workflow 接收内联 script、命名 workflow 或 scriptPath。scriptPath 优先，并以批准的 rooted 身份重新打开，而不是使用不可信路径名。脚本上限 512 KiB，经 QuickJS workflow runtime 执行。缺失 launcher 时报告明确的未接通失败。'),
-          t('A successful launch normally returns async_launched and task/run IDs, then completion arrives as a task notification. Parse/compile diagnostics can be returned without a registered task; check the returned error and task identity. ResumeFromRunId is same-session and reuses unchanged agent-call results; stop the old task before resuming an edited workflow.', '成功启动通常返回 async_launched 与 task／run ID，随后完成以 task 通知到达。解析／编译诊断可能在未注册 task 时返回，需检查返回 error 与 task 标识。ResumeFromRunId 限同会话，并复用未变化的 Agent 调用结果；恢复编辑后的 workflow 前应停止旧 task。'),
-        ],
-        code: [
-          { label: t('review-workflow.js · complete Workflow script', 'review-workflow.js · 完整 Workflow 脚本'), language: 'javascript', verification: 'manual', code: `export const meta = {
-  name: 'boundary-review',
-  description: 'Inspect provider and host ownership, then summarize evidence.',
-  phases: [{ title: 'Inspect' }, { title: 'Summarize' }],
-};
-
-const question = typeof args === 'object' && args !== null
-  ? String(args.question ?? 'Explain the provider and host boundaries')
-  : String(args ?? 'Explain the provider and host boundaries');
-
-phase('Inspect');
-const evidence = await agent(
-  'Read the project instructions and source. Answer with concrete file evidence: ' + question,
-  { label: 'inspect', phase: 'Inspect' },
-);
-if (evidence === null) throw new Error('Inspection agent did not complete');
-
-phase('Summarize');
-return await agent(
-  'Summarize this evidence and identify any unverified assumptions:\\n' + evidence,
-  { label: 'summarize', phase: 'Summarize' },
-);` },
-          { label: t('Workflow tool input · arguments retain their JSON type', 'Workflow 工具输入 · 参数保留 JSON 类型'), language: 'json', verification: 'excerpt', code: '{\n  "scriptPath": "./review-workflow.js",\n  "args": {\n    "question": "Which modules own the provider and host boundaries?"\n  }\n}' },
-        ],
-        note: t('This is a Workflow script, whose body runs in the host async wrapper; its top-level return is intentional and is not a standalone browser/Node module. Agent calls use the actual host tools and model services, so execution still requires credentials, grants and a running launcher. The JSON payload does not bypass authorization.', '这是 Workflow 脚本，其主体在宿主 async wrapper 内运行；顶层 return 是有意设计，不是独立浏览器／Node 模块。Agent 调用使用真实宿主工具与模型服务，执行仍需凭据、授权和活动 launcher。JSON 载荷不能绕过授权。'),
-      },
-      {
         id: 'fusion-lifecycle', title: t('Fusion evidence and durable results', 'Fusion 证据与持久结果'),
         paragraphs: [
           t('Desktop Fusion composes model resolution, panel/attempt admission, pricing and budget ownership, evidence collection and optional implementation. Evidence from multiple models still needs synthesis and a recorded result; concurrent completion is not agreement. Attempts retain model/profile/account attribution for cost and recovery.', '桌面 Fusion 组合模型解析、panel／attempt 准入、计费与预算归属、证据收集及可选实现。多模型证据仍需综合及记录结果，并发完成并不等于一致。Attempt 保留模型／profile／账户归属用于计费与恢复。'),
@@ -290,8 +256,8 @@ return await agent(
       },
       {
         id: 'automation-checks', title: t('Acceptance scenarios', '验收场景'),
-        code: [{ label: t('Workflow and Fusion checks', 'Workflow 与 Fusion 检查'), language: 'bash', verification: 'manual', code: 'cargo test --locked -p tool-workflow --lib\ncargo test --locked -p tasks --lib\ncargo test --locked -p fusion --lib\ncargo test --locked -p harness-runtime --features desktop --lib fusion_attempt' }],
-        bullets: [t('Exercise schedule storage, a duplicate due occurrence, denied autonomous admission, a timed-out mobile turn and retryable versus terminal failure. Test workflow malformed input, missing launcher, compile error, cancellation and same-session resume.', '验证计划存储、重复到期 occurrence、自治准入拒绝、移动轮次超时及可重试／终态失败。Workflow 验证错误输入、缺失 launcher、编译错误、取消与同会话恢复。'), t('Fusion checks cover pool admission, pricing and durable handoff. Real multi-model runs, native background delivery and post-crash publication require separate target acceptance records.', 'Fusion 检查覆盖池准入、计费和持久交接。真实多模型运行、原生后台交付及崩溃后发布需独立目标验收记录。')],
+        code: [{ label: t('Cron and Fusion checks', 'Cron 与 Fusion 检查'), language: 'bash', verification: 'manual', code: 'cargo test --locked -p cron --lib\ncargo test --locked -p tasks --lib\ncargo test --locked -p fusion --lib\ncargo test --locked -p harness-runtime --features desktop --lib fusion_attempt' }],
+        bullets: [t('Exercise schedule storage, a duplicate due occurrence, denied autonomous admission, a timed-out mobile turn and retryable versus terminal failure.', '验证计划存储、重复到期 occurrence、自治准入拒绝、移动轮次超时及可重试／终态失败。'), t('Fusion checks cover pool admission, pricing and durable handoff. Real multi-model runs, native background delivery and post-crash publication require separate target acceptance records.', 'Fusion 检查覆盖池准入、计费和持久交接。真实多模型运行、原生后台交付及崩溃后发布需独立目标验收记录。')],
       },
     ],
   },

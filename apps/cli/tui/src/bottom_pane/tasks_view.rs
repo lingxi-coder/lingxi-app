@@ -127,7 +127,6 @@ impl TasksView {
             "remote_agent" => (4, "Cloud agents"),
             "local_agent" if row.status == "completed" => (6, "Completed"),
             "local_agent" => (5, "Local agents"),
-            "local_workflow" => (7, "Dynamic workflows"),
             "dream" => (8, ""),
             "auto_mode_scan" => (9, ""),
             _ => (10, "Other tasks"),

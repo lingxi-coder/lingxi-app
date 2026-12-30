@@ -2,7 +2,7 @@ import SwiftUI
 
 // MARK: - Models hub
 
-/// The whole LLM workflow on one native inset-grouped page: the default model,
+/// LLM settings on one native inset-grouped page: the default model,
 /// the providers (tap one to edit it), adding a provider, routing and the other
 /// model services. It replaces the old group → credentials list → editor sheet
 /// chain, so a provider is now two taps from the settings home.

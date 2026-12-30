@@ -1,7 +1,6 @@
 package com.lingxi.code.conversation
 
 import com.lingxi.code.R
-import com.lingxi.code.bindings.client.AutoModePromptDto
 import com.lingxi.code.bindings.client.PermissionKindDto
 import com.lingxi.code.bindings.client.PermissionRequest
 import com.lingxi.code.bindings.client.WorkerInfoDto
@@ -48,8 +47,6 @@ data class PermissionPromptState(
      * must not offer a persistent AllowAlways rule.
      */
     val suppressAlwaysAllowRule: Boolean = false,
-    /** Engine-owned Auto action; clients must not infer this locally. */
-    val autoModePrompt: AutoModePromptDto? = null,
     val isPlan: Boolean = false,
     /**
      * The bare tool name for a `ToolUseConfirm`, null for every other kind.
@@ -106,7 +103,6 @@ fun permissionRequestToPrompt(
         originSessionId = request.owner?.sessionId,
         ownerTurnId = request.owner?.turnId,
         suppressAlwaysAllowRule = request.suppressAlwaysAllowRule,
-        autoModePrompt = request.autoModePrompt,
         isPlan = request.kind is PermissionKindDto.ExitPlanMode,
         toolName = (request.kind as? PermissionKindDto.ToolUseConfirm)?.toolName,
     )

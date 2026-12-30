@@ -45,7 +45,6 @@ pub mod screen_view;
 pub mod tasks_view;
 pub mod theme_picker_view;
 pub mod view;
-pub mod workflows_view;
 
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
@@ -1231,36 +1230,7 @@ impl BottomPane {
         ));
     }
 
-    /// Open the `/workflows` picker over its initial workflow rows. Pushed
-    /// lifecycle events keep the mounted list/detail live. Oracle
-    /// `NH_`: with EXACTLY one run, jump straight into its detail view instead
-    /// of the list (the initial read is synchronous, so there is no loading gate).
-    pub fn show_workflows(
-        &mut self,
-        rows: Vec<tui_core::multiagent::WorkflowRow>,
-        warning_config: workflows_view::WorkflowWarningConfig,
-    ) {
-        let warning_registry = workflows_view::WorkflowWarningRegistry::default();
-        if rows.len() == 1 {
-            self.view_stack
-                .push(Box::new(workflows_view::WorkflowDetailView::new(
-                    rows[0].clone(),
-                    self.theme,
-                    warning_config,
-                    warning_registry,
-                )));
-        } else {
-            self.view_stack
-                .push(Box::new(workflows_view::WorkflowsView::new(
-                    rows,
-                    self.theme,
-                    warning_config,
-                    warning_registry,
-                )));
-        }
-    }
-
-    /// Deliver one pushed workflow/task event to every stacked view. The list
+    /// Deliver one task or worker snapshot to every stacked view. The list
     /// remains mounted beneath its detail view, so updating the whole stack
     /// prevents stale data when the user presses Esc back to the list.
     pub fn apply_multiagent_event(&mut self, event: &tui_core::multiagent::MultiAgentEvent) {
@@ -5564,7 +5534,6 @@ mod tests {
             worker: None,
             suppress_always_allow_rule: false,
             permission_persistence: None,
-            auto_mode_prompt: None,
             background_owned: true,
         }
     }

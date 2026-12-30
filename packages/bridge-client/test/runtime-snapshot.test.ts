@@ -188,7 +188,7 @@ test('complete task snapshot validates rows and rejects duplicate or malformed o
     [...events, task],
     [...snapshot.events, { ...task, task: { ...task.task, status: { type: 'unknown' } } }],
     [...snapshot.events, { ...task, task: { ...task.task, status: { type: 'running', extra: true } } }],
-    [...snapshot.events, { ...task, task: { ...task.task, can_resume: 'yes' } }],
+    [...snapshot.events, { ...task, task: { ...task.task, unread: 'yes' } }],
     [...snapshot.events, { ...task, task: { ...task.task, started_at_ms: -1 } }],
   ]) assert.throws(() => validateRuntimeSnapshot({ events: bad }));
 });

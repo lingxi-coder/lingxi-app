@@ -1,6 +1,5 @@
 package com.lingxi.code.conversation
 
-import com.lingxi.code.bindings.client.AutoModePromptDto
 import com.lingxi.code.bindings.client.PermissionKindDto
 import com.lingxi.code.bindings.client.PermissionOwnerDto
 import com.lingxi.code.bindings.client.PermissionRequest
@@ -30,14 +29,12 @@ class PermissionPromptMapperTest {
         worker: WorkerInfoDto? = null,
         owner: PermissionOwnerDto? = null,
         suppressAlwaysAllowRule: Boolean = false,
-        autoModePrompt: AutoModePromptDto? = null,
     ) = PermissionRequest(
         requestId = requestId,
         kind = kind,
         worker = worker,
         owner = owner,
         suppressAlwaysAllowRule = suppressAlwaysAllowRule,
-        autoModePrompt = autoModePrompt,
     )
 
     private fun toolConfirmation(name: String, input: String) =
@@ -70,18 +67,6 @@ class PermissionPromptMapperTest {
         )
 
         assertTrue(prompt.suppressAlwaysAllowRule)
-    }
-
-    @Test
-    fun autoModePrompt_isPropagatedToPromptState() {
-        val prompt = permissionRequestToPrompt(
-            request(
-                kind = toolConfirmation("Bash", "{}"),
-                autoModePrompt = AutoModePromptDto.WORKFLOW_BASH,
-            ),
-        )
-
-        assertEquals(AutoModePromptDto.WORKFLOW_BASH, prompt.autoModePrompt)
     }
 
     @Test

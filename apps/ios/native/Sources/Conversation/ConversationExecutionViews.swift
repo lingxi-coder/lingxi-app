@@ -23,7 +23,7 @@ struct ConversationExecutionRunCard: View {
                 withAnimation(.lxMotion(reduceMotion, .easeInOut(duration: 0.15))) { collapsed.toggle() }
             } label: {
                 HStack(spacing: 8) {
-                    LXIcon(name: .workflow, size: headerIcon, color: statusColor, stroke: 1.8)
+                    LXIcon(name: .branch, size: headerIcon, color: statusColor, stroke: 1.8)
                     Text("chat_agent_run")
                         .font(.footnote.weight(.semibold))
                         .foregroundColor(statusColor)

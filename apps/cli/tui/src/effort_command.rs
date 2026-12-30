@@ -4,9 +4,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use command_api::model::{BuiltinCommandHandler, CommandResult};
 use command_api::parser::ParsedSlashCommand;
-use lingxi_core::host::effort::{
-    javascript_whitespace, trim_js_whitespace, EffortCommandSnapshot, LEVELS,
-};
+use lingxi_core::host::effort::{trim_js_whitespace, LEVELS};
 use lingxi_core::host::{OrchestratorHandle, ReasoningSelection};
 use lingxi_core::types::utf16_json::Utf16JsonProjection;
 
@@ -24,28 +22,13 @@ fn invalid_argument_display(raw_args: &[u16], choices: &str) -> Utf16JsonProject
     projection_from_utf16(code_units)
 }
 
-fn is_ultracode_option(value: &str) -> bool {
-    matches!(
-        value
-            .split(javascript_whitespace)
-            .filter(|token| !token.is_empty())
-            .collect::<Vec<_>>()
-            .as_slice(),
-        ["ultracode"] | ["ultracode", "on"] | ["ultracode", "off"]
-    )
-}
-
 /// One provider-filtered choice set for typeahead, /help and validation.
 struct EffortChoices {
     levels: Vec<&'static str>,
-    ultra: bool,
 }
 
 impl EffortChoices {
-    async fn read(
-        handle: &dyn OrchestratorHandle,
-        snapshot: Option<&EffortCommandSnapshot>,
-    ) -> Self {
+    async fn read(handle: &dyn OrchestratorHandle) -> Self {
         let controls = handle.conversation_controls().await;
         let levels = LEVELS
             .into_iter()
@@ -57,17 +40,12 @@ impl EffortChoices {
                 })
             })
             .collect();
-        let ultra = snapshot.is_some_and(|snapshot| snapshot.capabilities.xhigh)
-            && handle.dynamic_workflows_enabled().await;
-        Self { levels, ultra }
+        Self { levels }
     }
 
     fn options(&self, separator: &str) -> String {
         let mut options = self.levels.clone();
         options.push("auto");
-        if self.ultra {
-            options.push("ultracode [on|off]");
-        }
         options.join(separator)
     }
 
@@ -86,9 +64,6 @@ impl EffortChoices {
             });
         }
         text.push_str("\n- auto: Use the default effort level for your model");
-        if self.ultra {
-            text.push_str("\nUltracode (any effort level, this session only):\n- ultracode [on|off]: dynamic workflows on every task");
-        }
         text
     }
 }
@@ -96,8 +71,8 @@ impl EffortChoices {
 /// Resolve the hint off the UI thread when refreshing the slash menu. A
 /// missing snapshot falls back to the generic host hint.
 pub async fn effort_argument_hint(handle: &dyn OrchestratorHandle) -> Option<String> {
-    let snapshot = handle.effort_command_snapshot().await.ok()??;
-    let choices = EffortChoices::read(handle, Some(&snapshot)).await;
+    handle.effort_command_snapshot().await.ok()??;
+    let choices = EffortChoices::read(handle).await;
     Some(format!("[{}]", choices.options("|")))
 }
 
@@ -148,13 +123,12 @@ impl BuiltinCommandHandler for EffortHandler {
                 display: Some(format!("Current effort level: {level}").into()),
             };
         }
-        let choices = EffortChoices::read(self.handle.as_ref(), snapshot.as_ref()).await;
+        let choices = EffortChoices::read(self.handle.as_ref()).await;
         // Keep the product's "unset" and "med" spellings accepted.
         if value.as_deref().is_some_and(|value| {
             matches!(value, "auto" | "unset")
                 || choices.levels.contains(&value)
                 || (value == "med" && choices.levels.contains(&"medium"))
-                || (choices.ultra && is_ultracode_option(value))
         }) {
             return command_api::builtins::effort::EffortHandler::new(self.handle.clone())
                 .handle(args)
@@ -265,12 +239,6 @@ mod tests {
             Ok(Some(snapshot))
         });
 
-        handle.set_dynamic_workflows_gate(true, false);
-        assert_eq!(
-            effort_argument_hint(handle.as_ref()).await.as_deref(),
-            Some("[low|medium|high|xhigh|max|auto|ultracode [on|off]]")
-        );
-        handle.set_dynamic_workflows_gate(false, false);
         assert_eq!(
             effort_argument_hint(handle.as_ref()).await.as_deref(),
             Some("[low|medium|high|xhigh|max|auto]")
@@ -303,52 +271,10 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn ultracode_accepts_ascii_case_and_javascript_whitespace() {
-        let handle = Arc::new(MockOrchestratorHandle::new());
-        let model = "anthropic/claude-sonnet-4-5";
-        handle.set_status_snapshot(StatusSnapshot {
-            model: model.into(),
-            ..StatusSnapshot::default()
-        });
-        handle.set_dynamic_workflows_gate(true, false);
-        handle.set_effort_command_source(move |active_model, session| {
-            Ok(Some(EffortCommandSnapshot {
-                model: active_model.into(),
-                settings_key: "claude-sonnet-4-5".into(),
-                session,
-                primary: None,
-                capabilities: EffortCapabilities {
-                    supported: true,
-                    max: true,
-                    xhigh: true,
-                    thinking_disabled_cap: false,
-                },
-                state: EffortState::default(),
-                user_settings_path: None,
-                save_default: false,
-                organization_start_effort: None,
-            }))
-        });
-
-        let result = EffortHandler::new(handle.clone())
-            .handle(&parsed("ULTRACODE\u{00a0}ON"))
-            .await;
-        assert!(handle.ultracode_enabled().await);
-        let CommandResult::Done {
-            display: Some(display),
-        } = result
-        else {
-            panic!("ultracode option must complete normally");
-        };
-        assert!(display.string_at("").unwrap().starts_with("Ultracode on"));
-    }
-
     #[test]
     fn help_only_lists_choices_available_on_the_active_model() {
         let choices = EffortChoices {
             levels: vec!["low", "high"],
-            ultra: false,
         };
         assert_eq!(choices.help(), "Usage: /effort [low|high|auto]\nEffort levels:\n- low: Quick, straightforward implementation\n- high: Comprehensive implementation with extensive testing\n- auto: Use the default effort level for your model");
         assert_eq!(choices.options(", "), "low, high, auto");

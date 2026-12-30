@@ -45,27 +45,6 @@ struct MemoryPage: View {
     }
 }
 
-// MARK: - Workflows
-struct WorkflowsPage: View {
-    @State private var w1 = true
-    @State private var w2 = true
-    @State private var w3 = true
-    @State private var w4 = false
-    var body: some View {
-        SettingsSection(label: String(localized: "settings_section_automation"),
-                        footer: String(localized: "settings_workflows_footer")) {
-            SettingsRow(label: String(localized: "settings_workflow_daily_brief"),
-                        sub: String(localized: "settings_workflow_weekday_0830"), chevron: false) { LXToggle(isOn: $w1) }
-            SettingsRow(label: String(localized: "settings_workflow_weekly_report"),
-                        sub: String(localized: "settings_workflow_friday_1700"), chevron: false) { LXToggle(isOn: $w2) }
-            SettingsRow(label: String(localized: "settings_workflow_customer_feedback"),
-                        sub: String(localized: "settings_workflow_monday_0900"), chevron: false) { LXToggle(isOn: $w3) }
-            SettingsRow(label: String(localized: "settings_workflow_midnight_log"),
-                        sub: String(localized: "settings_status_paused"), chevron: false, isLast: true) { LXToggle(isOn: $w4) }
-        }
-    }
-}
-
 // MARK: - Notifications
 
 /// The idle-threshold choices, in render order. Pure and internal so the set
@@ -83,13 +62,7 @@ func idleThresholdChoices() -> [(ms: Int, label: String)] {
     ]
 }
 
-/// Real notification preferences.
-///
-/// These four toggles used to be `workflows` / `mentions` / `crons` /
-/// `marketing` bound to an in-memory struct that was never persisted and that
-/// nothing ever read — and two of those names described things this app has no
-/// concept of. They now name the four moments that actually notify, and every
-/// edit is persisted and pushed at the notifier.
+/// Local notification preferences persisted by the settings store.
 struct NotificationsPage: View {
     @Bindable var store: SettingsStore
     var body: some View {

@@ -4,12 +4,10 @@
 
 use crate::multiagent::adapter::MultiAgentFeed;
 use crate::multiagent::event::MultiAgentEvent;
-use crate::multiagent::state::{sanitize_task_text, TaskRow, WorkflowRow};
+use crate::multiagent::state::{sanitize_task_text, TaskRow};
 use async_trait::async_trait;
 use client::protocol::text::ClientTextDto;
-use lingxi_core::host::task_registry::{
-    TaskListFilter, TaskRecord, TaskRegistryHandle, WorkflowRecord,
-};
+use lingxi_core::host::task_registry::{TaskListFilter, TaskRecord, TaskRegistryHandle};
 use std::sync::Arc;
 
 const FUSION_AVAILABLE: bool = include!("../../../../../config/fusion-enabled.json");
@@ -97,41 +95,6 @@ pub fn task_row_from_record_ref(r: &TaskRecord) -> TaskRow {
             .map(sanitize_task_text)
             .filter(|value| !value.is_empty()),
     }
-}
-
-/// Maps a `WorkflowRecord` onto a `WorkflowRow` (the picker's presentation
-/// shape). Total — every field has a home.
-#[must_use]
-pub fn workflow_row_from_record(r: WorkflowRecord) -> WorkflowRow {
-    WorkflowRow {
-        task_id: r.task_id,
-        run_id: r.run_id,
-        name: r.name,
-        status: r.status,
-        description: r.description,
-        current_step: r.current_step,
-        started_at_ms: r.started_at_ms,
-        ended_at_ms: r.ended_at_ms,
-        script: r.script,
-        script_path: r.script_path,
-        args: r.args,
-        agent_count: usize::try_from(r.agent_count).unwrap_or(usize::MAX),
-        total_tokens: r.total_tokens,
-        phases: Vec::new(),
-    }
-}
-
-/// Sort workflow rows newest-first for the `/workflows` picker (oracle `zoa`
-/// sorts `b.task.startTime - a.task.startTime`). The backing `TaskRegistry` is a
-/// `HashMap` with no inherent order, so this is the sole ordering: started runs
-/// by `started_at_ms` descending, never-started (`None`) last, `task_id` as a
-/// stable tiebreak.
-pub fn sort_workflows_newest_first(rows: &mut [WorkflowRow]) {
-    rows.sort_by(|a, b| {
-        b.started_at_ms
-            .cmp(&a.started_at_ms)
-            .then_with(|| a.task_id.cmp(&b.task_id))
-    });
 }
 
 /// Live feed: each `poll()` lists the registry and emits one `TasksRefreshed`.
@@ -376,33 +339,5 @@ mod tests {
         assert_eq!(stub.killed.lock().unwrap().as_slice(), ["b00000001"]);
         // Unknown id -> the registry's NotFound surfaces as Err.
         assert!(feed.kill("nonexistent").await.is_err());
-    }
-
-    #[test]
-    fn sort_workflows_newest_first_orders_by_start_desc_then_id() {
-        let mk = |id: &str, start: Option<u64>| WorkflowRow {
-            task_id: id.to_string(),
-            started_at_ms: start,
-            ..WorkflowRow::default()
-        };
-        let mut rows = vec![
-            mk("wc", Some(100)),
-            mk("wa", None),      // never-started -> last
-            mk("wb", Some(300)), // newest
-            mk("wd", Some(300)), // tie with wb -> id breaks it (wb < wd)
-        ];
-        sort_workflows_newest_first(&mut rows);
-        let ids: Vec<&str> = rows.iter().map(|r| r.task_id.as_str()).collect();
-        assert_eq!(ids, ["wb", "wd", "wc", "wa"]);
-    }
-
-    #[test]
-    fn workflow_row_from_record_preserves_inline_script() {
-        let row = workflow_row_from_record(WorkflowRecord {
-            task_id: "w12345678".into(),
-            script: Some("export const meta = {};".into()),
-            ..WorkflowRecord::default()
-        });
-        assert_eq!(row.script.as_deref(), Some("export const meta = {};"));
     }
 }

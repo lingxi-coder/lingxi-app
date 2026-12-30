@@ -54,7 +54,7 @@ fun LinuxRuntimePage(
 
         SettingsSection(label = stringResource(R.string.settings_linux_section_status)) {
             SettingsRow(
-                icon = LXIconName.Workflow,
+                icon = LXIconName.Branch,
                 label = stringResource(R.string.settings_linux_current_backend),
                 value = runtime.backend,
                 chevron = false,

@@ -4057,7 +4057,6 @@ export class SessionRuntime {
         || event.type === 'task_row'
         || event.type === 'task_status_changed'
         || event.type === 'task_lifecycle'
-        || event.type === 'workflow_resumed'
         || event.type === 'session_agent_list'
         || event.type === 'session_agent_updated'
         || event.type === 'coordinator_worker'

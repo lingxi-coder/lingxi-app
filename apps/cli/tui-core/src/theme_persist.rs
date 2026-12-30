@@ -281,44 +281,10 @@ pub fn save_editor_mode(vim: bool) {
     }
 }
 
-/// The `workflowSizeGuideline` config field (parity 2.1.207): the `/config`
-/// "Dynamic workflow size" setting — one of `unrestricted` / `small` / `medium`
-/// / `large`. Persisted by `/config workflowSizeGuideline=…`; read back at
-/// startup so the Workflow tool's prompt appendix survives restarts.
-const WORKFLOW_SIZE_GUIDELINE_KEY: &str = "workflowSizeGuideline";
-
-/// Read the user-scope `workflowSizeGuideline` wire string. `None` on any
-/// error / absent key. The canonical settings composition applies the
-/// `medium` default and higher-precedence project/flag/managed layers.
-#[must_use]
-pub fn load_workflow_size_guideline() -> Option<String> {
-    load_workflow_size_guideline_from(&settings_path()?)
-}
-
-/// Test seam: read the guideline from an explicit path.
-#[must_use]
-pub fn load_workflow_size_guideline_from(path: &Path) -> Option<String> {
-    let body = std::fs::read_to_string(path).ok()?;
-    let obj: Map<String, Value> = serde_json::from_str(&body).ok()?;
-    Some(obj.get(WORKFLOW_SIZE_GUIDELINE_KEY)?.as_str()?.to_string())
-}
-
-/// Best-effort save of `workflowSizeGuideline`. Logs + swallows errors
-/// (session-only on failure).
-pub fn save_workflow_size_guideline(value: &str) {
-    let Some(path) = settings_path() else {
-        return;
-    };
-    if let Err(e) = save_string_field_to(&path, WORKFLOW_SIZE_GUIDELINE_KEY, value) {
-        tracing::debug!(error = %e, "workflowSizeGuideline persist failed (session-only)");
-    }
-}
-
 /// The `leftArrowOpensAgents` config field (claude-code 2.1.220
 /// `kCt = Rt().leftArrowOpensAgents !== false`): whether ← on an empty
 /// composer opens the agents view. Absent ⇒ enabled (the `!== false` default).
 const LEFT_ARROW_OPENS_AGENTS_KEY: &str = "leftArrowOpensAgents";
-const ENABLE_WORKFLOWS_KEY: &str = "enableWorkflows";
 
 /// The `defaultToAgentsView` config field (claude-code's `/config` row
 /// "Open agents view by default" / settings row "Start in agent view"):
@@ -359,35 +325,6 @@ pub fn save_left_arrow_opens_agents(enabled: bool) {
 /// Test seam: write the flag at an explicit path.
 pub fn save_left_arrow_opens_agents_to(path: &Path, enabled: bool) -> std::io::Result<()> {
     save_bool_field_to(path, LEFT_ARROW_OPENS_AGENTS_KEY, enabled)
-}
-
-/// Read the stored `enableWorkflows` flag. `None` on any error / absent key
-/// (caller chooses the session default).
-#[must_use]
-pub fn load_enable_workflows() -> Option<bool> {
-    load_bool_field_from(&settings_path()?, ENABLE_WORKFLOWS_KEY)
-}
-
-/// Test seam: read the `enableWorkflows` flag from an explicit path.
-#[must_use]
-pub fn load_enable_workflows_from(path: &Path) -> Option<bool> {
-    load_bool_field_from(path, ENABLE_WORKFLOWS_KEY)
-}
-
-/// Best-effort save of `enableWorkflows`. Logs + swallows errors
-/// (session-only on failure).
-pub fn save_enable_workflows(enabled: bool) {
-    let Some(path) = settings_path() else {
-        return;
-    };
-    if let Err(e) = save_bool_field_to(&path, ENABLE_WORKFLOWS_KEY, enabled) {
-        tracing::debug!(error = %e, "enableWorkflows persist failed (session-only)");
-    }
-}
-
-/// Test seam: write `enableWorkflows` at an explicit path.
-pub fn save_enable_workflows_to(path: &Path, enabled: bool) -> std::io::Result<()> {
-    save_bool_field_to(path, ENABLE_WORKFLOWS_KEY, enabled)
 }
 
 /// Read `copyOnSelect`; callers default an absent key to `true`.
@@ -706,29 +643,6 @@ mod tests {
     }
 
     #[test]
-    fn workflow_size_guideline_round_trips_preserving_other_keys() {
-        let dir = std::env::temp_dir().join(format!("lingxi_wsg_persist_{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("settings.json");
-        let _ = std::fs::remove_file(&path);
-
-        // Absent → None (the canonical settings composition supplies medium).
-        assert_eq!(load_workflow_size_guideline_from(&path), None);
-
-        // Seed another key, then round-trip the guideline; the earlier key survives.
-        save_string_field_to(&path, EDITOR_MODE_KEY, "vim").unwrap();
-        for want in ["small", "medium", "large", "unrestricted"] {
-            save_string_field_to(&path, WORKFLOW_SIZE_GUIDELINE_KEY, want).unwrap();
-            assert_eq!(
-                load_workflow_size_guideline_from(&path).as_deref(),
-                Some(want)
-            );
-        }
-        assert_eq!(load_editor_mode_is_vim_from(&path), Some(true));
-        let _ = std::fs::remove_file(&path);
-    }
-
-    #[test]
     fn agents_view_flags_round_trip_preserving_other_keys() {
         let dir = std::env::temp_dir().join(format!("lingxi_agv_persist_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -750,25 +664,6 @@ mod tests {
         save_copy_on_select_to(&path, false).unwrap();
         assert_eq!(load_copy_on_select_from(&path), Some(false));
         assert_eq!(load_left_arrow_opens_agents_from(&path), Some(false));
-        assert_eq!(load_editor_mode_is_vim_from(&path), Some(true));
-        let _ = std::fs::remove_file(&path);
-    }
-
-    #[test]
-    fn enable_workflows_round_trips_preserving_other_keys() {
-        let dir =
-            std::env::temp_dir().join(format!("lingxi_workflows_persist_{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("settings.json");
-        let _ = std::fs::remove_file(&path);
-
-        assert_eq!(load_enable_workflows_from(&path), None);
-
-        save_string_field_to(&path, EDITOR_MODE_KEY, "vim").unwrap();
-        save_enable_workflows_to(&path, true).unwrap();
-        assert_eq!(load_enable_workflows_from(&path), Some(true));
-        save_enable_workflows_to(&path, false).unwrap();
-        assert_eq!(load_enable_workflows_from(&path), Some(false));
         assert_eq!(load_editor_mode_is_vim_from(&path), Some(true));
         let _ = std::fs::remove_file(&path);
     }

@@ -166,7 +166,7 @@ fun ProviderListPage(
                         footer = stringResource(R.string.settings_provider_pending_footer),
                     ) {
                         SettingsRow(
-                            icon = LXIconName.Workflow,
+                            icon = LXIconName.Branch,
                             iconColor = t.accent,
                             label = stringResource(R.string.settings_provider_config_changed),
                             sub = stringResource(R.string.settings_provider_pending_count_fmt, state.pendingLlmProviderChanges.size),
@@ -201,7 +201,7 @@ fun ProviderListPage(
                         label = stringResource(R.string.settings_section_advanced),
                     ) {
                         SettingsRow(
-                            icon = LXIconName.Workflow,
+                            icon = LXIconName.Branch,
                             iconColor = t.accent,
                             label = stringResource(R.string.settings_provider_vision_delegation),
                             sub = stringResource(R.string.settings_provider_vision_delegation_hint),

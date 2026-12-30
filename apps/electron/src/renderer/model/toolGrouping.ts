@@ -10,8 +10,8 @@ export function isTaskProgressTool(tool: string): boolean {
 
 const isTaskMessageTool = (tool: string) => /^(?:SendMessage|send_message)$/i.test(tool);
 
-/** Discovery joins the workflow only when every requested tool belongs to it. */
-export function isTaskWorkflowTool(item: ToolRunItem): boolean {
+/** Discovery joins the task group only when every requested tool belongs to it. */
+export function isTaskCoordinationTool(item: ToolRunItem): boolean {
   if (isTaskProgressTool(item.tool) || isTaskMessageTool(item.tool)) return true;
   if (item.tool !== 'ToolSearch' || !item.view.primary) return false;
   const targets = item.view.primary.trim().replace(/^select:\s*/i, '').split(/[,\s]+/);
@@ -26,7 +26,7 @@ export function transcriptToolKey(item: ToolRunItem): string | undefined {
   if (toolImages(item).length || item.agentId || /^(Agent|Task|spawn_agent|fork_agent|AskUserQuestion|ExitPlanMode|EnterPlanMode|SubmitPlan)$/i.test(item.tool)
     || /permission/i.test(`${item.tool} ${item.view.label}`)) return undefined;
   if (/^Skill$/i.test(item.tool) || item.view.verb === 'skill') return 'skill';
-  if (isTaskWorkflowTool(item)) return 'task-workflow';
+  if (isTaskCoordinationTool(item)) return 'task-coordination';
   if (['task', 'todo'].includes(item.view.verb)) return undefined;
   if (/^(?:mcp__|mcp[.:/])/i.test(item.tool)) return item.tool;
   if (['read', 'update', 'create', 'shell', 'search', 'fetch'].includes(item.view.verb)) return item.view.verb;
@@ -47,7 +47,7 @@ export function isImageInspectionTool(name: string): boolean {
 
 function summaryKey(item: ToolRunItem): string {
   const key = transcriptToolKey(item);
-  if (key === 'task-workflow') return key;
+  if (key === 'task-coordination') return key;
   if (isImageInspectionTool(item.tool)) return 'image';
   return PRESENTED_VERBS.has(item.view.verb) ? item.view.verb : key ?? item.id;
 }
@@ -66,7 +66,7 @@ export function toolGroupSummary(tools: readonly ToolRunItem[], localize: (key: 
     }
   }
   const labels = [...groups].map(([key, { first, completed, tasksOnly }]) => {
-    if (key === 'task-workflow') return localize(tasksOnly ? 'chat_tool_group_tasks' : 'chat_tool_group_coordination');
+    if (key === 'task-coordination') return localize(tasksOnly ? 'chat_tool_group_tasks' : 'chat_tool_group_coordination');
     if (key === 'image' || (completed && PRESENTED_VERBS.has(key))) return localize(`chat_tool_group_${key}${completed ? '_done' : ''}`);
     if (PRESENTED_VERBS.has(key)) return localize(`chat_tool_group_${key}`);
     return first.view.label || first.tool;

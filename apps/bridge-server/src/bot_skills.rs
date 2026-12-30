@@ -79,15 +79,9 @@ fn path_key(path: &Path) -> String {
 
 fn skill_id(command: &SlashCommand, name: &str) -> String {
     let source = source(command);
-    // A user workflow or a legacy command may be shadowed by a Bot copy.
-    // Never let the copy's enabled key silently select a different producer.
-    if source == "user" {
-        if command.native_slash_kind == Some(command_api::NativeSlashKind::Workflow) {
-            return format!("user-workflow/{name}");
-        }
-        if command.loaded_from.as_deref() == Some("commands_DEPRECATED") {
-            return format!("user-command/{name}");
-        }
+    // Never let an enabled Bot copy silently select a shadowed command.
+    if source == "user" && command.loaded_from.as_deref() == Some("commands_DEPRECATED") {
+        return format!("user-command/{name}");
     }
     if let Some(file) = project_file(command) {
         // Qualification changes as directories are discovered. A disk
@@ -103,8 +97,7 @@ fn skill_id(command: &SlashCommand, name: &str) -> String {
     }
 }
 
-// Existing custom profiles used one key for every project workflow of a
-// given name. Keep their selection until the editor saves individual IDs.
+// Keep plugin and qualified project selection IDs saved by older clients.
 fn previous_id(command: &SlashCommand, name: &str) -> Option<String> {
     if command.source == command_api::CommandSource::Plugin {
         return command
@@ -118,9 +111,7 @@ fn previous_id(command: &SlashCommand, name: &str) -> Option<String> {
             return Some(format!("{}/{}/{name}", source(command), path_key(file)));
         }
     }
-    (command.native_slash_kind == Some(command_api::NativeSlashKind::Workflow)
-        && project_file(command).is_some())
-    .then(|| format!("{}/{name}", source(command)))
+    None
 }
 
 // Before call names were escaped, nested selection keys used raw path
@@ -196,10 +187,7 @@ pub async fn preview(home: &Path, cwd: &Path, folders: &[PathBuf]) -> anyhow::Re
         incomplete |= sources.incomplete;
         incomplete |= !imports::preview_plugins(&mut sources, &mut plugins).await;
         for cmd in sources.registry.list_all() {
-            if source(cmd) == "user"
-                || (source(cmd) == "bundled"
-                    && cmd.native_slash_kind == Some(command_api::NativeSlashKind::Workflow))
-            {
+            if source(cmd) == "user" {
                 reserved.extend(
                     std::iter::once(&cmd.name)
                         .chain(&cmd.aliases)

@@ -266,7 +266,7 @@ class TranscriptToolGroupTest {
         assertEquals(AgentToolStatus.Unknown, group.calls.single().status)
     }
 
-    @Test fun toolSearchUsesCurrentHeaderAndStableWorkflowBoundaries() {
+    @Test fun toolSearchUsesCurrentHeaderAndStableTaskBoundaries() {
         fun search(text: String) = ToolCallUi("search", "ToolSearch", header =
             ToolHeaderUi(ToolVerbUi.Generic, label = "Search", primary = text, title = "Search"))
         val task = ToolCallUi("task", "TaskList")

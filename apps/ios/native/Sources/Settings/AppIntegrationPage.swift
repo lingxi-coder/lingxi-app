@@ -26,7 +26,7 @@ struct AppIntegrationPage: View {
                     detail: String(localized: "settings_app_ask_question_detail")
                 )
                 capabilityRow(
-                    icon: .workflow,
+                    icon: .branch,
                     title: String(localized: "settings_app_open_terminal"),
                     detail: String(localized: "settings_app_open_terminal_detail"),
                     isLast: true
@@ -38,7 +38,7 @@ struct AppIntegrationPage: View {
                 footer: String(localized: "settings_shortcuts_footer")
             ) {
                 SettingsRow(
-                    icon: .workflow,
+                    icon: .branch,
                     iconColor: t.accent,
                     label: String(localized: "settings_open_shortcuts"),
                     sub: String(localized: "settings_shortcuts_sub"),

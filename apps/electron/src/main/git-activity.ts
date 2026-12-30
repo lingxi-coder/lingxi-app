@@ -54,12 +54,9 @@ export class GitActivityTracker {
       if (!event.active_workers) this.workers.clear();
     } else if (event.type === 'task_row') this.taskStatus(event.task.task_id, event.task.status.type);
     else if (event.type === 'task_status_changed') this.taskStatus(event.task_id, event.status.type);
-    else if (event.type === 'workflow_resumed') {
-      this.tasks.delete(event.previous_task_id);
-      this.taskStatus(event.task.task_id, event.task.status.type);
-    } else if (event.type === 'task_lifecycle') {
+    else if (event.type === 'task_lifecycle') {
       // Registry mutation receipts arrive without a foreground turn (including
-      // shell/workflow/fusion starts). Status-only updates must not erase other
+      // shell/agent/fusion starts). Status-only updates must not erase other
       // live tasks, and malformed or unrelated SDK receipts carry no ownership.
       let receipt: unknown;
       try { receipt = JSON.parse(event.event_json); } catch { return; }

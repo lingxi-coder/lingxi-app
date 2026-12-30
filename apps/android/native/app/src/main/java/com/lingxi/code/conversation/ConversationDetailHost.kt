@@ -60,7 +60,6 @@ private fun ConversationDetailContent(key: String, state: ChatState, onClose: ()
     } else null
     val agent = state.sessionAgents.firstOrNull { key == "agent:${it.agentId}" }
     val task = state.backgroundTasks[id].takeIf { key.startsWith("task:") }
-    val workflow = state.workflowRuns.values.firstOrNull { it.taskId == id }
     val title = when {
         call != null -> toolCallTitle(call)
         agent != null -> agent.name.ifBlank { agent.agentId }
@@ -85,8 +84,7 @@ private fun ConversationDetailContent(key: String, state: ChatState, onClose: ()
                 Text(listOfNotNull(agent.agentId, agent.agentType, agent.model, agent.status, agent.reportStatusText(), agent.latestActivity)
                     .filter(String::isNotBlank).joinToString("\n\n"), color = palette.text2, fontSize = 15.sp)
             }
-            task != null -> Text(listOfNotNull(task.taskId, taskStatusText(task.status),
-                workflow?.currentPhaseTitle, workflow?.latestLog, task.error).joinToString("\n\n"),
+            task != null -> Text(listOfNotNull(task.taskId, taskStatusText(task.status), task.error).joinToString("\n\n"),
                 color = palette.text2, fontSize = 15.sp, lineHeight = 24.sp)
         }
     }

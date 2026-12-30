@@ -369,7 +369,6 @@ apps/electron/src/renderer/components/SidebarAccountMenu.tsx:window.lingxi  # Ac
 apps/electron/src/renderer/components/SidebarAccountMenu.tsx:window?.lingxi  # Account actions and shortcut labels use the Electron preload property.
 apps/electron/test/bot-skills.integration.ts:LINGXI_BRIDGE_SERVER_BIN  # Integration runner requires the built bridge executable.
 apps/electron/test/bot-skills.integration.ts:'.lingxi'  # Fixture must use the on-disk discovery paths read by the bridge.
-apps/electron/test/bot-skills.integration.ts:'.lingxi/workflows/release-report.js'  # Fixture must use the on-disk discovery paths read by the bridge.
 apps/electron/test/bot-skills.integration.ts:'.lingxi-plugin'  # Fixture must use the on-disk discovery paths read by the bridge.
 apps/electron/test/bot-skills.integration.ts:'.lingxi-plugin/plugin.json'  # Fixture must use the on-disk discovery paths read by the bridge.
 apps/electron/test/bot-skills.integration.ts:${LINGXI_PLUGIN_DATA}  # Tests resource substitution and rejection of plugin data dependencies.

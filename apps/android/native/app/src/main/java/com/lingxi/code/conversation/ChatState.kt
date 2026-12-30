@@ -84,12 +84,8 @@ data class ChatState(
     val activeBackgroundTaskIds: Set<String> = emptySet(),
     /** Full task rows retained for the unified execution card. */
     val backgroundTasks: Map<String, BackgroundTaskUi> = emptyMap(),
-    /** Session agent roster shown alongside workflows and tasks. */
+    /** Session agent roster shown alongside tasks. */
     val sessionAgents: List<SessionAgentUi> = emptyList(),
-    /** Direct resume feedback for the unified workflow row. */
-    val workflowResumeState: WorkflowResumeUiState = WorkflowResumeUiState.Idle,
-    /** Event-driven workflow/subagent progress for the visible session only. */
-    val workflowRuns: Map<String, WorkflowRunUi> = emptyMap(),
     /**
      * A persistent, dismissible turn error. Unlike [statusLine] (which the next
      * tool-activity event overwrites and a turn clears), this survives until the

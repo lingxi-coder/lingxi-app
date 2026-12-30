@@ -218,7 +218,7 @@ interface ConversationBackgroundExecution {
     /** The permission settled. Cancels the armed delay if it has not fired. */
     fun settlePermission(requestId: ULong) {}
 
-    /** A background task (agent, shell, workflow) reached a terminal state. */
+    /** A background task (agent or shell) reached a terminal state. */
     fun notifyTaskFinished(
         snapshot: ConversationBackgroundSnapshot,
         taskId: String,

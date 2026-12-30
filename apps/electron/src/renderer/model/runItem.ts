@@ -371,7 +371,7 @@ export function commandShouldCollapse(item: CommandRunItem): boolean {
 const METRIC_COMMANDS = new Set(['status', 'context', 'usage', 'autocompact']);
 const DIAGNOSTIC_COMMANDS = new Set(['doctor', 'skill-doctor']);
 const CATALOG_COMMANDS = new Set([
-  'agents', 'files', 'hooks', 'mcp', 'resume', 'skills', 'tasks', 'workflows',
+  'agents', 'files', 'hooks', 'mcp', 'resume', 'skills', 'tasks',
 ]);
 const ACTION_COMMANDS = new Set([
   'add-dir', 'brief', 'compact', 'config', 'copy', 'effort', 'fast', 'login',
@@ -396,7 +396,7 @@ export function commandPresentation(item: CommandRunItem): CommandPresentation {
   if (CATALOG_COMMANDS.has(name)) {
     const titles: Record<string, string> = {
       agents: 'Agents', files: 'Files', hooks: 'Hooks', mcp: 'MCP servers',
-      resume: 'Sessions', skills: 'Skills', tasks: 'Tasks', workflows: 'Workflows',
+      resume: 'Sessions', skills: 'Skills', tasks: 'Tasks',
     };
     return { kind: 'catalog', title: titles[name] ?? 'Catalog', icon: 'braces', tone: 'neutral' };
   }

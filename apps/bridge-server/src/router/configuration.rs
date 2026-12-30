@@ -1250,7 +1250,7 @@ impl EngineCommandRouter {
                         request_id = Some(update.id);
                     }
                     // Compute the actual listing before locking the registry.
-                    // A snapshot can itself refresh workflows and commands.
+                    // A snapshot can itself refresh commands.
                     let provider = self
                         .side_chat_runtime
                         .as_ref()

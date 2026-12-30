@@ -85,6 +85,7 @@ enum VoiceCapturePhase: Equatable {
 /// and lets tests prove that a cancelled recording never submits a transcript.
 @MainActor
 protocol VoiceTranscriptionSession: AnyObject {
+    var inputMeter: VoiceInputMeter? { get }
     func transcribe(
         language: String?,
         automaticEndpointAfterSilence: Duration?
@@ -100,6 +101,8 @@ protocol VoiceTranscriptionSession: AnyObject {
 }
 
 extension VoiceTranscriptionSession {
+    var inputMeter: VoiceInputMeter? { nil }
+
     func transcribe(
         language: String?,
         automaticEndpointAfterSilence: Duration?,
@@ -114,6 +117,7 @@ extension VoiceTranscriptionSession {
     @MainActor
     private final class SystemVoiceTranscriptionSession: VoiceTranscriptionSession {
         private var finished = false
+        let inputMeter: VoiceInputMeter? = VoiceInputMeter()
 
         func transcribe(
             language: String?,
@@ -138,6 +142,7 @@ extension VoiceTranscriptionSession {
                 automaticEndpointAfterSilence: automaticEndpointAfterSilence,
                 configurationSnapshot: configurationSnapshot,
                 audioOwner: audioOwner,
+                inputMeter: inputMeter,
                 isFinished: { self.finished }
             )
         }
@@ -172,6 +177,7 @@ final class VoiceCapture {
 
     private let makeSession: @MainActor () -> (any VoiceTranscriptionSession)?
     private var activeCapture: ActiveCapture?
+    var inputMeter: VoiceInputMeter? { activeCapture?.session.inputMeter }
     private(set) var phase: VoiceCapturePhase = .idle
 
     init() {

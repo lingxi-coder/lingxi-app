@@ -131,9 +131,7 @@ import kotlinx.coroutines.flow.collectLatest
  *   in the new-chat mode bar.
  * @param onOpenSessionPanel opens the merged session panel; the title is only
  *   tappable when this is non-null.
- * @param onMicClick a plain mic tap (reserved; the future short-press action).
- * @param onMicHoldStart / onMicHoldRelease hook the voice-flow overlay — held
- *   past the threshold opens it, releasing dismisses (the iOS "松开发送").
+ * @param dictation the active inline recorder for this conversation, if any.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -166,8 +164,9 @@ fun ChatScreen(
     modeSelectionEnabled: Boolean = true,
     /** New-chat workspace capsule: choose where the conversation runs. */
     onPickWorkspace: () -> Unit = {},
-    onMicClick: () -> Unit = {},
-    onMicHoldStart: () -> Unit = {},
+    dictation: com.lingxi.code.voice.DictationSession? = null,
+    onMicClick: (androidx.compose.ui.text.TextRange) -> Unit = {},
+    onMicHoldStart: (androidx.compose.ui.text.TextRange) -> Unit = {},
     onMicHoldRelease: () -> Unit = {},
     recordingAction: (@Composable () -> Unit)? = null,
     onFlowModeClick: () -> Unit = {},
@@ -178,7 +177,6 @@ fun ChatScreen(
     audioQuotaLabel: String? = null,
     onOpenVoiceSettings: () -> Unit = {},
     onDismissAudioGuidance: () -> Unit = {},
-    flowModePanel: (@Composable () -> Unit)? = null,
     draft: String = "",
     onDraftChange: (String) -> Unit = {},
     onSuggestionContext: (String, String, Boolean, Boolean) -> Unit = { _, _, _, _ -> },
@@ -607,8 +605,6 @@ fun ChatScreen(
             state.compaction?.let { CompactionProgressRow(it) }
             if (audioGuidance != null) {
                 AudioSetupBanner(audioGuidance, onOpenVoiceSettings, onDismissAudioGuidance, audioQuotaLabel)
-            } else {
-                flowModePanel?.invoke()
             }
             if (isNewChat && showNewChatControls) {
                 if (handoffSourceMode != null && onOpenHandoffSource != null) {
@@ -734,6 +730,7 @@ fun ChatScreen(
                         )
                     }
                 },
+                dictation = dictation,
                 onMicClick = onMicClick,
                 onMicHoldStart = onMicHoldStart,
                 onMicHoldRelease = onMicHoldRelease,

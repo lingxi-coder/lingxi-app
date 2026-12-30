@@ -216,6 +216,18 @@ internal class SessionHost(private val context: Context, initialGeneration: Int)
     fun draftState(vm: ChatViewModel): MutableState<String> = entries.first { it.viewModel === vm }.draft
     fun draftOwnership(vm: ChatViewModel): ConversationDraftOwnership = entries.first { it.viewModel === vm }.draftOwnership
     fun attachmentState(vm: ChatViewModel): MutableState<ComposerAttachment?> = entries.first { it.viewModel === vm }.attachment
+    data class VisibleFlow(
+        val owner: ChatViewModel,
+        val controller: FlowVoiceController,
+        val visible: MutableState<Boolean>,
+    )
+
+    /** Selection can move independently of the single app-wide Flow control. */
+    fun visibleFlow(): VisibleFlow? {
+        val entry = entries.firstOrNull { it.flowVisible.value } ?: return null
+        return VisibleFlow(entry.viewModel, entry.flowController ?: return null, entry.flowVisible)
+    }
+
     fun flowVisibleState(vm: ChatViewModel): MutableState<Boolean> = entries.first { it.viewModel === vm }.flowVisible
     fun flowController(vm: ChatViewModel, create: () -> FlowVoiceController): FlowVoiceController {
         val entry = entries.first { it.viewModel === vm }

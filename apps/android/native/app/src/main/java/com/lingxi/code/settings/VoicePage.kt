@@ -4,9 +4,10 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
 import android.text.format.Formatter
-import androidx.compose.foundation.clickable
+import android.icu.text.MeasureFormat
+import android.icu.util.Measure
+import android.icu.util.MeasureUnit
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.*
 import androidx.compose.ui.Alignment
@@ -40,11 +41,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.lingxi.code.R
+import com.lingxi.code.components.LXIconName
 import com.lingxi.code.components.LXToggle
+import com.lingxi.code.conversation.NativeReplyTarget
+import com.lingxi.code.voice.VoiceInputLimit
 import com.lingxi.code.theme.LingXiTheme
 import com.lingxi.code.voice.audio.AudioCloudBinding
 import com.lingxi.code.voice.audio.AudioConfigurationV4
@@ -87,7 +89,7 @@ fun VoicePage(
     val t = LingXiTheme.palette
     val context = LocalContext.current
     val modelStates by VoiceModelDownloader.states.collectAsState()
-    val locale = context.resources.configuration.locales[0]
+    val locale = androidx.compose.ui.platform.LocalConfiguration.current.locales[0]
     val modelLanguage = locale.language
     val allClearLabel = stringResource(R.string.settings_voice_all_clear)
     val permissionLabel = stringResource(R.string.voice_issue_need_mic_permission)
@@ -111,30 +113,32 @@ fun VoicePage(
     val trial = rememberAudioTrial(voice, revision, capability)
     Column(Modifier.fillMaxWidth()) {
         // MARK: Input
-        SettingsSection(
-            label = stringResource(R.string.audio_settings_input),
-            footer = if (voice.language == "auto") stringResource(R.string.audio_language_hint) else null,
-        ) {
+        VoiceSection(stringResource(R.string.audio_settings_input), LXIconName.Mic) {
             VoiceChoiceRow(
                 label = stringResource(R.string.settings_language_title),
                 options = listOf(
-                    RadioOption("auto", stringResource(R.string.onboarding_voice_language_system)),
-                    RadioOption("zh-CN", stringResource(R.string.onboarding_voice_language_zh)),
+                    RadioOption("auto", stringResource(R.string.onboarding_voice_language_system) + " · " +
+                        resolveAudioLanguage("auto", locale.toLanguageTag())),
+                    RadioOption("zh-CN", stringResource(R.string.common_lang_zh_hans)),
+                    RadioOption("zh-TW", Locale.TAIWAN.getDisplayName(locale)),
                     RadioOption("en-US", stringResource(R.string.onboarding_voice_language_en)),
                     RadioOption("ja-JP", stringResource(R.string.onboarding_voice_language_ja)),
-                ) + if (voice.language !in listOf("auto", "zh-CN", "en-US", "ja-JP")) {
+                    RadioOption("ko-KR", Locale.KOREA.getDisplayName(locale)),
+                ) + if (voice.language !in listOf("auto", "zh-CN", "zh-TW", "en-US", "ja-JP", "ko-KR")) {
                     listOf(RadioOption(voice.language, voice.language))
                 } else {
                     emptyList()
                 },
                 selected = voice.language,
-                detail = if (voice.language == "auto") resolveAudioLanguage(voice.language, locale.toLanguageTag()) else null,
+                detail = if (voice.language == "auto") stringResource(R.string.audio_language_hint) else null,
                 onSelect = { language -> onChange { it.copy(language = language) } },
             )
+            VoiceInputLimitRow(locale, enabled = trial.active == null)
             VoiceChoiceRow(
-                label = stringResource(R.string.audio_source_title),
+                label = stringResource(R.string.desktop_voice_recognition_source),
+                modifier = Modifier.testTag("voice.recognition-source"),
                 options = voiceSourceOptions(
-                    capability.providerRecognition?.supported == true || capability.providerRecognitionProfiles.isNotEmpty(),
+                    voice.recognition.source == AudioSource.PROVIDER || capability.providerRecognition?.supported == true || capability.providerRecognitionProfiles.isNotEmpty(),
                 ),
                 selected = voice.recognition.source.value,
                 detail = when {
@@ -177,14 +181,12 @@ fun VoicePage(
         }
 
         // MARK: Output
-        SettingsSection(
-            label = stringResource(R.string.audio_settings_output),
-            footer = stringResource(R.string.settings_voice_playback_footer),
-        ) {
+        VoiceSection(stringResource(R.string.audio_settings_output), LXIconName.AudioWave) {
             VoiceChoiceRow(
-                label = stringResource(R.string.audio_source_title),
+                label = stringResource(R.string.desktop_voice_speech_source),
+                modifier = Modifier.testTag("voice.speech-source"),
                 options = voiceSourceOptions(
-                    capability.providerSpeech?.supported == true || capability.providerSpeechProfiles.isNotEmpty(),
+                    voice.speech.source == AudioSource.PROVIDER || capability.providerSpeech?.supported == true || capability.providerSpeechProfiles.isNotEmpty(),
                 ),
                 selected = voice.speech.source.value,
                 detail = routeSummary(capability.speechRoute, capability.speechReadiness),
@@ -226,6 +228,7 @@ fun VoicePage(
                 ) { cloud -> onChange { it.copy(speech = it.speech.copy(cloud = cloud, voice = null)) } }
             }
             val voiceChoices = when (voice.speech.source) {
+                AudioSource.AUTOMATIC -> capability.systemVoiceOptions + capability.offlineVoiceOptions
                 AudioSource.SYSTEM -> capability.systemVoiceOptions
                 AudioSource.OFFLINE -> capability.offlineVoiceOptions.filter {
                     voice.speech.offlineModelId == null || it.selection?.modelId == voice.speech.offlineModelId
@@ -286,7 +289,11 @@ fun VoicePage(
                     onChange { current -> current.copy(rate = rate.toDouble()) }
                 }
             }
-            SettingsRow(label = stringResource(R.string.voice_auto_play), chevron = false) {
+            SettingsRow(
+                label = stringResource(R.string.voice_auto_play),
+                sub = stringResource(R.string.settings_voice_playback_footer),
+                chevron = false,
+            ) {
                 LXToggle(
                     checked = voice.autoPlayReplies,
                     onCheckedChange = { enabled -> onChange { current -> current.copy(autoPlayReplies = enabled) } },
@@ -304,29 +311,42 @@ fun VoicePage(
             )
         }
 
-        SettingsSection(
-            label = stringResource(R.string.audio_conversation_section),
-            footer = if (voice.conversation.mode == "agent") stringResource(R.string.audio_agent_explanation) else null,
-        ) {
-            RadioList(
+        VoiceSection(stringResource(R.string.audio_conversation_section), LXIconName.Message) {
+            val realtime = voice.conversation.mode == "realtime"
+            val canChooseMode = capability.realtimeConversationSupported || realtime
+            VoiceChoiceRow(
+                label = stringResource(R.string.desktop_voice_conversation_mode),
+                modifier = Modifier.testTag("voice.conversation-mode"),
+                enabled = canChooseMode,
+                detail = if (realtime) stringResource(R.string.audio_independent_guide)
+                    else stringResource(R.string.audio_agent_explanation),
                 options = buildList {
                     add(RadioOption("agent", stringResource(R.string.audio_agent_conversation)))
-                    if (capability.realtimeConversationSupported || voice.conversation.mode == "realtime") {
+                    if (canChooseMode) {
                         add(RadioOption("realtime", stringResource(R.string.audio_realtime_conversation)))
                     }
                 },
                 selected = voice.conversation.mode,
                 onSelect = { mode -> onChange { it.copy(conversation = it.conversation.copy(mode = mode)) } },
             )
-            if (voice.conversation.mode == "realtime") {
-                SettingsRow(label = stringResource(R.string.audio_independent),
-                    sub = stringResource(R.string.audio_independent_guide), chevron = false)
+            if (realtime) {
+                VoiceChoiceRow(
+                    label = stringResource(R.string.audio_realtime_interaction),
+                    options = listOf(RadioOption("turn_based", stringResource(R.string.audio_realtime_turn_based)), RadioOption("interruptible", stringResource(R.string.audio_realtime_interruptible))),
+                    selected = voice.conversation.interaction,
+                    detail = stringResource(if (voice.conversation.interaction == "interruptible")
+                        R.string.audio_duplex_hint else R.string.audio_realtime_turn_based_detail),
+                    onSelect = { interaction ->
+                        onChange { it.copy(conversation = it.conversation.copy(interaction = interaction)) }
+                    },
+                )
                 ProviderAudioControls(
                     voice.conversation.cloud, capability.providerRealtime, capability.providerRealtimeProfiles,
                     accounts, onProviderSettings,
                 ) { cloud -> onChange { it.copy(conversation = it.conversation.copy(cloud = cloud, voice = null)) } }
                 if ((voice.conversation.cloud.modelId ?: capability.providerRealtime?.modelId)?.startsWith("qwen") == true) {
                     androidx.compose.material3.OutlinedTextField(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
                         value = voice.conversation.cloud.workspaceId.orEmpty(), singleLine = true,
                         label = { androidx.compose.material3.Text(stringResource(R.string.audio_qwen_workspace)) },
                         onValueChange = { id -> onChange { it.copy(conversation = it.conversation.copy(
@@ -352,21 +372,19 @@ fun VoicePage(
                         },
                     )
                 }
-                VoiceChoiceRow(
-                    label = stringResource(R.string.audio_realtime_interaction),
-                    options = listOf(RadioOption("turn_based", stringResource(R.string.audio_realtime_turn_based)), RadioOption("interruptible", stringResource(R.string.audio_realtime_interruptible))),
-                    selected = voice.conversation.interaction,
-                    onSelect = { interaction ->
-                        onChange { it.copy(conversation = it.conversation.copy(interaction = interaction)) }
-                    },
-                )
-                if (voice.conversation.interaction == "interruptible") SettingsRow(label = stringResource(R.string.audio_duplex_hint), chevron = false)
-                if (!capability.realtimeConversationSupported) {
+                val recordingTarget = NativeReplyTarget.from(voice.conversation, capability.providerRealtime)
+                if (recordingTarget != null && !saving && saveError == null) {
+                    SettingsRow(
+                        label = stringResource(R.string.audio_send_recording),
+                        sub = recordingTarget.model,
+                        value = stringResource(R.string.audio_independent_notice),
+                        chevron = false,
+                    )
+                } else if (capability.providerRealtime?.available != true) {
                     SettingsRow(
                         label = stringResource(R.string.audio_realtime_unavailable),
-                        sub = capability.realtimeConversationReason,
+                        sub = capability.providerRealtime?.accountIssue?.message ?: capability.providerRealtime?.reason,
                         chevron = false,
-                        isLast = true,
                     )
                 }
             }
@@ -374,28 +392,29 @@ fun VoicePage(
             VoiceDisclosureRow(stringResource(R.string.audio_send_chat), showGuide) { showGuide = !showGuide }
             if (showGuide) {
                 Text(stringResource(R.string.audio_chat_guide), style = MaterialTheme.typography.bodySmall,
-                    color = t.text2, modifier = Modifier.padding(horizontal = 16.dp).padding(bottom = 14.dp))
+                    color = t.text2, modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp))
             }
         }
 
         // MARK: Offline models, one by one
         VoiceSettingsDisclosure(
             title = stringResource(R.string.audio_settings_offline_models),
+            detail = stringResource(R.string.voice_offline_models_installed_count_fmt,
+                GeneratedVoiceModelCatalog.all.count { modelStates[it.id] == ModelState.Ready }),
+            footer = stringResource(R.string.audio_offline_models_hint),
             initiallyOpen = voice.recognition.source == AudioSource.OFFLINE ||
                 voice.speech.source == AudioSource.OFFLINE ||
                 modelStates.values.any { it.isBusy || it is ModelState.Failed },
         ) {
             val models = GeneratedVoiceModelCatalog.all
-            SettingsSection(footer = stringResource(R.string.audio_offline_models_hint)) {
-                models.forEachIndexed { index, model ->
-                    OfflineModelRow(
-                        model = model,
-                        state = modelStates[model.id] ?: ModelState.NotInstalled,
-                        displayName = model.localizedDisplayName(modelLanguage),
-                        sizeLabel = Formatter.formatShortFileSize(context, model.approxSizeBytes),
-                        isLast = index == models.lastIndex,
-                    )
-                }
+            models.forEachIndexed { index, model ->
+                OfflineModelRow(
+                    model = model,
+                    state = modelStates[model.id] ?: ModelState.NotInstalled,
+                    displayName = model.localizedDisplayName(modelLanguage),
+                    sizeLabel = Formatter.formatShortFileSize(context, model.approxSizeBytes),
+                    isLast = index == models.lastIndex,
+                )
             }
         }
 
@@ -403,46 +422,66 @@ fun VoicePage(
         VoiceSettingsDisclosure(
             title = stringResource(R.string.audio_settings_advanced),
             initiallyOpen = capability.microphonePermission != VoicePermissionStatus.Granted,
+            detail = if (capability.microphonePermission != VoicePermissionStatus.Granted) permissionLabel else null,
+            footer = stringResource(R.string.settings_voice_permissions_footer),
         ) {
-            SettingsSection(
-                label = stringResource(R.string.settings_voice_permissions_section),
-                footer = stringResource(R.string.settings_voice_permissions_footer),
-            ) {
-                SettingsRow(
-                    label = stringResource(R.string.voice_microphone),
-                    value = permissionStatusLabel(capability.microphonePermission),
-                    onTap = { context.startActivity(appSettingsIntent) },
-                    valueColor = if (capability.microphonePermission == VoicePermissionStatus.Granted) t.ok else t.text3,
-                    sub = if (capability.microphonePermission == VoicePermissionStatus.Granted) {
-                        stringResource(R.string.voice_mic_permission_ok)
-                    } else {
-                        stringResource(R.string.voice_mic_permission_enable_hint)
-                    },
-                    chevron = false,
-                )
-                if (voice.recognition.source == AudioSource.AUTOMATIC || voice.recognition.source == AudioSource.SYSTEM) SettingsRow(
-                    label = stringResource(R.string.settings_voice_system_recognizer),
-                    value = if (capability.platformRecognizerAvailable) {
-                        stringResource(R.string.settings_status_on)
-                    } else {
-                        stringResource(R.string.settings_voice_unavailable_short)
-                    },
-                    sub = if (capability.platformRecognizerAvailable) {
-                        stringResource(R.string.settings_voice_android_system_sub)
-                    } else {
-                        stringResource(R.string.voice_recognizer_unavailable_retry)
-                    },
-                    chevron = false,
-                )
-                SettingsRow(
-                    label = stringResource(R.string.settings_voice_blocking_issues),
-                    value = capability.blockingIssues.size.toString(),
-                    sub = issues.ifBlank { allClearLabel },
-                    isLast = true,
-                    onTap = { context.startActivity(appSettingsIntent) },
-                )
-            }
+            SettingsRow(
+                label = stringResource(R.string.voice_microphone),
+                value = permissionStatusLabel(capability.microphonePermission),
+                onTap = if (capability.microphonePermission != VoicePermissionStatus.Granted) ({ context.startActivity(appSettingsIntent) }) else null,
+                valueColor = if (capability.microphonePermission == VoicePermissionStatus.Granted) t.ok else t.text3,
+                sub = if (capability.microphonePermission == VoicePermissionStatus.Granted) {
+                    stringResource(R.string.voice_mic_permission_ok)
+                } else {
+                    stringResource(R.string.voice_mic_permission_enable_hint)
+                },
+            )
+            if (voice.recognition.source == AudioSource.AUTOMATIC || voice.recognition.source == AudioSource.SYSTEM) SettingsRow(
+                label = stringResource(R.string.settings_voice_system_recognizer),
+                value = if (capability.platformRecognizerAvailable) {
+                    stringResource(R.string.settings_status_on)
+                } else {
+                    stringResource(R.string.settings_voice_unavailable_short)
+                },
+                sub = if (capability.platformRecognizerAvailable) {
+                    stringResource(R.string.settings_voice_android_system_sub)
+                } else {
+                    stringResource(R.string.voice_recognizer_unavailable_retry)
+                },
+                chevron = false,
+            )
+            SettingsRow(
+                label = stringResource(R.string.settings_voice_blocking_issues),
+                value = capability.blockingIssues.size.toString(),
+                sub = issues.ifBlank { allClearLabel },
+                isLast = true,
+            )
         }
+    }
+}
+
+@Composable
+private fun VoiceInputLimitRow(locale: Locale, enabled: Boolean) {
+    val context = LocalContext.current
+    var limit by remember(context) { mutableStateOf(VoiceInputLimit.seconds(context)) }
+    val options = remember(locale) {
+        val formatter = MeasureFormat.getInstance(locale, MeasureFormat.FormatWidth.WIDE)
+        VoiceInputLimit.options.map { seconds ->
+            val amount = if (seconds < 60) Measure(seconds, MeasureUnit.SECOND)
+                else Measure(seconds / 60, MeasureUnit.MINUTE)
+            RadioOption(seconds.toString(), formatter.formatMeasures(amount))
+        }
+    }
+    VoiceChoiceRow(
+        label = stringResource(R.string.desktop_audio_duration),
+        modifier = Modifier.testTag("voice.input-limit"),
+        enabled = enabled,
+        options = options,
+        selected = limit.toString(),
+        detail = stringResource(R.string.voice_input_limit_hint),
+    ) { value ->
+        limit = value.toInt()
+        VoiceInputLimit.save(context, limit)
     }
 }
 
@@ -513,7 +552,7 @@ internal fun VoiceRateControl(rate: Float, onRateChange: (Float) -> Unit) {
                     .semantics { contentDescription = label; stateDescription = valueLabel },
                 thumb = {
                     Box(Modifier.size(24.dp).shadow(2.dp, CircleShape)
-                        .background(colors.surface, CircleShape).border(2.dp, colors.primary, CircleShape))
+                        .background(colors.primary, CircleShape))
                 },
                 track = { slider ->
                     SliderDefaults.Track(sliderState = slider, modifier = Modifier.height(4.dp),
@@ -730,7 +769,7 @@ private fun routeSummary(route: AudioRouteResolution?, readiness: AudioReadiness
     if (route == null) return null
     if (readiness != AudioReadiness.AVAILABLE) return readinessLabel(readiness)
     val effective = route.effective ?: return stringResource(R.string.audio_guide_configuration_detail)
-    if (route.requested.source != AudioSource.AUTOMATIC) return readinessLabel(readiness)
+    if (route.requested.source != AudioSource.AUTOMATIC) return null
     val source = when (effective.source) {
         AudioSource.SYSTEM -> stringResource(R.string.audio_source_system)
         AudioSource.OFFLINE -> stringResource(R.string.voice_mode_on_device_title)

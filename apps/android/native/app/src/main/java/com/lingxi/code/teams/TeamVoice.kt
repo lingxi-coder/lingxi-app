@@ -4,7 +4,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.Stop
@@ -32,6 +31,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.lingxi.code.R
 import com.lingxi.code.voice.AudioSetupGuidance
+import com.lingxi.code.voice.DictationWaveform
+import kotlinx.coroutines.flow.SharedFlow
 import com.lingxi.code.settings.LocalVoiceInput
 import com.lingxi.code.settings.VoiceNoticeKey
 import com.lingxi.code.settings.VoiceNoticeRoute
@@ -50,7 +51,14 @@ internal val LocalOpenVoiceSettings = staticCompositionLocalOf<() -> Unit> { {} 
  * Voice in the Team composer: [listening] while the microphone takes words, [guidance] when it could not (the box stays usable for
  * typing), [toggle] to start and to end, [dismiss] to put the guidance away.
  */
-internal class TeamVoice(val listening: Boolean, val guidance: AudioSetupGuidance?, val toggle: () -> Unit, val dismiss: () -> Unit, val quotaLabel: String? = null)
+internal class TeamVoice(
+    val listening: Boolean,
+    val levels: SharedFlow<Float>,
+    val guidance: AudioSetupGuidance?,
+    val toggle: () -> Unit,
+    val dismiss: () -> Unit,
+    val quotaLabel: String? = null,
+)
 
 /** What becomes of words that were being spoken. Plain rules, tested on the JVM. */
 internal object TeamVoiceLogic {
@@ -100,7 +108,8 @@ internal fun rememberTeamVoice(target: String, onHeard: (String) -> Unit): TeamV
         spokenFor = null
         if (valid) heard.value(text)
     }
-    val (start, stop) = rememberVoiceCapture(
+    val capture = rememberVoiceCapture(
+        limitDictation = true,
         onTranscript = { deliver(it) },
         onError = { kind, message ->
             if (ownsCapture()) currentNotices.value.request(AudioSetupGuidance.fromError(kind, message))
@@ -135,11 +144,12 @@ internal fun rememberTeamVoice(target: String, onHeard: (String) -> Unit): TeamV
         }
     }
     return TeamVoice(
+        levels = capture.levels,
         listening = listening, guidance = notices.visible, quotaLabel = notices.quotaLabel(),
         toggle = {
             if (listening) {
                 listening = false
-                stop()
+                capture.stop()
             } else if (input.exhausted) {
                 notices.request(AudioSetupGuidance.Quota)
             } else if (spokenFor == null) {
@@ -147,7 +157,7 @@ internal fun rememberTeamVoice(target: String, onHeard: (String) -> Unit): TeamV
                 captureRoute = input.key
                 spokenFor = current.value
                 listening = true
-                start()
+                capture.start()
                 // A start that could not happen (no permission yet, no recognizer) has already said so.
                 val state = VoiceCaptureStore.state.value
                 TeamVoiceLogic.end(state.phase)?.takeIf { it != TeamVoiceLogic.End.Heard }?.let { ended(it, state) }
@@ -170,15 +180,16 @@ internal fun TeamVoiceButton(voice: TeamVoice, enabled: Boolean) {
 
 /** While the microphone listens: what it has heard so far, above the box. The words go into the box when it ends. */
 @Composable
-internal fun TeamVoiceListening() {
+internal fun TeamVoiceListening(voice: TeamVoice) {
     val state by VoiceCaptureStore.state.collectAsState()
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp).testTag(TeamsTags.LISTENING).semantics { liveRegion = LiveRegionMode.Polite },
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Icon(Icons.Outlined.Mic, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
+        DictationWaveform(voice.levels, Modifier.weight(1f))
         Text(
             state.statusText.ifBlank { stringResource(R.string.voice_listening) },
+            modifier = Modifier.weight(1f, fill = false),
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis,
         )
     }

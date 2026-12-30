@@ -639,6 +639,7 @@ final class VoiceInteractionOwnership {
 
 @MainActor
 protocol VoiceRealtimeControlling: AnyObject {
+    var inputMeter: VoiceInputMeter? { get }
     var isActive: Bool { get }
     var isAttached: Bool { get }
     var onStateChange: ((IOSRealtimeAudioPhase, String, String?) -> Void)? { get set }
@@ -679,6 +680,8 @@ final class VoiceInteractionController {
     private let realtimeReadinessOverride: (@MainActor () -> Bool)?
     private let loopDelay: Duration
     private let flowSilenceInterval: Duration
+    private let captureLimitOverride: Duration?
+    @ObservationIgnored private var captureDeadline: Task<Void, Never>?
     private var source: (any ConversationSource)?
     private var flowContext: FlowResponseContext?
     private var activeFlowToken: ConversationTurnToken?
@@ -736,6 +739,7 @@ final class VoiceInteractionController {
         realtimeReadinessOverride = nil
         loopDelay = .milliseconds(350)
         flowSilenceInterval = .milliseconds(1_200)
+        captureLimitOverride = nil
     }
 
     init(
@@ -751,7 +755,8 @@ final class VoiceInteractionController {
         realtimeSession: (any VoiceRealtimeControlling)? = nil,
         realtimeReadinessOverride: (@MainActor () -> Bool)? = nil,
         loopDelay: Duration = .milliseconds(350),
-        flowSilenceInterval: Duration = .milliseconds(1_200)
+        flowSilenceInterval: Duration = .milliseconds(1_200),
+        captureLimitOverride: Duration? = nil
     ) {
         self.voiceCapture = voiceCapture
         self.capability = capability
@@ -768,33 +773,54 @@ final class VoiceInteractionController {
         self.realtimeReadinessOverride = realtimeReadinessOverride
         self.loopDelay = loopDelay
         self.flowSilenceInterval = flowSilenceInterval
+        self.captureLimitOverride = captureLimitOverride
     }
 
     var isPresented: Bool { mode != nil }
-    var hasOwnedAudio: Bool { ownership.owns(self) }
+    // An explicit reservation can still be waiting for another controller's
+    // automatic reply to drain. Keep its source resident until it settles.
+    private var waitingForAudioLane: Bool {
+        mode != nil && phase == .requestingPermission && transitionTask != nil && !ownership.owns(self)
+    }
+    var hasOwnedAudio: Bool { ownership.owns(self) || waitingForAudioLane }
     var capturePhase: VoiceCapturePhase { voiceCapture.phase }
+    var inputMeter: VoiceInputMeter? {
+        if usesRealtimeConversation { return ownsRealtimeSession ? realtimeSession.inputMeter : nil }
+        return voiceCapture.inputMeter
+    }
+
+    var showsDictationBar: Bool {
+        mode == .dictation && (capturePhase != .idle || isStartingCapture || phase == .requestingPermission)
+    }
+
+    var isStartingCapture: Bool {
+        realtimeStartPending || (captureStartGeneration != nil && phase != .requestingPermission)
+    }
 
     var orbPhase: OrbPhase {
+        if isStartingCapture { return .idle }
         switch phase {
         case .listening, .recognizing: return .listening
         case .thinking: return .thinking
         case .speaking: return .speaking
         case .interrupting: return .listening
-        case .requestingPermission, .configurationRequired, .paused, .failed: return .idle
+        case .requestingPermission: return .idle
+        case .configurationRequired, .paused, .failed: return .dormant
         }
     }
 
     var statusTitle: String {
+        if isStartingCapture { return String(localized: "desktop_flow_checking") }
         switch phase {
         case .requestingPermission: return String(localized: "voice_waiting_permission")
         case .configurationRequired: return String(localized: "voice_status_config_required")
         case .listening: return String(localized: "voice_status_listening")
         case .recognizing: return String(localized: "voice_status_recognizing")
-        case .thinking: return String(localized: "voice_status_thinking")
+        case .thinking: return String(localized: "voice_flow_thinking_label")
         case .speaking: return String(localized: "voice_status_speaking")
         case .interrupting: return String(localized: "voice_status_interrupting")
-        case .paused: return String(localized: "settings_status_paused")
-        case .failed: return String(localized: "voice_status_failed")
+        case .paused: return String(localized: "desktop_flow_phase_paused")
+        case .failed: return mode == .flow ? String(localized: "desktop_flow_phase_retry") : String(localized: "voice_status_failed")
         }
     }
 
@@ -807,13 +833,31 @@ final class VoiceInteractionController {
             && (phase == .listening || phase == .thinking || phase == .speaking)
     }
 
+    var orbEnabled: Bool {
+        guard mode == .flow, !handsFree, !isStartingCapture else { return false }
+        switch phase {
+        case .listening: return usesRealtimeConversation || capturePhase == .listening
+        case .thinking, .speaking: return !usesRealtimeConversation
+        case .paused, .failed: return true
+        case .requestingPermission, .configurationRequired, .recognizing, .interrupting: return false
+        }
+    }
+
     var statusDetail: String {
+        if isStartingCapture { return String(localized: "desktop_flow_checking_detail") }
         if let quotaNotice, activeAudioConfigurationSnapshot?.revision != capability.configurationSnapshot.revision ||
             !capability.cloudService.isCurrent(quotaNotice, bindings: voiceBindings, owner: activeVoiceAudioOwner) {
             return String(localized: "voice_turn_cancelled_retry")
         }
         if let detailOverride, !detailOverride.isEmpty { return detailOverride }
-        if handsFree { return String(localized: "audio_realtime_interruptible") }
+        if handsFree { return String(localized: "audio_duplex_hint") }
+        if usesRealtimeConversation {
+            switch phase {
+            case .listening: return String(localized: "desktop_flow_turn_based_hint")
+            case .thinking, .speaking: return String(localized: "desktop_flow_turn_based_processing")
+            default: break
+            }
+        }
         switch phase {
         case .requestingPermission: return String(localized: "voice_needs_permission_setup")
         case .configurationRequired:
@@ -830,19 +874,24 @@ final class VoiceInteractionController {
         }
     }
 
-    var statusColor: Color {
+    var orbAccessibilityLabel: String {
+        guard orbEnabled else { return statusTitle }
         switch phase {
-        case .listening, .recognizing, .interrupting: return Color(okl: 0.72, 0.18, 150)
-        case .speaking: return Color(okl: 0.75, 0.19, 300)
-        case .configurationRequired, .failed: return Color(okl: 0.75, 0.18, 50)
-        case .requestingPermission, .thinking, .paused: return Color(okl: 0.70, 0.16, 260)
+        case .listening: return String(localized: "desktop_flow_orb_finish")
+        case .thinking, .speaking: return String(localized: "desktop_flow_orb_interrupt")
+        case .paused: return String(localized: "desktop_flow_orb_start")
+        case .failed: return String(localized: "desktop_flow_orb_retry")
+        default: return statusTitle
         }
     }
 
-    var orbAccessibilityLabel: String { statusTitle }
-
     var orbAccessibilityHint: String {
-        if handsFree { return String(localized: "audio_realtime_interruptible") }
+        if usesRealtimeConversation && (phase == .listening || phase == .thinking || phase == .speaking) {
+            if handsFree { return String(localized: "audio_duplex_hint") }
+            return phase == .listening
+                ? String(localized: "desktop_flow_turn_based_hint")
+                : String(localized: "desktop_flow_turn_based_processing")
+        }
         switch phase {
         case .listening:
             return mode == .flow ? String(localized: "voice_hint_listening_flow") : String(localized: "voice_hint_listening_dictation")
@@ -933,6 +982,7 @@ final class VoiceInteractionController {
             return
         }
         guard phase == .listening else { return }
+        clearCaptureDeadline()
         transition(to: .recognizing)
         voiceCapture.finish()
     }
@@ -943,13 +993,7 @@ final class VoiceInteractionController {
     }
 
     func handleOrbTap() {
-        guard !handsFree else { return }
-        if mode == .flow, controlsRealtimeSession, ownsRealtimeSession,
-           realtimeSession.isActive, phase == .thinking || phase == .speaking {
-            let realtimeSession = realtimeSession
-            Task { await realtimeSession.interrupt() }
-            return
-        }
+        guard orbEnabled else { return }
         switch phase {
         case .listening:
             finishListening()
@@ -1133,6 +1177,7 @@ final class VoiceInteractionController {
 
     func handleBackground() {
         if !ownership.owns(self) {
+            if waitingForAudioLane { close(cancelOwnedTurn: false) }
             ownership.removeAutomatic(self)
             pendingAutomaticCompletion = nil
             automaticPlaybackToken = nil
@@ -1185,7 +1230,10 @@ final class VoiceInteractionController {
         }
     }
 
-    func handleContextChange() {
+    func handleContextChange(keepingFlowPresented: Bool = false) {
+        // The root panel stays visible and controls this exact source while
+        // navigating in-app. Scene background still goes through handleBackground.
+        if keepingFlowPresented, mode == .flow { return }
         // An ordinary turn's optional reply playback belongs to this owner,
         // even if its view disappears before the turn or playback finishes.
         if mode == nil, automaticPlaybackToken != nil || speechTask != nil || automaticPlaybackCleanup != nil || automaticStopUnconfirmed { return }
@@ -1667,8 +1715,24 @@ final class VoiceInteractionController {
             audioOwner: activeVoiceAudioOwner
         ) { [weak self] result in
             guard let self, self.generation == operation else { return }
+            self.clearCaptureDeadline()
             self.handleCaptureResult(result, operation: operation)
         }
+        // Pin the preference for this dictation or Agent utterance only.
+        // Native endpointing, permission failure or manual finish can win.
+        guard generation == operation, capturePhase == .listening else { return }
+        let limit = captureLimitOverride ?? .seconds(VoiceInputLimit.seconds)
+        captureDeadline = Task { @MainActor [weak self] in
+            do { try await Task.sleep(for: limit) } catch { return }
+            guard let self, !Task.isCancelled, self.generation == operation,
+                  self.phase == .listening, self.capturePhase == .listening else { return }
+            self.finishListening()
+        }
+    }
+
+    private func clearCaptureDeadline() {
+        captureDeadline?.cancel()
+        captureDeadline = nil
     }
 
     private func handleCaptureResult(_ result: VoiceCaptureResult, operation: UInt64) {
@@ -2318,6 +2382,7 @@ final class VoiceInteractionController {
     }
 
     private func fail(_ message: String, preservingCaption: Bool = false) {
+        clearCaptureDeadline()
         stopFlowAudioDetached(nil, capture: voiceCapture.cancelForDrain())
         if !preservingCaption { caption = "" }
         detailOverride = message
@@ -2327,6 +2392,7 @@ final class VoiceInteractionController {
 
     @discardableResult
     private func nextGeneration() -> UInt64 {
+        clearCaptureDeadline()
         generation &+= 1
         return generation
     }

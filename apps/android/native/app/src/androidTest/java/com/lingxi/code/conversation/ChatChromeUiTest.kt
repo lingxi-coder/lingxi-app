@@ -18,6 +18,10 @@ import com.lingxi.code.components.UiTags
 import com.lingxi.code.model.*
 import com.lingxi.code.theme.LingXiTheme
 import com.lingxi.code.voice.AudioSetupGuidance
+import com.lingxi.code.voice.DictationSession
+import com.lingxi.code.voice.VoiceCapturePhase
+import com.lingxi.code.voice.VoiceCaptureUiState
+import com.lingxi.code.voice.voiceLevelStream
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -36,6 +40,52 @@ class ChatChromeUiTest {
         }
     }
     private fun state() = ChatState(SessionRef("new", "新对话"), emptyList(), isNew = true, model = EngineModelCatalog.pending)
+
+    @Test fun chatAndCodeExposeTheSameWaveformAndSeparateFlowAction() {
+        var mode by mutableStateOf(SessionMode.Chat)
+        var session by mutableStateOf<DictationSession?>(null)
+        val levels = voiceLevelStream()
+        val events = mutableListOf<String>()
+        rule.setContent {
+            val owner = mode
+            LingXiTheme(false) {
+                ChatScreen(
+                    state = state().copy(sessionMode = owner),
+                    sessionMode = owner, dictation = session, draft = "",
+                    onMicClick = {
+                        session = DictationSession(
+                            VoiceCaptureUiState(phase = VoiceCapturePhase.Listening), levels,
+                            cancel = { events += "cancel:${owner.wireValue}"; session = null },
+                            finish = { events += "finish:${owner.wireValue}"; session = null },
+                        )
+                    },
+                    onFlowModeClick = { events += "flow:${owner.wireValue}" },
+                    onSend = { fail("Dictation controls must never submit a chat turn") },
+                    onNewChat = {}, onSelectModel = {}, isDark = false,
+                )
+            }
+        }
+        val mic = rule.onNodeWithContentDescription(context.getString(R.string.composer_record))
+        val wave = rule.onNodeWithContentDescription(context.getString(R.string.desktop_chat_microphone_amplitude))
+        val flow = rule.onNodeWithContentDescription(context.getString(R.string.composer_flow_mode))
+        for (next in listOf(SessionMode.Chat, SessionMode.Code)) {
+            rule.runOnIdle { mode = next }
+            mic.assertIsDisplayed().performTouchInput { click() }
+            wave.assertIsDisplayed()
+            flow.assertDoesNotExist()
+            rule.runOnIdle { levels.tryEmit(0.08f) }
+            rule.onNodeWithContentDescription(context.getString(R.string.desktop_chat_cancel_dictation)).performClick()
+            wave.assertDoesNotExist()
+            mic.performClick()
+            wave.assertIsDisplayed()
+            rule.onNodeWithContentDescription(context.getString(R.string.desktop_chat_stop_dictation)).performClick()
+            wave.assertDoesNotExist()
+            flow.assertIsDisplayed().performClick()
+        }
+        rule.runOnIdle {
+            assertEquals(listOf("cancel:chat", "finish:chat", "flow:chat", "cancel:code", "finish:code", "flow:code"), events)
+        }
+    }
 
     @Test fun unreadDraftCannotBeOverwrittenByAnEmptyComposer() {
         val ready = mutableStateOf(false)

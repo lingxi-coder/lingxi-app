@@ -24,7 +24,9 @@ internal class AndroidWavCapture(private val context: Context) {
         recorder?.let { runCatching { it.stop() } }
     }
 
-    suspend fun capture(maxPayloadBytes: Int, untilSilence: Boolean, onReady: () -> Unit): DeviceAudioCapture =
+    suspend fun capture(
+        maxPayloadBytes: Int, untilSilence: Boolean, onInputLevel: ((Float) -> Unit)?, onReady: () -> Unit,
+    ): DeviceAudioCapture =
         withContext(Dispatchers.IO) {
             if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
                 throw AudioOperationException(DeviceAudioErrorKind.PermissionDenied, "Microphone permission is not granted.")
@@ -59,13 +61,16 @@ internal class AndroidWavCapture(private val context: Context) {
                         throw AudioOperationException(DeviceAudioErrorKind.MediaTooLarge, "Microphone recording exceeds the payload limit.")
                     }
                     output.write(buffer, 0, aligned)
-                    var peak = 0
-                    for (index in 0 until aligned step 2) {
-                        val sample = ((buffer[index].toInt() and 255) or (buffer[index + 1].toInt() shl 8)).toShort().toInt()
-                        peak = maxOf(peak, kotlin.math.abs(sample))
+                    onInputLevel?.invoke(pcm16InputLevel(buffer, aligned))
+                    if (untilSilence) {
+                        var peak = 0
+                        for (index in 0 until aligned step 2) {
+                            val sample = (buffer[index].toInt() and 255) or (buffer[index + 1].toInt() shl 8)
+                            peak = maxOf(peak, kotlin.math.abs(sample))
+                        }
+                        if (peak > 800) { speechSeen = true; silentFrames = 0 } else silentFrames += aligned / 2
+                        if (speechSeen && silentFrames >= SAMPLE_RATE) break
                     }
-                    if (peak > 800) { speechSeen = true; silentFrames = 0 } else silentFrames += aligned / 2
-                    if (untilSilence && speechSeen && silentFrames >= SAMPLE_RATE) break
                     if (output.size() >= SAMPLE_RATE * 2 * MAX_CAPTURE_SECONDS) break
                 }
                 currentCoroutineContext().ensureActive()
@@ -83,4 +88,16 @@ internal class AndroidWavCapture(private val context: Context) {
         private const val MAX_CAPTURE_SECONDS = 30
         private const val WAV_HEADER_SIZE = 44
     }
+}
+
+/** Read the current mono little-endian PCM buffer only. Do not retain it or meter its unused tail. */
+internal fun pcm16InputLevel(pcm: ByteArray, length: Int = pcm.size): Float {
+    val samples = length / 2
+    if (samples == 0) return 0f
+    var energy = 0.0
+    for (index in 0 until samples * 2 step 2) {
+        val sample = (pcm[index].toInt() and 255) or (pcm[index + 1].toInt() shl 8)
+        energy += (sample * sample).toDouble()
+    }
+    return kotlin.math.sqrt(energy / samples).toFloat() / 32768f
 }

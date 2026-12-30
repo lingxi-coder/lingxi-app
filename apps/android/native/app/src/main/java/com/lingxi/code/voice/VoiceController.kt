@@ -23,6 +23,10 @@ import com.lingxi.code.voice.audio.AudioDriverException
 import com.lingxi.code.voice.audio.DeviceAudioError
 import com.lingxi.code.voice.audio.RealtimeSpeechCallbacks
 import com.lingxi.code.voice.audio.RealtimeSpeechSession
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -87,10 +91,7 @@ data class VoiceCaptureUiState(
     val phase: VoiceCapturePhase = VoiceCapturePhase.Idle,
     val partialTranscript: String = "",
     val finalTranscript: String = "",
-    // Blank means "resting, nothing to say yet" — [VoiceFlowOverlay] resolves
-    // the localized "hold to talk" hint at render time (`R.string.voice_hold_to_talk_hint`)
-    // rather than baking a fixed-locale literal into this process-global default,
-    // which is constructed once at class-load with no Context available.
+    // A blank label is resolved by the UI in the current locale.
     val statusText: String = "",
     val errorMessage: String? = null,
 )
@@ -112,6 +113,19 @@ object VoiceCaptureStore {
     }
 }
 
+/** Meter samples never cause the whole conversation to recompose or block the audio thread. */
+internal fun voiceLevelStream() = MutableSharedFlow<Float>(
+    extraBufferCapacity = 8, onBufferOverflow = BufferOverflow.DROP_OLDEST,
+)
+
+/** Start only once the microphone is ready. Never reuse a deadline across turns. */
+internal class VoiceListenLimit(private val scope: CoroutineScope, private val seconds: () -> Int) {
+    fun start(finish: () -> Unit): Job = scope.launch {
+        delay(seconds() * 1_000L)
+        finish()
+    }
+}
+
 /** Drives a single hold-to-talk transcription, gated on RECORD_AUDIO. */
 class VoiceCapture internal constructor(
     private val requestPermission: () -> Unit,
@@ -120,10 +134,15 @@ class VoiceCapture internal constructor(
     private val openRealtimeSession: (String?, RealtimeSpeechCallbacks) -> RealtimeSpeechSession?,
     private val transcribeOnce: suspend (String?) -> VoiceCaptureResult,
     private val strings: VoiceStrings = DefaultVoiceStrings,
+    private val limit: VoiceListenLimit? = null,
 ) {
-    private var session: RealtimeSpeechSession? = null
+    private val levels = voiceLevelStream()
+    internal val inputLevels: SharedFlow<Float> get() = levels
+    @Volatile private var session: RealtimeSpeechSession? = null
     private var pendingResult: ((VoiceCaptureResult) -> Unit)? = null
-    private var generation = 0L
+    @Volatile private var generation = 0L
+    @Volatile private var stopping = false
+    @Volatile private var deadline: Job? = null
 
     /** True once RECORD_AUDIO has been granted. */
     fun isPermitted(): Boolean = hasPermission()
@@ -166,6 +185,9 @@ class VoiceCapture internal constructor(
         }
         val previousSession = session
         val captureGeneration = ++generation
+        deadline?.cancel()
+        deadline = null
+        stopping = false
         session = null
         pendingResult = onResult
         val terminalResultDelivered = AtomicBoolean(false)
@@ -181,8 +203,15 @@ class VoiceCapture internal constructor(
         }
         session = try {
             val openedSession = openRealtimeSession(language, object : RealtimeSpeechCallbacks {
+                override fun onInputLevel(level: Float) {
+                    if (generation == captureGeneration && !stopping && !terminalResultDelivered.get()) levels.tryEmit(level)
+                }
+
                 override fun onReady() {
-                    if (generation != captureGeneration || terminalResultDelivered.get()) return
+                    if (generation != captureGeneration || stopping || terminalResultDelivered.get()) return
+                    if (deadline == null) deadline = limit?.start {
+                        if (generation == captureGeneration && !stopping && !terminalResultDelivered.get()) stop()
+                    }
                     VoiceCaptureStore.update {
                         it.copy(
                             phase = VoiceCapturePhase.Listening,
@@ -193,7 +222,7 @@ class VoiceCapture internal constructor(
                 }
 
                 override fun onPartial(text: String) {
-                    if (generation != captureGeneration || terminalResultDelivered.get()) return
+                    if (generation != captureGeneration || stopping || terminalResultDelivered.get()) return
                     onPartialTranscript(text)
                     VoiceCaptureStore.update {
                         it.copy(
@@ -207,6 +236,7 @@ class VoiceCapture internal constructor(
 
                 override fun onFinal(text: String) {
                     if (generation != captureGeneration || !terminalResultDelivered.compareAndSet(false, true)) return
+                    deadline?.cancel()
                     val trimmed = text.trim()
                     VoiceCaptureStore.update {
                         it.copy(
@@ -230,6 +260,7 @@ class VoiceCapture internal constructor(
 
                 override fun onError(code: String, message: String, retriable: Boolean) {
                     if (generation != captureGeneration || !terminalResultDelivered.compareAndSet(false, true)) return
+                    deadline?.cancel()
                     session = null
                     val result = when (code) {
                         "permission_denied" -> VoiceCaptureResult.PermissionDenied
@@ -311,6 +342,9 @@ class VoiceCapture internal constructor(
             return
         }
         if (onResult != null) pendingResult = onResult
+        if (stopping) return
+        stopping = true
+        deadline?.cancel()
         VoiceCaptureStore.update {
             it.copy(
                 phase = VoiceCapturePhase.Stopping,
@@ -324,6 +358,7 @@ class VoiceCapture internal constructor(
 
     fun cancel() {
         generation++
+        deadline?.cancel()
         pendingResult = null
         val active = session
         session = null
@@ -339,6 +374,7 @@ class VoiceCapture internal constructor(
 
     fun dispose() {
         generation++
+        deadline?.cancel()
         pendingResult = null
         val active = session
         session = null
@@ -375,13 +411,18 @@ internal fun cancelActiveHeldVoiceSession() {
     HeldVoiceSessionRegistry.cancelActive()
 }
 
+internal data class VoiceCaptureActions(
+    val start: () -> Unit,
+    val stop: () -> Unit,
+    val cancel: () -> Unit,
+    val levels: SharedFlow<Float>,
+)
+
 /**
  * Compose entry point: returns the hold-to-talk handlers wired to a live
  * [VoiceCapture]. [onTranscript] receives the recognized text on a successful
  * release; the mic is gated on the RECORD_AUDIO runtime permission, which is
  * requested the first time the user holds the mic without it.
- *
- * @return Pair of (onHoldStart, onHoldRelease) for [VoiceFlowOverlay]'s gesture.
  */
 @Composable
 internal fun rememberVoiceCapture(
@@ -390,7 +431,9 @@ internal fun rememberVoiceCapture(
     onError: (String, String) -> Unit = { _, _ -> },
     bindOwner: (AudioOwnerKey) -> Unit = {},
     audioAdmission: Mutex? = null,
-): Pair<() -> Unit, () -> Unit> {
+    limitDictation: Boolean = false,
+    onPermissionRequired: () -> Unit = {},
+): VoiceCaptureActions {
     val context = androidx.compose.ui.platform.LocalContext.current
     val coroutineScope = rememberCoroutineScope()
     val owner = remember(context) { AudioOwnerKey.ui("held-voice-${UUID.randomUUID()}") }
@@ -439,6 +482,7 @@ internal fun rememberVoiceCapture(
                 }
             },
             strings = voiceStrings(context),
+            limit = if (limitDictation) VoiceListenLimit(coroutineScope) { VoiceInputLimit.seconds(context) } else null,
         )
     }
     DisposableEffect(capture) {
@@ -453,8 +497,12 @@ internal fun rememberVoiceCapture(
     val onHoldStart: () -> Unit = {
         com.lingxi.code.voice.audio.AndroidAudioSessionContext.reserve(owner)
         bindOwner(owner)
-        capture.ensurePermission()
-        if (capture.isPermitted()) capture.start { r ->
+        if (!capture.isPermitted()) {
+            // A permission-only tap never owns a recording, even if Android
+            // returns its permission result before the next composition.
+            onPermissionRequired()
+            capture.ensurePermission()
+        } else capture.start { r ->
             when (r) {
                 is VoiceCaptureResult.Transcript -> currentOnTranscript.value(r.text)
                 is VoiceCaptureResult.PermissionDenied -> currentOnError.value("permissionDenied", "Microphone permission denied")
@@ -464,7 +512,7 @@ internal fun rememberVoiceCapture(
         }
     }
 
-    return onHoldStart to { capture.stop() }
+    return VoiceCaptureActions(onHoldStart, { capture.stop() }, capture::cancel, capture.inputLevels)
 }
 
 /** Adapts the service's live Listen operation to VoiceCapture's callback lifecycle. */
@@ -498,6 +546,7 @@ internal class ServiceRealtimeListenSession(
             if (!shouldOpen) return@launch
             val session = openServiceSession(object : RealtimeSpeechCallbacks {
                 override fun onReady() = callbacks.onReady()
+                override fun onInputLevel(level: Float) = callbacks.onInputLevel(level)
                 override fun onPartial(text: String) = callbacks.onPartial(text)
                 override fun onFinal(text: String) = callbacks.onFinal(text)
                 override fun onError(code: String, message: String, retriable: Boolean) = callbacks.onError(code, message, retriable)

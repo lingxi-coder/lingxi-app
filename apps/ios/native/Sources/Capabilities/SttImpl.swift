@@ -73,6 +73,7 @@ import Foundation
             configurationSnapshot: AudioConfigurationSnapshot? = nil,
             maximumPayloadBytes: UInt64? = nil,
             audioSessionPurpose: VoiceAudioSessionCoordinator.Purpose = .recognition,
+            inputMeter: VoiceInputMeter? = nil,
             routeResolutionChanged: (@MainActor (AudioRouteResolution) -> Void)? = nil
         ) async throws -> String {
             let attemptID = try beginAttempt()
@@ -168,7 +169,8 @@ import Foundation
                             modelID: modelID,
                             modelDirectory: modelDirectory,
                             automaticEndpointAfterSilence: automaticEndpointAfterSilence,
-                            maximumPayloadBytes: payloadLimit
+                            maximumPayloadBytes: payloadLimit,
+                            inputMeter: inputMeter
                         )
                         switch attach(operation, to: attemptID) {
                         case .proceed: break
@@ -211,7 +213,8 @@ import Foundation
                         request: request,
                         timeoutNanoseconds: timeoutNanoseconds,
                         automaticEndpointAfterSilence: automaticEndpointAfterSilence,
-                        maximumPayloadBytes: payloadLimit
+                        maximumPayloadBytes: payloadLimit,
+                        inputMeter: inputMeter
                     )
                     switch attach(operation, to: attemptID) {
                     case .proceed:
@@ -346,6 +349,7 @@ import Foundation
         private let timeoutNanoseconds: UInt64
         private let automaticEndpointAfterSilence: Duration?
         private let maximumPayloadBytes: Int
+        private let inputMeter: VoiceInputMeter?
 
         private var continuation: CheckedContinuation<String, Error>?
         private var recognitionTask: SFSpeechRecognitionTask?
@@ -365,12 +369,14 @@ import Foundation
             request: SFSpeechAudioBufferRecognitionRequest,
             timeoutNanoseconds: UInt64,
             automaticEndpointAfterSilence: Duration?,
-            maximumPayloadBytes: UInt64
+            maximumPayloadBytes: UInt64,
+            inputMeter: VoiceInputMeter?
         ) {
             self.request = request
             self.timeoutNanoseconds = timeoutNanoseconds
             self.automaticEndpointAfterSilence = automaticEndpointAfterSilence
             self.maximumPayloadBytes = Int(maximumPayloadBytes)
+            self.inputMeter = inputMeter
             installLifecycleObservers()
         }
 
@@ -570,6 +576,7 @@ import Foundation
 
         private func observeAudioActivity(in buffer: AVAudioPCMBuffer) {
             let rms = Self.rms(of: buffer)
+            inputMeter?.append(rms: rms)
             guard rms > 0 else { return }
 
             lock.lock()

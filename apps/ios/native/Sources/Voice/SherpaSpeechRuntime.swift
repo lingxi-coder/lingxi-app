@@ -71,6 +71,7 @@ final class SherpaRecognitionOperation: VoiceRecognitionOperation, @unchecked Se
     private let modelDirectory: URL
     private let automaticEndpointAfterSilence: Duration?
     private let maximumSampleCount: Int
+    private let inputMeter: VoiceInputMeter?
     private let audioEngine = AVAudioEngine()
     private let clock = ContinuousClock()
 
@@ -93,11 +94,13 @@ final class SherpaRecognitionOperation: VoiceRecognitionOperation, @unchecked Se
         modelID: String,
         modelDirectory: URL,
         automaticEndpointAfterSilence: Duration?,
-        maximumPayloadBytes: UInt64
+        maximumPayloadBytes: UInt64,
+        inputMeter: VoiceInputMeter? = nil
     ) {
         self.modelID = modelID
         self.modelDirectory = modelDirectory
         self.automaticEndpointAfterSilence = automaticEndpointAfterSilence
+        self.inputMeter = inputMeter
         self.maximumSampleCount = Int(min(maximumPayloadBytes / UInt64(MemoryLayout<Int16>.size), UInt64(Int.max)))
     }
 
@@ -217,6 +220,7 @@ final class SherpaRecognitionOperation: VoiceRecognitionOperation, @unchecked Se
         var sum: Float = 0
         for value in values { sum += value * value }
         let rms = sqrt(sum / Float(count))
+        inputMeter?.append(rms: rms)
 
         lock.lock()
         guard terminalResult == nil, !inputEnded else {

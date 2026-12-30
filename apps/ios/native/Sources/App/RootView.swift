@@ -868,6 +868,15 @@ struct RootView: View {
             // with onboarding for touch and accessibility focus.
             .allowsHitTesting(app.setupDone)
             .accessibilityHidden(!app.setupDone)
+            .environment(\.hasGlobalVoiceFlow, sessionHost.presentedFlow != nil)
+
+            if app.setupDone, let flow = sessionHost.presentedFlow {
+                GlobalVoiceFlowPanel(controller: flow) {
+                    navigation.showSettings(.voice, origin: navigation.tabs.sessionTab)
+                }
+                .id(ObjectIdentifier(flow))
+                .zIndex(10)
+            }
 
             // Onboarding owns the whole window, tab bar included, so it sits above the shell.
             if !app.setupDone {
@@ -1075,6 +1084,8 @@ struct RootView: View {
         localInboxRefreshID &+= 1
         localInboxProjection = InboxLocalSession.Projection()
         for entry in sessionHost.entries {
+            // A floating capture must never outlive its signed-in owner.
+            if entry.voice.isPresented { entry.voice.close() }
             entry.reloadDraft(in: scopedPreferences, ownerID: entry.sessionID)
             entry.attachment = nil
         }
@@ -1329,7 +1340,10 @@ struct RootView: View {
                 for item in pending where actionOwner.owns(item) { requestCron(item.value) }
                 retryDeferredAppActions()
             }
-            .onChange(of: app.setupDone) { _, ready in if ready { retryDeferredAppActions() } }
+            .onChange(of: app.setupDone) { _, ready in
+                if ready { retryDeferredAppActions() }
+                else { sessionHost.presentedFlow?.close() }
+            }
             // "Settings dismissed" no longer exists: the Settings tab is left, or its Voice page popped.
             .onChange(of: navigation.tabs.selected, initial: true) { old, new in
                 if old == .settings, new != .settings { handleSettingsDismissed() }
@@ -3674,7 +3688,7 @@ struct RootView: View {
                 }
                 guard userNavigation.isCurrent(navigationGeneration), draftSelectionIsCurrent() else { throw CancellationError() }
                 saveCurrentDraft()
-                voiceInteraction.handleContextChange()
+                voiceInteraction.handleContextChange(keepingFlowPresented: true)
                 activeScope = scope
                 activeMode = targetMode
                 scopedPreferences.setCurrentMode(targetMode)

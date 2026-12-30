@@ -24,6 +24,8 @@ import com.lingxi.code.device.DeviceReadPermissionController
 import com.lingxi.code.location.LocationController
 import com.lingxi.code.offload.NativeOffloadRuntime
 import com.lingxi.code.voice.audio.AndroidMediaPermissionCoordinator
+import com.lingxi.code.voice.GlobalFlowHost
+import com.lingxi.code.voice.RenderGlobalFlow
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
@@ -601,6 +603,7 @@ class MainActivity : ComponentActivity() {
             LingXiTheme(darkTheme = darkTheme, accentId = prefs.accentId, messageFontSize = prefs.fontSize) {
                 com.lingxi.code.safety.SharingDialog(account.user?.uid)
                 Box(Modifier.fillMaxSize().background(LingXiTheme.palette.windowBg)) {
+                    val globalFlow = remember { GlobalFlowHost() }
                     val voiceInput = remember { mutableStateOf(com.lingxi.code.settings.VoiceNoticeRoute()) }
                     val noticeDialogOpen = noticeLoading || noticeUnavailable || inboxNotice != null
                     val terminalVisibility = remember { androidx.compose.animation.core.MutableTransitionState(terminalOpen) }
@@ -638,6 +641,7 @@ class MainActivity : ComponentActivity() {
                         sessions = {
                             RootScreen(
                                 isDark = darkTheme,
+                                globalFlow = globalFlow,
                                 tabState = tabState,
                                 // Every shortcut into Settings remembers its section as the way back.
                                 onOpenPermissionSettings = {
@@ -863,6 +867,7 @@ class MainActivity : ComponentActivity() {
                             )
                         }
                     }
+                    globalFlow.RenderGlobalFlow()
                 }
             }
         }

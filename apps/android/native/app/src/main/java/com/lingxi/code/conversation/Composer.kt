@@ -68,7 +68,6 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -102,7 +101,7 @@ import com.lingxi.code.settings.ModelRecentsStore
 import com.lingxi.code.settings.ProviderAccountModelAvailability
 import com.lingxi.code.theme.LingXiTheme
 import com.lingxi.code.theme.LXRadius
-import com.lingxi.code.voice.voiceHold
+import com.lingxi.code.voice.ComposerDictation
 import com.lingxi.code.theme.lingxiOutlinedColors
 
 /**
@@ -112,13 +111,12 @@ import com.lingxi.code.theme.lingxiOutlinedColors
  * [ModelChip] dropdown, and a trailing voice, send, or stop action.
  * Send is hoisted via
  * [onSend]; the selected [model] and [onModelChange] keep model selection in the
- * caller's state. [onMicLongPress] hooks the future voice-flow overlay.
+ * caller's state. Dictation replaces only the toolbar while the microphone is active.
  *
  * @param text current composer text (hoisted)
  * @param onTextChange edit callback
- * @param onMicHoldStart fired when the mic is held past the voice-flow threshold
- *   (opens the immersive [VoiceFlowOverlay]).
- * @param onMicHoldRelease fired when the held finger lifts (dismisses / sends).
+ * @param onMicHoldStart starts dictation at the current selection.
+ * @param onMicHoldRelease ends a held recording without sending the draft.
  */
 @Composable
 fun Composer(
@@ -139,8 +137,9 @@ fun Composer(
     contextUsage: AgentRunUsage? = null,
     effectivePermissionMode: String = "auto",
     onOpenPermissionSettings: () -> Unit = {},
-    onMicClick: () -> Unit = {},
-    onMicHoldStart: () -> Unit = {},
+    dictation: com.lingxi.code.voice.DictationSession? = null,
+    onMicClick: (androidx.compose.ui.text.TextRange) -> Unit = {},
+    onMicHoldStart: (androidx.compose.ui.text.TextRange) -> Unit = {},
     onMicHoldRelease: () -> Unit = {},
     recordingAction: (@Composable () -> Unit)? = null,
     onFlowModeClick: () -> Unit = {},
@@ -219,7 +218,7 @@ fun Composer(
     var suggestionShown by remember(suggestionTurnKey) { mutableStateOf(false) }
     var suggestionRejected by remember(suggestionTurnKey) { mutableStateOf(false) }
     val visibleSuggestion = promptSuggestion?.takeIf {
-        !suggestionRejected && text.isEmpty() && !isStreaming && enabled
+        dictation == null && !suggestionRejected && text.isEmpty() && !isStreaming && enabled
             && attachment == null && attachments.isEmpty() && visualizationChip == null
     }
     LaunchedEffect(promptSuggestion, visibleSuggestion, suggestionTurnKey) {
@@ -240,7 +239,7 @@ fun Composer(
         }
     }
     var dismissedSlashDraft by rememberSaveable(historySessionKey) { mutableStateOf<String?>(null) }
-    val canCompleteSlash = fieldValue.selection.collapsed && fieldValue.selection.end == text.length &&
+    val canCompleteSlash = dictation == null && fieldValue.selection.collapsed && fieldValue.selection.end == text.length &&
         fieldValue.composition == null && enabled && !isStreaming && dismissedSlashDraft != text
     val commandSuggestions = remember(text, slashCommands, canCompleteSlash) {
         if (canCompleteSlash) slashCommandSuggestions(text, slashCommands) else emptyList()
@@ -391,15 +390,21 @@ fun Composer(
                 val slashTransformation = remember(displayedHint, t.text4, caretAtEnd) {
                     SlashArgumentHintTransformation(displayedHint, t.text4, caretAtEnd)
                 }
-                if (text.isEmpty() && visibleSuggestion == null) {
+                if (text.isEmpty() && visibleSuggestion == null && dictation?.state?.partialTranscript.isNullOrEmpty()) {
                     Text(
                         text = stringResource(R.string.composer_placeholder),
                         color = t.text4,
                         style = composerTextStyle,
                     )
                 }
+                // A partial is a preview. Cancellation and recognition errors must leave
+                // the persisted draft and the original selection untouched.
+                val partial = dictation?.state?.partialTranscript.orEmpty()
                 BasicTextField(
-                    value = fieldValue,
+                    value = if (partial.isBlank()) fieldValue else TextFieldValue(
+                        text.replaceRange(fieldValue.selection.min, fieldValue.selection.max, partial),
+                        TextRange(fieldValue.selection.min + partial.length),
+                    ),
                     onValueChange = {
                         editorValue = it
                         if (it.text != text) {
@@ -410,7 +415,7 @@ fun Composer(
                         }
                     },
                     visualTransformation = slashTransformation,
-                    enabled = inputEnabled,
+                    enabled = inputEnabled && dictation == null,
                     textStyle = composerTextStyle,
                     cursorBrush = SolidColor(t.accent),
                     maxLines = 5,
@@ -486,31 +491,20 @@ fun Composer(
                     val discardRecoveryDescription =
                         stringResource(R.string.composer_discard_background_turn)
                     val sendDescription = stringResource(R.string.composer_send)
-                    val recordDescription = stringResource(R.string.composer_record)
-                    val startRecordingLabel = stringResource(R.string.composer_start_recording)
                     val flowModeOnDescription = stringResource(R.string.voice_close_flow_mode_a11y)
                     val flowModeOffDescription = stringResource(R.string.composer_flow_mode)
-                    if (voiceInputSupported) Box(
-                        modifier = Modifier
-                            .size(48.dp)
-                            .voiceHold(
-                                onTap = { if (enabled) onMicClick() },
-                                onStart = { if (enabled) onMicHoldStart() },
-                                onRelease = { if (enabled) onMicHoldRelease() },
-                            )
-                            .semantics {
-                                contentDescription = recordDescription
-                                onClick(label = startRecordingLabel) {
-                                    if (enabled) onMicClick()
-                                    enabled
-                                }
-                            },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        LXIcon(name = LXIconName.Mic, size = 18.dp, color = t.text2, stroke = 1.8f)
-                    }
+                    if (voiceInputSupported) ComposerDictation(
+                        session = dictation,
+                        enabled = enabled && !flowModeActive,
+                        onTap = { onMicClick(fieldValue.selection) },
+                        onHold = { onMicHoldStart(fieldValue.selection) },
+                        onRelease = onMicHoldRelease,
+                    )
 
                     when {
+                        dictation != null -> if (isStreaming) ComposerStopButton(
+                            stopGeneratingDescription, UiTags.COMPOSER_STOP, onStop,
+                        )
                         // Like iOS, a draft takes precedence so the toolbar keeps one turn action.
                         isStreaming && !hasText -> ComposerStopButton(
                             stopGeneratingDescription, UiTags.COMPOSER_STOP, onStop,
@@ -577,24 +571,26 @@ fun Composer(
                 Modifier.fillMaxWidth().testTag("composer.toolbar"),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                attachmentAction()
-                ComposerPermissionButton(effectivePermissionMode, onOpenPermissionSettings)
-                Spacer(Modifier.weight(1f))
-                ComposerContextWindow(contextUsage, model.details?.contextBudget?.effectiveInputBudget, model.details)
-                ModelChip(
-                    open = modelPickerOpen, onOpenChange = { modelPickerOpen = it; expandEffort = false },
-                    expandEffort = expandEffort,
-                    model = model, models = availableModels, modelSetupRequired = modelSetupRequired,
-                    modelAvailabilityNotice = modelAvailabilityNotice,
-                    onOpenModelSettings = onOpenModelSettings, providerStatuses = modelProviderStatuses,
-                    sessionAccounts = sessionAccounts,
-                    accountRepository = accountRepository, accountUsage = accountUsage,
-                    accountAvailability = accountModelAvailability,
-                    remoteModelSelection = remoteModelSelection,
-                    onOpenProviderSettings = onOpenProviderSettings, onModelChange = onModelChange,
-                    reasoning = reasoning, onReasoningChange = onReasoningChange,
-                    fastMode = fastMode, fastModePending = fastModePending, onSetFastMode = onSetFastMode,
-                )
+                if (dictation == null) {
+                    attachmentAction()
+                    ComposerPermissionButton(effectivePermissionMode, onOpenPermissionSettings)
+                    Spacer(Modifier.weight(1f))
+                    ComposerContextWindow(contextUsage, model.details?.contextBudget?.effectiveInputBudget, model.details)
+                    ModelChip(
+                        open = modelPickerOpen, onOpenChange = { modelPickerOpen = it; expandEffort = false },
+                        expandEffort = expandEffort,
+                        model = model, models = availableModels, modelSetupRequired = modelSetupRequired,
+                        modelAvailabilityNotice = modelAvailabilityNotice,
+                        onOpenModelSettings = onOpenModelSettings, providerStatuses = modelProviderStatuses,
+                        sessionAccounts = sessionAccounts,
+                        accountRepository = accountRepository, accountUsage = accountUsage,
+                        accountAvailability = accountModelAvailability,
+                        remoteModelSelection = remoteModelSelection,
+                        onOpenProviderSettings = onOpenProviderSettings, onModelChange = onModelChange,
+                        reasoning = reasoning, onReasoningChange = onReasoningChange,
+                        fastMode = fastMode, fastModePending = fastModePending, onSetFastMode = onSetFastMode,
+                    )
+                }
                 turnActions()
             }
         }

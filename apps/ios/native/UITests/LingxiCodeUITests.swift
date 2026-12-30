@@ -345,15 +345,21 @@ final class LingxiCodeUITests: XCTestCase {
             guard alert.waitForExistence(timeout: 5) else { break }
             permissionPromptCount += 1
             XCTAssertTrue(allowSystemPermission(in: alert), alert.debugDescription)
-            if app.staticTexts["正在聆听"].waitForExistence(timeout: 4) {
+            if app.buttons["voice.finish"].waitForExistence(timeout: 4) {
                 break
             }
         }
 
         XCTAssertGreaterThan(permissionPromptCount, 0, springboard.debugDescription)
-        let listening = app.staticTexts["正在聆听"]
+        let listening = app.buttons["voice.finish"]
         let unavailable = app.staticTexts["语音暂不可用"]
         XCTAssertTrue(listening.waitForExistence(timeout: 8) || unavailable.waitForExistence(timeout: 2), app.debugDescription)
+        if listening.exists {
+            XCTAssertTrue(listening.isHittable)
+            XCTAssertTrue(app.buttons["voice.close"].isHittable)
+            XCTAssertTrue(app.descendants(matching: .any)["voice.waveform"].exists)
+            XCTAssertFalse(app.buttons["composer.flow"].exists)
+        }
         if unavailable.exists {
             XCTAssertTrue(app.buttons["voice.retry"].isHittable, app.debugDescription)
             XCTAssertTrue(app.buttons["voice.close"].isHittable, app.debugDescription)
@@ -579,6 +585,7 @@ final class LingxiCodeUITests: XCTestCase {
         XCTAssertTrue(app.buttons["composer.flow"].waitForExistence(timeout: 8))
         app.buttons["composer.flow"].tap()
         XCTAssertTrue(guidance.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(app.buttons["voice.orb"].exists, app.debugDescription)
         XCTAssertTrue(input.exists)
         XCTAssertTrue(app.scrollViews["conversation.message-list"].exists)
         let image = XCTAttachment(screenshot: app.screenshot())

@@ -1,5 +1,56 @@
 import Foundation
 
+/// Per-capture RMS samples for the composer and Flow. Audio callbacks write
+/// one scalar, never PCM. Views sample at their own cadence without publishing
+/// changes to the conversation or keeping the microphone open.
+final class VoiceInputMeter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var levels = [Double](repeating: 0, count: 160)
+    private var cursor = 0
+    private var lastSample: TimeInterval = 0
+
+    func append(rms: Float, at time: TimeInterval = Date.timeIntervalSinceReferenceDate) {
+        // Match Desktop's DictationWaveform noise floor and response curve.
+        let level = rms.isFinite ? min(1, sqrt(Double(max(0, rms - 0.004)) / 0.12)) : 0
+        // A display read must never delay a microphone tap.
+        guard lock.try() else { return }
+        levels[cursor] = level
+        cursor = (cursor + 1) % levels.count
+        lastSample = time
+        lock.unlock()
+    }
+
+    func append(pcm16LE data: Data) {
+        let count = data.count / 2
+        guard count > 0 else { return }
+        let sum = data.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) -> Float in
+            var sum: Float = 0
+            for index in 0..<count {
+                let raw = bytes.loadUnaligned(fromByteOffset: index * 2, as: Int16.self)
+                let sample = Float(Int16(littleEndian: raw)) / 32768
+                sum += sample * sample
+            }
+            return sum
+        }
+        append(rms: sqrt(sum / Float(count)))
+    }
+
+    func history(count: Int) -> [Double] {
+        lock.lock()
+        defer { lock.unlock() }
+        let length = max(0, min(levels.count, count))
+        let start = cursor + levels.count - length
+        return (0..<length).map { levels[(start + $0) % levels.count] }
+    }
+
+    func level(at time: TimeInterval) -> Double {
+        lock.lock()
+        defer { lock.unlock() }
+        let latest = levels[(cursor + levels.count - 1) % levels.count]
+        return latest * exp(-7 * max(0, time - lastSample))
+    }
+}
+
 enum AudioServiceFailure: Error, LocalizedError {
     case permissionDenied
     case busy

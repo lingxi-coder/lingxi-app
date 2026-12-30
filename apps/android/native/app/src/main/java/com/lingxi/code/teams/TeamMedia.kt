@@ -59,6 +59,9 @@ import com.lingxi.code.conversation.WorkspaceMediaView
 import com.lingxi.code.voice.audio.AndroidAudioServiceProvider
 import com.lingxi.code.voice.audio.AudioOwnerKey
 import com.lingxi.code.voice.audio.pcm16ToWav
+import com.lingxi.code.voice.audio.pcm16InputLevel
+import com.lingxi.code.voice.DictationWaveform
+import com.lingxi.code.voice.voiceLevelStream
 import kotlinx.coroutines.*
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -89,6 +92,7 @@ internal fun TeamVoiceMessageButton(
     var finish by remember { mutableStateOf<CompletableDeferred<Unit>?>(null) }
     var beginning by remember { mutableLongStateOf(0) }
     var seconds by remember { mutableIntStateOf(0) }
+    val levels = remember { voiceLevelStream() }
     var problem by remember { mutableStateOf<Int?>(null) }
     val stopAndDiscard: () -> Unit = { recording?.cancel(); Unit }
     DisposableEffect(lifecycle) {
@@ -116,6 +120,7 @@ internal fun TeamVoiceMessageButton(
                         val capture = launch {
                             while (pcm.size() < byteLimit) {
                                 val frame = port.nextInput() ?: break
+                                levels.tryEmit(pcm16InputLevel(frame.pcm16le))
                                 val remaining = byteLimit - pcm.size()
                                 pcm.write(frame.pcm16le, 0, minOf(remaining, frame.pcm16le.size))
                             }
@@ -150,7 +155,10 @@ internal fun TeamVoiceMessageButton(
     Row(verticalAlignment = Alignment.CenterVertically) {
         if (recording != null) {
             IconButton(onClick = stopAndDiscard) { LXIcon(LXIconName.X, contentDescription = stringResource(R.string.common_cancel)) }
-            if (beginning != 0L) Text("%d:%02d".format(seconds / 60, seconds % 60), style = MaterialTheme.typography.labelSmall)
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                DictationWaveform(levels, Modifier.width(56.dp).height(24.dp))
+                Text("%d:%02d".format(seconds / 60, seconds % 60), style = MaterialTheme.typography.labelSmall)
+            }
         }
         val live = beginning != 0L && finish?.isCompleted == false
         IconButton(enabled = live || (enabled && recording == null), onClick = {

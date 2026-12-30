@@ -180,7 +180,10 @@ internal interface AndroidAudioDeviceDriver {
     }
     fun interruptStreamPlayback(lease: AudioLease, throughGeneration: Long): RealtimePcmWriteReceipt =
         throw AudioOperationException(DeviceAudioErrorKind.Unsupported, "Realtime playback interruption is unsupported")
-    suspend fun captureWav(lease: AudioLease, maxPayloadBytes: Int, untilSilence: Boolean, onReady: () -> Unit): DeviceAudioCapture =
+    suspend fun captureWav(
+        lease: AudioLease, maxPayloadBytes: Int, untilSilence: Boolean,
+        onInputLevel: ((Float) -> Unit)? = null, onReady: () -> Unit,
+    ): DeviceAudioCapture =
         throw AudioOperationException(DeviceAudioErrorKind.Unsupported, "PCM microphone capture is unsupported")
     fun finishWavCapture(lease: AudioLease) = Unit
     suspend fun startRecording(
@@ -886,6 +889,10 @@ internal class AndroidAudioServiceCore(
                         if (state.isLive()) callbacks.onReady()
                     }
 
+                    override fun onInputLevel(level: Float) {
+                        if (state.isLive() && !terminalResultReported.get()) callbacks.onInputLevel(level)
+                    }
+
                     override fun onPartial(text: String) {
                         if (state.isLive()) callbacks.onPartial(text)
                     }
@@ -1143,6 +1150,7 @@ internal class AndroidAudioServiceCore(
                 val operationScope = CoroutineScope(currentCoroutineContext())
                 val guarded = object : RealtimeAgentCallbacks {
                     override fun onReady() { if (state.isLive()) callbacks.onReady() }
+                    override fun onInputLevel(level: Float) { if (state.isLive()) callbacks.onInputLevel(level) }
                     override fun onTranscript(text: String, assistant: Boolean, final: Boolean) { if (state.isLive()) callbacks.onTranscript(text, assistant, final) }
                     override fun onPlayback(playing: Boolean) { if (state.isLive()) callbacks.onPlayback(playing) }
                     override fun onAgentTurnStarted() { if (state.isLive()) callbacks.onAgentTurnStarted() }
@@ -2119,7 +2127,10 @@ internal class AndroidAudioServiceCore(
             try {
                 if (released.get()) return@launch
                 var releasedBeforeReady = false
-                val capture = driver.captureWav(lease, payloadLimitInt(state.request.maxPayloadBytes), untilSilence = false) {
+                val capture = driver.captureWav(
+                    lease, payloadLimitInt(state.request.maxPayloadBytes), untilSilence = false,
+                    onInputLevel = callbacks::onInputLevel,
+                ) {
                     if (released.get()) {
                         releasedBeforeReady = true
                         driver.finishWavCapture(lease)

@@ -16,6 +16,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
@@ -25,6 +26,59 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class VoiceCaptureLifecycleTest {
+    @Test fun levelsAndDeadlineBelongOnlyToTheLiveDictation() = runTest {
+        val events = mutableListOf<RealtimeSpeechCallbacks>()
+        val sessions = mutableListOf<FakeRealtimeSession>()
+        val capture = VoiceCapture({}, { true }, openRealtimeSession = { _, cb ->
+            events += cb
+            FakeRealtimeSession(cb).also(sessions::add)
+        }, transcribeOnce = { VoiceCaptureResult.Empty }, limit = VoiceListenLimit(this) { 15 })
+        val levels = mutableListOf<Float>()
+        val collector = launch { capture.inputLevels.collect { levels.add(it) } }
+        capture.start()
+        advanceTimeBy(20_000)
+        assertTrue(!sessions.first().stopped)
+        events.first().onReady()
+        events.first().onInputLevel(0.125f)
+        advanceTimeBy(10_000)
+        capture.cancel()
+        capture.start()
+        events.last().onReady()
+        events.first().onInputLevel(0.9f)
+        events.last().onInputLevel(0.25f)
+        advanceTimeBy(14_999)
+        assertTrue(!sessions.last().stopped)
+        advanceTimeBy(1)
+        runCurrent()
+        assertTrue(sessions.last().stopped)
+        events.last().onPartial("late")
+        events.last().onReady()
+        events.last().onInputLevel(0.7f)
+        runCurrent()
+        assertEquals(VoiceCapturePhase.Stopping, VoiceCaptureStore.state.value.phase)
+        assertEquals(listOf(0.125f, 0.25f), levels)
+        collector.cancel()
+        capture.dispose()
+    }
+
+    @Test fun waveformUsesDesktopNoiseFloorAndOnlyValidPcm() {
+        assertEquals(0f, visibleInputLevel(Float.NaN), 0f)
+        assertEquals(0f, visibleInputLevel(0.004f), 0f)
+        assertEquals(0.5f, visibleInputLevel(0.034f), 0.0001f)
+        assertEquals(1f, visibleInputLevel(1f), 0f)
+        val pcm = byteArrayOf(0, 64, 0, -64, 0, -128)
+        assertEquals(0.5f, com.lingxi.code.voice.audio.pcm16InputLevel(pcm, 4), 0.0001f)
+        assertEquals(1f, com.lingxi.code.voice.audio.pcm16InputLevel(byteArrayOf(0, -128)), 0f)
+        assertEquals(0f, com.lingxi.code.voice.audio.pcm16InputLevel(byteArrayOf()), 0f)
+    }
+
+    @Test fun finalTranscriptReplacesOnlyTheSelectedDraftText() {
+        val selected = androidx.compose.ui.text.TextRange(3, 1)
+        assertEquals("aXd", com.lingxi.code.insertVoiceTranscript("abcd", "abcd", selected, "X"))
+        assertEquals("abcd", com.lingxi.code.insertVoiceTranscript("abcd", "abcd", selected, " "))
+        assertEquals("edit X", com.lingxi.code.insertVoiceTranscript("edit", "abcd", selected, "X"))
+    }
+
     @Test fun closeWithoutResultCompletesOnceAndFencesLateRecognition() {
         lateinit var events: RealtimeSpeechCallbacks
         val results = mutableListOf<VoiceCaptureResult>()

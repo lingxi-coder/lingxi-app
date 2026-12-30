@@ -242,6 +242,16 @@ final class SessionHost {
     }
 
     private(set) var entries: [Entry] = []
+    /// The active voice lane belongs to a retained source independently of
+    /// the selected tab or foreground chat. Never substitute the current chat.
+    var presentedFlow: VoiceInteractionController? {
+        var waiting: VoiceInteractionController?
+        for entry in entries where entry.voice.mode == .flow {
+            if entry.voice.hasOwnedAudio { return entry.voice }
+            if waiting == nil { waiting = entry.voice }
+        }
+        return waiting
+    }
     private var lastSelection: [SessionMode: UUID] = [:]
     private final class PreparingClaim {
         weak var source: (any ConversationSource)?

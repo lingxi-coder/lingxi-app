@@ -13,6 +13,7 @@ import java.util.Base64
 
 internal interface RealtimeAgentCallbacks {
     fun onReady()
+    fun onInputLevel(level: Float) {}
     fun onTranscript(text: String, assistant: Boolean, final: Boolean)
     fun onPlayback(playing: Boolean)
     fun onAgentTurnStarted() {}
@@ -158,7 +159,10 @@ internal class AndroidRealtimeAgentLane(
                         captureJob = scope.launch {
                             try {
                                 driver.streamCapture(captureLease, input, onChunk = { pcm ->
-                                    if (isLive()) checkNotNull(providerSession).sendAudio(pcm)
+                                    if (isLive()) {
+                                        callbacks.onInputLevel(pcm16InputLevel(pcm))
+                                        checkNotNull(providerSession).sendAudio(pcm)
+                                    }
                                 }, onReady = {
                                     if (isLive()) callbacks.onReady()
                                 })

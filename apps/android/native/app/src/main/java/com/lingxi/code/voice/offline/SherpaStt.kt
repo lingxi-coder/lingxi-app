@@ -186,6 +186,7 @@ class SherpaStt private constructor(
                         }
                     }
                     val rms = sqrt(sum / n).toFloat()
+                    callbacks.onInputLevel(rms)
                     frames += 1
                     if (calibrated < 10) {
                         ambient += rms

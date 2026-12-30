@@ -17,6 +17,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
@@ -26,6 +27,162 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class FlowVoiceControllerTest {
+    @Test fun setupPanelCannotRequestPermissionOrListenAndRepairRequiresANewTap() = runTest {
+        val service = FakeFlowAudioService(VersionedAudioConfiguration(AudioConfigurationV4(), 1L))
+        service.onListenOpened = { it.ready() }
+        var granted = false
+        val flow = FlowVoiceController(service, { granted }, { error("setup cannot ask for permission") },
+            UnconfinedTestDispatcher(testScheduler))
+        val unexpectedSend: (String) -> Unit = { error("unexpected transcript") }
+        flow.requestOpen(AudioSetupGuidance.Realtime, realtime = true)
+        flow.openIfRequested(unexpectedSend, {})
+        flow.listen(unexpectedSend, {})
+        flow.ensureListening(unexpectedSend, {})
+        assertEquals(AudioSetupGuidance.Realtime, flow.state.value.configurationRequired)
+        assertFalse(flow.state.value.acceptsOrbTap)
+        assertTrue(flow.state.value.realtime)
+        assertTrue(service.operations.isEmpty())
+        assertFalse(flow.hasAudioWork())
+
+        flow.updateSetup(null, realtime = false)
+        flow.openIfRequested(unexpectedSend, {})
+        advanceTimeBy(1_000)
+        assertTrue(service.operations.isEmpty())
+        assertTrue(flow.state.value.acceptsOrbTap)
+        granted = true
+        flow.listen(unexpectedSend, {})
+        assertEquals(OrbPhase.Listening, flow.state.value.phase)
+        flow.dispose()
+    }
+
+    @Test fun remountingAfterNavigationNeverStartsANewCapture() = runTest {
+        val service = FakeFlowAudioService(VersionedAudioConfiguration(AudioConfigurationV4(), 1L))
+        service.onListenOpened = { it.ready() }
+        val flow = FlowVoiceController(service, { true }, {}, UnconfinedTestDispatcher(testScheduler))
+        flow.requestOpen()
+        flow.openIfRequested({}, {})
+        assertEquals(1, service.sessions.size)
+        flow.navigationAway()
+        flow.openIfRequested({}, {})
+        assertTrue(service.sessions.single().cancelled)
+        flow.requestOpen()
+        flow.pause()
+        flow.openIfRequested({}, {})
+        assertEquals(1, service.sessions.size)
+        flow.dispose()
+    }
+
+    @Test fun losingForegroundStopsActiveInputButDoesNotDismissTheSystemPermissionRequest() = runTest {
+        val service = FakeFlowAudioService(VersionedAudioConfiguration(AudioConfigurationV4(), 1L))
+        service.onListenOpened = { it.ready() }
+        var granted = false
+        val flow = FlowVoiceController(service, { granted }, {}, UnconfinedTestDispatcher(testScheduler))
+        flow.ensureListening({}, {})
+        flow.onForegroundLost()
+        granted = true
+        flow.onMicrophonePermissionResult(true)
+        assertEquals(OrbPhase.Listening, flow.state.value.phase)
+        flow.onForegroundLost()
+        assertTrue(service.sessions.single().cancelled)
+        assertEquals(OrbPhase.Idle, flow.state.value.phase)
+        flow.openIfRequested({}, {})
+        assertEquals(1, service.sessions.size)
+        flow.dispose()
+    }
+
+    @Test fun standardLimitStartsOnReadyAndFinalizesWithTheLastCaption() = runTest {
+        val service = FakeFlowAudioService(VersionedAudioConfiguration(AudioConfigurationV4(), 1L))
+        service.onListenOpened = {}
+        val flow = FlowVoiceController(service, { true }, {}, UnconfinedTestDispatcher(testScheduler), inputLimitSeconds = { 15 })
+        val sent = mutableListOf<String>()
+        flow.ensureListening(sent::add, {})
+        val session = service.sessions.single()
+        advanceTimeBy(16_000)
+        assertFalse(session.stopRequested)
+        session.ready()
+        session.partial("preview")
+        assertEquals("preview", flow.state.value.userCaption)
+        advanceTimeBy(15_000)
+        runCurrent()
+        assertTrue(session.stopRequested)
+        assertTrue(flow.state.value.isFinalizing)
+        session.partial("late")
+        assertEquals("preview", flow.state.value.userCaption)
+        session.finish("final")
+        assertEquals(listOf("final"), sent)
+        flow.dispose()
+    }
+
+    @Test fun realtimeTurnDoesNotInheritTheStandardLimit() = runTest {
+        val config = AudioConfigurationV4(conversation = com.lingxi.code.voice.audio.AudioConversationPreference(
+            mode = "realtime", interaction = "turn_based",
+        ))
+        val service = FakeFlowAudioService(VersionedAudioConfiguration(config, 2L))
+        service.onListenOpened = { it.ready() }
+        val flow = FlowVoiceController(service, { true }, {}, UnconfinedTestDispatcher(testScheduler), inputLimitSeconds = { 15 })
+        flow.ensureListening({}, {})
+        advanceTimeBy(15_001)
+        assertFalse(service.sessions.single().stopRequested)
+        flow.dispose()
+    }
+
+    @Test fun completedForegroundReplyReopensAfter350msAndLosingFocusStopsTheNewMic() = runTest {
+        val service = FakeFlowAudioService(VersionedAudioConfiguration(AudioConfigurationV4(), 1L))
+        val flow = FlowVoiceController(service, { true }, {}, UnconfinedTestDispatcher(testScheduler))
+        val sent = mutableListOf<String>()
+        flow.bindForeground(ForegroundFlow({ true }, sent::add) { error("must not cancel the turn") })
+        flow.ensureListening(sent::add, {})
+        service.onListenOpened = { it.ready() }
+        flow.updateReply("answer", streaming = false)
+        advanceTimeBy(349)
+        assertTrue(flow.state.value.pendingRelisten)
+        assertFalse(flow.state.value.acceptsOrbTap)
+        assertEquals(1, service.sessions.size)
+        advanceTimeBy(1)
+        runCurrent()
+        assertEquals(2, service.sessions.size)
+        assertEquals(OrbPhase.Listening, flow.state.value.phase)
+        flow.bindForeground(null)
+        assertTrue(service.sessions.last().cancelled)
+        service.sessions.last().finish("late")
+        assertEquals(listOf("recognized"), sent)
+        flow.dispose()
+    }
+
+    @Test fun noAutomaticMicAfterCloseNavigationFailureRouteChangeOrLostForeground() = runTest {
+        for (reason in listOf("close", "navigation", "playback", "empty", "config", "setup", "focus", "permission", "busy", "model")) {
+            var permitted = true
+            var available = true
+            val service = FakeFlowAudioService(VersionedAudioConfiguration(AudioConfigurationV4(), 1L))
+            val flow = FlowVoiceController(service, { permitted }, { error("no permission prompt") }, UnconfinedTestDispatcher(testScheduler))
+            flow.updateSessionBinding("a", "profile")
+            flow.bindForeground(ForegroundFlow({ available }, {}, {}))
+            flow.ensureListening({}, {})
+            if (reason == "playback") {
+                service.speechFailure = com.lingxi.code.voice.audio.DeviceAudioError(DeviceAudioErrorKind.Unavailable, "failed")
+            }
+            flow.updateReply(if (reason == "empty") "" else "answer", streaming = false)
+            advanceTimeBy(300)
+            when (reason) {
+                "close" -> flow.close()
+                "navigation" -> flow.navigationAway()
+                "config" -> service.snapshot = service.snapshot.copy(revision = 2L)
+                "setup" -> flow.updateSetup(AudioSetupGuidance.Configuration, realtime = false)
+                "focus" -> {
+                    flow.bindForeground(null)
+                    flow.bindForeground(ForegroundFlow({ true }, {}, {}))
+                }
+                "permission" -> permitted = false
+                "busy" -> available = false
+                "model" -> flow.updateSessionBinding("b", "profile")
+            }
+            advanceTimeBy(500)
+            assertFalse(reason, flow.state.value.pendingRelisten)
+            assertEquals(reason, 1, service.sessions.size)
+            flow.dispose()
+        }
+    }
+
     @Test fun realtimeCloseFencesLateDuplexEvents() = runTest {
         val lane = com.lingxi.code.voice.audio.AudioInteraction()
         val config = AudioConfigurationV4(conversation = com.lingxi.code.voice.audio.AudioConversationPreference(
@@ -812,6 +969,7 @@ class FlowVoiceControllerTest {
         override fun close() = cancel()
 
         fun ready() = callbacks.onReady()
+        fun partial(text: String) = callbacks.onPartial(text)
         fun finish(text: String) {
             callbacks.onFinal(text)
             callbacks.onClosed()

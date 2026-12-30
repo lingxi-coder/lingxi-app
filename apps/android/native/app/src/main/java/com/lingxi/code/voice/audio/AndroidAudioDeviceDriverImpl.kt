@@ -258,14 +258,14 @@ internal class AndroidAudioDeviceDriverImpl(
             ?: RealtimePcmWriteReceipt(0, null)
 
     override suspend fun captureWav(
-        lease: AudioLease, maxPayloadBytes: Int, untilSilence: Boolean, onReady: () -> Unit,
+        lease: AudioLease, maxPayloadBytes: Int, untilSilence: Boolean, onInputLevel: ((Float) -> Unit)?, onReady: () -> Unit,
     ): DeviceAudioCapture {
         val capture = AndroidWavCapture(appContext)
         if (wavCaptures.putIfAbsent(lease.leaseId, capture) != null) {
             throw AudioOperationException(DeviceAudioErrorKind.Busy, "Microphone capture is already active.")
         }
         return try {
-            capture.capture(maxPayloadBytes, untilSilence, onReady)
+            capture.capture(maxPayloadBytes, untilSilence, onInputLevel, onReady)
         } finally {
             wavCaptures.remove(lease.leaseId, capture)
         }

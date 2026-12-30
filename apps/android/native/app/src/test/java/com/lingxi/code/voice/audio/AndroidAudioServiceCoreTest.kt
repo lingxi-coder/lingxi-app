@@ -1508,7 +1508,10 @@ class AndroidAudioServiceCoreTest {
             if (wavRegistered) stoppedOnReady = true
         }
         var completePlayback = false
-        override suspend fun captureWav(lease: AudioLease, maxPayloadBytes: Int, untilSilence: Boolean, onReady: () -> Unit): DeviceAudioCapture {
+        override suspend fun captureWav(
+            lease: AudioLease, maxPayloadBytes: Int, untilSilence: Boolean,
+            onInputLevel: ((Float) -> Unit)?, onReady: () -> Unit,
+        ): DeviceAudioCapture {
             wavCaptures++
             wavStarting.complete(Unit)
             wavReadyGate?.await()

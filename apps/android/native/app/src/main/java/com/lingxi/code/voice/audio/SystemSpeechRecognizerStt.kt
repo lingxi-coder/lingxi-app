@@ -16,6 +16,8 @@ import kotlin.coroutines.resume
 
 interface RealtimeSpeechCallbacks {
     fun onReady() {}
+    /** Linear microphone RMS, in 0..1. Delivered locally on the capture thread. */
+    fun onInputLevel(level: Float) {}
     fun onPartial(text: String) {}
     fun onFinal(text: String) {}
     fun onError(code: String, message: String, retriable: Boolean) {}
@@ -296,7 +298,13 @@ class SystemSpeechRecognizerStt(private val context: Context) : SttProvider {
         }
 
         override fun onBeginningOfSpeech() {}
-        override fun onRmsChanged(rmsdB: Float) {}
+        override fun onRmsChanged(rmsdB: Float) {
+            // SpeechRecognizer reports a provider-defined dB scale, not PCM dBFS.
+            // Map the usual 0..10 speech range to the same visual range as the PCM drivers.
+            if (!closed && !terminalDelivered && rmsdB.isFinite()) {
+                callbacks.onInputLevel(rmsdB.coerceIn(0f, 10f) * 0.0124f)
+            }
+        }
         override fun onBufferReceived(buffer: ByteArray?) {}
         override fun onEndOfSpeech() {}
         override fun onEvent(eventType: Int, params: Bundle?) {}

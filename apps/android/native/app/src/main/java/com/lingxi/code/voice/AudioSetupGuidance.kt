@@ -63,3 +63,16 @@ internal fun VoiceCapabilitySnapshot.setupGuidance(
         else -> AudioSetupGuidance.Configuration
     }
 }
+
+/** Standard Flow requires both legs. Realtime owns its own audio routes. */
+internal fun VoiceCapabilitySnapshot.flowSetupGuidance(
+    voice: AudioConfigurationV4,
+    quotaBlocked: Boolean,
+): AudioSetupGuidance? {
+    if (quotaBlocked) return AudioSetupGuidance.Quota
+    val realtime = voice.conversation.mode == "realtime"
+    val ready = if (realtime) providerRealtime?.available == true
+        else recognitionSupported && speechSupported &&
+            recognitionReadiness != AudioReadiness.UNAVAILABLE && speechReadiness != AudioReadiness.UNAVAILABLE
+    return if (ready) null else setupGuidance(voice, realtime, flow = true)
+}

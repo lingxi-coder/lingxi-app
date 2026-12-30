@@ -7,6 +7,13 @@ final class VoiceCapabilityTests: XCTestCase {
     private var defaults: UserDefaults!
     private var suiteName: String!
 
+    func testListeningLimitMatchesDesktopAndRejectsUnknownPreferences() {
+        let supported = [15, 30, 60, 120, 180, 300, 600]
+        XCTAssertEqual(VoiceInputLimit.options, supported)
+        for seconds in supported { XCTAssertEqual(VoiceInputLimit.normalized(seconds), seconds) }
+        for invalid in [-1, 0, 61, Int.max] { XCTAssertEqual(VoiceInputLimit.normalized(invalid), 600) }
+    }
+
     override func setUp() {
         super.setUp()
         suiteName = "VoiceCapabilityTests.\(UUID().uuidString)"

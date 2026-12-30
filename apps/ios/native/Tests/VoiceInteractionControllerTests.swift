@@ -49,15 +49,76 @@ final class VoiceInteractionControllerTests: XCTestCase {
         var transcript: String?
 
         controller.startDictation { transcript = $0 }
+        XCTAssertTrue(controller.showsDictationBar, "The recorder replaces the toolbar immediately on tap")
         await settle()
         XCTAssertEqual(controller.phase, .listening)
+        XCTAssertTrue(controller.showsDictationBar)
+        XCTAssertTrue(controller.inputMeter === session.inputMeter)
+        XCTAssertFalse(controller.orbEnabled)
 
         controller.finishListening()
+        XCTAssertTrue(controller.showsDictationBar)
+        XCTAssertEqual(controller.capturePhase, .finishing)
         await settle()
 
         XCTAssertEqual(transcript, "hello world")
         XCTAssertFalse(controller.isPresented)
         XCTAssertEqual(controller.capturePhase, .idle)
+        XCTAssertFalse(controller.showsDictationBar)
+        XCTAssertNil(controller.inputMeter)
+    }
+
+    func testWaveformClampsDecaysAndKeepsOnlyRecentSamples() {
+        let meter = VoiceInputMeter()
+        meter.append(rms: 0.004, at: 1)
+        meter.append(rms: 0.034, at: 2)
+        meter.append(rms: 1, at: 3)
+        let values = meter.history(count: 3)
+        XCTAssertEqual(values[0], 0)
+        XCTAssertEqual(values[1], 0.5, accuracy: 0.001)
+        XCTAssertEqual(values[2], 1)
+        XCTAssertEqual(meter.level(at: 3), 1)
+        XCTAssertLessThan(meter.level(at: 4), 0.001)
+        for _ in 0..<160 { meter.append(rms: .nan) }
+        XCTAssertEqual(meter.history(count: 1_000), Array(repeating: 0, count: 160))
+        meter.append(pcm16LE: Data([0, 128, 0, 128]))
+        meter.append(pcm16LE: Data([0, 0, 0, 0]))
+        XCTAssertEqual(meter.history(count: 2), [1, 0])
+    }
+
+    func testInputDeadlineFinishesOnlyTheCurrentCapture() async throws {
+        let first = ControllerVoiceSession(transcript: "discarded")
+        let second = ControllerVoiceSession(transcript: "draft")
+        let controller = makeController(sessions: [first, second], captureLimit: .milliseconds(100))
+        var draft: String?
+        controller.startDictation { _ in XCTFail("cancelled dictation") }
+        await settle()
+        XCTAssertTrue(controller.inputMeter === first.inputMeter)
+        controller.cancelDictation()
+        await settle()
+        controller.startDictation { draft = $0 }
+        await settle()
+        XCTAssertTrue(controller.inputMeter === second.inputMeter)
+        try await Task.sleep(for: .milliseconds(250))
+        XCTAssertEqual(draft, "draft")
+        XCTAssertEqual(first.finishCalls, 0)
+        XCTAssertEqual(second.finishCalls, 1)
+        XCTAssertFalse(controller.isPresented)
+    }
+
+    func testAgentFlowDeadlineSubmitsOneTurnWithoutDictationBar() async throws {
+        let capture = ControllerVoiceSession(transcript: "voice prompt")
+        let source = ControllerConversationSource()
+        let controller = makeController(sessions: [capture], captureLimit: .zero)
+        controller.startFlow(source: source)
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(capture.finishCalls, 1)
+        XCTAssertEqual(source.sentTexts, ["voice prompt"])
+        XCTAssertFalse(controller.showsDictationBar)
+        XCTAssertEqual(controller.phase, .thinking)
+        XCTAssertTrue(controller.orbEnabled)
+        controller.close()
+        await settle()
     }
 
     func testOldTranscriptCannotStopAnotherReadAloud() async {
@@ -150,6 +211,76 @@ final class VoiceInteractionControllerTests: XCTestCase {
         XCTAssertEqual(player.requests.map(\.text), ["agent reply"])
         XCTAssertEqual(controller.phase, .listening)
         XCTAssertEqual(second.transcribeCalls, 1)
+    }
+
+    func testDictationAndGlobalFlowStayWithChatAfterSelectingCode() async throws {
+        try await assertVoiceOwnership(from: .chat, to: .code)
+    }
+
+    func testDictationAndGlobalFlowStayWithCodeAfterSelectingChat() async throws {
+        try await assertVoiceOwnership(from: .code, to: .chat)
+    }
+
+    private func assertVoiceOwnership(from original: SessionMode, to destination: SessionMode) async throws {
+        let lane = VoiceInteractionOwnership()
+        let first = ControllerConversationSource(sessionMode: original)
+        let second = ControllerConversationSource(sessionMode: destination)
+        let dictation = ControllerVoiceSession(transcript: "draft for A")
+        let capture = ControllerVoiceSession(transcript: "for A")
+        let next = ControllerVoiceSession(transcript: "must stay paused")
+        let voice = makeController(sessions: [dictation, capture, next], ownership: lane)
+        let other = makeController(sessions: [], ownership: lane)
+        let host = SessionHost()
+        let a = try host.retain(source: first, scope: .global, mode: original, sessionID: "A",
+                                workspace: "/a", draft: "", voice: voice)
+        let b = try host.retain(source: second, scope: .global, mode: destination, sessionID: "B",
+                                workspace: "/b", draft: "untouched", voice: other)
+        host.select(a)
+        voice.startDictation { a.draft = $0 }
+        XCTAssertTrue(voice.showsDictationBar)
+        XCTAssertNil(host.presentedFlow)
+        await settle()
+        voice.handleContextChange(keepingFlowPresented: true)
+        host.select(b)
+        voice.finishListening()
+        await settle(30)
+        XCTAssertEqual(a.draft, "draft for A")
+        XCTAssertEqual(b.draft, "untouched")
+        XCTAssertTrue(first.sentTexts.isEmpty)
+        XCTAssertTrue(second.sentTexts.isEmpty)
+
+        host.select(a)
+        let ownerLabel = original.title + " · Project A · Session A"
+        voice.startFlow(source: first, ownerLabel: ownerLabel)
+        await settle()
+        voice.handleContextChange(keepingFlowPresented: true)
+        host.select(b)
+        XCTAssertTrue(host.presentedFlow === voice)
+        XCTAssertEqual(host.presentedFlow?.flowOwnerLabel, ownerLabel)
+        host.presentedFlow?.handleOrbTap()
+        await settle(30)
+        XCTAssertEqual(first.sentTexts, ["for A"])
+        XCTAssertTrue(second.sentTexts.isEmpty)
+        XCTAssertTrue(host.presentedFlow === voice)
+        host.setScenePhase(.background)
+        host.setScenePhase(.active)
+        await settle(30)
+        XCTAssertEqual(voice.phase, .paused)
+        XCTAssertEqual(next.transcribeCalls, 0)
+        host.presentedFlow?.close()
+        await settle()
+        XCTAssertNil(host.presentedFlow)
+        XCTAssertEqual(second.cancelCalls, 0)
+    }
+
+    func testGlobalPanelDragIsClampedToAvailableArea() {
+        let panel = CGSize(width: 320, height: 84)
+        let bounds = CGSize(width: 400, height: 600)
+        XCTAssertEqual(GlobalVoiceFlowPanel.clamped(CGSize(width: 90, height: -50), panel: panel, within: bounds),
+                       CGSize(width: 40, height: 0))
+        XCTAssertEqual(GlobalVoiceFlowPanel.clamped(CGSize(width: -70, height: 900), panel: panel, within: bounds),
+                       CGSize(width: -40, height: 516))
+        XCTAssertEqual(GlobalVoiceFlowPanel.clamped(CGSize(width: 100, height: 80), panel: panel, within: .zero), .zero)
     }
 
     func testContextNavigationDoesNotCancelSubmittedFlowTurn() async {
@@ -948,6 +1079,7 @@ final class VoiceInteractionControllerTests: XCTestCase {
         for phase in [IOSRealtimeAudioPhase.listening, .thinking, .speaking] {
             realtime.onStateChange?(phase, "", nil)
             XCTAssertTrue(controller.handsFree)
+            XCTAssertFalse(controller.orbEnabled)
             controller.handleOrbTap()
         }
         await settle()
@@ -955,6 +1087,31 @@ final class VoiceInteractionControllerTests: XCTestCase {
         XCTAssertEqual(realtime.startCalls, 1)
         controller.close()
         await settle()
+    }
+
+    func testTurnBasedRealtimeIgnoresInputDeadlineAndDisablesProcessingTaps() async {
+        let realtime = ControlledRealtimeSession()
+        let source = ControllerConversationSource()
+        let controller = makeController(sessions: [], realtimeSession: realtime, captureLimit: .zero)
+        controller.startFlow(source: source)
+        realtime.startGate.release()
+        await settle(30)
+        XCTAssertTrue(controller.inputMeter === realtime.inputMeter)
+        XCTAssertFalse(controller.showsDictationBar)
+        XCTAssertTrue(controller.orbEnabled)
+        XCTAssertEqual(realtime.manualActions, 0)
+        controller.handleOrbTap()
+        XCTAssertEqual(realtime.manualActions, 1)
+        for phase in [IOSRealtimeAudioPhase.thinking, .speaking] {
+            realtime.onStateChange?(phase, "", nil)
+            XCTAssertFalse(controller.orbEnabled)
+            controller.handleOrbTap()
+        }
+        await settle()
+        XCTAssertEqual(realtime.manualActions, 1)
+        controller.close()
+        await settle()
+        XCTAssertNil(controller.inputMeter)
     }
 
     func testNavigationAfterSpontaneousRealtimeEndReleasesAudio() async {
@@ -1342,6 +1499,31 @@ final class VoiceInteractionControllerTests: XCTestCase {
         voiceB.cancelDictation()
     }
 
+    func testBackgroundRevokesGlobalFlowWaitingForAutomaticSpeechToStop() async throws {
+        let lane = VoiceInteractionOwnership()
+        let player = GatedAutomaticSpeechPlayer()
+        let source = ControllerConversationSource()
+        let voice = makeController(sessions: [], player: player, autoPlay: true, ownership: lane)
+        let capture = ControllerVoiceSession(transcript: "must not start")
+        let flow = makeController(sessions: [capture], player: player, ownership: lane)
+        let tokenValue = await source.send("A")
+        let token = try XCTUnwrap(tokenValue)
+        voice.registerAutomaticPlaybackCandidate(token)
+        source.complete(token: token, text: "reply")
+        voice.handleTurnCompletion(try XCTUnwrap(source.model.turnCompletion))
+        await settle()
+        flow.startFlow(source: ControllerConversationSource())
+        await settle()
+        XCTAssertTrue(player.stopStarted)
+        XCTAssertTrue(flow.hasOwnedAudio)
+        flow.handleContextChange(keepingFlowPresented: true)
+        flow.handleBackground()
+        player.finishStop()
+        await settle(50)
+        XCTAssertEqual(capture.transcribeCalls, 0)
+        XCTAssertFalse(flow.isPresented)
+    }
+
     func testAutomaticReplyWaitsUntilAnotherOwnersCaptureFinishes() async throws {
         let ownership = VoiceInteractionOwnership()
         let playerA = RecordingSpeechPlayer()
@@ -1513,7 +1695,8 @@ final class VoiceInteractionControllerTests: XCTestCase {
         duplex: Bool = false,
         autoPlay: Bool = false,
         ownership: VoiceInteractionOwnership? = nil,
-        previewPlayback: VoicePreviewPlayback? = nil
+        previewPlayback: VoicePreviewPlayback? = nil,
+        captureLimit: Duration? = nil
     ) -> VoiceInteractionController {
         let factory = ControllerVoiceSessionFactory(sessions: sessions)
         let capture = VoiceCapture(makeSession: { factory.next() })
@@ -1556,7 +1739,8 @@ final class VoiceInteractionControllerTests: XCTestCase {
             permissionRequester: permissionRequester,
             realtimeSession: realtimeSession,
             realtimeReadinessOverride: selectedRealtimeReadiness,
-            loopDelay: .zero
+            loopDelay: .zero,
+            captureLimitOverride: captureLimit
         )
     }
 
@@ -1580,6 +1764,7 @@ private final class VoiceStartupGate {
 
 @MainActor
 private final class ControlledRealtimeSession: VoiceRealtimeControlling {
+    let inputMeter: VoiceInputMeter? = VoiceInputMeter()
     let startGate = VoiceStartupGate()
     var isActive = false
     var isAttached = true
@@ -1628,6 +1813,7 @@ private final class ControllerVoiceSessionFactory {
 
 @MainActor
 private final class ControllerVoiceSession: VoiceTranscriptionSession {
+    let inputMeter: VoiceInputMeter? = VoiceInputMeter()
     private let transcript: String
     private let ignoresCancellation: Bool
     private let automaticallyFinishesWhenEndpointingEnabled: Bool
@@ -2123,7 +2309,7 @@ private final class ControllerConversationSource: ConversationSource {
     }
 
     let model = ConversationModel()
-    let sessionMode: SessionMode = .code
+    let sessionMode: SessionMode
     var voiceAudioOwner: IOSAudioOwner?
     private(set) var sentTexts: [String] = []
     private(set) var lastToken: ConversationTurnToken?
@@ -2132,8 +2318,9 @@ private final class ControllerConversationSource: ConversationSource {
     private var nextTurnID: UInt64 = 1
     private var cancellationFailuresRemaining: Int
 
-    init(cancellationFailuresRemaining: Int = 0) {
+    init(cancellationFailuresRemaining: Int = 0, sessionMode: SessionMode = .code) {
         self.cancellationFailuresRemaining = cancellationFailuresRemaining
+        self.sessionMode = sessionMode
     }
 
     func startNewConversation() {

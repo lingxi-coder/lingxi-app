@@ -1,5 +1,6 @@
 package com.lingxi.code.settings
 
+import com.lingxi.code.voice.VoiceInputLimit
 import com.lingxi.code.voice.audio.AudioConfigurationV4
 import com.lingxi.code.voice.audio.AudioReadiness
 import com.lingxi.code.voice.audio.AudioRecognitionPreference
@@ -13,6 +14,14 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class VoiceSettingsContractTest {
+    @Test
+    fun listeningLimitMatchesDesktopAndRejectsUnknownPreferences() {
+        val supported = listOf(15, 30, 60, 120, 180, 300, 600)
+        assertEquals(supported, VoiceInputLimit.options)
+        supported.forEach { assertEquals(it, VoiceInputLimit.normalized(it)) }
+        listOf(-1, 0, 61, Int.MAX_VALUE).forEach { assertEquals(600, VoiceInputLimit.normalized(it)) }
+    }
+
 
     @Test
     fun automaticRecognitionUsesSystemWhenAvailableEvenWithOfflineModelsInstalled() {

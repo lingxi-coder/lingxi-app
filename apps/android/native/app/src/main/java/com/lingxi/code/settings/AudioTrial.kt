@@ -8,19 +8,24 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.lingxi.code.components.LXIcon
 import com.lingxi.code.components.LXIconName
 import com.lingxi.code.theme.LingXiTheme
+import com.lingxi.code.theme.LXRadius
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import com.lingxi.code.R
+import com.lingxi.code.voice.DictationWaveform
+import com.lingxi.code.voice.voiceLevelStream
 import com.lingxi.code.voice.audio.*
 import java.util.UUID
 import kotlinx.coroutines.*
@@ -36,6 +41,9 @@ internal class AudioTrial(
         private set
     var result by mutableStateOf<Pair<Boolean, String>?>(null)
         private set
+    val levels = voiceLevelStream()
+    var recognizing by mutableStateOf(false)
+        private set
     private var job: Job? = null
 
     fun permissionDenied() {
@@ -50,6 +58,7 @@ internal class AudioTrial(
     fun start(input: Boolean) {
         if (active != null) return
         result = null
+        recognizing = false
         active = input
         val owner = AudioOwnerKey.ui("settings-trial-" + UUID.randomUUID())
         job = scope.launch {
@@ -87,6 +96,7 @@ internal class AudioTrial(
         val closed = CompletableDeferred<Unit>()
         val value = CompletableDeferred<String>()
         val callbacks = object : RealtimeSpeechCallbacks {
+            override fun onInputLevel(level: Float) { levels.tryEmit(level) }
             override fun onFinal(text: String) { value.complete(text.trim()) }
             override fun onError(code: String, message: String, retriable: Boolean) {
                 value.completeExceptionally(IllegalStateException(code))
@@ -95,7 +105,10 @@ internal class AudioTrial(
         }
         val session = AndroidAudioServiceProvider.openRealtimeListen(context, owner, null, callbacks, config, revision)
         try {
-            if (withTimeoutOrNull(5_000L) { closed.await() } == null) session.stop()
+            if (withTimeoutOrNull(5_000L) { closed.await() } == null) {
+                recognizing = true
+                session.stop()
+            }
             check(withTimeoutOrNull(15_000L) { closed.await() } != null)
             return if (value.isCompleted) value.await() else ""
         } finally {
@@ -129,11 +142,12 @@ internal fun AudioTrialRow(trial: AudioTrial, input: Boolean, source: AudioSourc
     val cloud = source == AudioSource.PROVIDER
     val running = trial.active == input
     val label = when {
+        running && input -> R.string.common_cancel
         running -> R.string.composer_stop
         input && cloud -> R.string.audio_try_cloud
         input -> R.string.audio_try_input
         cloud -> R.string.audio_preview_cloud
-        else -> R.string.voice_play_sample
+        else -> R.string.voice_preview
     }
     val notice = when {
         cloud && input -> R.string.audio_cloud_input_notice
@@ -142,12 +156,20 @@ internal fun AudioTrialRow(trial: AudioTrial, input: Boolean, source: AudioSourc
         source == AudioSource.OFFLINE -> R.string.audio_test_local
         else -> R.string.audio_system_notice
     }
-    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
+    val t = LingXiTheme.palette
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)) {
         notice?.let {
-            Text(stringResource(it), style = MaterialTheme.typography.bodySmall, color = LingXiTheme.palette.text2,
-                modifier = Modifier.padding(top = 6.dp))
+            Text(stringResource(it), style = MaterialTheme.typography.bodySmall, color = t.text2)
         }
-        TextButton(
+        if (running && input) {
+            if (trial.recognizing) {
+                Text(stringResource(R.string.voice_status_recognizing), style = MaterialTheme.typography.bodySmall, color = t.text2)
+            } else {
+                DictationWaveform(trial.levels, Modifier.fillMaxWidth())
+            }
+        }
+        FilledTonalButton(
             enabled = running || (!blocked && trial.active == null),
             onClick = {
                 if (running) trial.stop()
@@ -157,17 +179,20 @@ internal fun AudioTrialRow(trial: AudioTrial, input: Boolean, source: AudioSourc
                     permission.launch(Manifest.permission.RECORD_AUDIO)
                 } else trial.start(input)
             },
-            contentPadding = PaddingValues(vertical = 8.dp),
-            modifier = Modifier.heightIn(min = 48.dp),
+            shape = LXRadius.field,
+            colors = ButtonDefaults.filledTonalButtonColors(
+                containerColor = if (running) t.surfaceActive else t.selection,
+                contentColor = if (running) t.text else t.accent,
+            ),
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
         ) {
             LXIcon(if (running) LXIconName.X else if (input) LXIconName.Mic else LXIconName.Play,
-                size = 18.dp, color = androidx.compose.material3.LocalContentColor.current)
+                size = 18.dp, color = LocalContentColor.current)
             Spacer(Modifier.width(8.dp))
             Text(stringResource(label))
         }
         trial.result?.takeIf { it.first == input }?.let {
-            Text(it.second, style = MaterialTheme.typography.bodyMedium, color = LingXiTheme.palette.text,
-                modifier = Modifier.padding(bottom = 8.dp))
+            Text(it.second, style = MaterialTheme.typography.bodyMedium, color = t.text)
         }
     }
 }

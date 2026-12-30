@@ -315,14 +315,10 @@ struct ChatView: View {
                         .padding(.horizontal, 14).padding(.vertical, 6)
                         .accessibilityIdentifier("conversation.retry-authoring-binding")
                 }
-                if let guidance = AudioSetupGuidance.forPhase(voiceInteraction.phase, message: voiceInteraction.statusDetail, realtime: voiceInteraction.usesRealtimeConversation) {
-                    AudioSetupBanner(guidance: guidance, onConfigure: onOpenVoiceSettings, onDismiss: voiceInteraction.close, accountName: voiceInteraction.quotaAccountName)
-                } else if voiceInteraction.isPresented {
-                    InlineVoicePanel(
-                        controller: voiceInteraction,
-                        onConfigure: onOpenVoiceSettings,
-                        ownerLabel: voiceInteraction.flowOwnerLabel
-                    )
+                if voiceInteraction.isPresented {
+                    if !(voiceEventsManagedByHost && voiceInteraction.mode == .flow) && !voiceInteraction.showsDictationBar {
+                        VoiceStatusPanel(controller: voiceInteraction, onConfigure: onOpenVoiceSettings)
+                    }
                 } else if source.hasActiveRealtimeAudio {
                     HStack {
                         ProgressView()
@@ -456,6 +452,8 @@ struct ChatView: View {
                          recordingEngine: source.isTemporaryConversation ? nil : source as? EngineConversationSource,
                          voiceCapturePhase: voiceInteraction.capturePhase,
                          voiceInteractionMode: voiceInteraction.mode,
+                         voiceInputMeter: voiceInteraction.inputMeter,
+                         showsDictationBar: voiceInteraction.showsDictationBar,
                          modelOpen: $modelPickerOpen,
                          controlsOpen: $permissionSheetOpen,
                          showsPermissionChip: true)
@@ -528,7 +526,7 @@ struct ChatView: View {
             Task { try? await source.submitEngineCommand(.refreshProviderCatalog(trigger: offline ? "network_lost" : "network_restored")) }
         }
         .animation(.easeOut(duration: 0.25), value: connectivity.isOffline)
-        .animation(.spring(response: 0.3, dampingFraction: 0.86), value: voiceInteraction.isPresented)
+        .animation(reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 1), value: voiceInteraction.mode == .flow)
         .onAppear {
             voiceInteraction.handleContextRestored()
             // SHIP-BLOCKER #2: build the engine eagerly so its real model catalog
@@ -571,7 +569,7 @@ struct ChatView: View {
         }
         .onDisappear {
             reportSuggestionContext(focus: "blurred")
-            voiceInteraction.handleContextChange()
+            voiceInteraction.handleContextChange(keepingFlowPresented: voiceEventsManagedByHost)
         }
         .onReceive(convo.turnSpeechUpdates) { update in
             if !voiceEventsManagedByHost { voiceInteraction.handleTurnSpeechUpdate(update) }
@@ -1372,11 +1370,25 @@ struct ChatView: View {
     // MARK: capability affordances (mirror Android RootScreen)
 
     /// Mic press past the 0.6s threshold opens the microphone immediately and
-    /// presents the compact capture overlay. Duplicate delivery is ignored.
-    private func startVoiceHold() {
+    /// presents the waveform in the composer toolbar.
+    private func startVoiceHold(_ selection: Composer.DictationSelection) {
+        guard let revision = draftRevision() else { return }
+        let target = PromptSuggestionDraftSource.DictationTarget(
+            draft: draft, revision: revision, selection: selection.range)
+        // Retain the initiating owner's bindings even when another chat opens.
+        let text = $draft
+        let units = draftSourceCodeUnitsBinding
+        let currentRevision = draftRevision
         captureStatus = nil
         composerFocused = false
-        voiceInteraction.startDictation(audioOwner: source.voiceAudioOwner, onTranscript: appendVoiceTranscript)
+        voiceInteraction.startDictation(audioOwner: source.voiceAudioOwner) { transcript in
+            guard let revision = currentRevision(), !transcript.isEmpty else { return }
+            let updated = target.inserting(transcript, into: text.wrappedValue, revision: revision,
+                                           sourceCodeUnits: units.wrappedValue)
+            text.wrappedValue = updated.text
+            units.wrappedValue = updated.sourceCodeUnits
+            selection.update(updated.text, NSRange(location: updated.caret, length: 0))
+        }
     }
 
     /// Finger lift ends the request that has been recording since press-down;
@@ -1387,10 +1399,11 @@ struct ChatView: View {
 
     /// Android exposes ordinary recording and Flow Mode as separate controls.
     /// A tap on the microphone toggles the same capture used by press-and-hold.
-    private func toggleVoiceCapture() {
+    private func toggleVoiceCapture(_ selection: Composer.DictationSelection) {
         switch voiceInteraction.capturePhase {
         case .idle:
-            startVoiceHold()
+            if voiceInteraction.showsDictationBar { endVoiceHold() }
+            else { startVoiceHold(selection) }
         case .listening:
             endVoiceHold()
         case .finishing:
@@ -1403,7 +1416,8 @@ struct ChatView: View {
         guard !convo.sessionTransitionPending else { return }
         cancelVoiceHold()
         composerFocused = false
-        let owner = [projectName ?? workspaceName, sessionTitle].filter { !$0.isEmpty }.joined(separator: " · ")
+        let owner = [displayedSessionMode.title, projectName ?? workspaceName, sessionTitle]
+            .filter { !$0.isEmpty }.joined(separator: " · ")
         voiceInteraction.startFlow(source: source, ownerLabel: owner, onRejectedTranscript: appendVoiceTranscript)
     }
 

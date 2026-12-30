@@ -374,7 +374,8 @@ final class IOSAudioService: VoiceSpeechPlaying, VoiceBargeInRecognizing {
         _ request: IOSAudioOperationRequest,
         configurationSnapshot pinnedSnapshot: AudioConfigurationSnapshot? = nil,
         automaticEndpointAfterSilence: Duration? = nil,
-        routeResolution pinnedRoute: AudioRouteResolution? = nil
+        routeResolution pinnedRoute: AudioRouteResolution? = nil,
+        inputMeter: VoiceInputMeter? = nil
     ) async -> IOSAudioOperationResult {
         if Task.isCancelled {
             if Self.isValidIdentity(request.identity), request.identity.serviceEpoch == serviceEpoch {
@@ -426,7 +427,8 @@ final class IOSAudioService: VoiceSpeechPlaying, VoiceBargeInRecognizing {
                 request,
                 configurationSnapshot: operationSnapshot,
                 automaticEndpointAfterSilence: automaticEndpointAfterSilence,
-                routeResolution: pinnedRoute
+                routeResolution: pinnedRoute,
+                inputMeter: inputMeter
             )
             await self.completeOperation(request.identity, result: result)
         }
@@ -981,6 +983,7 @@ final class IOSAudioService: VoiceSpeechPlaying, VoiceBargeInRecognizing {
         automaticEndpointAfterSilence: Duration?,
         configurationSnapshot: AudioConfigurationSnapshot,
         audioOwner: IOSAudioOwner?,
+        inputMeter: VoiceInputMeter? = nil,
         isFinished: @MainActor () -> Bool = { false }
     ) async throws -> String {
         // A press may have ended before this task ran or while provider admission was in flight.
@@ -1010,7 +1013,8 @@ final class IOSAudioService: VoiceSpeechPlaying, VoiceBargeInRecognizing {
                 identity: identity, owner: owner, initiator: nil, timeoutBudgetMs: cloud.captureBudgetMs(60_000),
                 maxPayloadBytes: maximumPayloadBytes ?? maxAudioPayloadBytes(),
                 operation: .capture(sampleRateHz: 16_000, format: "wav")
-            ), configurationSnapshot: configurationSnapshot, automaticEndpointAfterSilence: automaticEndpointAfterSilence)
+            ), configurationSnapshot: configurationSnapshot, automaticEndpointAfterSilence: automaticEndpointAfterSilence,
+               inputMeter: inputMeter)
             switch result {
             case let .failed(error) where error.kind == .noSpeech: return ""
             case let .recording(data, mimeType):
@@ -1033,7 +1037,8 @@ final class IOSAudioService: VoiceSpeechPlaying, VoiceBargeInRecognizing {
         let result = await execute(
             request,
             configurationSnapshot: configurationSnapshot,
-            automaticEndpointAfterSilence: automaticEndpointAfterSilence
+            automaticEndpointAfterSilence: automaticEndpointAfterSilence,
+            inputMeter: inputMeter
         )
         switch result {
         case let .transcript(text, _, _): return text
@@ -1369,7 +1374,8 @@ final class IOSAudioService: VoiceSpeechPlaying, VoiceBargeInRecognizing {
         _ request: IOSAudioOperationRequest,
         configurationSnapshot pinnedSnapshot: AudioConfigurationSnapshot?,
         automaticEndpointAfterSilence: Duration?,
-        routeResolution pinnedRoute: AudioRouteResolution?
+        routeResolution pinnedRoute: AudioRouteResolution?,
+        inputMeter: VoiceInputMeter?
     ) async -> IOSAudioOperationResult {
         do {
             try Task.checkCancellation()
@@ -1394,7 +1400,8 @@ final class IOSAudioService: VoiceSpeechPlaying, VoiceBargeInRecognizing {
 
             case let .capture(sampleRateHz, format):
                 if finishedCaptures.contains(request.identity) { throw AudioServiceFailure.noSpeech }
-                let recording = try await captureOwned(request, sampleRateHz: sampleRateHz, format: format, automaticEndpointAfterSilence: automaticEndpointAfterSilence)
+                let recording = try await captureOwned(request, sampleRateHz: sampleRateHz, format: format,
+                                                       automaticEndpointAfterSilence: automaticEndpointAfterSilence, inputMeter: inputMeter)
                 return .recording(data: recording.audioBytes, mimeType: recording.mimeType)
 
             case let .play(pcm, sampleRateHz):
@@ -1502,6 +1509,7 @@ final class IOSAudioService: VoiceSpeechPlaying, VoiceBargeInRecognizing {
                     configurationSnapshot: snapshot,
                     maximumPayloadBytes: request.maxPayloadBytes,
                     audioSessionPurpose: Self.recognitionSessionPurpose(for: request.owner),
+                    inputMeter: inputMeter,
                     routeResolutionChanged: { [weak self] changedRoute in
                         self?.recordRouteResolution(changedRoute, for: request.identity, phase: "running")
                     }
@@ -1681,7 +1689,8 @@ final class IOSAudioService: VoiceSpeechPlaying, VoiceBargeInRecognizing {
         }
     }
 
-    private func captureOwned(_ request: IOSAudioOperationRequest, sampleRateHz: UInt32, format: String, automaticEndpointAfterSilence: Duration?) async throws -> IOSAudioRecording {
+    private func captureOwned(_ request: IOSAudioOperationRequest, sampleRateHz: UInt32, format: String,
+                              automaticEndpointAfterSilence: Duration?, inputMeter: VoiceInputMeter? = nil) async throws -> IOSAudioRecording {
                 try registerRecordingAttempt(request)
                 let handle = try await recorder.startRecordingOwned(
                     operationID: request.identity.recordingDriverKey,
@@ -1704,12 +1713,13 @@ final class IOSAudioService: VoiceSpeechPlaying, VoiceBargeInRecognizing {
                 do {
                     while recorder.isRecordingOwned(handle: handle, ownerID: request.ownerKey),
                           !finishedCaptures.contains(request.identity), ContinuousClock.now < deadline {
-                        if let silence = automaticEndpointAfterSilence {
-                            if let level = recorder.recordingLevel(handle: handle, ownerID: request.ownerKey), level > -35 {
-                                lastSpeech = .now
-                            }
-                            if let lastSpeech, lastSpeech.duration(to: .now) >= silence { break }
+                        if automaticEndpointAfterSilence != nil || inputMeter != nil,
+                           let level = recorder.recordingLevel(handle: handle, ownerID: request.ownerKey) {
+                            inputMeter?.append(rms: pow(10, level / 20))
+                            if level > -35 { lastSpeech = .now }
                         }
+                        if let silence = automaticEndpointAfterSilence, let lastSpeech,
+                           lastSpeech.duration(to: .now) >= silence { break }
                         try await Task.sleep(for: .milliseconds(40))
                     }
                     try Task.checkCancellation()

@@ -454,8 +454,10 @@ final class VoiceCapabilityModel {
                 detail: String(localized: "voice_lang_option_current \(effectiveLanguageLabel)")
             ),
             .init(id: "zh-CN", title: String(localized: "common_lang_zh_hans"), detail: nil),
+            .init(id: "zh-TW", title: Self.displayName(for: "zh-TW"), detail: nil),
             .init(id: "en-US", title: "English (US)", detail: nil),
             .init(id: "ja-JP", title: String(localized: "onboarding_voice_language_ja"), detail: nil),
+            .init(id: "ko-KR", title: Self.displayName(for: "ko-KR"), detail: nil),
         ]
     }
 

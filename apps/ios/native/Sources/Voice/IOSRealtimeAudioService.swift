@@ -97,6 +97,7 @@ final class IOSRealtimeAudioService {
     private var stopUnconfirmed = false
     private var retiringSession: IosRealtimeAudioSession?
     private var inputEnabled = false
+    private(set) var inputMeter: VoiceInputMeter?
     private var duplex = false
     private var supportsTruncation = false
     private var pendingPlaybackAcknowledgements = 0
@@ -240,6 +241,7 @@ final class IOSRealtimeAudioService {
         guard duplex || snapshot.configuration.conversation.interaction == "turn_based" else { throw AudioServiceFailure.unsupported }
         turnOwnership.resetAfterSessionEnd()
         caption = ""
+        inputMeter = VoiceInputMeter()
         terminalFailure = false
         errorMessage = nil
         update(.connecting)
@@ -367,6 +369,7 @@ final class IOSRealtimeAudioService {
 
     @discardableResult
     func stop(abort: Bool) async -> Bool {
+        inputMeter = nil
         if let flight = stopFlight { return await waitForStop(flight.id) }
         if terminalFailure && !isActive { return true }
         generation &+= 1
@@ -547,7 +550,10 @@ final class IOSRealtimeAudioService {
                             for try await pcm in input {
                                 guard let self, self.generation == expectedGeneration, !Task.isCancelled else { return }
                                 guard self.ensureCurrentRoute() else { return }
-                                if self.inputEnabled || (self.duplex && !self.closeAfterCurrentTurn), let session = self.session { try await session.sendAudio(pcm: pcm) }
+                                if self.inputEnabled || (self.duplex && !self.closeAfterCurrentTurn), let session = self.session {
+                                    self.inputMeter?.append(pcm16LE: pcm)
+                                    try await session.sendAudio(pcm: pcm)
+                                }
                             }
                         } catch is CancellationError {
                         } catch {

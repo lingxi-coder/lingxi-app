@@ -240,7 +240,7 @@ internal fun TeamComposer(
     Column(modifier.fillMaxWidth()) {
         val openVoiceSettings = LocalOpenVoiceSettings.current
         voice?.guidance?.let { AudioSetupBanner(it, onConfigure = openVoiceSettings, onDismiss = voice.dismiss, quotaLabel = voice.quotaLabel) }
-        if (voice?.listening == true) TeamVoiceListening()
+        if (voice?.listening == true) TeamVoiceListening(voice)
         if (people.isNotEmpty() || candidates.isNotEmpty()) {
             Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
                 Text(stringResource(R.string.teams_composer_mention_options), Modifier.semantics { heading() }, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)

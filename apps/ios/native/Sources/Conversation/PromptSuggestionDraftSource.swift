@@ -4,6 +4,38 @@ import Foundation
 /// `String` replaces isolated surrogates when displaying them, but an edit to a
 /// different range must not erase those untouched source units.
 enum PromptSuggestionDraftSource {
+    /// Capture the UTF-16 range before the microphone dismisses the keyboard.
+    /// A revision change also catches edits that restore the original text.
+    struct DictationTarget {
+        let draft: String
+        let revision: UInt64
+        let selection: NSRange?
+
+        func inserting(_ transcript: String, into current: String, revision currentRevision: UInt64,
+                       sourceCodeUnits: [UInt16]?) -> (text: String, sourceCodeUnits: [UInt16]?, caret: Int) {
+            guard currentRevision == revision, current.utf16.elementsEqual(draft.utf16),
+                  let selection, selection.location >= 0, selection.length >= 0,
+                  selection.location <= current.utf16.count,
+                  selection.length <= current.utf16.count - selection.location,
+                  let range = Range(selection, in: current),
+                  range.lowerBound.samePosition(in: current) != nil,
+                  range.upperBound.samePosition(in: current) != nil else {
+                let result = PromptSuggestionDraftSource.appendingTranscript(
+                    transcript, to: current, sourceCodeUnits: sourceCodeUnits)
+                return (result.text, result.sourceCodeUnits, result.text.utf16.count)
+            }
+
+            let displayed = Array(current.utf16)
+            let source = sourceCodeUnits.flatMap {
+                PromptSuggestionDraftSource.displayCodeUnits(for: $0) == displayed ? $0 : nil
+            }
+            var updated = source ?? displayed
+            updated.replaceSubrange(selection.location..<NSMaxRange(selection), with: transcript.utf16)
+            return (String(decoding: updated, as: UTF16.self), source == nil ? nil : updated,
+                    selection.location + transcript.utf16.count)
+        }
+    }
+
     /// Voice capture can finish after the composer disappears, when its edit
     /// observer is no longer available to update the original UTF-16 units.
     static func appendingTranscript(

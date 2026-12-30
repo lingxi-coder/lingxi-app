@@ -25,8 +25,9 @@ final class NativeStyleUITests: XCTestCase {
             let voice = app.buttons["settings.group.voice"].firstMatch
             XCTAssertTrue(voice.waitForExistence(timeout: 8))
             voice.tap()
-            let sources = app.buttons.matching(NSPredicate(format: "label == %@", "Source"))
-            XCTAssertTrue(sources.firstMatch.waitForExistence(timeout: 8))
+            XCTAssertTrue(app.buttons["voice.recognition-source"].waitForExistence(timeout: 8))
+            XCTAssertTrue(app.buttons["voice.input-limit"].exists)
+            XCTAssertTrue(app.buttons["voice.try-input"].exists)
             capture(app, "Voice-input-\(theme)")
 
             let increase = app.buttons["voice.rate.increase"]

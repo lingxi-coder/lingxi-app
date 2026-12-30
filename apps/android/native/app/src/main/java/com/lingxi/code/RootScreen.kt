@@ -159,10 +159,12 @@ import com.lingxi.code.model.Role
 import com.lingxi.code.model.sessionCatalogStrings
 import com.lingxi.code.voice.FlowModeOverlay
 import com.lingxi.code.voice.rememberFlowVoiceController
-import com.lingxi.code.voice.VoiceFlowOverlay
+import com.lingxi.code.voice.DictationSession
+import com.lingxi.code.voice.VoiceCapturePhase
 import com.lingxi.code.voice.cancelActiveHeldVoiceSession
 import com.lingxi.code.voice.rememberVoiceCapture
 import com.lingxi.code.voice.setupGuidance
+import com.lingxi.code.voice.flowSetupGuidance
 import com.lingxi.code.settings.noticeRoutes
 import com.lingxi.code.settings.rememberVoiceNotices
 import com.lingxi.code.settings.quotaLabel
@@ -296,6 +298,7 @@ internal fun RootScreen(
     isDark: Boolean,
     tabState: com.lingxi.code.tabs.TabShellState = com.lingxi.code.tabs.rememberTabShellState(),
     modifier: Modifier = Modifier,
+    globalFlow: com.lingxi.code.voice.GlobalFlowHost? = null,
     onOpenSettings: () -> Unit = {},
     /** The drawer's account row: Settings / Account, with Back returning to Chats. */
     onOpenModelSettings: () -> Unit = {},
@@ -457,6 +460,7 @@ internal fun RootScreen(
     var restoredModeSessionKey by rememberSaveable { mutableStateOf<String?>(null) }
     var drawerBootstrapComplete by remember { mutableStateOf(false) }
     var voiceCaptureOwner by remember { mutableStateOf<ChatViewModel?>(null) }
+    var voiceGestureOwner by remember { mutableStateOf<ChatViewModel?>(null) }
     val voiceSpeechPlayer = remember(chatViewModel) {
         if (viewModel == null) sessionHost.speechPlayer(chatViewModel) else VoiceSpeechPlayer(appContext)
     }
@@ -902,18 +906,16 @@ internal fun RootScreen(
     }
     LaunchedEffect(activeSessionMode) { tabState.conversationModeChanged(activeSessionMode) }
 
-    // Voice-flow overlay visibility, hoisted here (the Android analog of the iOS
-    // RootView's `voiceActive` flag): the composer's mic long-press flips it on,
-    // releasing the held finger flips it off. The overlay renders above the
-    // drawer + conversation.
+    // A held or tapped mic belongs to the initiating conversation until finalization.
     var voiceActive by remember { mutableStateOf(false) }
     val captureState by com.lingxi.code.voice.VoiceCaptureStore.state.collectAsState()
     var captureRoute by remember { mutableStateOf<VoiceNoticeKey?>(null) }
 
     // Flow has a dedicated button. Tapping or holding the mic starts dictation.
-    var flowActive by remember(chatViewModel) {
+    val flowVisibility = remember(chatViewModel) {
         if (viewModel == null) sessionHost.flowVisibleState(chatViewModel) else mutableStateOf(false)
     }
+    var flowActive by flowVisibility
     var appInForeground by remember {
         mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
     }
@@ -940,13 +942,27 @@ internal fun RootScreen(
                     if (viewModel == null) sessionHost.setAutomaticSpeechForeground(true)
                     chatViewModel.sideChats.resumeForeground()
                 }
+                Lifecycle.Event.ON_PAUSE -> {
+                    appInForeground = false
+                    flowVoiceController.onForegroundLost()
+                    sessionHost.visibleFlow()?.controller?.takeUnless { it === flowVoiceController }?.onForegroundLost()
+                    if (voiceCaptureOwner != null) {
+                        cancelActiveHeldVoiceSession()
+                        voiceCaptureOwner = null
+                        voiceGestureOwner = null
+                        voiceActive = false
+                    }
+                }
                 Lifecycle.Event.ON_STOP -> {
                     chatViewModel.sideChats.cancelCurrentTurns()
                     appInForeground = false
                     if (viewModel == null) sessionHost.setAutomaticSpeechForeground(false)
                     catalogLifecycleScope.launch { runCatching { chatViewModel.engineSource.value.submitClientCommand(ClientCommand.RefreshProviderCatalog("background")) } }
                     flowVoiceController.pause()
+                    sessionHost.visibleFlow()?.controller?.takeUnless { it === flowVoiceController }?.pause()
                     cancelActiveHeldVoiceSession()
+                    voiceCaptureOwner = null
+                    voiceGestureOwner = null
                     scope.launch { runCatching { AndroidAudioServiceProvider.invalidate(context) } }
                     // Keep Flow Mode open but paused. Returning to the app shows
                     // the latest assistant result; another explicit tap is
@@ -1018,7 +1034,7 @@ internal fun RootScreen(
     var draft by draftCell
     val visualizationHost = currentEngineSource.visualizationHost
     var voiceDraftBase by remember { mutableStateOf("") }
-    var voiceGestureOwner by remember { mutableStateOf<ChatViewModel?>(null) }
+    var voiceSelection by remember { mutableStateOf(androidx.compose.ui.text.TextRange.Zero) }
     LaunchedEffect(captureState.phase, captureState.errorMessage, inputRoute.key, inputRoute.exhausted) {
         if (voiceCaptureOwner !== chatViewModel) return@LaunchedEffect
         if (!ownsInput()) {
@@ -1032,7 +1048,7 @@ internal fun RootScreen(
             voiceCaptureOwner = null
             voiceGestureOwner = null
             voiceActive = false
-        } else if (captureState.phase == com.lingxi.code.voice.VoiceCapturePhase.PermissionRequired) {
+        } else if (captureState.phase == VoiceCapturePhase.PermissionRequired || captureState.phase == VoiceCapturePhase.Cancelled) {
             voiceCaptureOwner = null
             voiceGestureOwner = null
             voiceActive = false
@@ -1145,13 +1161,13 @@ internal fun RootScreen(
         }
     }
 
-    // Hold-to-talk → live transcription, gated on RECORD_AUDIO. The recognized
-    // partial utterance replaces the live voice suffix while recognition is
-    // running; the final result replaces that same suffix on release.
+    // Only the final transcript enters the draft. If a concurrent draft change
+    // invalidated our original selection, append without overwriting the edit.
     fun updateVoiceOwnerDraft(transcript: String) {
         val owner = voiceCaptureOwner ?: return
         if (owner === chatViewModel && !ownsInput()) return
-        val text = appendVoiceTranscript(voiceDraftBase, transcript)
+        val current = if (owner === chatViewModel) draft else sessionHost.draftState(owner).value
+        val text = insertVoiceTranscript(current, voiceDraftBase, voiceSelection, transcript)
         if (owner === chatViewModel) updateCurrentDraft(text)
         else if (viewModel == null) {
             val ownerScope = owner.sourceScope.value
@@ -1159,7 +1175,13 @@ internal fun RootScreen(
             publishOwnerDraft(owner, ownerScope, ownerId, text)
         }
     }
-    val (startVoiceCapture, stopVoiceCapture) = rememberVoiceCapture(
+    val voiceCapture = rememberVoiceCapture(
+        limitDictation = true,
+        onPermissionRequired = {
+            voiceCaptureOwner = null
+            voiceGestureOwner = null
+            voiceActive = false
+        },
         onTranscript = { transcript ->
             updateVoiceOwnerDraft(transcript)
             if (voiceGestureOwner === voiceCaptureOwner) {
@@ -1167,9 +1189,6 @@ internal fun RootScreen(
                 voiceActive = false
             }
             voiceCaptureOwner = null
-        },
-        onPartialTranscript = { partial ->
-            updateVoiceOwnerDraft(partial)
         },
         onError = { kind, message ->
             if (voiceGestureOwner === voiceCaptureOwner) voiceGestureOwner = null
@@ -1182,7 +1201,14 @@ internal fun RootScreen(
         bindOwner = { owner -> chatViewModel.engineSource.value.bindAudioOwner(owner) },
         audioAdmission = if (viewModel == null) sessionHost.voiceAdmission else null,
     )
-    val onVoiceHoldStart: () -> Unit = {
+    fun startDictation(selection: androidx.compose.ui.text.TextRange) {
+        if (flowActive || voiceActive || !appInForeground || !tabState.conversationVisible ||
+            (viewModel == null && sessionHost.visibleFlow() != null)) return
+        if (!voiceCapability.recognitionSupported ||
+            voiceCapability.recognitionReadiness == com.lingxi.code.voice.audio.AudioReadiness.UNAVAILABLE) {
+            showVoiceSetup()
+            return
+        }
         if (voiceCaptureOwner != null) {
             voiceGestureOwner = null
             voiceActive = false
@@ -1192,23 +1218,38 @@ internal fun RootScreen(
             captureRoute = inputRoute.key
             voiceCaptureOwner = chatViewModel
             voiceGestureOwner = chatViewModel
+            voiceSpeechPlayer.stop()
             voiceDraftBase = draft
-            startVoiceCapture()
+            voiceSelection = selection
+            voiceActive = true
+            voiceCapture.start()
             if (viewModel == null) sessionHost.yieldOtherOwnersAutomaticSpeech(chatViewModel)
         }
     }
-    val onVoiceHoldRelease: () -> Unit = {
-        if (voiceGestureOwner === chatViewModel) {
+    fun finishDictation() {
+        if (voiceGestureOwner === chatViewModel && voiceCaptureOwner === chatViewModel) {
             voiceGestureOwner = null
-            stopVoiceCapture()
+            voiceActive = false
+            voiceCapture.stop()
         }
+    }
+    fun cancelDictation() {
+        if (voiceCaptureOwner !== chatViewModel) return
+        voiceCaptureOwner = null
+        voiceGestureOwner = null
+        voiceActive = false
+        voiceCapture.cancel()
+    }
+    val conversationVisible = tabState.conversationVisible && !covered
+    LaunchedEffect(conversationVisible, voiceCaptureOwner) {
+        if (!conversationVisible && voiceCaptureOwner === chatViewModel) cancelDictation()
     }
     DisposableEffect(chatViewModel, flowVoiceController) {
         onDispose {
             flowVoiceController.navigationAway()
             if (voiceGestureOwner === chatViewModel) {
                 voiceGestureOwner = null
-                stopVoiceCapture()
+                voiceCapture.stop()
                 voiceActive = false
             }
         }
@@ -3119,6 +3160,105 @@ internal fun RootScreen(
         com.lingxi.code.inbox.AssistantActivity.parse(raw)?.takeIf { it.cursor == inboxRow?.sourceCursor }?.headMessageId
     }
 
+    val visibleFlow = if (viewModel == null) sessionHost.visibleFlow()
+        else if (flowActive) SessionHost.VisibleFlow(chatViewModel, flowVoiceController, flowVisibility) else null
+    fun showFlowOwner() {
+        val active = visibleFlow ?: return
+        val original = active.owner
+        val bound = original.state.value
+        val mode = bound.sessionMode ?: return
+        if (original === chatViewModel) {
+            tabState.showConversation(mode)
+        } else {
+            val ownerScope = original.sourceScope.value
+            val path = com.lingxi.code.conversation.sessionTranscriptPath(
+                ownerScope, bound.session.id, mode, projectStore.state.value, cronRepository.state.value.generatedSessions,
+            )
+            openSession(ownerScope, bound.session, mode, path)
+        }
+    }
+    visibleFlow?.let { active ->
+        val selected = active.owner === chatViewModel
+        val ownerId = canonicalSessionId(active.owner.state.value.session.id)
+        val ownerScope = active.owner.sourceScope.value
+        val ownerSource = active.owner.engineSource.value
+        val showOwner = !selected || !conversationVisible || pushedPages != 0
+        com.lingxi.code.voice.GlobalFlowPortal(globalFlow) {
+            FlowModeOverlay(
+                visible = active.visible.value,
+                onShowOwner = if (showOwner) ::showFlowOwner else null,
+                onOpenSettings = onOpenVoiceSettings,
+                foregroundSessionId = state.session.id.takeIf {
+                    selected && inboxForeground && appInForeground && state.sessionReady && !state.sessionTransitioning
+                },
+                canContinue = {
+                    val current = chatViewModel.state.value
+                    selected && flowActive && tabState.conversationVisible && appInForeground &&
+                        lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
+                        (viewModel != null || sessionHost.selected.value === chatViewModel) &&
+                        canonicalSessionId(current.session.id) == ownerId && current.sessionReady &&
+                        chatViewModel.sourceScope.value == ownerScope && chatViewModel.engineSource.value === ownerSource &&
+                        !current.sessionTransitioning && !current.streaming && !activeProjectSyncing &&
+                        current.pendingQuestions.isEmpty() && chatViewModel.pendingPermission.value == null &&
+                        chatViewModel.engineSource.value.turnAdmissionReady
+                },
+                ownerLabel = active.controller.ownerLabel,
+                assistantName = assistantName,
+                inputDialog = inputDialog,
+                assistantText = if (selected) orbAssistantText else "",
+                onSend = send@{ text ->
+                    val owner = active.owner
+                    val controller = active.controller
+                    val voiceGeneration = controller.submissionGeneration()
+                    // A finalization can drain after navigation, but it may only submit
+                    // to the exact owner and source on which that listen was opened.
+                    if (!selected || !active.visible.value || owner.engineSource.value !== ownerSource ||
+                        owner.sourceScope.value != ownerScope || canonicalSessionId(owner.state.value.session.id) != ownerId) {
+                        controller.rejectSubmission(voiceGeneration)
+                        return@send
+                    }
+                    val ownership = draftOwnership
+                    val rejected = com.lingxi.code.conversation.RejectedComposerDraft(
+                        text, null, owner.state.value.visualizationChip, ownerScope, ownerId,
+                    )
+                    val gate = com.lingxi.code.conversation.ComposerRestoreGate(
+                        revision = { Triple(ownership.revision.longValue, ownership.attachmentRevision.longValue, owner.visualizationDraftRevision()) },
+                        preserve = { ownership.rejected.add(rejected) },
+                        restore = {
+                            if (owner.sourceScope.value == ownerScope && canonicalSessionId(owner.state.value.session.id) == ownerId &&
+                                ownership.scope.value == ownerScope && canonicalSessionId(ownership.sessionId.value.orEmpty()) == ownerId &&
+                                draftCell.value.isEmpty() && attachmentCell.value == null && owner.state.value.visualizationChip == null
+                            ) {
+                                if (viewModel == null) publishOwnerDraft(owner, ownerScope, ownerId, text)
+                                else {
+                                    ownership.revision.longValue++
+                                    ownership.loaded.value = true
+                                    draftCell.value = text
+                                    owner.onDraftChanged(text, ownerScope, ownerId)
+                                }
+                                owner.restoreVisualizationDraft(rejected.visualization)
+                            } else ownership.rejected.add(rejected)
+                        },
+                    )
+                    val fail = {
+                        gate.rejected()
+                        controller.rejectSubmission(voiceGeneration)
+                    }
+                    if (activeProjectSyncing) {
+                        owner.reportHostError(resources.getString(R.string.project_sync_in_progress_notice))
+                        fail()
+                    } else {
+                        owner.send(text, origin = ConversationTurnOrigin.Flow, onNotAdmitted = fail)
+                    }
+                    gate.cleared()
+                },
+                onCancel = { if (active.owner.isFlowTurn) active.owner.cancel() },
+                controller = active.controller,
+                onClose = { active.visible.value = false },
+            )
+        }
+    }
+
     Box(modifier = modifier.fillMaxSize()) {
         com.lingxi.code.tabs.SessionHostLayer(active = tabState.conversationVisible) {
             Box(
@@ -3242,36 +3382,16 @@ internal fun RootScreen(
                     modeSelectionEnabled = !state.sessionTransitioning,
                     onPickWorkspace = { workspacePickerOpen = true },
                     // Ordinary mic and Flow Mode are separate controls.
-                    onMicClick = {
-                        if (!voiceActive && (!voiceCapability.recognitionSupported ||
-                            voiceCapability.recognitionReadiness == com.lingxi.code.voice.audio.AudioReadiness.UNAVAILABLE)) {
-                            showVoiceSetup()
-                            return@ChatScreen
-                        }
-                        if (!voiceActive) { voiceNotices.request(null); voiceSpeechPlayer.stop() }
-                        voiceActive = !voiceActive
-                        if (voiceActive) onVoiceHoldStart() else onVoiceHoldRelease()
-                    },
-                    onMicHoldStart = {
-                        if (!voiceCapability.recognitionSupported ||
-                            voiceCapability.recognitionReadiness == com.lingxi.code.voice.audio.AudioReadiness.UNAVAILABLE) {
-                            showVoiceSetup()
-                            return@ChatScreen
-                        }
-                        voiceNotices.request(null)
-                        voiceSpeechPlayer.stop()
-                        voiceActive = true
-                        onVoiceHoldStart()
-                    },
-                    onMicHoldRelease = {
-                        if (!voiceActive) return@ChatScreen
-                        voiceActive = false
-                        onVoiceHoldRelease()
-                    },
+                    dictation = if (voiceCaptureOwner === chatViewModel && ownsInput()) {
+                        DictationSession(captureState, voiceCapture.levels, ::cancelDictation, ::finishDictation)
+                    } else null,
+                    onMicClick = ::startDictation,
+                    onMicHoldStart = ::startDictation,
+                    onMicHoldRelease = ::finishDictation,
                     recordingAction = {
                         (currentEngineSource as? com.lingxi.code.conversation.EngineConversationSource)?.let { engine ->
-                            if (state.sessionReady && !state.sessionTransitioning && !state.streaming && attachment == null &&
-                                state.visualizationChip == null && draft.isBlank()) {
+                            if (visibleFlow == null && state.sessionReady && !state.sessionTransitioning &&
+                                !state.streaming && attachment == null && state.visualizationChip == null && draft.isBlank()) {
                                 com.lingxi.code.conversation.RecordedPromptButton(
                                     engine, state.session.id, state.model.id, chatViewModel::sendRecording,
                                     com.lingxi.code.conversation.NativeReplyTarget.from(
@@ -3282,91 +3402,48 @@ internal fun RootScreen(
                         }
                     },
                     onFlowModeClick = {
+                        if (!flowActive && visibleFlow != null) {
+                            showFlowOwner()
+                            return@ChatScreen
+                        }
                         val realtime = settingsState.voice.conversation.mode == "realtime"
-                        if (!flowActive && ((realtime && voiceCapability.providerRealtime?.available != true) ||
-                            (!realtime && (voiceCapability.recognitionReadiness == com.lingxi.code.voice.audio.AudioReadiness.UNAVAILABLE ||
-                            voiceCapability.speechReadiness == com.lingxi.code.voice.audio.AudioReadiness.UNAVAILABLE ||
-                            !voiceCapability.recognitionSupported || !voiceCapability.speechSupported)))) {
+                        val setup = voiceCapability.flowSetupGuidance(settingsState.voice, voiceNotices.routes.flowBlocked(realtime))
+                        if (!flowActive && setup == com.lingxi.code.voice.AudioSetupGuidance.Quota) {
                             showVoiceSetup(realtime, flow = true)
                             return@ChatScreen
                         }
-                        if (!flowActive && !chatViewModel.engineSource.value.turnAdmissionReady) {
+                        if (!flowActive && (!state.sessionReady || state.sessionTransitioning || state.streaming ||
+                            !chatViewModel.engineSource.value.turnAdmissionReady)) {
                             chatViewModel.reportHostError(resources.getString(R.string.chat_turn_preparing_retry))
                             return@ChatScreen
                         }
                         voiceNotices.request(null)
                         flowActive = !flowActive
-                        if (flowActive) {
+                        if (!flowActive) {
+                            flowVoiceController.close()
+                            if (chatViewModel.isFlowTurn) chatViewModel.cancel()
+                        } else {
+                            flowVoiceController.requestOpen(setup, realtime)
+                            if (setup != null) voiceProbeRevision++
                             flowVoiceController.ownerLabel = listOf(
+                                resources.getString(AppTab.of(state.sessionMode ?: activeSessionMode).titleRes),
                                 projectSnapshotForScope(sourceScope)?.record?.name ?: currentWorkspaceName,
                                 state.session.title.ifBlank { state.session.id.take(8) },
                             ).distinct().joinToString(" · ")
-                            if (viewModel == null) sessionHost.yieldOtherOwnersAutomaticSpeech(chatViewModel)
-                            voiceSpeechPlayer.stop()
+                            if (setup == null) {
+                                if (viewModel == null) sessionHost.yieldOtherOwnersAutomaticSpeech(chatViewModel)
+                                voiceSpeechPlayer.stop()
+                            }
                         }
                     },
                     flowModeActive = flowActive,
                     // Unavailable actions stay reachable to explain how to configure them.
-                    voiceInputSupported = true,
+                    voiceInputSupported = visibleFlow == null || flowActive,
                     voiceConversationSupported = true,
                     audioGuidance = voiceNotices.visible,
                     audioQuotaLabel = voiceNotices.quotaLabel(),
                     onOpenVoiceSettings = onOpenVoiceSettings,
                     onDismissAudioGuidance = voiceNotices::dismiss,
-                    flowModePanel = {
-                        FlowModeOverlay(
-                            visible = flowActive,
-                            ownerLabel = flowVoiceController.ownerLabel,
-                            assistantName = assistantName,
-                            inputDialog = inputDialog,
-                            assistantText = orbAssistantText,
-                            onSend = {
-                                text ->
-                                val owner = chatViewModel
-                                val ownerScope = sourceScope
-                                val ownerId = canonicalSessionId(state.session.id)
-                                val ownership = draftOwnership
-                                val controller = flowVoiceController
-                                val voiceGeneration = controller.submissionGeneration()
-                                val rejected = com.lingxi.code.conversation.RejectedComposerDraft(
-                                    text, null, state.visualizationChip, ownerScope, ownerId,
-                                )
-                                val gate = com.lingxi.code.conversation.ComposerRestoreGate(
-                                    revision = { Triple(ownership.revision.longValue, ownership.attachmentRevision.longValue, owner.visualizationDraftRevision()) },
-                                    preserve = { ownership.rejected.add(rejected) },
-                                    restore = {
-                                        if (owner.sourceScope.value == ownerScope && canonicalSessionId(owner.state.value.session.id) == ownerId &&
-                                            ownership.scope.value == ownerScope && canonicalSessionId(ownership.sessionId.value.orEmpty()) == ownerId &&
-                                            draftCell.value.isEmpty() && attachmentCell.value == null && owner.state.value.visualizationChip == null
-                                        ) {
-                                            if (viewModel == null) publishOwnerDraft(owner, ownerScope, ownerId, text)
-                                            else {
-                                                ownership.revision.longValue++
-                                                ownership.loaded.value = true
-                                                draftCell.value = text
-                                                owner.onDraftChanged(text, ownerScope, ownerId)
-                                            }
-                                            owner.restoreVisualizationDraft(rejected.visualization)
-                                        } else ownership.rejected.add(rejected)
-                                    },
-                                )
-                                val fail = {
-                                    gate.rejected()
-                                    controller.rejectSubmission(voiceGeneration)
-                                }
-                                if (activeProjectSyncing) {
-                                    owner.reportHostError(resources.getString(R.string.project_sync_in_progress_notice))
-                                    fail()
-                                } else {
-                                    owner.send(text, origin = ConversationTurnOrigin.Flow, onNotAdmitted = fail)
-                                }
-                                gate.cleared()
-                            },
-                            onCancel = { chatViewModel.cancel() },
-                            controller = flowVoiceController,
-                            onClose = { flowActive = false },
-                        )
-                    },
                     draft = draft,
                     draftReady = draftReady,
                     onDraftChange = ::updateCurrentDraft,
@@ -3461,8 +3538,6 @@ internal fun RootScreen(
             }
         }
 
-        // Immersive voice overlay (full-screen, above everything else).
-        VoiceFlowOverlay(visible = voiceActive)
 
         com.lingxi.code.conversation.SideChatSheet(
             chatViewModel.sideChats, isDark, onCreate = chatViewModel::createSideChat,
@@ -4029,10 +4104,17 @@ private fun rememberChatVoiceNotices(
     val selection = if (native) routes.realtime.key to null else routes.input.key to routes.speech.key
     var previous by remember(controller) { mutableStateOf(selection) }
     var speech by remember(player) { mutableStateOf(routes.speech.key) }
-    LaunchedEffect(controller, selection, routes.flowBlocked(native), active, player, routes.speech.key, routes.speech.exhausted) {
-        if (active && (previous != selection || routes.flowBlocked(native))) {
-            controller.pause()
-            stopFlow()
+    val setup = capability.flowSetupGuidance(configuration, routes.flowBlocked(native))
+    LaunchedEffect(controller, selection, setup, active, player, routes.speech.key, routes.speech.exhausted,
+        flowState.phase, flowState.configurationRequired) {
+        if (active) {
+            val waitingForSetup = controller.state.value.configurationRequired != null
+            if (setup == com.lingxi.code.voice.AudioSetupGuidance.Quota || (previous != selection && !waitingForSetup)) {
+                controller.pause()
+                stopFlow()
+            } else {
+                controller.updateSetup(setup, native)
+            }
         }
         if (speech != routes.speech.key || routes.speech.exhausted) player.stop()
         previous = selection
@@ -4321,10 +4403,13 @@ private fun cronStatusLabel(status: CronRunStatus, context: Context): String = w
     CronRunStatus.OutcomeUnknown -> context.getString(R.string.cron_status_outcome_unknown)
 }
 
-internal fun appendVoiceTranscript(base: String, transcript: String): String = when {
-    transcript.isBlank() -> base
-    base.isBlank() -> transcript
-    else -> "$base $transcript"
+internal fun insertVoiceTranscript(
+    draft: String, original: String, selection: androidx.compose.ui.text.TextRange, transcript: String,
+): String = when {
+    transcript.isBlank() -> draft
+    draft == original && selection.max <= draft.length -> draft.replaceRange(selection.min, selection.max, transcript)
+    draft.isBlank() -> transcript
+    else -> "$draft $transcript"
 }
 
 /**

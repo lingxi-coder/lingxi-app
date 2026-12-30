@@ -9,6 +9,7 @@ struct VoicePage: View {
     @Environment(VoiceCapabilityModel.self) private var capability
     @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var scenePhase
+    @AppStorage(VoiceInputLimit.key) private var inputLimit = VoiceInputLimit.defaultSeconds
     @State private var modelsExpanded = false
     @State private var advancedExpanded = false
     @State private var trial: VoiceInteractionController?
@@ -40,10 +41,8 @@ struct VoicePage: View {
                     Text("audio_chat_guide").font(.footnote).foregroundStyle(t.text2)
                 }
                 .tint(t.accent)
-            } footer: {
-                if capability.conversationPreference.mode == "agent" {
-                    Text(String(localized: "audio_agent_explanation"))
-                }
+            } header: {
+                sectionTitle("audio_conversation_section", icon: "bubble.left.and.bubble.right")
             }
             .listRowBackground(t.surface)
             offlineModelsSection
@@ -67,12 +66,6 @@ struct VoicePage: View {
             await capability.refreshCloudCapabilities()
         }
         .onChange(of: capability.configurationRevision) { _, _ in stopTrials() }
-        .task(id: trial?.phase) {
-            guard let current = trial, current.phase == .listening else { return }
-            do { try await Task.sleep(for: .seconds(5)) } catch { return }
-            guard trial === current, current.phase == .listening else { return }
-            current.finishListening()
-        }
         .onChange(of: scenePhase) { _, phase in
             if phase == .background { stopTrials() }
             guard phase == .active else { return }
@@ -91,6 +84,20 @@ struct VoicePage: View {
         }
     }
 
+    private func sectionTitle(_ title: LocalizedStringKey, icon: String) -> some View {
+        Label {
+            Text(title).foregroundStyle(t.text)
+        } icon: {
+            Image(systemName: icon).foregroundStyle(t.accent)
+        }
+        .font(.subheadline.weight(.semibold))
+        .textCase(nil)
+    }
+
+    private var testingInput: Bool {
+        trial?.mode == .dictation && trial?.phase != .failed && trial?.phase != .configurationRequired
+    }
+
     private func stopTrials() {
         trial?.cancelDictation()
         trial = nil
@@ -102,18 +109,19 @@ struct VoicePage: View {
 
     @ViewBuilder private var inputTrial: some View {
         let cloud = capability.mode == .cloud || capability.recognitionRoutePreview.effective?.source == .provider
-        let testing = trial?.mode == .dictation && trial?.phase != .failed && trial?.phase != .configurationRequired
+        let testing = testingInput
         let offline = capability.mode == .onDevice || capability.recognitionRoutePreview.effective?.source == .offline
         let notice = cloud ? String(localized: "audio_cloud_input_notice")
             : offline ? String(localized: "audio_test_local") : String(localized: "audio_system_notice")
         let title = testing ? String(localized: "common_cancel")
             : cloud ? String(localized: "audio_try_cloud") : String(localized: "audio_try_input")
-        trialAction(title, icon: testing ? "stop.fill" : "mic", notice: notice) {
+        trialAction(title, icon: testing ? "xmark" : "mic", notice: notice, input: true) {
             stopTrials()
             guard !testing else { return }
             let controller = VoiceInteractionController(
                 voiceCapture: VoiceCapture(), capability: capability,
-                speechPlayer: IOSAudioService.shared.speechPlayer, controlsRealtimeSession: false
+                speechPlayer: IOSAudioService.shared.speechPlayer, controlsRealtimeSession: false,
+                captureLimitOverride: .seconds(5)
             )
             trial = controller
             controller.startDictation(audioOwner: capability.cloudService.selectedFollowSessionOwner()) { [weak controller] text in
@@ -123,33 +131,42 @@ struct VoicePage: View {
             }
         }
         .disabled(capability.isPreviewing)
-        if let trial {
-            Text(testing ? trial.statusTitle : trial.statusDetail).font(.footnote)
+        if let trial, !testing {
+            Text(trial.statusDetail).font(.footnote).foregroundStyle(t.danger)
         } else if !transcript.isEmpty {
             Text(transcript).textSelection(.enabled)
         }
     }
 
-    private func trialAction(_ title: String, icon: String, notice: String?, action: @escaping () -> Void) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
+    private func trialAction(
+        _ title: String, icon: String, notice: String?, input: Bool = false, action: @escaping () -> Void
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
             if let notice {
-                Text(notice).font(.footnote).foregroundStyle(t.text2)
+                Text(notice).font(.footnote).foregroundStyle(t.text2).fixedSize(horizontal: false, vertical: true)
+            }
+            if input, testingInput, let trial {
+                if trial.phase == .listening && !trial.isStartingCapture {
+                    VoiceInputWaveform(meter: trial.inputMeter)
+                } else {
+                    Text(trial.statusTitle).font(.footnote).foregroundStyle(t.text2)
+                }
             }
             Button(action: action) {
                 Label(title, systemImage: icon)
                     .font(.body.weight(.medium))
-                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .frame(maxWidth: .infinity, minHeight: 32)
                     .contentShape(Rectangle())
             }
-            .buttonStyle(.borderless)
+            .buttonStyle(.bordered)
             .tint(t.accent)
+            .accessibilityIdentifier(input ? "voice.try-input" : "voice.try-output")
         }
     }
 
-    private func routeDetail(_ route: AudioRouteResolution, profiles: [VoiceProfileOption]) -> String {
-        guard route.status == .ready, let effective = route.effective, route.requested.source == .automatic else {
-            return capability.availabilityLabel(route.reason)
-        }
+    private func routeDetail(_ route: AudioRouteResolution, profiles: [VoiceProfileOption]) -> String? {
+        guard route.status == .ready else { return capability.availabilityLabel(route.reason) }
+        guard let effective = route.effective, route.requested.source == .automatic else { return nil }
         switch effective.source {
         case .system: return String(localized: "audio_source_system")
         case .offline:
@@ -163,12 +180,30 @@ struct VoicePage: View {
 
     // MARK: Input
 
+    private var inputLimitRow: some View {
+        let seconds = VoiceInputLimit.normalized(inputLimit)
+        let format = Duration.UnitsFormatStyle.units(allowed: [.minutes, .seconds], width: .wide)
+        return VoiceMenuRow(
+            title: String(localized: "desktop_audio_duration"),
+            value: Duration.seconds(seconds).formatted(format),
+            detail: String(localized: "voice_input_limit_hint"),
+            selection: Binding(get: { seconds }, set: { inputLimit = $0 })
+        ) {
+            ForEach(VoiceInputLimit.options, id: \.self) { option in
+                Text(Duration.seconds(option).formatted(format)).tag(option)
+            }
+        }
+        .disabled(testingInput || capability.isPreviewing)
+        .accessibilityIdentifier("voice.input-limit")
+    }
+
     private func inputSection(_ profiles: [VoiceProfileOption]) -> some View {
         let route = capability.recognitionRoutePreview
         let automatic = capability.language == VoiceCapabilityModel.automaticLanguageIdentifier
         return Section {
-            VoiceMenuRow(title: String(localized: "settings_language_title"), value: capability.selectedLanguageLabel,
-                         detail: automatic ? capability.effectiveLanguageLabel : nil, selection: Binding(
+            VoiceMenuRow(title: String(localized: "settings_language_title"),
+                         value: automatic ? "\(capability.selectedLanguageLabel) · \(capability.effectiveLanguageIdentifier)" : capability.selectedLanguageLabel,
+                         detail: automatic ? String(localized: "audio_language_hint") : nil, selection: Binding(
                 get: { capability.language }, set: capability.setLanguage
             )) {
                 ForEach(capability.languageOptions) { option in
@@ -178,7 +213,8 @@ struct VoicePage: View {
                     Text(capability.selectedLanguageLabel).tag(capability.language)
                 }
             }
-            VoiceMenuRow(title: String(localized: "audio_source_title"), value: sourceTitle(capability.mode),
+            inputLimitRow
+            VoiceMenuRow(title: String(localized: "desktop_voice_recognition_source"), value: sourceTitle(capability.mode),
                          detail: routeDetail(route, profiles: profiles), needsAttention: route.status != .ready, selection: Binding(
                 get: { capability.mode }, set: capability.setMode
             )) {
@@ -186,15 +222,14 @@ struct VoicePage: View {
                     Text(sourceTitle(mode)).tag(mode)
                 }
             }
+            .accessibilityIdentifier("voice.recognition-source")
             if capability.mode == .onDevice {
                 offlineModelPicker(.stt)
             }
             VoiceCloudRows(capability: capability, kind: .recognition, profiles: profiles)
             inputTrial
         } header: {
-            Label(String(localized: "audio_settings_input"), systemImage: "mic")
-        } footer: {
-            if automatic { Text(String(localized: "audio_language_hint")) }
+            sectionTitle("audio_settings_input", icon: "mic")
         }
         .listRowBackground(t.surface)
     }
@@ -212,7 +247,7 @@ struct VoicePage: View {
     private func outputSection(_ profiles: [VoiceProfileOption]) -> some View {
         let route = capability.speechRoutePreview
         return Section {
-            VoiceMenuRow(title: String(localized: "audio_source_title"), value: sourceTitle(capability.speechMode),
+            VoiceMenuRow(title: String(localized: "desktop_voice_speech_source"), value: sourceTitle(capability.speechMode),
                          detail: routeDetail(route, profiles: profiles), needsAttention: route.status != .ready, selection: Binding(
                 get: { capability.speechMode }, set: capability.setSpeechMode
             )) {
@@ -220,6 +255,7 @@ struct VoicePage: View {
                     Text(sourceTitle(mode)).tag(mode)
                 }
             }
+            .accessibilityIdentifier("voice.speech-source")
             if capability.speechMode == .offline {
                 offlineModelPicker(.tts)
             }
@@ -227,13 +263,16 @@ struct VoicePage: View {
             voiceRow
             speedRow
             Toggle(isOn: Binding(get: { capability.autoPlay }, set: capability.setAutoPlay)) {
-                Text(String(localized: "voice_auto_play")).foregroundStyle(t.text)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("voice_auto_play").foregroundStyle(t.text)
+                    Text("settings_voice_playback_footer").font(.footnote).foregroundStyle(t.text2)
+                }
             }
             .tint(t.accent)
             if capability.speechMode != .cloud || capability.cloudPreviewSupported {
                 let cloud = capability.speechMode == .cloud || route.effective?.source == .provider
                 let title = capability.isPreviewing ? String(localized: "composer_stop")
-                    : cloud ? String(localized: "audio_preview_cloud") : String(localized: "voice_play_sample")
+                    : cloud ? String(localized: "audio_preview_cloud") : String(localized: "voice_preview")
                 trialAction(title, icon: capability.isPreviewing ? "stop.fill" : "play.fill",
                             notice: cloud ? String(localized: "audio_cloud_output_notice") : nil) {
                     if capability.isPreviewing {
@@ -245,12 +284,10 @@ struct VoicePage: View {
                         }
                     }
                 }
-                .disabled(trial?.phase == .listening || trial?.phase == .requestingPermission || trial?.phase == .recognizing)
+                .disabled(testingInput)
             }
         } header: {
-            Label(String(localized: "audio_settings_output"), systemImage: "waveform")
-        } footer: {
-            Text(String(localized: "settings_voice_playback_footer"))
+            sectionTitle("audio_settings_output", icon: "waveform")
         }
         .listRowBackground(t.surface)
     }
@@ -284,18 +321,18 @@ struct VoicePage: View {
         if capability.speechMode == .cloud {
             LabeledContent {
                 HStack(spacing: 10) {
-                    Text(capability.speed.formatted(.number.precision(.fractionLength(1))) + "×").monospacedDigit()
+                    Text(verbatim: "1.0×").monospacedDigit()
                         .foregroundStyle(t.text3)
                     if capability.speed != 1 {
                         Button(String(localized: "audio_cloud_rate_reset")) { capability.setSpeed(1) }
-                            .buttonStyle(.plain)
-                            .foregroundStyle(t.accent)
+                            .buttonStyle(.borderless)
+                            .tint(t.accent)
                     }
                 }
             } label: {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(String(localized: "voice_speech_rate")).foregroundStyle(t.text)
-                    Text(String(localized: "audio_cloud_rate_fixed")).font(.footnote).foregroundStyle(t.text4)
+                    Text("audio_cloud_rate_fixed").font(.footnote).foregroundStyle(t.text2)
                 }
             }
         } else {
@@ -383,27 +420,42 @@ struct VoicePage: View {
             }
             .tint(t.accent)
         } footer: {
-            Text(String(localized: "audio_offline_models_hint"))
+            if modelsExpanded { Text("audio_offline_models_hint") }
         }
         .listRowBackground(t.surface)
     }
 
     private func offlineModelRow(_ status: VoiceOfflineModelStatus) -> some View {
-        HStack(spacing: 10) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(status.displayName).foregroundStyle(t.text)
-                Text("\(status.model.kind == .stt ? String(localized: "settings_section_voice_input") : String(localized: "audio_settings_output")) · \(status.sizeLabel)")
-                    .font(.footnote)
-                    .foregroundStyle(t.text4)
-                Text(stateLabel(status.state))
-                    .font(.footnote)
-                    .foregroundStyle(stateColor(status.state))
-                    .lineLimit(2)
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(status.displayName).foregroundStyle(t.text)
+                    Text("\(status.model.kind == .stt ? String(localized: "settings_section_voice_input") : String(localized: "audio_settings_output")) · \(status.sizeLabel)")
+                        .font(.footnote)
+                        .foregroundStyle(t.text2)
+                }
+                Spacer(minLength: 0)
+                Button { perform(status) } label: {
+                    Text(actionLabel(status.state)).frame(minWidth: 44, minHeight: 44)
+                }
+                .buttonStyle(.borderless)
+                .tint(status.state.isReady ? t.danger : t.accent)
+                .accessibilityLabel("\(actionLabel(status.state)) \(status.displayName)")
             }
-            Spacer(minLength: 8)
-            Button(actionLabel(status.state)) { perform(status) }
-                .buttonStyle(.plain)
-                .foregroundStyle(status.state.isReady ? t.danger : t.accent)
+            Text(stateLabel(status.state))
+                .font(.footnote)
+                .monospacedDigit()
+                .foregroundStyle(stateColor(status.state))
+                .fixedSize(horizontal: false, vertical: true)
+            if case let .downloading(received, total) = status.state {
+                if total > 0 {
+                    ProgressView(value: min(1, max(0, Double(received) / Double(total))))
+                        .tint(t.accent)
+                        .accessibilityLabel(status.displayName)
+                } else {
+                    ProgressView().controlSize(.small)
+                }
+            }
         }
     }
 
@@ -428,7 +480,7 @@ struct VoicePage: View {
         switch state {
         case .ready: t.ok
         case .failed: t.danger
-        default: t.text3
+        default: t.text2
         }
     }
 
@@ -458,7 +510,7 @@ struct VoicePage: View {
             }
             .tint(t.accent)
         } footer: {
-            Text(String(localized: "settings_voice_permissions_footer"))
+            if advancedExpanded { Text("settings_voice_permissions_footer") }
         }
         .listRowBackground(t.surface)
     }
@@ -466,22 +518,37 @@ struct VoicePage: View {
     @ViewBuilder private func conversationRows(_ profiles: [VoiceProfileOption]) -> some View {
         let preference = capability.conversationPreference
         let realtimeSupported = !profiles.isEmpty || capability.cloudService.realtimeCapability?.supported == true || preference.mode == "realtime"
-        if realtimeSupported {
-            Picker(String(localized: "audio_conversation_section"), selection: Binding(get: { preference.mode }, set: { mode in
-                var next = preference; next.mode = mode; capability.setConversationPreference(next)
-            })) {
-                Text(String(localized: "audio_agent_conversation")).tag("agent")
-                Text(String(localized: "audio_realtime_conversation")).tag("realtime")
-            }
-        } else {
-            LabeledContent {
-                Text(String(localized: "audio_agent_conversation")).foregroundStyle(t.text3)
-            } label: {
-                Text(String(localized: "audio_conversation_section")).foregroundStyle(t.text)
-            }
+        let isRealtime = preference.mode == "realtime"
+        VoiceMenuRow(
+            title: String(localized: "desktop_voice_conversation_mode"),
+            value: isRealtime ? String(localized: "audio_realtime_conversation") : String(localized: "audio_agent_conversation"),
+            detail: isRealtime ? String(localized: "audio_independent_guide") : String(localized: "audio_agent_explanation"),
+            selection: Binding(get: { preference.mode }, set: { mode in
+                var next = preference
+                next.mode = mode
+                capability.setConversationPreference(next)
+            })
+        ) {
+            Text("audio_agent_conversation").tag("agent")
+            Text("audio_realtime_conversation").tag("realtime")
         }
-        if preference.mode == "realtime" {
-            Text("audio_independent_guide").font(.footnote).foregroundStyle(t.text3)
+        .disabled(!realtimeSupported)
+        .accessibilityIdentifier("voice.conversation-mode")
+        if isRealtime {
+            let interruptible = preference.interaction == "interruptible"
+            VoiceMenuRow(
+                title: String(localized: "audio_realtime_interaction"),
+                value: interruptible ? String(localized: "audio_realtime_interruptible") : String(localized: "audio_realtime_turn_based"),
+                detail: interruptible ? String(localized: "audio_duplex_hint") : String(localized: "audio_realtime_turn_based_detail"),
+                selection: Binding(get: { preference.interaction }, set: { value in
+                    var next = preference
+                    next.interaction = value
+                    capability.setConversationPreference(next)
+                })
+            ) {
+                Text("audio_realtime_turn_based").tag("turn_based")
+                Text("audio_realtime_interruptible").tag("interruptible")
+            }
             VoiceBindingRow(profiles: profiles, profileID: capability.cloudService.profileID(for: preference.cloud), selection: Binding(get: { preference.cloud.binding }, set: { binding in
                 var next = preference; next.cloud = AudioCloudBinding(binding: binding); next.voice = nil; capability.setConversationPreference(next)
             }))
@@ -524,14 +591,11 @@ struct VoicePage: View {
                     capability.setConversationPreference(next)
                 }))
             }
-            Picker(String(localized: "audio_realtime_interaction"), selection: Binding(get: { preference.interaction }, set: { value in
-                var next = preference; next.interaction = value; capability.setConversationPreference(next)
-            })) {
-                Text(String(localized: "audio_realtime_turn_based")).tag("turn_based")
-                Text(String(localized: "audio_realtime_interruptible")).tag("interruptible")
-            }
-            if preference.interaction == "interruptible" {
-                Text(String(localized: "audio_duplex_hint")).font(.footnote)
+            if let target = NativeVoiceTarget.current, target.revision == capability.configurationRevision {
+                VStack(alignment: .leading, spacing: 4) {
+                    LabeledContent("audio_send_recording", value: target.model)
+                    Text("audio_independent_notice").font(.footnote).foregroundStyle(t.text2)
+                }
             }
             LabeledContent {
                 Text(realtime?.accountIssue == nil ? capability.availabilityLabel(realtime?.readiness ?? "unavailable") : String(localized: "settings_voice_unavailable_short"))
@@ -775,6 +839,7 @@ private extension Array where Element == VoiceProfileOption {
 /// Keep the system picker menu and let long selections move below the label.
 private struct VoiceMenuRow<Selection: Hashable, Options: View>: View {
     @Environment(\.theme) private var t
+    @Environment(\.isEnabled) private var isEnabled
     let title: String
     let value: String
     var detail: String?
@@ -800,15 +865,17 @@ private struct VoiceMenuRow<Selection: Hashable, Options: View>: View {
                         }
                         .fixedSize(horizontal: false, vertical: true)
                     }
-                    if let detail {
-                        Text(detail).font(.footnote).foregroundStyle(needsAttention ? t.danger : t.text3)
+                    if let detail, !detail.isEmpty, detail != value {
+                        Text(detail).font(.footnote).foregroundStyle(needsAttention ? t.danger : t.text2)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                Image(systemName: "chevron.up.chevron.down")
-                    .font(.footnote.weight(.medium)).foregroundStyle(t.text3)
-                    .accessibilityHidden(true)
+                if isEnabled {
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.footnote.weight(.medium)).foregroundStyle(t.text3)
+                        .accessibilityHidden(true)
+                }
             }
             .multilineTextAlignment(.leading)
             .lineLimit(nil)

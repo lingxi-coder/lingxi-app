@@ -111,6 +111,7 @@ struct TeamVideoCamera: UIViewControllerRepresentable {
 @MainActor
 final class TeamVoiceCapture {
     static let durationLimit = 60
+    let inputMeter = VoiceInputMeter()
     private static let sampleRate: UInt32 = 16_000
     private let device = IOSRealtimeAudioDevice()
 
@@ -146,6 +147,7 @@ final class TeamVoiceCapture {
             var pcm = Data()
             for try await frame in frames {
                 try Task.checkCancellation()
+                inputMeter.append(pcm16LE: frame.pcm16le)
                 pcm.append(contentsOf: frame.pcm16le.prefix(maximumBytes - pcm.count))
                 if pcm.count == maximumBytes { break }
             }
@@ -183,10 +185,15 @@ struct TeamVoiceButton: View {
                 Button(action: cancel) { Image(systemName: "xmark") }
                     .buttonStyle(ComposerActionButtonStyle()).accessibilityLabel(Text("common_cancel"))
             }
-            if let began {
-                TimelineView(.periodic(from: began, by: 1)) { timeline in
-                    let seconds = Int(max(0, min(Double(limitSeconds), timeline.date.timeIntervalSince(began))))
-                    Text(verbatim: String(format: "%d:%02d", seconds / 60, seconds % 60)).monospacedDigit().font(.caption)
+            if let capture {
+                VStack(spacing: 0) {
+                    VoiceInputWaveform(meter: capture.inputMeter).frame(width: 56)
+                    if let began {
+                        TimelineView(.periodic(from: began, by: 1)) { timeline in
+                            let seconds = Int(max(0, min(Double(limitSeconds), timeline.date.timeIntervalSince(began))))
+                            Text(verbatim: String(format: "%d:%02d", seconds / 60, seconds % 60)).monospacedDigit().font(.caption)
+                        }
+                    }
                 }
             }
             Button(action: toggle) {

@@ -2,6 +2,19 @@ import AVFoundation
 import Foundation
 import Speech
 
+/// Device preference, separate from the recognition service configuration.
+enum VoiceInputLimit {
+    static let key = "audioDurationSeconds"
+    static let options = [15, 30, 60, 120, 180, 300, 600]
+    static let defaultSeconds = 600
+
+    static func normalized(_ value: Int) -> Int {
+        options.contains(value) ? value : defaultSeconds
+    }
+
+    static var seconds: Int { normalized(UserDefaults.standard.integer(forKey: key)) }
+}
+
 /// `Locale.identifier` uses underscores on some Apple releases. The generated
 /// resolver consumes BCP-47 tags, so normalize only the platform-provided
 /// locale input and leave an explicitly saved language untouched.

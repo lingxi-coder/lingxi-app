@@ -18,6 +18,7 @@ enum VoiceHoldGesturePolicy {
 
 // MARK: - Composer (pill text field + model chip + attach + send/mic)
 struct Composer: View {
+    @Environment(\.hasGlobalVoiceFlow) private var hasGlobalVoiceFlow
     @Environment(\.theme) private var t
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Binding var inputFocused: Bool
@@ -116,18 +117,24 @@ struct Composer: View {
     // Hold-to-talk on the ordinary mic affordance — mirrors Android
     // `onMicHoldStart` / `onMicHoldRelease`. The finger lift drives the STT
     // transcription that fills the draft.
-    var onMicHoldStart: () -> Void = {}
+    struct DictationSelection {
+        let range: NSRange?
+        let update: (String, NSRange?) -> Void
+    }
+    var onMicHoldStart: (DictationSelection) -> Void = { _ in }
     var onMicHoldRelease: () -> Void = {}
     var onMicHoldCancel: () -> Void = {}
 
     // Android exposes ordinary recording and Flow Mode as separate actions. A
     // single mic tap toggles recording; the neighboring waveform opens Flow.
-    var onMicTap: () -> Void = {}
+    var onMicTap: (DictationSelection) -> Void = { _ in }
     var onFlowModeTap: () -> Void = {}
     var showsFlowMode = true
     var recordingEngine: EngineConversationSource?
     var voiceCapturePhase: VoiceCapturePhase = .idle
     var voiceInteractionMode: VoiceInteractionMode? = nil
+    var voiceInputMeter: VoiceInputMeter?
+    var showsDictationBar: Bool
 
     /// Owned by the chat so the session panel can open the same pickers.
     @Binding var modelOpen: Bool
@@ -209,15 +216,17 @@ struct Composer: View {
         onRemoveAttachment: @escaping () -> Void = {},
         visualizationChip: VisualizationContextChip? = nil,
         onRemoveVisualizationChip: @escaping () -> Void = {},
-        onMicHoldStart: @escaping () -> Void = {},
+        onMicHoldStart: @escaping (DictationSelection) -> Void = { _ in },
         onMicHoldRelease: @escaping () -> Void = {},
         onMicHoldCancel: @escaping () -> Void = {},
-        onMicTap: @escaping () -> Void = {},
+        onMicTap: @escaping (DictationSelection) -> Void = { _ in },
         onFlowModeTap: @escaping () -> Void = {},
         showsFlowMode: Bool = true,
         recordingEngine: EngineConversationSource? = nil,
         voiceCapturePhase: VoiceCapturePhase = .idle,
         voiceInteractionMode: VoiceInteractionMode? = nil,
+        voiceInputMeter: VoiceInputMeter? = nil,
+        showsDictationBar: Bool = false,
         modelOpen: Binding<Bool>,
         controlsOpen: Binding<Bool>,
         showsPermissionChip: Bool = true
@@ -292,6 +301,8 @@ struct Composer: View {
         self.recordingEngine = recordingEngine
         self.voiceCapturePhase = voiceCapturePhase
         self.voiceInteractionMode = voiceInteractionMode
+        self.voiceInputMeter = voiceInputMeter
+        self.showsDictationBar = showsDictationBar
         self._modelOpen = modelOpen
         self._controlsOpen = controlsOpen
         self.showsPermissionChip = showsPermissionChip
@@ -511,10 +522,11 @@ struct Composer: View {
             .onChanged { value in
                 if case let .second(true, drag) = value {
                     if !holding {
+                        guard !hasGlobalVoiceFlow, !showsDictationBar, voiceInteractionMode != .flow, voiceCapturePhase == .idle else { return }
                         holding = true
                         cancellingHold = false
                         suppressMicTap = true
-                        onMicHoldStart()
+                        onMicHoldStart(dictationSelection)
                     }
                     if let drag {
                         cancellingHold = VoiceHoldGesturePolicy.shouldCancel(
@@ -553,41 +565,35 @@ struct Composer: View {
             suppressMicTap = false
             return
         }
-        onMicTap()
+        onMicTap(dictationSelection)
     }
 
     /// Desktop keeps ordinary recording available while drafting and while a
     /// turn is running. Flow Mode is the only voice affordance gated to idle.
     private var ordinaryMicButton: some View {
         Button(action: handleMicTap) {
-            if voiceCapturePhase == .finishing {
-                ProgressView()
-                    .tint(t.text2)
-                    .frame(width: 44, height: 44)
+            if showsDictationBar {
+                DictationFinishIcon(finishing: voiceCapturePhase == .finishing)
             } else {
-                Image(systemName: cancellingHold || isDictationListening ? "stop.fill" : "mic")
+                Image(systemName: "mic")
                 .font(.system(size: 19, weight: .regular))
                 .foregroundStyle(cancellingHold ? t.danger
-                    : (holding || isDictationListening ? t.accent : t.text2))
+                    : (holding ? t.accent : t.text2))
                 .frame(width: 36, height: 36)
-                .background(
-                    isDictationListening || holding
-                        ? t.accent.tint(0.15)
-                        : .clear,
-                    in: Circle()
-                )
+                .background(holding ? t.accent.tint(0.15) : .clear, in: Circle())
             }
         }
         .buttonStyle(ComposerActionButtonStyle())
         .simultaneousGesture(micHoldGesture)
         .accessibilityLabel(
-            isDictationListening ? String(localized: "composer_stop_recording") : String(localized: "composer_record")
+            showsDictationBar ? String(localized: "desktop_chat_stop_dictation") : String(localized: "composer_record")
         )
-        .accessibilityHint("composer_voice_hint")
-        .accessibilityIdentifier("composer.voice")
+        .accessibilityHint(showsDictationBar ? "" : String(localized: "composer_voice_hint"))
+        .accessibilityIdentifier(showsDictationBar ? (voiceCapturePhase == .idle ? "voice.starting" : "voice.finish") : "composer.voice")
         .disabled(
-            !sendEnabled
+            (!sendEnabled && !showsDictationBar)
                 || voiceCapturePhase == .finishing
+                || (hasGlobalVoiceFlow && !showsDictationBar)
                 || voiceInteractionMode == .flow
         )
     }
@@ -600,11 +606,7 @@ struct Composer: View {
         .buttonStyle(ComposerActionButtonStyle())
         .accessibilityLabel("composer_flow_mode")
         .accessibilityIdentifier("composer.flow")
-        .disabled(!sendEnabled || voiceInteractionMode != nil)
-    }
-
-    private var isDictationListening: Bool {
-        voiceInteractionMode == .dictation && voiceCapturePhase == .listening
+        .disabled(!sendEnabled || hasGlobalVoiceFlow || voiceInteractionMode != nil)
     }
 
     /// The chip's short label from provider configuration plus authoritative
@@ -672,7 +674,7 @@ struct Composer: View {
                     .tint(t.text3)
                     .frame(width: 44, height: 44)
                     .accessibilityLabel(isCancelling ? "composer_stopping" : "slash_command_running")
-            } else if hasDraft {
+            } else if hasDraft && !showsDictationBar {
                 let canSubmit = canSubmitDraft
                 // Desktop gives a drafted message precedence over Stop so
                 // users can queue text while a turn is running.
@@ -692,8 +694,8 @@ struct Composer: View {
                 .accessibilityLabel(showDiscardRecovery ? "composer_discard_recovery" : "composer_stop")
                 .accessibilityIdentifier(showDiscardRecovery ? "composer.discard-recovery" : "composer.stop")
                 .disabled(showDiscardRecovery && !sendEnabled)
-            } else if showsFlowMode {
-                if let engine = recordingEngine, !engine.isSideChat, draft.isEmpty,
+            } else if showsFlowMode && !showsDictationBar {
+                if !hasGlobalVoiceFlow, let engine = recordingEngine, !engine.isSideChat, draft.isEmpty,
                    attachment == nil, visualizationChip == nil, sendEnabled,
                    AudioPromptDraft.supports(activeModelId) || NativeVoiceTarget.current != nil {
                     AudioPromptButton(engine: engine, reference: activeModelId)
@@ -703,7 +705,7 @@ struct Composer: View {
             }
         }
         .fixedSize(horizontal: true, vertical: false)
-        .opacity(sendEnabled ? 1 : 0.45)
+        .opacity(sendEnabled || showsDictationBar ? 1 : 0.45)
     }
 
     private var modelChip: some View {
@@ -777,11 +779,19 @@ struct Composer: View {
     /// Model and voice actions share one trailing group, with 44pt hit areas.
     private var toolbar: some View {
         HStack(spacing: 0) {
-            attachmentButton
-            if showsPermissionChip { permissionChip }
-            Spacer(minLength: 4)
-            contextWindow
-            modelChip
+            if showsDictationBar {
+                DictationControls(meter: voiceInputMeter, phase: voiceCapturePhase,
+                                  cancelling: cancellingHold, onCancel: onMicHoldCancel)
+                    .padding(.trailing, 8)
+            } else {
+                attachmentButton
+                if showsPermissionChip { permissionChip }
+                Spacer(minLength: 4)
+                contextWindow
+                modelChip
+            }
+            // Preserve the original gesture host during a hold. Replacing
+            // this button on touch-down would lose the matching release.
             turnActions
         }
     }
@@ -801,6 +811,10 @@ struct Composer: View {
     private var currentSelection: NSRange? {
         guard selectionDraft == DraftDisplayText(text: draft) else { return nil }
         return composerSelection
+    }
+
+    private var dictationSelection: DictationSelection {
+        DictationSelection(range: currentSelection, update: recordComposerSelection)
     }
 
     private func recordComposerSelection(_ text: String, _ range: NSRange?) {

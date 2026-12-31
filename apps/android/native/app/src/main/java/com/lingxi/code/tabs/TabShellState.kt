@@ -9,8 +9,6 @@ import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import com.lingxi.code.bots.personalBotSkills
-import com.lingxi.code.conversation.ConversationSlashCommand
 import com.lingxi.code.friends.FriendLink
 import com.lingxi.code.model.SessionMode
 import com.lingxi.code.project.ComposerDraftCatalog
@@ -242,11 +240,11 @@ class TabShellState(
 
     /** The mounted session host is the only source of live draft and turn state. Never persist it. */
     internal fun reportBotSessions(catalog: ComposerDraftCatalog?, running: String?, awaiting: String?,
-                                   commands: List<ConversationSlashCommand>) {
+                                   skills: List<String>) {
         botDraftCatalog = catalog
         runningBotSession = running
         awaitingBotSession = awaiting
-        botSkills = if (catalog == null) emptyList() else personalBotSkills(commands)
+        botSkills = if (catalog == null) emptyList() else skills
     }
 
     internal fun requestPersonalBot(projectId: String, sessionId: String? = null, schedule: Boolean = false) {

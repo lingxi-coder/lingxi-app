@@ -2,8 +2,10 @@ package com.lingxi.code.bots
 
 import com.lingxi.code.teams.TeamMessageFailure
 import com.lingxi.code.teams.objects
+import java.io.IOException
 import java.security.SecureRandom
 import java.util.UUID
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
@@ -13,12 +15,42 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 
 private const val DELIVERY_RETENTION_MS = 24 * 60 * 60 * 1_000L
+private const val WAIT_INSPECTION_MS = 30_000L
 private val terminalErrors = setOf("TASK_REVOKED", "TASK_REQUIRED", "DEPLOYMENT_REQUIRED", "CHECKPOINT_MISMATCH",
     "TASK_FINISHED", "TASK_CANCELLED", "EXECUTION_PERMIT_REQUIRED", "TASK_RESULT_CONFLICT", "TASK_EXPIRED")
+
+private fun Exception.throttled() = this is TeamMessageFailure &&
+    (status == 429 || code == "RATE_LIMITED" || (retryAfterMs ?: 0L) > 0)
+
+private fun Exception.transient() = this is IOException || throttled() ||
+    this is TeamMessageFailure && (code == "SERVICE_UNAVAILABLE" || status == 408 || (status ?: 0) >= 500)
+
+private fun elapsedMs() = System.nanoTime() / 1_000_000
+
+/** Carry server cooldowns across foreground/worker handoffs without retaining grants. */
+internal class PersonalTeamHostThrottle(private val clock: () -> Long = ::elapsedMs) {
+    private val until = mutableMapOf<String, Long>()
+
+    @Synchronized
+    fun defer(deployment: String, waitMs: Long) {
+        val now = clock()
+        until.values.removeAll { it <= now }
+        until[deployment] = maxOf(until[deployment] ?: now, now + waitMs)
+    }
+
+    @Synchronized
+    fun remaining(deployment: String): Long {
+        val deadline = until[deployment] ?: return 0L
+        val remaining = deadline - clock()
+        if (remaining <= 0) until.remove(deployment)
+        return remaining.coerceAtLeast(0L)
+    }
+}
 
 internal typealias HostedBotModel = suspend (model: String, instructions: String, prompt: String, offersJson: String) -> String
 
@@ -35,8 +67,11 @@ internal class PersonalTeamHostRunner(
     private val checkpoints: PersonalTeamCheckpoints? = null,
     private val polling: () -> Boolean = { true },
     private val onePass: Boolean = false,
+    private val throttle: PersonalTeamHostThrottle = PersonalTeamHostThrottle(),
+    private val elapsed: () -> Long = ::elapsedMs,
 ) {
     private val random = SecureRandom()
+    private val nextInspection = mutableMapOf<String, Long>()
     @Volatile private var serverOffset = 0L
 
     private suspend fun admit() {
@@ -44,7 +79,7 @@ internal class PersonalTeamHostRunner(
         check(authorized())
     }
 
-    private fun now() = serverOffset + System.nanoTime() / 1_000_000
+    private fun now() = serverOffset + elapsed()
     private fun nonce() = ByteArray(32).also(random::nextBytes).toHexString()
 
     private suspend fun command(action: String, payload: JSONObject, retry: Boolean = false,
@@ -53,7 +88,7 @@ internal class PersonalTeamHostRunner(
         val result = try {
             send(action, payload, id)
         } catch (failure: Exception) {
-            if (!retry || failure is TeamMessageFailure && (failure.status ?: 500) < 500) throw failure
+            if (!retry || !failure.transient() || failure.throttled()) throw failure
             // Only idempotent results and delegation steps retry, with identical bodies and IDs.
             delay(500)
             admit()
@@ -67,7 +102,7 @@ internal class PersonalTeamHostRunner(
         val response = command("heartbeatDeployment", binding.hostFields().put("ready", true).put("chatSchedules", false))
         val now = response.getLong("now")
         check(!response.optBoolean("stale") && response.getLong("onlineUntil") > now)
-        serverOffset = now - System.nanoTime() / 1_000_000
+        serverOffset = now - elapsed()
     }
 
     /** Stop promptly on loss of ownership. Never retry a user's text after authorization
@@ -84,6 +119,12 @@ internal class PersonalTeamHostRunner(
 
     suspend fun run() {
         if (!authorized() || !polling()) return
+        val remaining = throttle.remaining(binding.deploymentId)
+        if (remaining > 0L) {
+            if (onePass) return
+            delay(remaining)
+            if (!authorized() || !polling()) return
+        }
         var backoff = 5_000L
         try {
             while (currentCoroutineContext().isActive && authorized() && polling()) {
@@ -106,10 +147,14 @@ internal class PersonalTeamHostRunner(
                         } finally { renewal.cancel() }
                     }
                     if (onePass) break
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
                 } catch (error: Exception) {
                     currentCoroutineContext().ensureActive()
+                    val wait = maxOf(backoff, (error as? TeamMessageFailure)?.retryAfterMs ?: 0L)
+                    if (error.throttled()) throttle.defer(binding.deploymentId, wait)
                     if (onePass || !authorized() || !polling()) break
-                    delay(maxOf(backoff, (error as? TeamMessageFailure)?.retryAfterMs ?: 0L))
+                    delay(wait)
                     backoff = (backoff * 2).coerceAtMost(60_000)
                 }
             }
@@ -118,58 +163,95 @@ internal class PersonalTeamHostRunner(
         }
     }
 
+    /** A rate limit covers the deployment, including the rest of this page. For a
+     * bounded background visit, a lost per-task receipt still allows discovery. */
+    private suspend fun checkFailure(error: Exception, recovering: Boolean = false) {
+        admit()
+        if (error is CancellationException || error.throttled() || error.transient() && !(onePass && recovering)) throw error
+    }
+
     private suspend fun poll(): Boolean {
         var count = 0
-        var after: String? = null
-        val saved = checkpoints?.load(binding, now()).orEmpty()
-        for (row in saved) {
-            if (!polling()) return count > 0
+        val saved = checkpoints?.load(binding, now())?.takeIf { it.isNotEmpty() }
+            ?.associateBy { it.request.taskId }.orEmpty()
+        if (nextInspection.isNotEmpty()) nextInspection.keys.retainAll(saved.keys)
+        val waiting = mutableMapOf<String, PersonalTeamCheckpoint>()
+
+        suspend fun reconcile(row: PersonalTeamCheckpoint, queued: JSONObject? = null) {
             admit()
+            nextInspection.remove(row.request.taskId)
             try {
-                if (recover(row)) count++
+                if (recover(row, queued)) count++
             } catch (error: Exception) {
-                admit()
-                // Another chat must still make progress during a single background visit.
-                // Keep ambiguous receipts intact for an idempotent retry.
+                checkFailure(error, recovering = true)
                 if (error is TeamMessageFailure) {
                     when (error.code) {
                         "SOURCE_CHANGED" -> {
                             // Re-reading an edited source cannot authorize this exact attempt.
                             try {
                                 cancelWait(checkNotNull(checkpoints).cancel(binding, row))
-                            } catch (_: Exception) { admit() }
+                            } catch (cleanup: Exception) { checkFailure(cleanup, recovering = true) }
                         }
                         in terminalErrors -> checkpoints?.remove(binding, row.request.taskId)
                     }
                 }
             }
+        }
+
+        // Settle saved results, cancellations and ambiguous grants before new work.
+        // Stable waits do not hold up the queue, even on a cold start.
+        for ((id, row) in saved) {
+            if (!polling()) return count > 0
+            if (row.phase == WaitPhase.Waiting && row.details.optLong("expiresAt") > now()) {
+                waiting[id] = row
+                continue
+            }
+            reconcile(row)
             if (onePass && count >= 2) return true
         }
+        var after: String? = null
         do {
             if (!polling()) break
             val page = command("listHostTasks", binding.hostFields().put("after", after))
             val rows = page.getJSONArray("tasks").objects()
+            // The queue contains the same task view as getHostTask. A queued answer
+            // bypasses the inspection timer but still requires full grant validation.
+            if (waiting.isNotEmpty()) for (row in rows) {
+                if (!polling()) return count > 0
+                val checkpoint = waiting.remove(row.optString("taskId")) ?: continue
+                reconcile(checkpoint, row)
+                if (onePass && count >= 2) return true
+            }
+            var refused = 0
             for (row in rows) {
                 if (!polling()) return count > 0
-                if (row.has("resume") || saved.any { it.request.taskId == row.optString("taskId") }) continue
+                if (row.has("resume") || saved.isNotEmpty() && row.optString("taskId") in saved) continue
                 admit()
                 try {
-                    count++
                     execute(PersonalTeamRequest(binding, row))
-                } catch (_: Exception) {
-                    // A recalled, stale or already claimed row cannot block the rest.
-                    admit()
+                    count++
+                } catch (error: Exception) {
+                    checkFailure(error)
+                    // A refused task consumes the worker's budget but does not make
+                    // the foreground host poll faster.
+                    refused++
                 }
-                if (onePass && count >= 2) return true
+                if (onePass && count + refused >= 2) return count > 0
             }
             if (onePass && rows.isNotEmpty()) break
             after = page.opt("nextCursor") as? String
         } while (after != null)
+        for ((id, row) in waiting) {
+            if (!polling()) break
+            if ((nextInspection[id] ?: 0L) > elapsed() && row.details.optLong("expiresAt") > now()) continue
+            reconcile(row)
+            if (onePass && count >= 2) return true
+        }
         return count > 0
     }
 
     private suspend fun infer(permitFields: JSONObject, prompt: String, offers: JSONArray,
-                              limitMs: Long = 260_000): JSONObject = withTimeout(limitMs) {
+                              limitMs: Long = 260_000): JSONObject = withTimeoutOrNull(limitMs) {
         coroutineScope {
             val watchdog = launch {
                 while (isActive) {
@@ -186,7 +268,7 @@ internal class PersonalTeamHostRunner(
                 watchdog.cancel()
             }
         }
-    }
+    } ?: error("Hosted model timed out")
 
     private suspend fun execute(request: PersonalTeamRequest) = with(request) {
         val prepared = command("prepareTask", fields())
@@ -214,7 +296,7 @@ internal class PersonalTeamHostRunner(
                 .put("usage", JSONObject().put("status", "missing"))
                 .apply { if (hasFiles) put("fileInputLimited", true) }
         }
-        var delivering = false
+        var closeOnFailure = true
         try {
             val start = fields().put("expectedLastChangeSeq", cursor).put("expectedMessageSeq", messageSeq)
                 .put("expectedSessionPartition", partition).put("permitNonce", nonce)
@@ -222,8 +304,13 @@ internal class PersonalTeamHostRunner(
                 if (!polling()) return@with
                 command("startTask", start)
             } catch (error: Exception) {
+                if (error.throttled()) {
+                    closeOnFailure = false // A rejected start has no permit to close.
+                    throw error
+                }
                 admit()
-                if (error is TeamMessageFailure && (error.status ?: 500) < 500) return@with
+                if (error is CancellationException) throw error
+                if (error is TeamMessageFailure && !error.transient()) return@with
                 // A lost grant receipt is not replayable. Only a successful validate with our
                 // exact nonce-derived candidate proves that this host acquired the task.
                 null
@@ -250,12 +337,12 @@ internal class PersonalTeamHostRunner(
                     val store = checkNotNull(checkpoints)
                     val row = PersonalTeamCheckpoint.pause(request, cursor, partition, hasFiles,
                         permit, target, question, maxOf(startedAt, now()), store.aiGrant)
-                    delivering = true
+                    closeOnFailure = false
                     try {
                         store.save(binding, row)
                     } catch (error: Exception) {
                         currentCoroutineContext().ensureActive()
-                        delivering = false
+                        closeOnFailure = true
                         throw error
                     }
                     pause(row)
@@ -273,7 +360,7 @@ internal class PersonalTeamHostRunner(
             if (store == null) {
                 // A caller without durable storage retains the synchronous validation path.
                 if (!answer.has("delegate")) validate()
-                delivering = true
+                closeOnFailure = false
                 command("completeTask", result(text, "completed"), retry = true)
             } else {
                 // Nothing after generation may require a working network before the first
@@ -284,13 +371,13 @@ internal class PersonalTeamHostRunner(
                     nonce, task.getLong("deadline"), store.aiGrant)
                 val ready = completed(first, text, task)
                 store.save(binding, ready)
-                delivering = true
+                closeOnFailure = false
                 deliver(ready, retry = true)
             }
         } catch (error: Exception) {
             // Do not overwrite an ambiguously delivered result. If the requester cancelled,
             // Firebase consumes this closing receipt but never posts a reply.
-            if (!delivering) close("completeTask", result(failed, "failed"))
+            if (closeOnFailure) close("completeTask", result(failed, "failed"))
             throw error
         }
         Unit
@@ -329,6 +416,7 @@ internal class PersonalTeamHostRunner(
                     details = JSONObject().put("expiresAt", expires))
                 store.save(binding, waiting)
                 if (receipt.getString("state") == "queued" && polling()) recover(waiting)
+                else if (receipt.getString("state") == "waiting") nextInspection[request.taskId] = elapsed() + WAIT_INSPECTION_MS
             }
             "failed", "authorization_required", "cancelled" -> store.remove(binding, request.taskId)
         }
@@ -336,7 +424,7 @@ internal class PersonalTeamHostRunner(
 
     /** A wait occupies no model slot. Reconcile its task independently of queue paging so
      * cancellation and timeout work even when there is no runnable entry. */
-    private suspend fun recover(row: PersonalTeamCheckpoint): Boolean {
+    private suspend fun recover(row: PersonalTeamCheckpoint, queued: JSONObject? = null): Boolean {
         val store = checkNotNull(checkpoints)
         val request = row.request
         // completeTask validates the original permit and completion timestamp and
@@ -347,9 +435,10 @@ internal class PersonalTeamHostRunner(
             WaitPhase.Pause -> { pause(row); return true }
             else -> Unit
         }
-        val task = command("getHostTask", request.fields())
+        val task = queued ?: command("getHostTask", request.fields())
         check(task.getString("taskId") == request.taskId && task.getString("sharedBotId") == binding.sharedBotId)
         val state = task.getString("state")
+        if (queued != null) check(state == "queued")
         if (state !in setOf("waiting", "queued", "running")) {
             store.remove(binding, request.taskId)
             return false
@@ -360,7 +449,10 @@ internal class PersonalTeamHostRunner(
             val wait = task.getJSONObject("wait")
             check(wait.getString("waitId") == row.waitId && wait.getString("kind") == "delegation" &&
                 wait.getJSONObject("delegation").getString("sharedBotId") == row.target)
-            if (now() < row.details.getLong("expiresAt")) return false
+            if (now() < row.details.getLong("expiresAt")) {
+                nextInspection[request.taskId] = elapsed() + WAIT_INSPECTION_MS
+                return false
+            }
             // The service arbitrates a reply racing the timeout. Never infer a timeout locally.
             val detached = command("detachDelegation", request.fields().put("waitId", row.waitId),
                 id = row.commandId("detachDelegation"))
@@ -469,8 +561,9 @@ internal class PersonalTeamHostRunner(
             // Persist the finished text before any further network I/O. completeTask
             // rechecks the source watermark and audience in its posting transaction.
             hostedReplyText(reply.get("text") as String)
-        } catch (_: Exception) {
+        } catch (error: Exception) {
             currentCoroutineContext().ensureActive()
+            if (error.transient()) throw error
             null
         }
         finish(dispatched, text, task)

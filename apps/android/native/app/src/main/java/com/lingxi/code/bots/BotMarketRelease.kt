@@ -5,6 +5,7 @@ import com.lingxi.code.project.BotMarketSkill
 import com.lingxi.code.project.PersonalBotMarketSource
 import com.lingxi.code.project.PersonalBotProfile
 import com.lingxi.code.project.ReviewedBotFiles
+import com.lingxi.code.project.ReviewedBotSkills
 import com.lingxi.code.project.botMarketDigest
 import kotlinx.coroutines.ensureActive
 import org.apache.commons.compress.archivers.zip.ZipArchiveEntry
@@ -180,17 +181,24 @@ private fun checkDirectory(bytes: ByteArray) {
 }
 
 /** A verified archive is kept compressed. Even very repetitive skills are only expanded one file at a time. */
-internal class VerifiedBotRelease internal constructor(val release: CheckedBotRelease, private val bytes: ByteArray) {
-    fun text(path: String) = zip(bytes).use { archive ->
-        archive.readText(checkNotNull(archive.getEntry(path)), release.files.getValue(path))
+internal class VerifiedBotRelease(val release: CheckedBotRelease, private val openArchive: () -> ZipFile) {
+    private fun ZipFile.text(path: String) = readText(checkNotNull(getEntry(path)), release.files.getValue(path))
+
+    fun text(path: String) = openArchive().use { it.text(path) }
+
+    private fun openSkills(): ReviewedBotSkills {
+        val archive = openArchive()
+        return ReviewedBotSkills(archive) { archive.text(it.path) }
     }
 
     fun draft(authorized: () -> Boolean): PersonalBotDraft {
         check(authorized())
-        return PersonalBotDraft(null, release.name,
-            PersonalBotProfile(description = release.summary, persona = text(release.personaPath),
-                market = release.source, skillNames = emptyList()),
-            ReviewedBotFiles(release.source, text(release.licensePath), { text(it.path) }, authorized))
+        return openArchive().use { archive ->
+            PersonalBotDraft(null, release.name,
+                PersonalBotProfile(description = release.summary, persona = archive.text(release.personaPath),
+                    market = release.source, skillNames = emptyList()),
+                ReviewedBotFiles(release.source, archive.text(release.licensePath), ::openSkills, authorized))
+        }
     }
 }
 
@@ -221,5 +229,5 @@ internal suspend fun CheckedBotRelease.verify(bytes: ByteArray): VerifiedBotRele
         }
     }
     check(seen == files.keys)
-    return VerifiedBotRelease(this, bytes)
+    return VerifiedBotRelease(this) { zip(bytes) }
 }

@@ -53,6 +53,15 @@ class PersonalTeamHostTest {
             listOf("account"), emptyList(), emptyList())
         val catalog = ProviderAccountsState(modelAvailability = listOf(route), loaded = true)
         assertTrue(binding.canHost("owner", state, catalog))
+        var visits = 0
+        val projects = PersonalTeamHostIndex<ProjectSnapshot> { visits++; it.record.id }
+        repeat(100) { assertTrue(binding.canHost("owner", state, catalog, projects)) }
+        assertEquals(1, visits)
+        val duplicate = state.copy(projects = listOf(project, project, project))
+        assertFalse(binding.canHost("owner", duplicate, catalog, projects))
+        assertTrue(binding.canHost("owner", state, catalog, projects))
+        assertFalse(binding.canHost("owner", state.copy(storageUnavailable = true), catalog, projects))
+        assertFalse(binding.canHost("owner", state, catalog.copy(error = "stale"), projects))
         // A grant published by a previous version cannot implicitly bind local text to a team.
         fun installed(required: Boolean): ProjectStoreState {
             val source = PersonalBotMarketSource("listing", "v1", "a".repeat(64), "1.0.0", "MIT",
@@ -76,6 +85,16 @@ class PersonalTeamHostTest {
         assertFalse(binding.copy(projectId = "another").canHost("owner", state, catalog))
         assertFalse(binding.copy(profileRevision = 6).canHost("owner", state, catalog))
         assertFalse(binding.copy(model = "wrong/model").canHost("owner", state, catalog))
+    }
+
+    @Test fun indexedDeploymentsRejectDuplicateIdsAndObserveReplacementBindings() {
+        val index = PersonalTeamHostIndex(PersonalTeamBinding::deploymentId)
+        val replaced = binding.copy(grantId = "changed")
+        val other = binding.copy(deploymentId = "other")
+        assertEquals(binding, index.of(listOf(binding))[binding.deploymentId])
+        assertEquals(mapOf("other" to other), index.of(listOf(binding, replaced, binding, other)))
+        assertEquals(replaced, index.of(listOf(replaced))[binding.deploymentId])
+        assertTrue(index.of(emptyList()).isEmpty())
     }
 
     @Test fun nonceGrantMatchesFirebaseContract() {
@@ -106,6 +125,9 @@ class PersonalTeamHostTest {
         var outcome = "done"
         var returnedTarget = "targetid"
         var polls = true
+        var elapsed = { System.nanoTime() / 1_000_000 }
+        val throttle = PersonalTeamHostThrottle { elapsed() }
+        var intercept: (String, JSONObject) -> JSONObject? = { _, _ -> null }
         var stopOnRead = false
         var stopAfter: String? = null
         var loseCancellation = false
@@ -154,6 +176,7 @@ class PersonalTeamHostTest {
         fun host(store: PersonalTeamCheckpoints? = null, once: Boolean = false) =
             PersonalTeamHostRunner(published, { active }, { action, payload, id ->
             calls.add(Triple(action, payload, id))
+            intercept(action, payload)?.let { return@PersonalTeamHostRunner it }
             if (stopAfter == action) polls = false
             if (offline && action != "heartbeatDeployment") throw IOException("offline")
             if (action == "cancelTask") {
@@ -241,7 +264,7 @@ class PersonalTeamHostTest {
             lastPrompt = prompt
             lastOffers = offers
             response()
-        }, "Failed", "Delegated", store, { polls }, once)
+        }, "Failed", "Delegated", store, { polls }, once, throttle, elapsed)
 
         suspend fun startWait(store: PersonalTeamCheckpoints) {
             response = { """{"delegate":{"target":"targetid","request":"Public question","expectReply":true}}""" }
@@ -252,6 +275,200 @@ class PersonalTeamHostTest {
             assertTrue(completions.isEmpty())
             response = { """{"text":"Combined result"}""" }
         }
+    }
+
+    @Test fun rateLimitStopsDiscoveryAndAdmissionForTheEntireServerWindow() = runTest {
+        for (stage in listOf("prepareTask", "startTask")) {
+            val f = Fixture()
+            f.elapsed = { testScheduler.currentTime }
+            f.intercept = { action, _ ->
+                if (action == stage) throw TeamMessageFailure("RATE_LIMITED", 429, 60_000L)
+                // The second task must not be attempted in the same page either.
+                if (action == "listHostTasks") JSONObject().put("tasks", JSONArray().put(f.task)
+                    .put(JSONObject(f.task.toString()).put("taskId", "another"))) else null
+            }
+            val worker = launch { f.host().run() }
+            advanceTimeBy(60_000)
+            assertEquals(1, f.calls.count { it.first == "prepareTask" })
+            assertEquals(1, f.calls.count { it.first == "listHostTasks" })
+            assertEquals(0, f.runs)
+            assertTrue(f.completions.isEmpty())
+            f.intercept = { _, _ -> null }
+            runCurrent()
+            worker.cancelAndJoin()
+            assertEquals(2, f.calls.count { it.first == "listHostTasks" })
+            assertEquals(1, f.runs)
+            assertFalse(f.calls.last().second.getBoolean("ready"))
+        }
+    }
+
+    @Test fun workerHandoffRespectsOnlyItsOwnDeploymentCooldown() = runTest {
+        val f = Fixture()
+        f.elapsed = { testScheduler.currentTime }
+        f.intercept = { action, _ ->
+            if (action == "prepareTask") throw TeamMessageFailure("RATE_LIMITED", 429, 60_000L)
+            null
+        }
+        val worker = launch { f.host().run() }
+        advanceTimeBy(10_000)
+        worker.cancelAndJoin()
+        val size = f.calls.size
+        f.host(once = true).run()
+        assertEquals(size, f.calls.size)
+        assertEquals(50_000L, f.throttle.remaining(binding.deploymentId))
+        assertEquals(0L, f.throttle.remaining("other"))
+        f.intercept = { _, _ -> null }
+        advanceTimeBy(50_000)
+        f.host(once = true).run()
+        assertEquals(1, f.runs)
+    }
+
+    @Test fun serviceAndTransportErrorsBackOffButTaskConflictsDoNotBlockThePage() = runTest {
+        for (error in listOf(IOException("offline"), TeamMessageFailure("UNAVAILABLE", 503))) {
+            val f = Fixture()
+            val attempts = mutableListOf<Long>()
+            val started = testScheduler.currentTime
+            f.intercept = { action, _ ->
+                if (action == "prepareTask") {
+                    attempts.add(testScheduler.currentTime - started)
+                    throw error
+                }
+                null
+            }
+            val worker = launch { f.host().run() }
+            advanceTimeBy(196_000)
+            worker.cancelAndJoin()
+            assertEquals(listOf(0L, 5_000L, 15_000L, 35_000L, 75_000L, 135_000L, 195_000L), attempts)
+            assertEquals(0, f.runs)
+        }
+        val f = Fixture()
+        f.intercept = { action, payload ->
+            if (action == "prepareTask" && payload.getString("taskId") == "expired")
+                throw TeamMessageFailure("TASK_EXPIRED", 409)
+            if (action == "listHostTasks") JSONObject().put("tasks", JSONArray()
+                .put(JSONObject(f.task.toString()).put("taskId", "expired")).put(f.task)) else null
+        }
+        f.host(once = true).run()
+        assertEquals(2, f.calls.count { it.first == "prepareTask" })
+        assertEquals(1, f.runs)
+    }
+
+    @Test fun stableWaitIsInspectedTwiceDuringSixIdlePolls() = runTest {
+        val store = PersonalTeamCheckpoints(temporary.newFolder(), grant, StandardTestDispatcher(testScheduler))
+        val f = Fixture(binding.copy(durableWait = true))
+        f.elapsed = { testScheduler.currentTime }
+        f.startWait(store)
+        f.calls.clear()
+        val worker = launch { f.host(store).run() }
+        advanceTimeBy(60_000)
+        worker.cancelAndJoin()
+        assertEquals(2, f.calls.count { it.first == "getHostTask" })
+        assertEquals(6, f.calls.count { it.first == "listHostTasks" })
+        assertEquals(2, f.calls.count { it.first == "heartbeatDeployment" && it.second.getBoolean("ready") })
+        assertEquals(1, f.runs)
+    }
+
+    @Test fun deliveryDefersIdenticalSavedResultWithoutRepeatingInference() = runTest {
+        val store = PersonalTeamCheckpoints(temporary.newFolder(), grant, StandardTestDispatcher(testScheduler))
+        val f = Fixture()
+        f.elapsed = { testScheduler.currentTime }
+        f.intercept = { action, _ ->
+            if (action == "completeTask") throw TeamMessageFailure("RATE_LIMITED", 429, 60_000L)
+            null
+        }
+        val worker = launch { f.host(store).run() }
+        advanceTimeBy(60_000)
+        assertEquals(1, f.completions.size)
+        assertEquals(WaitPhase.Deliver, store.load(f.published, f.clock).single().phase)
+        f.intercept = { _, _ -> null }
+        runCurrent()
+        worker.cancelAndJoin()
+        val deliveries = f.calls.filter { it.first == "completeTask" }
+        assertEquals(2, deliveries.size)
+        assertEquals(deliveries.first().third, deliveries.last().third)
+        assertEquals(f.completions.first().toString(), f.completions.last().toString())
+        assertEquals(1, f.runs)
+        assertTrue(store.load(f.published, f.clock).isEmpty())
+    }
+
+    @Test fun anExpiringWaitBypassesItsNextInspectionAndLetsTheServerDecide() = runTest {
+        val store = PersonalTeamCheckpoints(temporary.newFolder(), grant, StandardTestDispatcher(testScheduler))
+        val f = Fixture(binding.copy(durableWait = true))
+        f.elapsed = { testScheduler.currentTime }
+        f.startWait(store)
+        f.clock += 590_001L
+        f.calls.clear()
+        val worker = launch { f.host(store).run() }
+        advanceTimeBy(10_000)
+        assertEquals(1, f.calls.count { it.first == "getHostTask" })
+        assertEquals(1, f.runs)
+        runCurrent()
+        worker.cancelAndJoin()
+        assertEquals(2, f.calls.count { it.first == "getHostTask" })
+        assertEquals(1, f.calls.count { it.first == "detachDelegation" })
+        assertEquals("detached", JSONObject(f.lastPrompt).getJSONObject("delegation").getString("outcome"))
+        assertEquals(2, f.runs)
+    }
+
+    @Test fun queuedAnswerBypassesInspectionTimerAndDuplicateRowsWithoutSkippingPermitValidation() = runTest {
+        val store = PersonalTeamCheckpoints(temporary.newFolder(), grant, StandardTestDispatcher(testScheduler))
+        val f = Fixture(binding.copy(durableWait = true))
+        f.elapsed = { testScheduler.currentTime }
+        f.startWait(store)
+        f.calls.clear()
+        val worker = launch { f.host(store).run() }
+        runCurrent()
+        assertEquals(1, f.calls.count { it.first == "getHostTask" })
+        f.status = "queued"
+        val queued = JSONObject(f.task.toString()).put("epoch", 1).put("resume", JSONObject())
+        f.intercept = { action, _ ->
+            if (action == "listHostTasks") JSONObject().put("tasks", JSONArray().put(queued).put(queued)) else null
+        }
+        advanceTimeBy(10_001)
+        worker.cancelAndJoin()
+        assertEquals(1, f.calls.count { it.first == "getHostTask" })
+        assertEquals(1, f.calls.count { it.first == "continueTask" })
+        assertEquals(2, f.calls.count { it.first == "validateTask" })
+        assertEquals(2, f.runs)
+        assertEquals("Combined result", f.completions.single().getString("text"))
+        assertTrue(store.load(f.published, f.clock).isEmpty())
+    }
+
+    @Test fun manyWaitingTasksDoNotDelayDiscoveryAndOneEditedAnswerIsCancelledInIsolation() = runTest {
+        val store = PersonalTeamCheckpoints(temporary.newFolder(), grant, StandardTestDispatcher(testScheduler))
+        val f = Fixture(binding.copy(durableWait = true))
+        f.elapsed = { testScheduler.currentTime }
+        f.startWait(store)
+        val original = store.load(f.published, f.clock).single()
+        repeat(10) { index ->
+            val source = original.request.sourceIdentity().put("taskId", "other-$index")
+            store.save(f.published, original.copy(request = PersonalTeamRequest(f.published, source), waitId = "wait-$index"))
+        }
+        f.calls.clear()
+        f.status = "queued"
+        val answer = JSONObject(f.task.toString()).put("epoch", 1).put("resume", JSONObject())
+        f.intercept = { action, payload ->
+            val id = payload.optString("taskId")
+            when {
+                action == "listHostTasks" && f.status == "queued" ->
+                    JSONObject().put("tasks", JSONArray().put(answer))
+                action == "continueTask" -> throw TeamMessageFailure("SOURCE_CHANGED")
+                action == "getHostTask" && id.startsWith("other-") -> original.request.sourceIdentity()
+                    .put("taskId", id).put("state", "waiting").put("epoch", 1)
+                    .put("wait", JSONObject().put("kind", "delegation").put("waitId", "wait-" + id.substringAfter('-'))
+                        .put("delegation", JSONObject().put("sharedBotId", original.target)))
+                else -> null
+            }
+        }
+        val worker = launch { f.host(store).run() }
+        advanceTimeBy(29_999)
+        worker.cancelAndJoin()
+        assertEquals("listHostTasks", f.calls[1].first)
+        assertEquals(3, f.calls.count { it.first == "listHostTasks" })
+        assertEquals(1, f.calls.count { it.first == "cancelTask" })
+        assertEquals(10, f.calls.count { it.first == "getHostTask" && it.second.getString("taskId").startsWith("other-") })
+        assertEquals(10, store.load(f.published, f.clock).size)
+        assertEquals(1, f.runs)
     }
 
     @Test fun losingForegroundDuringHistoryReadDoesNotStartAModelRequest() = runTest {

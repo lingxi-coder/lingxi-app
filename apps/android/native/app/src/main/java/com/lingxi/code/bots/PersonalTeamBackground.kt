@@ -35,6 +35,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.isActive
@@ -56,6 +57,26 @@ internal fun backgroundGrant(binding: PersonalTeamBinding, launch: ProviderEngin
 internal fun teamConsentDigest(deployment: String, owner: String, routes: String, grantID: String): String =
     teamDigest(listOf(deployment, owner, routes, grantID).joinToString("\u0000"))
 
+/** A failed read grants nothing. After a scheduler failure, resubscribe to the current
+ * account and approvals instead of replaying the previously computed switch value. */
+internal suspend fun reconcileTeamSchedule(observe: suspend () -> Flow<Boolean>, schedule: (Boolean) -> Unit) {
+    var backoff = 1_000L
+    while (currentCoroutineContext().isActive) {
+        try {
+            observe().distinctUntilChanged().collect { enabled ->
+                schedule(enabled)
+                backoff = 1_000L
+            }
+            return
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            delay(backoff)
+            backoff = (backoff * 2).coerceAtMost(60_000L)
+        }
+    }
+}
+
 internal object PersonalTeamBackground {
     private const val PERIODIC = "personal-team-host-periodic"
     private const val HANDOFF = "personal-team-host-handoff"
@@ -75,19 +96,21 @@ internal object PersonalTeamBackground {
     }
 
     suspend fun reconcile(app: Context, store: PersonalTeamBindings) = withContext(Dispatchers.IO) {
-        try {
+        val deployments = PersonalTeamHostIndex(PersonalTeamBinding::deploymentId)
+        reconcileTeamSchedule(observe = {
             store.load()
             val auth = FirebaseAuth.getInstance()
             combine(auth.hostUsers(), store.bindings, store.backgroundGrants, SharingConsent.revision) {
                 user, bindings, grants, revision ->
                 if (user == null) return@combine false
                 var enabled = false
-                for (binding in bindings.filter { it.uid == user.uid }) {
+                for (binding in deployments.of(bindings).values) {
+                    if (binding.uid != user.uid) continue
                     val grant = backgroundGrant(binding)
                     // Redact a withdrawn grant even when there will be no further model
                     // visits. The next authorized host may only cancel these records.
                     val waits = PersonalTeamCheckpoints(app.noBackupFilesDir, grant, current = {
-                        it in store.bindings.value && auth.currentUser === user &&
+                        deployments.of(store.bindings.value)[it.deploymentId] == it && auth.currentUser === user &&
                             SharingConsent.revision.value == revision && backgroundGrant(it) == grant
                     })
                     try {
@@ -100,12 +123,8 @@ internal object PersonalTeamBackground {
                     if (grant != null && grants[binding.deploymentId] == grant) enabled = true
                 }
                 enabled
-            }.distinctUntilChanged().collect { enabled -> schedule(app, enabled) }
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            // A worker will also reject missing, damaged or revoked local approvals on its own.
-        }
+            }
+        }) { enabled -> schedule(app, enabled) }
     }
 
     /** Enqueue a real attempt on leaving the app. Android decides when it may run. */
@@ -132,6 +151,7 @@ internal object PersonalTeamBackground {
  * Foreground polling, handoff and periodic work all serialize on the same deployment lease. */
 class PersonalTeamHostWorker(appContext: Context, params: WorkerParameters) : CoroutineWorker(appContext, params) {
     private val app: Context get() = applicationContext
+    private val deployments = PersonalTeamHostIndex(PersonalTeamBinding::deploymentId)
 
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
         if (!visit.tryLock()) return@withContext Result.success()
@@ -157,7 +177,7 @@ class PersonalTeamHostWorker(appContext: Context, params: WorkerParameters) : Co
         fun polling() = PersonalTeamHosting.visible.value.isEmpty() && SystemClock.elapsedRealtime() - started < 150_000
         if (!polling() || !SharingConsent.admit(prompt = false, launch = launch)) return
         val approvals = store.backgroundGrants.value
-        val candidates = store.bindings.value.filter { binding ->
+        val candidates = deployments.of(store.bindings.value).values.filter { binding ->
             binding.uid == user.uid && approvals[binding.deploymentId]?.let { it == backgroundGrant(binding, launch) } == true
         }
         if (candidates.isEmpty()) return
@@ -191,7 +211,8 @@ class PersonalTeamHostWorker(appContext: Context, params: WorkerParameters) : Co
         val auth = FirebaseAuth.getInstance()
         val consent = SharingConsent.revision.value
         fun permitted() = auth.currentUser === user && SharingConsent.revision.value == consent &&
-            binding in store.bindings.value && store.backgroundGrants.value[binding.deploymentId] == grant
+            deployments.of(store.bindings.value)[binding.deploymentId] == binding &&
+            store.backgroundGrants.value[binding.deploymentId] == grant
         suspend fun ready(): Boolean {
             if (!permitted() || grant != backgroundGrant(binding, launch) ||
                 ProviderSettingsRepository(app).engineLaunchConfig() != launch) return false

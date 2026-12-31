@@ -12,6 +12,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
 import com.lingxi.code.R
+import com.lingxi.code.project.ProjectSnapshot
 import com.lingxi.code.project.ProjectStore
 import com.lingxi.code.safety.SharingConsent
 import com.lingxi.code.settings.ProviderAccountsState
@@ -39,6 +40,7 @@ import kotlinx.coroutines.withContext
 internal object PersonalTeamHosting {
     private class Lease(val mutex: Mutex = Mutex(), var participants: Int = 0)
     private val owners = mutableMapOf<String, Lease>()
+    val throttle = PersonalTeamHostThrottle()
     val visible = MutableStateFlow<Set<Any>>(emptySet())
 
     suspend fun <T> exclusive(deployment: String, block: suspend () -> T): T {
@@ -138,6 +140,7 @@ internal fun teamRunner(
         checkpoints = PersonalTeamCheckpoints(app.noBackupFilesDir, grant, current = { it == binding && current() }),
         polling = polling,
         onePass = onePass,
+        throttle = PersonalTeamHosting.throttle,
     )
 }
 
@@ -156,8 +159,11 @@ private suspend fun hostPersonalTeams(
 ) = withContext(Dispatchers.Default) {
     val api = PersonalTeamApi(user)
     val jobs = mutableMapOf<Pair<PersonalTeamBinding, Long>, Job>()
+    val deployments = PersonalTeamHostIndex(PersonalTeamBinding::deploymentId)
+    val projectIndex = PersonalTeamHostIndex<ProjectSnapshot> { it.record.id }
     combine(store.bindings, projects.state, accounts, SharingConsent.revision) { bindings, state, catalog, revision ->
-        bindings.filter { it.canHost(user.uid, state, catalog) }.map { it to revision }.toSet()
+        deployments.of(bindings).values.filter { it.canHost(user.uid, state, catalog, projectIndex) }
+            .map { it to revision }.toSet()
     }.distinctUntilChanged().collect { active ->
         val removed = (jobs.keys - active).mapNotNull { jobs.remove(it) }
         removed.forEach { it.cancel() }
@@ -168,7 +174,8 @@ private suspend fun hostPersonalTeams(
             val grant = backgroundGrant(binding) ?: continue
             jobs[key] = launch {
                 fun authorized() = auth.currentUser === user && revision == SharingConsent.revision.value &&
-                    binding in store.bindings.value && binding.canHost(user.uid, projects.state.value, accounts.value)
+                    deployments.of(store.bindings.value)[binding.deploymentId] == binding &&
+                    binding.canHost(user.uid, projects.state.value, accounts.value, projectIndex)
                 fun visible() = PersonalTeamHosting.visible.value.isNotEmpty()
                 while (currentCoroutineContext().isActive && authorized() && backgroundGrant(binding) == grant) {
                     PersonalTeamHosting.visible.first { it.isNotEmpty() }

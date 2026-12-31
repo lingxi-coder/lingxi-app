@@ -1,5 +1,6 @@
 package com.lingxi.code.bots
 
+import com.lingxi.code.project.ProjectSnapshot
 import com.lingxi.code.project.ProjectStorageKind
 import com.lingxi.code.project.ProjectStoreState
 import com.lingxi.code.settings.ProviderAccountsState
@@ -10,13 +11,45 @@ import com.lingxi.code.teams.strings
 import org.json.JSONArray
 import org.json.JSONObject
 
+/** Keep only the latest immutable list snapshot. Ambiguous IDs authorize no entry,
+ * including when a duplicate is identical or one of the copies is invalid. */
+internal class PersonalTeamHostIndex<T : Any>(private val id: (T) -> String) {
+    private var snapshot: List<T>? = null
+    private var entries: Map<String, T> = emptyMap()
+
+    @Synchronized
+    fun of(rows: List<T>): Map<String, T> {
+        if (rows !== snapshot) {
+            val indexed = mutableMapOf<String, T>()
+            val duplicates = mutableSetOf<String>()
+            for (row in rows) {
+                val key = id(row)
+                if (indexed.put(key, row) != null) duplicates.add(key)
+            }
+            for (key in duplicates) indexed.remove(key)
+            entries = indexed
+            snapshot = rows
+        }
+        return entries
+    }
+}
+
 /** Only a local publication can authorize this device. A directory card or a restored
  * project with a different model/revision is never sufficient. */
-internal fun PersonalTeamBinding.canHost(ownerUid: String?, state: ProjectStoreState, accounts: ProviderAccountsState): Boolean {
+internal fun PersonalTeamBinding.canHost(
+    ownerUid: String?, state: ProjectStoreState, accounts: ProviderAccountsState,
+): Boolean = canHost(ownerUid, state, accounts, null)
+
+internal fun PersonalTeamBinding.canHost(
+    ownerUid: String?, state: ProjectStoreState, accounts: ProviderAccountsState,
+    projects: PersonalTeamHostIndex<ProjectSnapshot>?,
+): Boolean {
     if (ownerUid != uid || state.storageUnavailable || state.loading || !qualifiedTeamModel(model)) return false
     if (!accounts.loaded || accounts.error != null ||
         findModelAvailability(accounts.modelAvailability, model)?.hasEligibleAccounts != true) return false
-    val project = state.projects.singleOrNull { it.record.id == projectId } ?: return false
+    val project = if (projects == null) state.projects.singleOrNull { it.record.id == projectId }
+        else projects.of(state.projects)[projectId]
+    if (project == null || project.record.id != projectId) return false
     if (project.workspace.projectId != projectId || project.sourceWorkspace.projectId != projectId) return false
     val record = project.record
     val profile = record.personalBot ?: return false

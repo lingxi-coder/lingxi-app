@@ -19,7 +19,7 @@ struct PersonalBotMarketReview: View {
             }
         }
         Section("local_bot_market_files") {
-            ForEach(install.files.keys.sorted(), id: \.self) { path in file(path) }
+            ForEach(install.archive.files.keys.sorted(), id: \.self) { path in file(path) }
         }
     }
 
@@ -35,16 +35,36 @@ struct PersonalBotMarketReview: View {
 private struct MarketTextFile: View {
     let name: String
     let install: PersonalBotMarketInstall
+    @State private var text: String?
+    @State private var failed = false
 
     var body: some View {
         ScrollView {
-            Text(verbatim: install.file(name))
-                .textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding()
+            if failed || !install.isAuthorized {
+                Text("local_bot_market_verify_failed").foregroundStyle(.red)
+            } else if let text {
+                Text(verbatim: text)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding()
+            } else {
+                ProgressView()
+            }
         }
         .navigationTitle(Text(verbatim: name))
         .navigationBarTitleDisplayMode(.inline)
+        .task(id: name) {
+            text = nil
+            failed = false
+            do {
+                let preview = try await install.preview(name)
+                try Task.checkCancellation()
+                if install.isAuthorized { text = preview }
+            } catch {
+                if !Task.isCancelled { failed = true }
+            }
+        }
+        .onDisappear { text = nil }
     }
 }
 
@@ -113,33 +133,15 @@ private struct MarketResourceLabel: View {
 }
 
 struct PersonalBotMarketBindings: View {
-    @Binding var profile: PersonalBotProfile
+    @Binding var grants: PersonalBotMarketInfo.GrantDraft
 
     var body: some View {
         Section {
-            ForEach(profile.market?.resources ?? []) { resource in
+            // Resource identity and order are fixed for this editor's manifest.
+            ForEach(grants.resources.indices, id: \.self) { index in
                 NavigationLink {
-                    Form {
-                        let current = profile.market?.resources.first { $0.id == resource.id } ?? resource
-                        Section {
-                            MarketResourceLabel(resource: current)
-                            TextField("local_bot_market_authorize", text: text(resource.id), axis: .vertical)
-                                .lineLimit(4...14)
-                                .autocorrectionDisabled()
-                                .textInputAutocapitalization(.never)
-                            if current.text != nil {
-                                Button("local_bot_market_revoke", role: .destructive) { text(resource.id).wrappedValue = "" }
-                            }
-                        } footer: {
-                            Text("local_bot_market_resource_hint")
-                        }
-                        if let error = profile.market?.validationError() {
-                            Text(error).foregroundStyle(.red)
-                        }
-                    }
-                    .navigationTitle(Text(verbatim: resource.id))
-                    .navigationBarTitleDisplayMode(.inline)
-                } label: { MarketResourceLabel(resource: resource) }
+                    MarketResourceEditor(grants: $grants, index: index)
+                } label: { MarketResourceLabel(resource: grants.resources[index]) }
             }
         } header: {
             Text("local_bot_market_resources")
@@ -147,14 +149,33 @@ struct PersonalBotMarketBindings: View {
             Text("local_bot_market_resource_hint")
         }
     }
+}
 
-    private func text(_ id: String) -> Binding<String> {
-        Binding {
-            profile.market?.resources.first(where: { $0.id == id })?.text ?? ""
-        } set: { newValue in
-            guard let index = profile.market?.resources.firstIndex(where: { $0.id == id }) else { return }
-            let empty = newValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            profile.market?.resources[index].text = empty ? nil : newValue
+private struct MarketResourceEditor: View {
+    @Binding var grants: PersonalBotMarketInfo.GrantDraft
+    let index: Int
+
+    var body: some View {
+        let current = grants.resources[index]
+        Form {
+            Section {
+                MarketResourceLabel(resource: current)
+                TextField("local_bot_market_authorize", text: Binding(
+                    get: { grants.resources[index].text ?? "" },
+                    set: { grants.setText($0, at: index) }
+                ), axis: .vertical)
+                .lineLimit(4...14)
+                .autocorrectionDisabled()
+                .textInputAutocapitalization(.never)
+                if current.text != nil {
+                    Button("local_bot_market_revoke", role: .destructive) { grants.setText("", at: index) }
+                }
+            } footer: {
+                Text("local_bot_market_resource_hint")
+            }
+            if let error = grants.validationError { Text(error).foregroundStyle(.red) }
         }
+        .navigationTitle(Text(verbatim: current.id))
+        .navigationBarTitleDisplayMode(.inline)
     }
 }

@@ -219,26 +219,34 @@ extension PersonalBotMarketTests {
         skill: String = "\u{feff}---\r\nname: demo\r\n---\r\nSummarize.",
         binding: [String: Any] = ["id": "notes", "binding": "installer", "required": true],
         skillMode: UInt16 = 0o644, extraFile: Bool = false,
+        skillNames: [String] = ["demo"], compressed: Bool = false,
+        editManifest: (inout [String: Any]) -> Void = { _ in },
+        editArchive: (inout [String: Data]) -> Void = { _ in },
         modify: (inout [String: Any]) -> Void = { _ in }
     ) throws -> PersonalBotMarketInstall {
         let draft = marketDraft
         let package = try PersonalBotMarketPackage(draft)
         var manifest = try XCTUnwrap(JSONSerialization.jsonObject(with: package.manifest) as? [String: Any])
-        let path = "skills/demo/SKILL.md"
-        var files = ["persona.md": Data(draft.persona.utf8), "LICENSE": Data(draft.licenseText.utf8), path: Data(skill.utf8)]
+        let paths = skillNames.map { "skills/\($0)/SKILL.md" }
+        var files = ["persona.md": Data(draft.persona.utf8), "LICENSE": Data(draft.licenseText.utf8),
+                     "notes.txt": Data("For review only".utf8)]
+        for path in paths { files[path] = Data(skill.utf8) }
         manifest["files"] = files.keys.sorted().map { PersonalBotMarketPackage.file($0, files[$0]!) }
         manifest["resources"] = [binding]
         manifest["examples"] = ["Try it"]
-        manifest["skills"] = [["path": path]]
+        manifest["skills"] = paths.map { ["path": $0] }
+        editManifest(&manifest)
         files["lingxi-bot.json"] = try PersonalBotMarketPackage.canonical(manifest)
         let inventory = files.keys.sorted().map {
             PersonalBotMarketPackage.file($0, files[$0]!).merging(["executable": false]) { _, new in new }
         }
         if extraFile { files["unlisted.txt"] = Data("Unlisted".utf8) }
+        editArchive(&files)
         let archive = try Archive(accessMode: .create)
         for (key, bytes) in files {
             try archive.addEntry(with: key, type: .file, uncompressedSize: Int64(bytes.count),
-                                 permissions: key == path ? skillMode : 0o644) { offset, count in
+                                 permissions: key.hasPrefix("skills/") ? skillMode : 0o644,
+                                 compressionMethod: compressed ? .deflate : .none) { offset, count in
                 bytes.subdata(in: Int(offset)..<min(Int(offset) + count, bytes.count))
             }
         }
@@ -261,8 +269,14 @@ extension PersonalBotMarketTests {
         let text = "\u{feff}---\r\nname: demo\r\n---\r\nSummarize."
         let install = try reviewedPackage(skill: text)
         XCTAssertEqual(install.info.skills.map(\.command), ["market:demo"])
-        XCTAssertEqual(install.materials.skills["demo"], Data(text.utf8))
-        XCTAssertEqual(install.materials.license, Data(marketDraft.licenseText.utf8))
+        let stage = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: stage, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: stage) }
+        try install.materials.install(in: stage)
+        let package = stage.appendingPathComponent("market-package")
+        XCTAssertEqual(try Data(contentsOf: package.appendingPathComponent("skills/demo/SKILL.md")), Data(text.utf8))
+        XCTAssertEqual(try Data(contentsOf: package.appendingPathComponent("LICENSE")), Data(marketDraft.licenseText.utf8))
+        XCTAssertEqual(Set(try FileManager.default.contentsOfDirectory(atPath: package.path)), ["LICENSE", "skills"])
         XCTAssertEqual(install.info.resources, [.init(id: "notes", required: true)])
         XCTAssertEqual(install.info.examples, ["Try it"])
         XCTAssertEqual(install.profile.skillNames, [])
@@ -272,15 +286,81 @@ extension PersonalBotMarketTests {
         XCTAssertEqual(install.profile.memory, "")
     }
 
+    func testCompressedReviewPreviewsOnDemandAndInstallsEveryApprovedSkill() async throws {
+        let names = (0..<10).map { "demo\($0)" }
+        let skill = String(repeating: "Summarize.\n", count: 3000)
+        let install = try reviewedPackage(skill: skill, skillNames: names, compressed: true)
+        XCTAssertEqual(install.info.skills.map(\.name), names)
+        XCTAssertLessThan(install.archive.bytes.count, skill.utf8.count)
+        async let first = install.preview("skills/demo0/SKILL.md")
+        async let last = install.preview("skills/demo9/SKILL.md")
+        let texts = try await [first, last]
+        XCTAssertEqual(texts, [skill, skill])
+        let note = try await install.preview("notes.txt")
+        XCTAssertEqual(note, "For review only")
+        do {
+            _ = try await install.preview("skills/DEMO0/SKILL.md")
+            XCTFail("Incorrect path accepted")
+        } catch let failure as MarketFailure { XCTAssertEqual(failure.code, "INVALID_ENTRY") }
+
+        let stage = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: stage, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: stage) }
+        try install.materials.install(in: stage)
+        for name in names {
+            let url = stage.appendingPathComponent("market-package/skills/\(name)/SKILL.md")
+            XCTAssertEqual(try Data(contentsOf: url), Data(skill.utf8))
+        }
+    }
+
+    func testPreviewCancellationDoesNotRevokeReviewButRevocationBlocksPreviewAndInstall() async throws {
+        let install = try reviewedPackage()
+        let canceled = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await install.preview("LICENSE")
+        }
+        do {
+            _ = try await canceled.value
+            XCTFail("Cancelled preview completed")
+        } catch is CancellationError {}
+        let license = try await install.preview("LICENSE")
+        XCTAssertEqual(license, marketDraft.licenseText)
+        install.authorization.revoke()
+        do {
+            _ = try await install.preview("LICENSE")
+            XCTFail("Revoked preview completed")
+        } catch is PersonalBotMarketAuthorization.Revoked {}
+        let stage = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        XCTAssertThrowsError(try install.materials.install(in: stage)) {
+            XCTAssertTrue($0 is PersonalBotMarketAuthorization.Revoked)
+        }
+    }
+
+    func testSignedManifestRejectsDuplicateOrMissingAssetsAndTooManySkillsBeforeLookup() {
+        XCTAssertThrowsError(try reviewedPackage(editManifest: { manifest in
+            var files = manifest["files"] as! [[String: Any]]
+            files[0] = files[1]
+            manifest["files"] = files
+        }))
+        XCTAssertThrowsError(try reviewedPackage(editManifest: { $0["skills"] = [["path": "skills/DEMO/SKILL.md"]] }))
+        XCTAssertThrowsError(try reviewedPackage(skillNames: (0...100).map { "skill\($0)" })) {
+            XCTAssertEqual(($0 as? MarketFailure)?.code, "INVALID_BOT_INVENTORY")
+        }
+        // Re-sign the archive with a changed, non-installable asset but keep the expected SHA.
+        XCTAssertThrowsError(try reviewedPackage(editArchive: { $0["notes.txt"] = Data("For review ONLY".utf8) })) {
+            XCTAssertEqual(($0 as? MarketFailure)?.code, "INVALID_BOT_FILE")
+        }
+    }
+
     func testBotMarketRejectsChangedOrUnsafeReleases() throws {
-        XCTAssertThrowsError(try reviewedPackage { $0["downloadPath"] = "https://example.invalid/steal" })
-        XCTAssertThrowsError(try reviewedPackage { $0["id"] = "other" })
-        XCTAssertThrowsError(try reviewedPackage { $0["format"] = "other" })
-        XCTAssertThrowsError(try reviewedPackage { $0["dependencies"] = ["custom"] })
-        XCTAssertThrowsError(try reviewedPackage { $0["publishedAt"] = NSNull() })
-        XCTAssertThrowsError(try reviewedPackage { $0["releaseDigest"] = String(repeating: "0", count: 64) })
-        XCTAssertThrowsError(try reviewedPackage { $0["sha256"] = String(repeating: "0", count: 64) })
-        XCTAssertThrowsError(try reviewedPackage { $0["sizeBytes"] = 1 })
+        XCTAssertThrowsError(try reviewedPackage(modify: { $0["downloadPath"] = "https://example.invalid/steal" }))
+        XCTAssertThrowsError(try reviewedPackage(modify: { $0["id"] = "other" }))
+        XCTAssertThrowsError(try reviewedPackage(modify: { $0["format"] = "other" }))
+        XCTAssertThrowsError(try reviewedPackage(modify: { $0["dependencies"] = ["custom"] }))
+        XCTAssertThrowsError(try reviewedPackage(modify: { $0["publishedAt"] = NSNull() }))
+        XCTAssertThrowsError(try reviewedPackage(modify: { $0["releaseDigest"] = String(repeating: "0", count: 64) }))
+        XCTAssertThrowsError(try reviewedPackage(modify: { $0["sha256"] = String(repeating: "0", count: 64) }))
+        XCTAssertThrowsError(try reviewedPackage(modify: { $0["sizeBytes"] = 1 }))
         XCTAssertThrowsError(try reviewedPackage(binding: ["id": "n", "binding": "installer", "required": true, "text": "bind me"]))
         XCTAssertThrowsError(try reviewedPackage(binding: ["id": "n", "binding": "automatic", "required": true]))
         XCTAssertThrowsError(try reviewedPackage(skill: "ownerUid: secret"))

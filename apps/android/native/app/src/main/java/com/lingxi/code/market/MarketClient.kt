@@ -5,6 +5,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
+import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
@@ -17,6 +18,8 @@ class MarketException(val code: String, message: String = code) : Exception(mess
 /** Market transport. Authenticated calls never follow HTTP redirects. */
 open class MarketClient(val apiRoot: String) {
     init { require(URI(apiRoot).scheme == "https" && URI(apiRoot).host != null && URI(apiRoot).userInfo == null && URI(apiRoot).fragment == null) }
+    internal open fun directConnection(address: String) = URL(address).openConnection() as HttpURLConnection
+
     internal open fun connection(address: String): HttpURLConnection {
         var url = URL(address)
         repeat(6) {
@@ -56,14 +59,26 @@ open class MarketClient(val apiRoot: String) {
         val id = Regex("[A-Za-z0-9_-]{1,128}")
         require(listing.matches(id) && version.matches(id) && size in 1..25 * 1024 * 1024)
         val path = "/bots/$listing/versions/$version/download"
-        val (status, bytes) = exchange(path, null, bearer, null, null, limit = size)
-        if (status != 200 || bytes.size != size) throw MarketException("INVALID_BOT_DOWNLOAD")
+        return exchange(path, null, bearer, null, null, archiveSize = size).second
+    }
+    private suspend fun InputStream.readArchive(size: Int): ByteArray {
+        coroutineContext.ensureActive()
+        val bytes = ByteArray(size)
+        var offset = 0
+        while (offset < size) {
+            coroutineContext.ensureActive()
+            val count = read(bytes, offset, minOf(size - offset, 32 * 1024))
+            if (count <= 0) throw MarketException("INVALID_BOT_DOWNLOAD")
+            offset += count
+        }
+        coroutineContext.ensureActive()
+        if (read() != -1) throw MarketException("RESPONSE_TOO_LARGE")
         return bytes
     }
     private suspend fun exchange(path: String, body: JSONObject?, bearer: String?, idempotencyKey: String?,
-                                 artifact: ByteArray?, limit: Int = 2 * 1024 * 1024, ifMatch: String? = null): Pair<Int, ByteArray> = withContext(Dispatchers.IO) {
+                                 artifact: ByteArray?, archiveSize: Int? = null, ifMatch: String? = null): Pair<Int, ByteArray> = withContext(Dispatchers.IO) {
         require(path.startsWith("/") && !path.startsWith("//") && !path.contains("..") && !path.contains('#'))
-        val c = if(body == null && bearer == null) connection(apiRoot.trimEnd('/') + path) else (URL(apiRoot.trimEnd('/') + path).openConnection() as HttpURLConnection).apply {
+        val c = if(body == null && bearer == null) connection(apiRoot.trimEnd('/') + path) else directConnection(apiRoot.trimEnd('/') + path).apply {
             instanceFollowRedirects = false; connectTimeout = 15000; readTimeout = 30000
             requestMethod = when { artifact != null -> "PUT"; ifMatch != null -> "PATCH"; body == null -> "GET"; else -> "POST" }
             if (ifMatch != null) setRequestProperty("If-Match", ifMatch)
@@ -78,12 +93,19 @@ open class MarketClient(val apiRoot: String) {
                 coroutineContext.ensureActive()
                 c.outputStream.use { it.write(artifact ?: body.toString().toByteArray()) }
             }
-            val ok = c.responseCode in 200..299
+            val status = c.responseCode
+            if (archiveSize != null) {
+                // A download error never carries usable package data. Discard it without buffering the body.
+                if (status != 200) throw MarketException("INVALID_BOT_DOWNLOAD")
+                return@withContext status to c.inputStream.use { it.readArchive(archiveSize) }
+            }
+            val ok = status in 200..299
+            val limit = 2 * 1024 * 1024
             val bytes = (if(ok) c.inputStream else c.errorStream)?.use { input ->
                 val output = java.io.ByteArrayOutputStream(); val buffer = ByteArray(8192)
                 while(true) { coroutineContext.ensureActive(); val n=input.read(buffer); if(n<0) break; if(output.size()+n>limit) throw MarketException("RESPONSE_TOO_LARGE"); output.write(buffer,0,n) }; output.toByteArray()
             } ?: ByteArray(0)
-            c.responseCode to bytes
+            status to bytes
         } finally { c.disconnect() }
     }
     open suspend fun download(d: MarketDistribution, target: File, progress: (Long,Long)->Unit) = withContext(Dispatchers.IO) {

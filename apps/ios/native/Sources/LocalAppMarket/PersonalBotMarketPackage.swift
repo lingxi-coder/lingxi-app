@@ -63,6 +63,7 @@ struct PersonalBotMarketPackage: Sendable {
     init(_ input: PersonalBotMarketDraft) throws {
         let draft = try input.validated()
         let persona = Data(draft.persona.utf8), license = Data(draft.licenseText.utf8)
+        let personaFile = Self.file("persona.md", persona), licenseFile = Self.file("LICENSE", license)
         let contents: [String: Any] = [
             "schema": 1, "kind": "bot", "name": draft.name, "version": draft.version,
             "license": draft.license, "licenseFile": "LICENSE", "entry": "persona.md",
@@ -73,7 +74,7 @@ struct PersonalBotMarketPackage: Sendable {
                 "hostingTargets": ["macos", "windows", "linux"],
                 "memberClients": ["web", "desktop", "ios", "android"]
             ],
-            "files": [Self.file("persona.md", persona), Self.file("LICENSE", license)]
+            "files": [personaFile, licenseFile]
         ]
         let manifest = try Self.canonical(contents)
         let files = [("LICENSE", license), ("lingxi-bot.json", manifest), ("persona.md", persona)]
@@ -87,7 +88,9 @@ struct PersonalBotMarketPackage: Sendable {
         }
         guard let bytes = archive.data, !bytes.isEmpty else { throw MarketFailure("EMPTY_BOT_PACKAGE") }
         let hash = UnifiedAppMarket.digest(bytes)
-        let inventory = files.map { path, data in Self.file(path, data).merging(["executable": false]) { _, new in new } }
+        let inventory = [licenseFile, Self.file("lingxi-bot.json", manifest), personaFile].map {
+            $0.merging(["executable": false]) { _, new in new }
+        }
         digest = try Self.releaseDigest(archiveHash: hash, manifest: contents, files: inventory)
         self.draft = draft
         self.manifest = manifest

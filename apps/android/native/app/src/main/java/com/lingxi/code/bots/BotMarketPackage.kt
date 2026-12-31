@@ -48,6 +48,12 @@ internal class BotMarketPackage private constructor(
     fun versionBody(): JSONObject = JSONObject().put("format", "zip").put("filename", "source.zip")
         .put("sizeBytes", content.size).put("sha256", sha256).put("notes", "Bot " + draft.version + "\n" + draft.summary)
 
+    private class PackageFile(val path: String, text: String) {
+        val bytes = text.toByteArray()
+        private val sha256 = botMarketHash(bytes)
+        fun metadata() = JSONObject().put("path", path).put("sizeBytes", bytes.size).put("sha256", sha256)
+    }
+
     companion object {
         /** Immutable stored ZIP with fixed timestamps so acknowledgement loss can replay exactly the reviewed bytes. */
         fun prepare(input: BotMarketDraft): BotMarketPackage {
@@ -60,11 +66,9 @@ internal class BotMarketPackage private constructor(
                 draft.license.toByteArray().size > 128 || draft.licenseText.toByteArray().size > 1024 * 1024 ||
                 draft.persona.toByteArray().size > 64 * 1024) throw MarketException("INVALID_BOT_FIELDS")
             if (fields.any(forbiddenBotText::containsMatchIn)) throw MarketException("SECRET_MATERIAL_FORBIDDEN")
-            val files = linkedMapOf("persona.md" to draft.persona.toByteArray(), "LICENSE" to draft.licenseText.toByteArray())
+            val files = listOf(PackageFile("persona.md", draft.persona), PackageFile("LICENSE", draft.licenseText))
             val inventory = JSONArray()
-            files.forEach { (path, bytes) ->
-                inventory.put(JSONObject().put("path", path).put("sizeBytes", bytes.size).put("sha256", botMarketHash(bytes)))
-            }
+            files.forEach { inventory.put(it.metadata()) }
             val runtime = JSONObject().put("minimumBotPackageVersion", 1).put("requiresTeamExecutionVersion", 2)
                 .put("hostingTargets", JSONArray(listOf("macos", "windows", "linux")))
                 .put("memberClients", JSONArray(listOf("web", "desktop", "ios", "android")))
@@ -74,14 +78,14 @@ internal class BotMarketPackage private constructor(
                 .put("examples", JSONArray()).put("runtime", runtime).put("files", inventory)
                 .put("capabilities", JSONArray().put(JSONObject().put("tool", "chat.read_messages")
                     .put("operations", JSONArray().put("read")))))
-            files["lingxi-bot.json"] = manifest.toByteArray()
+            val archive = files + PackageFile("lingxi-bot.json", manifest)
             val output = ByteArrayOutputStream()
             val allFiles = JSONArray()
             ZipOutputStream(output).use { zip ->
-                for ((path, bytes) in files.toSortedMap()) {
-                    allFiles.put(JSONObject().put("path", path).put("sha256", botMarketHash(bytes))
-                        .put("sizeBytes", bytes.size).put("executable", false))
-                    zip.putNextEntry(ZipEntry(path).apply {
+                for (file in archive.sortedBy { it.path }) {
+                    val bytes = file.bytes
+                    allFiles.put(file.metadata().put("executable", false))
+                    zip.putNextEntry(ZipEntry(file.path).apply {
                         method = ZipEntry.STORED
                         time = 0L
                         size = bytes.size.toLong()

@@ -413,6 +413,27 @@ struct TeamMessageFailure: Error {
         self.retryAfterMs = retryAfterMs
         self.statusCode = statusCode
     }
+
+    init(response: HTTPURLResponse?, data: Data, now: Date = Date()) {
+        let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        let error = object?["error"] as? [String: Any]
+        var delay = error?["retryAfterMs"] as? Int ?? 0
+        if let header = response?.value(forHTTPHeaderField: "Retry-After")?.trimmingCharacters(in: .whitespaces) {
+            if let seconds = Int(header), (0...Int.max / 1_000).contains(seconds) {
+                delay = max(delay, seconds * 1_000)
+            } else {
+                let formatter = DateFormatter()
+                formatter.locale = Locale(identifier: "en_US_POSIX")
+                formatter.timeZone = TimeZone(secondsFromGMT: 0)
+                formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss z"
+                if let date = formatter.date(from: header) {
+                    delay = max(delay, Int(ceil(date.timeIntervalSince(now) * 1_000)))
+                }
+            }
+        }
+        self.init(code: error?["code"] as? String ?? "SERVICE_UNAVAILABLE",
+                  retryAfterMs: delay > 0 ? delay : nil, statusCode: response?.statusCode)
+    }
 }
 
 /// Only pending HTTP commands survive restart. Firestore owns the message cache.

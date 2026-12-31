@@ -204,19 +204,8 @@ final class MarketAPI: Sendable {
         let url = baseURL.appendingPathComponent(path)
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
         request.setValue("Bearer \(bearer)", forHTTPHeaderField: "Authorization")
-        let (stream, response) = try await session.bytes(for: request)
-        try Self.check(response)
-        guard response.url == url, response.expectedContentLength < 0 || response.expectedContentLength == size else {
-            throw MarketFailure("INVALID_BOT_SIZE")
-        }
-        var bytes = Data(capacity: size)
-        for try await byte in stream {
-            guard bytes.count < size else { throw MarketFailure("INVALID_BOT_SIZE") }
-            if bytes.count % 65536 == 0 { try Task.checkCancellation() }
-            bytes.append(byte)
-        }
-        guard bytes.count == size else { throw MarketFailure("INVALID_BOT_SIZE") }
-        return bytes
+        let transfer = MarketArtifactDownload(destination: .botArchive(url), size: size, redirects: redirects)
+        return try await transfer.run(request: request, configuration: session.configuration)
     }
 
     private func identifier(_ id: String) throws -> String {
@@ -243,15 +232,26 @@ final class MarketAPI: Sendable {
     }
     func download(_ artifact: MarketDistribution.Artifact, to destination: URL, progress: @escaping @Sendable (Double) async -> Void) async throws {
         guard artifact.downloadUrl.scheme == "https", artifact.sizeBytes > 0, artifact.sizeBytes <= 25 * 1024 * 1024 else { throw MarketFailure("INVALID_ARTIFACT") }
-        let transfer = MarketArtifactDownload(destination: destination, size: artifact.sizeBytes, redirects: redirects)
-        try await transfer.run(url: artifact.downloadUrl, configuration: session.configuration, progress: progress)
+        let transfer = MarketArtifactDownload(destination: .file(destination), size: artifact.sizeBytes, redirects: redirects)
+        _ = try await transfer.run(request: URLRequest(url: artifact.downloadUrl), configuration: session.configuration, progress: progress)
     }
 }
 
 /// URLSession serializes response, chunk and completion callbacks. The cancellation
 /// handler only touches the task, never the file or the delegate's accounting.
 private final class MarketArtifactDownload: NSObject, URLSessionDataDelegate, @unchecked Sendable {
-    private let destination: URL
+    enum Destination {
+        case file(URL)
+        case botArchive(URL)
+
+        var sizeError: MarketFailure {
+            switch self {
+            case .file: return MarketFailure("SIZE_MISMATCH")
+            case .botArchive: return MarketFailure("INVALID_BOT_SIZE")
+            }
+        }
+    }
+    private let destination: Destination
     private let size: Int
     private let redirects: MarketRedirects
     private let lock = NSLock()
@@ -259,28 +259,30 @@ private final class MarketArtifactDownload: NSObject, URLSessionDataDelegate, @u
     private let samples = AsyncStream<Double>.makeStream(bufferingPolicy: .bufferingNewest(1))
     private var completion: CheckedContinuation<Void, Error>?
     private var file: FileHandle?
+    private var archive = Data()
+    private var accepted = false
     private var received = 0
     private var published = 0
     private var failure: Error?
 
-    init(destination: URL, size: Int, redirects: MarketRedirects) {
+    init(destination: Destination, size: Int, redirects: MarketRedirects) {
         self.destination = destination
         self.size = size
         self.redirects = redirects
     }
 
-    func run(url: URL, configuration: URLSessionConfiguration,
-             progress: @escaping @Sendable (Double) async -> Void) async throws {
+    func run(request: URLRequest, configuration: URLSessionConfiguration,
+             progress: (@Sendable (Double) async -> Void)? = nil) async throws -> Data {
         try Task.checkCancellation()
-        let pump = Task {
-            for await value in samples.stream { await progress(value) }
+        let pump = progress.map { report in
+            Task { for await value in samples.stream { await report(value) } }
         }
         do {
             try await withTaskCancellationHandler {
                 try await withCheckedThrowingContinuation { continuation in
                     completion = continuation
                     let session = URLSession(configuration: configuration, delegate: self, delegateQueue: nil)
-                    let transfer = session.dataTask(with: url)
+                    let transfer = session.dataTask(with: request)
                     lock.withLock { task = transfer }
                     if Task.isCancelled { transfer.cancel() } else { transfer.resume() }
                 }
@@ -288,18 +290,20 @@ private final class MarketArtifactDownload: NSObject, URLSessionDataDelegate, @u
                 self.lock.withLock { self.task }?.cancel()
             }
         } catch {
-            pump.cancel()
-            await pump.value
+            pump?.cancel()
+            await pump?.value
             try Task.checkCancellation()
             throw error
         }
-        await pump.value
+        await pump?.value
         try Task.checkCancellation()
-        await progress(1)
+        await progress?(1)
+        return archive
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        if case .botArchive = destination { completionHandler(nil); return }
         redirects.urlSession(session, task: task, willPerformHTTPRedirection: response, newRequest: request, completionHandler: completionHandler)
     }
 
@@ -307,11 +311,22 @@ private final class MarketArtifactDownload: NSObject, URLSessionDataDelegate, @u
                     completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
         do {
             try MarketAPI.check(response)
-            guard response.expectedContentLength <= 25 * 1024 * 1024 else { throw MarketFailure("SIZE_LIMIT") }
-            guard file == nil, FileManager.default.createFile(atPath: destination.path, contents: nil) else {
-                throw CocoaError(.fileWriteUnknown)
+            guard !accepted else { throw destination.sizeError }
+            switch destination {
+            case .botArchive(let pinnedURL):
+                guard response.url == pinnedURL,
+                      response.expectedContentLength < 0 || response.expectedContentLength == size else {
+                    throw destination.sizeError
+                }
+                archive.reserveCapacity(size)
+            case .file(let url):
+                guard response.expectedContentLength <= 25 * 1024 * 1024 else { throw MarketFailure("SIZE_LIMIT") }
+                guard FileManager.default.createFile(atPath: url.path, contents: nil) else {
+                    throw CocoaError(.fileWriteUnknown)
+                }
+                file = try FileHandle(forWritingTo: url)
             }
-            file = try FileHandle(forWritingTo: destination)
+            accepted = true
             completionHandler(.allow)
         } catch {
             failure = error
@@ -320,12 +335,12 @@ private final class MarketArtifactDownload: NSObject, URLSessionDataDelegate, @u
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
-        guard failure == nil, let file, dataTask.state != .canceling else { return }
+        guard failure == nil, accepted, dataTask.state != .canceling else { return }
         do {
-            guard data.count <= size - received else { throw MarketFailure("SIZE_MISMATCH") }
-            try file.write(contentsOf: data)
+            guard data.count <= size - received else { throw destination.sizeError }
+            if let file { try file.write(contentsOf: data) } else { archive.append(data) }
             received += data.count
-            if received - published >= 65536, received < size {
+            if file != nil, received - published >= 65536, received < size {
                 published = received
                 samples.continuation.yield(Double(received) / Double(size))
             }
@@ -342,8 +357,8 @@ private final class MarketArtifactDownload: NSObject, URLSessionDataDelegate, @u
         samples.continuation.finish()
         if let error = failure ?? error {
             completion?.resume(throwing: error)
-        } else if file == nil || received != size {
-            completion?.resume(throwing: MarketFailure("SIZE_MISMATCH"))
+        } else if !accepted || received != size {
+            completion?.resume(throwing: destination.sizeError)
         } else {
             completion?.resume()
         }

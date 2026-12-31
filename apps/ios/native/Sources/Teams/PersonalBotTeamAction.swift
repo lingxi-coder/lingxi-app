@@ -97,6 +97,10 @@ private struct PersonalBotDirectoryPage: Decodable {
     let nextCursor: String?
 }
 
+private extension TeamMember {
+    var botMemberRef: TeamMemberRef { .init(uid: uid, generation: generation) }
+}
+
 private struct PersonalBotTeamEditor: View {
     let bot: PersonalBotRow
     let team: TeamSummary
@@ -104,6 +108,7 @@ private struct PersonalBotTeamEditor: View {
     @Environment(TeamsWorkspace.self) private var workspace
     @Environment(ProjectStore.self) private var projects
     @State private var members: [TeamMember] = []
+    @State private var roster = Set<TeamMemberRef>()
     @State private var cards: [TeamBotCard] = []
     @State private var selectedID = ""
     @State private var local: PersonalBotTeamBinding?
@@ -137,7 +142,6 @@ private struct PersonalBotTeamEditor: View {
     private var owned: [TeamBotCard] { cards.filter { $0.maintainer == owner && $0.instanceId == bot.id } }
     private var current: TeamBotCard? { owned.first { $0.id == selectedID } }
     private var peers: [TeamBotCard] { cards.filter { $0.id != selectedID && $0.state == "published" } }
-    private var roster: [TeamMemberRef] { members.map { .init(uid: $0.uid, generation: $0.generation) } }
     private var editable: Bool {
         guard let current else { return owned.isEmpty }
         return local?.mayEdit(current) == true
@@ -295,12 +299,13 @@ private struct PersonalBotTeamEditor: View {
                 Text("local_bot_team_everyone").tag(true)
             }
             if !draft.everyone {
-                ForEach(members) { member in
-                    let ref = TeamMemberRef(uid: member.uid, generation: member.generation)
-                    Toggle(isOn: Binding(get: { draft.members.contains(ref) }, set: { selected in
-                        draft.members.removeAll { $0.uid == member.uid }
-                        if selected { draft.members.append(ref) }
+                ForEach(members, id: \.botMemberRef) { member in
+                    let ref = member.botMemberRef
+                    Toggle(isOn: Binding(get: { draft.selectedMembers.contains(ref) }, set: { selected in
+                        guard roster.contains(ref) else { return }
+                        draft.setMember(ref, selected: selected)
                     })) { Text(verbatim: member.displayName.isEmpty ? member.uid : member.displayName) }
+                    .disabled(draft.members.count >= PersonalBotTeamDraft.maxMembers && !draft.selectedMembers.contains(ref))
                 }
             }
         }
@@ -401,6 +406,7 @@ private struct PersonalBotTeamEditor: View {
         } while cursor != nil
         guard stillOwned else { throw TeamMessageFailure(code: "STALE_MEMBERSHIP") }
         members = roster
+        self.roster = Set(roster.map(\.botMemberRef))
         cards = TeamBotMemberRules.directory(directory)
         local = try PersonalBotTeamBindings.lookup(uid: uid, team: team, projectID: bot.id)
         selectedID = owned.first(where: { $0.id == local?.sharedBotID })?.id ?? owned.first?.id ?? ""

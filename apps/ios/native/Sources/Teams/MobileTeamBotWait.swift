@@ -176,12 +176,16 @@ struct MobileTeamBotWait: Codable {
     struct Store {
         let authority: String
         let root: URL
+        enum Operation { case open, enumerate, read, save, remove }
+        private let observe: (@Sendable (Operation) -> Void)?
         private struct Entry: Codable {
             let record: MobileTeamBotWait
             let digest: String
         }
 
-        init(authority: String, base: URL? = nil) throws {
+        init(authority: String, base: URL? = nil, observe: (@Sendable (Operation) -> Void)? = nil) throws {
+            self.observe = observe
+            observe?(.open)
             let fm = FileManager.default
             let support = try base ?? fm.url(for: .applicationSupportDirectory, in: .userDomainMask,
                                              appropriateFor: nil, create: true)
@@ -200,26 +204,41 @@ struct MobileTeamBotWait: Codable {
         }
 
         func load() throws -> [MobileTeamBotWait] {
+            observe?(.enumerate)
             let urls = try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys:
                 [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey], options: [.skipsHiddenFiles])
-            return urls.compactMap { url -> MobileTeamBotWait? in
-                guard url.pathExtension == "json",
-                      let info = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]),
-                      info.isRegularFile == true, info.isSymbolicLink != true, (info.fileSize ?? Int.max) <= 256 * 1024,
-                      let entry = try? JSONDecoder().decode(Entry.self, from: Data(contentsOf: url)),
-                      entry.digest == (try? MobileTeamBotWait.hash(entry.record))
+            return try urls.compactMap(read)
+        }
+
+        func load(taskID: String) throws -> MobileTeamBotWait? {
+            try read(file(taskID))
+        }
+
+        private func read(_ url: URL) throws -> MobileTeamBotWait? {
+            guard url.pathExtension == "json" else { return nil }
+            observe?(.read)
+            let data: Data
+            do {
+                let info = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+                guard info.isRegularFile == true, info.isSymbolicLink != true, (info.fileSize ?? Int.max) <= 256 * 1024
                 else { return nil }
-                let record = entry.record
-                guard record.source.authority == authority, record.epoch > 0, record.epoch < 9_007_199_254_740_991,
-                      record.source.task.eligible, record.source.watermark > 0,
-                      record.checkpointDigest == (try? MobileTeamBotWait.hash(record.source)),
-                      url.lastPathComponent == (try? file(record.source.task.taskId).lastPathComponent)
-                else { return nil }
-                return record
-            }.sorted { $0.deadline < $1.deadline }
+                data = try Data(contentsOf: url)
+            } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
+                return nil
+            }
+            guard let entry = try? JSONDecoder().decode(Entry.self, from: data),
+                  entry.digest == (try? MobileTeamBotWait.hash(entry.record)) else { return nil }
+            let record = entry.record
+            guard record.source.authority == authority, record.epoch > 0, record.epoch < 9_007_199_254_740_991,
+                  record.source.task.eligible, record.source.watermark > 0,
+                  record.checkpointDigest == (try? MobileTeamBotWait.hash(record.source)),
+                  url.lastPathComponent == (try? file(record.source.task.taskId).lastPathComponent)
+            else { return nil }
+            return record
         }
 
         func save(_ record: MobileTeamBotWait) throws {
+            observe?(.save)
             guard record.source.authority == authority, record.checkpointDigest == (try MobileTeamBotWait.hash(record.source))
             else { throw Work.Failure.invalidTask }
             let data = try JSONEncoder().encode(Entry(record: record, digest: MobileTeamBotWait.hash(record)))
@@ -236,28 +255,184 @@ struct MobileTeamBotWait: Codable {
             let state: String
         }
 
+        func remove(_ record: MobileTeamBotWait) throws {
+            guard record.source.authority == authority else { throw Work.Failure.invalidTask }
+            observe?(.remove)
+            try FileManager.default.removeItem(at: file(record.source.task.taskId))
+        }
+    }
+
+    /// The host enqueues from the main actor. All file access and mutable
+    /// inspection state are confined to the publication's serial queue. A
+    /// replacement worker queues its initial read behind any final writes.
+    final class Journal: @unchecked Sendable {
+        private struct Lane { weak var queue: DispatchQueue? }
+        @MainActor private static var lanes: [String: Lane] = [:]
+        private let queue: DispatchQueue
+        let authority: String
+        private let open: @Sendable () throws -> Store
+        private var storage: Store?
+
+        private struct Inspection {
+            let deadline: Int
+            let waiting: Bool
+            var due: Int
+
+            init(_ ticket: MobileTeamBotWait, now: Int?) {
+                deadline = ticket.deadline
+                if case .waiting(let expiry, _) = ticket.state {
+                    waiting = true
+                    due = now.map { min(expiry, $0 + 30_000) } ?? 0
+                } else {
+                    waiting = false
+                    due = 0
+                }
+            }
+        }
+        private var index: [String: Inspection] = [:]
+        private var loaded = false
+        private var earliest = Int.max
+
+        @MainActor
+        init(authority: String, base: URL? = nil, observe: (@Sendable (Store.Operation) -> Void)? = nil) {
+            self.authority = authority
+            Self.lanes = Self.lanes.filter { $0.value.queue != nil }
+            queue = Self.lanes[authority]?.queue ?? DispatchQueue(label: "com.lingxi.ios.team-bot-waits", qos: .utility)
+            Self.lanes[authority] = Lane(queue: queue)
+            open = { try Store(authority: authority, base: base, observe: observe) }
+        }
+
+        private func store() throws -> Store {
+            if let storage { return storage }
+            let value = try open()
+            storage = value
+            return value
+        }
+
+        @MainActor
+        private func perform<T: Sendable>(_ work: @escaping @Sendable (Store) throws -> T) async throws -> T {
+            try Task.checkCancellation()
+            return try await withCheckedThrowingContinuation { continuation in
+                queue.async { [self] in
+                    do { continuation.resume(returning: try work(store())) }
+                    catch { continuation.resume(throwing: error) }
+                }
+            }
+        }
+
+        private func schedule(_ ticket: MobileTeamBotWait, now: Int?) {
+            let inspection = Inspection(ticket, now: now)
+            index[ticket.source.task.taskId] = inspection
+            earliest = min(earliest, inspection.due)
+        }
+
+        /// Only metadata survives a poll. Queue hints bypass the timer so a
+        /// resumed delegation and a lost start nonce are never skipped. Limit
+        /// unrelated status requests and rotate failures behind untouched work.
+        @MainActor
+        func recover(queued: [Work.Request], now: Int) async throws -> [(MobileTeamBotWait, Work.Request?)] {
+            try await perform { [self] store in
+                var initial: [String: MobileTeamBotWait] = [:]
+                if !loaded {
+                    for ticket in try store.load() {
+                        initial[ticket.source.task.taskId] = ticket
+                        schedule(ticket, now: nil)
+                    }
+                    loaded = true
+                }
+                guard !index.isEmpty else { return [] }
+                var hints: [String: Work.Request] = [:]
+                var ids: [String] = []
+                for row in queued where index[row.taskId] != nil && hints[row.taskId] == nil {
+                    hints[row.taskId] = row
+                    ids.append(row.taskId)
+                }
+                if earliest <= now {
+                    let due = index.lazy.filter { $0.value.due <= now && hints[$0.key] == nil }.sorted {
+                        let a = $0.value, b = $1.value
+                        if a.due != b.due { return a.due < b.due }
+                        if a.waiting != b.waiting { return !a.waiting }
+                        return a.deadline < b.deadline
+                    }
+                    ids.append(contentsOf: due.prefix(8).map(\.key))
+                }
+                var result: [(MobileTeamBotWait, Work.Request?)] = []
+                for id in ids {
+                    guard let ticket = try initial[id] ?? store.load(taskID: id) else {
+                        index.removeValue(forKey: id)
+                        continue
+                    }
+                    index[id]?.due = now + 5_000
+                    result.append((ticket, hints[id]))
+                }
+                if earliest <= now || !ids.isEmpty {
+                    earliest = index.values.lazy.map(\.due).min() ?? Int.max
+                }
+                return result
+            }
+        }
+
+        @MainActor
+        func inspected(_ record: MobileTeamBotWait, now: Int) {
+            queue.async { [self] in schedule(record, now: now) }
+        }
+
+        @MainActor
+        func save(_ record: MobileTeamBotWait, now: Int) async throws {
+            try await perform { [self] store in
+                try store.save(record)
+                schedule(record, now: now)
+            }
+        }
+
+        @MainActor
+        func remove(_ record: MobileTeamBotWait) async throws {
+            try await perform { [self] store in
+                try store.remove(record)
+                index.removeValue(forKey: record.source.task.taskId)
+            }
+        }
+
+        /// A stop can race a completed delivery or a pause already queued for
+        /// persistence. Never replace either with an interruption.
+        @MainActor
+        func interrupt(_ failed: MobileTeamBotWait) {
+            queue.async { [self] in
+                guard let store = try? store(),
+                      let live = try? store.load(taskID: failed.source.task.taskId),
+                      case .dispatched = live.state, live.permitID == failed.permitID,
+                      live.epoch == failed.epoch, live.checkpointDigest == failed.checkpointDigest else { return }
+                try? store.save(failed)
+            }
+        }
+
+        @MainActor
+        func discard() {
+            queue.async { [self] in
+                guard let store = try? store(), let tickets = try? store.load() else { return }
+                for ticket in tickets { try? store.remove(ticket) }
+                index.removeAll()
+                loaded = false
+            }
+        }
+
         /// A changed source can never satisfy the original watermark. Ask
         /// the ledger to release that conversation before dropping its ticket.
         /// A running cancellation still needs a final permit receipt.
         @MainActor
         func reconcileFailure(_ code: String, record: MobileTeamBotWait,
-                              cancel: (String) async throws -> Cancellation) async throws {
+                              cancel: (String) async throws -> Store.Cancellation) async throws {
             guard record.source.authority == authority else { throw Work.Failure.invalidTask }
             switch code {
             case "SOURCE_CHANGED":
                 let taskID = record.source.task.taskId
                 let reply = try await cancel(taskID)
                 guard reply.taskId == taskID else { throw Work.Failure.invalidTask }
-                if reply.state == "cancelled" { try remove(record) }
+                if reply.state == "cancelled" { try await remove(record) }
             case "TASK_REQUIRED", "TASK_FINISHED", "EXECUTION_PERMIT_REQUIRED", "TASK_RESULT_CONFLICT":
-                try remove(record)
+                try await remove(record)
             default: break
             }
-        }
-
-        func remove(_ record: MobileTeamBotWait) throws {
-            guard record.source.authority == authority else { throw Work.Failure.invalidTask }
-            try FileManager.default.removeItem(at: file(record.source.task.taskId))
         }
     }
 }

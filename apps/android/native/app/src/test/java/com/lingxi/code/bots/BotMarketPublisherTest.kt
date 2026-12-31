@@ -1,7 +1,14 @@
 package com.lingxi.code.bots
 
 import com.lingxi.code.market.MarketException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertArrayEquals
@@ -45,9 +52,20 @@ class BotMarketPublisherTest {
         assertEquals(0, manifest.getJSONArray("skills").length())
         assertEquals(0, manifest.getJSONArray("resources").length())
         val inventory = manifest.getJSONArray("files")
+        val archiveInventory = JSONArray(release.inventory)
+        assertEquals(entries.size, archiveInventory.length())
+        val rows = (0 until archiveInventory.length()).map { archiveInventory.getJSONObject(it) }
+        assertEquals(entries.keys.sorted(), rows.map { it.getString("path") })
+        for (row in rows) {
+            val data = entries.getValue(row.getString("path"))
+            assertEquals(data.size, row.getInt("sizeBytes"))
+            assertEquals(botMarketHash(data), row.getString("sha256"))
+            assertFalse(row.getBoolean("executable"))
+        }
         assertEquals(2, inventory.length())
         repeat(inventory.length()) { i ->
             val row = inventory.getJSONObject(i)
+            assertFalse(row.has("executable"))
             val data = entries.getValue(row.getString("path"))
             assertEquals(row.getInt("sizeBytes"), data.size)
             assertEquals(row.getString("sha256"), botMarketHash(data))
@@ -132,8 +150,47 @@ class BotMarketPublisherTest {
         else -> error("Unexpected route")
     }
 
-    private fun publisher(owner: String = "author", verify: () -> Unit = {}, send: suspend (BotMarketRequest) -> JSONObject) =
-        BotMarketPublisher(temp.root, "https://market.invalid/api/v3/", owner, "local", verify, send)
+    private fun publisher(owner: String = "author", bot: String = "local", api: String = "https://market.invalid/api/v3/",
+                          verify: () -> Unit = {}, send: suspend (BotMarketRequest) -> JSONObject) =
+        BotMarketPublisher(temp.root, api, owner, bot, verify, send)
+
+    @Test fun stalledUploadOnlyBlocksReadersAndWritersOfItsOwnScope() = runBlocking {
+        withTimeout(10_000) {
+            withContext(Dispatchers.IO) {
+                val reviewed = prepared
+                val uploading = CompletableDeferred<Unit>()
+                val resume = CompletableDeferred<Unit>()
+                val writer = publisher { request ->
+                    if (request.archive != null) {
+                        uploading.complete(Unit)
+                        resume.await()
+                    }
+                    response(request)
+                }
+                val submission = async { writer.submit(reviewed, reviewed.reviewDigest) }
+                uploading.await()
+                val sameScope = publisher { response(it) }
+                val cancelled = async(start = CoroutineStart.UNDISPATCHED) { sameScope.latest() }
+                assertFalse(cancelled.isCompleted)
+                cancelled.cancelAndJoin()
+                val reader = async(start = CoroutineStart.UNDISPATCHED) { sameScope.latest() }
+                val retry = async(start = CoroutineStart.UNDISPATCHED) {
+                    sameScope.submit(reviewed, reviewed.reviewDigest)
+                }
+                val other = publisher(bot = "second") { response(it) }
+                assertEquals("queued", other.submit(reviewed, reviewed.reviewDigest).status)
+                assertEquals("queued", other.latest()?.status)
+                assertEquals(null, publisher(owner = "another") { error("Unexpected network") }.latest())
+                assertEquals(null, publisher(api = "https://other.invalid/") { error("Unexpected network") }.latest())
+                assertFalse(reader.isCompleted)
+                assertFalse(retry.isCompleted)
+                resume.complete(Unit)
+                assertEquals("queued", submission.await().status)
+                assertEquals("queued", reader.await()?.status)
+                assertEquals("pending_review", retry.await().status)
+            }
+        }
+    }
 
     @Test fun confirmedBytesOnlyAndSeparateReceiptsForEveryAccount() = runBlocking {
         val requests = mutableListOf<BotMarketRequest>()

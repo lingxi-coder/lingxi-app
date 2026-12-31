@@ -1,4 +1,3 @@
-import CryptoKit
 import Darwin
 import Foundation
 import Observation
@@ -46,18 +45,17 @@ final class PersonalBotMarketAuthorization: @unchecked Sendable, Equatable {
     }
 }
 
-/// The only files that outlive the review. Persisted outside the workspace so
-/// normal project skill discovery cannot execute frontmatter from a release.
+/// The private stage receives only the license and approved skills, outside
+/// the workspace so normal skill discovery cannot execute release frontmatter.
 struct PersonalBotMarketFiles: Sendable {
     let authorization: PersonalBotMarketAuthorization
     let info: PersonalBotMarketInfo
-    let license: Data
-    let skills: [String: Data]
+    let licenseFile: String
+    let archive: BotMarketArchive
 
     func install(in project: URL) throws {
         try authorization.check()
-        guard info == info.unbound, info.validationError() == nil,
-              Set(skills.keys) == Set(info.skills.map(\.name)) else {
+        guard info == info.unbound, info.validationError() == nil else {
             throw ProjectRepositoryError.invalidProjectData
         }
         let directory = open(project.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
@@ -65,18 +63,23 @@ struct PersonalBotMarketFiles: Sendable {
         defer { close(directory) }
         let package = try createDirectory("market-package", in: directory)
         defer { close(package) }
-        try write(license, named: "LICENSE", in: package)
-        let root = try createDirectory("skills", in: package)
-        defer { close(root) }
-        for descriptor in info.skills {
-            try authorization.check()
-            guard let data = skills[descriptor.name],
-                  SHA256.hash(data: data).map({ String(format: "%02x", $0) }).joined() == descriptor.sha256 else {
-                throw ProjectRepositoryError.invalidProjectData
+        try archive.withReader(authorization) { read in
+            try write(read(licenseFile), named: "LICENSE", in: package)
+            let root = try createDirectory("skills", in: package)
+            defer { close(root) }
+            for descriptor in info.skills {
+                try autoreleasepool {
+                    let path = "skills/\(descriptor.name)/SKILL.md"
+                    // read checks the extracted bytes against this inventory hash.
+                    guard archive.files[path]?.sha256 == descriptor.sha256 else {
+                        throw ProjectRepositoryError.invalidProjectData
+                    }
+                    let data = try read(path)
+                    let folder = try createDirectory(descriptor.name, in: root)
+                    defer { close(folder) }
+                    try write(data, named: "SKILL.md", in: folder)
+                }
             }
-            let folder = try createDirectory(descriptor.name, in: root)
-            defer { close(folder) }
-            try write(data, named: "SKILL.md", in: folder)
         }
     }
 
@@ -88,6 +91,7 @@ struct PersonalBotMarketFiles: Sendable {
     }
 
     private func write(_ bytes: Data, named name: String, in folder: Int32) throws {
+        try Task.checkCancellation()
         try authorization.check()
         guard bytes.count <= 1_048_576, !bytes.contains(0), let text = String(data: bytes, encoding: .utf8),
               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {

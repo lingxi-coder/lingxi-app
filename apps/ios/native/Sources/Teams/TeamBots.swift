@@ -1,6 +1,6 @@
 import Foundation
 
-struct TeamMemberRef: Codable, Equatable, Sendable { let uid: String; let generation: Int }
+struct TeamMemberRef: Codable, Hashable, Sendable { let uid: String; let generation: Int }
 struct TeamUsePolicy: Codable, Equatable, Sendable { let mode: String; var members: [TeamMemberRef]? }
 struct TeamRequestQuotas: Codable, Equatable, Sendable { let team: Int; let member: Int; let bot: Int }
 struct TeamBotAutoReply: Decodable, Equatable, Sendable { let daily: Int }

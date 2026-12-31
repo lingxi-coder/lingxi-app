@@ -2270,12 +2270,18 @@ internal fun RootScreen(
         }
     }
     val draftCatalog = composerCatalog(savedDrafts, includeLive = listsVisible)
+    val botSkills = if (localBotsVisible) {
+        remember(currentEngineSource, sourceScope, projectState.activeProjectId, providerAccountState.storeScope,
+            providerAccountState.bindingGeneration, providerAccountState.configRevision, state.slashCommands) {
+            com.lingxi.code.bots.personalBotSkills(state.slashCommands)
+        }
+    } else emptyList()
     androidx.compose.runtime.SideEffect {
         tabState.reportBotSessions(
             draftCatalog.takeIf { localBotsVisible },
             state.session.id.takeIf { it != "new" && state.isStreaming },
             state.session.id.takeIf { it != "new" && (pendingPermission != null || state.pendingQuestions.isNotEmpty()) },
-            commands = if (localBotsVisible) state.slashCommands else emptyList(),
+            skills = botSkills,
         )
     }
     val listProjects = remember(projectState.projects, context, draftCatalog) {

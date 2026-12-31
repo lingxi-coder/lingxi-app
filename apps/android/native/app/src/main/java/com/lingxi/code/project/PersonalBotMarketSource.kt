@@ -23,6 +23,42 @@ data class BotMarketSkill(val name: String, val sha256: String) {
 
 data class BotMarketResource(val id: String, val required: Boolean, val text: String? = null)
 
+private const val MAX_GRANT_BYTES = 16 * 1024
+private const val MAX_TOTAL_GRANT_BYTES = 64 * 1024
+
+// A malformed row alone exhausts the budget. Removing it restores the other rows' exact total.
+private fun BotMarketResource.grantCost(): Int {
+    val value = text ?: return 0
+    if (value.length <= MAX_GRANT_BYTES && value.isNotBlank() && '\u0000' !in value) {
+        val bytes = value.toByteArray()
+        if (bytes.size <= MAX_GRANT_BYTES && bytes.decodeToString() == value) return bytes.size
+    }
+    return MAX_TOTAL_GRANT_BYTES + 1
+}
+
+/** UI-only edits. Keep the reviewed manifest intact and account only for the changed binding. */
+internal class BotMarketGrantDraft private constructor(
+    val source: PersonalBotMarketSource,
+    val resources: List<BotMarketResource>,
+    private val costs: IntArray,
+    private val total: Int = costs.sum(),
+) {
+    constructor(source: PersonalBotMarketSource) : this(
+        source, source.resources, IntArray(source.resources.size) { source.resources[it].grantCost() },
+    )
+
+    val valid get() = total <= MAX_TOTAL_GRANT_BYTES
+
+    fun edit(index: Int, text: String): BotMarketGrantDraft {
+        val value = text.takeUnless(String::isBlank)
+        if (value == resources[index].text) return this
+        val row = resources[index].copy(text = value)
+        val cost = row.grantCost()
+        return BotMarketGrantDraft(source, resources.toMutableList().apply { this[index] = row },
+            costs.copyOf().apply { this[index] = cost }, total - costs[index] + cost)
+    }
+}
+
 private fun String.fits(bytes: Int) = length <= bytes && '\u0000' !in this && toByteArray().let {
     it.size <= bytes && it.decodeToString() == this
 }
@@ -50,9 +86,14 @@ data class PersonalBotMarketSource(
         })
     }
 
-    internal fun validGrants() = resources.all { row ->
-        row.text == null || (row.text.isNotBlank() && row.text.fits(16 * 1024))
-    } && resources.sumOf { it.text?.toByteArray()?.size ?: 0 } <= 64 * 1024
+    internal fun validGrants(): Boolean {
+        var total = 0
+        for (resource in resources) {
+            total += resource.grantCost()
+            if (total > MAX_TOTAL_GRANT_BYTES) return false
+        }
+        return true
+    }
 
     internal fun withoutGrants() = copy(resources = resources.map { it.copy(text = null) })
 
@@ -92,11 +133,13 @@ internal const val MARKET_PACKAGE_DIR = "market-package"
 internal fun marketFileDigest(bytes: ByteArray) =
     MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
 
+internal class ReviewedBotSkills(resource: AutoCloseable, val read: (BotMarketSkill) -> String) : AutoCloseable by resource
+
 /** One in-memory, account-bound authorization, never serialized into an ordinary draft. */
 internal class ReviewedBotFiles(
     val source: PersonalBotMarketSource,
     val licenseText: String,
-    val readSkill: (BotMarketSkill) -> String,
+    val openSkills: () -> ReviewedBotSkills,
     val authorized: () -> Boolean,
 ) {
     fun install(project: File) {
@@ -111,10 +154,12 @@ internal class ReviewedBotFiles(
         write(directory.resolve("LICENSE"), licenseText)
         if (source.skills.isNotEmpty()) {
             val root = Files.createDirectory(directory.resolve("skills"))
-            for (skill in source.skills) {
-                check(authorized())
-                val file = Files.createDirectory(root.resolve(skill.name)).resolve("SKILL.md")
-                write(file, readSkill(skill), skill.sha256)
+            openSkills().use { reader ->
+                for (skill in source.skills) {
+                    check(authorized())
+                    val file = Files.createDirectory(root.resolve(skill.name)).resolve("SKILL.md")
+                    write(file, reader.read(skill), skill.sha256)
+                }
             }
         }
         check(authorized())

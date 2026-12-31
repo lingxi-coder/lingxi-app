@@ -67,8 +67,8 @@ internal fun PersonalBotEditor(
             }
             SettingsSection {
                 profile.market?.let { source ->
-                    BotMarketSourceRow(source) {
-                        if (!busy) onChange(draft.copy(profile = profile.copy(market = it)))
+                    BotMarketSourceRow(source, draft.grants) {
+                        if (!busy) onChange(draft.withGrants(it))
                     }
                 }
                 SettingsRow(
@@ -105,8 +105,9 @@ internal fun PersonalBotEditor(
         }
     }
     if (choosingSkills) {
-        val marketSkills = profile.market?.skills.orEmpty().map { it.command }
-        BotSkillPicker(marketSkills + skills, profile.skillNames, explicit = marketSkills.isNotEmpty(),
+        val marketSkills = profile.market?.skills.orEmpty()
+        val availableSkills = remember(marketSkills, skills) { marketSkills.map { it.command } + skills }
+        BotSkillPicker(availableSkills, profile.skillNames, explicit = marketSkills.isNotEmpty(),
             onDismiss = { choosingSkills = false }) {
             onChange(draft.copy(profile = profile.copy(skillNames = it)))
         }
@@ -119,9 +120,8 @@ private fun BotSkillPicker(available: List<String>, selected: List<String>?, exp
     var previous by remember { mutableStateOf(selected.orEmpty()) }
     var query by remember { mutableStateOf("") }
     // Switching the mode temporarily must not forget saved entries absent from the current catalog.
-    val choices = remember(available, previous, selected, query) {
-        (available + previous + selected.orEmpty()).distinct().filter { it.contains(query.trim(), ignoreCase = true) }.sorted()
-    }
+    val catalog = remember(available, previous, selected) { PersonalBotSkillChoices(available, previous, selected) }
+    val choices = remember(catalog, query) { catalog.matching(query) }
     ModelSelectionSheet(stringResource(R.string.local_bot_skills), onDismiss) {
         LazyColumn(Modifier.weight(1f).testTag("bots.personal.skillOptions")) {
             item {
@@ -147,11 +147,11 @@ private fun BotSkillPicker(available: List<String>, selected: List<String>?, exp
                     Text(stringResource(if (query.isBlank()) R.string.skills_empty_state else R.string.drawer_no_match), Modifier.padding(16.dp))
                 }
                 items(choices, key = { it }) { name ->
-                    val checked = name in selected
+                    val checked = name in catalog.selectedNames
                     val enabled = checked || selected.size < MAX_PERSONAL_BOT_SKILLS
                     ListItem(
                         headlineContent = { Text(name) },
-                        supportingContent = if (name in available) null else ({ Text(stringResource(R.string.skills_unavailable)) }),
+                        supportingContent = if (name in catalog.availableNames) null else ({ Text(stringResource(R.string.skills_unavailable)) }),
                         trailingContent = { Checkbox(checked, null, enabled = enabled) },
                         modifier = Modifier.toggleable(checked, enabled = enabled, role = Role.Checkbox) { value ->
                             onChange(if (value) selected + name else selected - name)

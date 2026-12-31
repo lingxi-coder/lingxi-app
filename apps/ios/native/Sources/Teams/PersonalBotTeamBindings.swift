@@ -1,70 +1,126 @@
 import Foundation
 import Security
 
+/// Snapshots carry private publication data. A pending mutation may need
+/// its exact directory until settlement. The durable identity and serial
+/// remain on disk, so a later login can safely issue a new host session.
+struct PersonalBotTeamAccountCache {
+    struct Snapshot {
+        let directory: PersonalBotTeamDirectory
+        let deployments: [String: PersonalBotTeamBinding]
+
+        init(_ directory: PersonalBotTeamDirectory) {
+            self.directory = directory
+            var live = MobileTeamBotWork.uniqueIndex(directory.entries, by: \.deploymentID)
+            for change in directory.pending ?? [] where change.action != .publish {
+                live.removeValue(forKey: change.binding.deploymentID)
+            }
+            deployments = live
+        }
+    }
+
+    var directories: [String: Snapshot] = [:]
+    var sessions: [String: String] = [:]
+    var inFlight: [String: String] = [:]
+
+    mutating func retain(active uid: String?) {
+        let busy = Set(inFlight.values)
+        directories = directories.filter { $0.key == uid || busy.contains($0.key) }
+        sessions = sessions.filter { $0.key == uid || busy.contains($0.key) }
+    }
+}
+
 /// Only this installation may activate a publication. Keep the device key
 /// outside project workspaces and backups. An interrupted publish or stop is
 /// never treated as authorization to perform work.
 @MainActor
 enum PersonalBotTeamBindings {
     private typealias Directory = PersonalBotTeamDirectory
-    private static var inFlight = Set<String>()
-    private static var cache: [String: Directory] = [:]
-    private static var sessions: [String: String] = [:]
+    private static var cache = PersonalBotTeamAccountCache()
+
+    static func accountChanged(to uid: String?) {
+        cache.retain(active: uid)
+    }
 
     static func route(model: String) -> AISharingRoute {
-        let snapshot = ProviderRepository.shared.makeLaunchSnapshot()
+        route(model: model, snapshot: ProviderRepository.shared.makeLaunchSnapshot())
+    }
+
+    private static func route(model: String, snapshot: ProviderLaunchSnapshot) -> AISharingRoute {
         return AISharingRoute(model: model, profiles: snapshot.providerProfilesJSON, routing: snapshot.routingJSON,
                               vision: false, apiBase: "https://api.anthropic.com", scheduled: true)
     }
 
     static func hostSession(uid: String) throws -> String {
-        if let session = sessions[uid] { return session }
+        guard FirebaseAccount.shared.user?.uid == uid else { throw TeamMessageFailure(code: "INVALID_SESSION") }
+        if let session = cache.sessions[uid] { return session }
         var current = try directory(uid)
         guard current.serial < 9_007_199_254_740_991 else { throw TeamMessageFailure(code: "STORAGE_ERROR") }
         current.serial = max(current.serial + 1, Int64(Date().timeIntervalSince1970 * 1000))
         try save(current, uid: uid)
         let session = "v2_\(current.serial)_\(UUID().uuidString.lowercased())"
-        sessions[uid] = session
+        cache.sessions[uid] = session
         return session
     }
 
     static func active(uid: String, projects: [ProjectSnapshot], teams: [TeamSummary]) -> [PersonalBotTeamBinding] {
         guard !teams.isEmpty, projects.contains(where: { $0.record.personalBot != nil }),
-              FirebaseAccount.shared.user?.uid == uid, let current = try? directory(uid) else { return [] }
-        return current.entries.filter { authorized($0, projects: projects, teams: teams) }
+              FirebaseAccount.shared.user?.uid == uid, let stored = try? snapshot(uid),
+              !stored.deployments.isEmpty else { return [] }
+        let byProject = MobileTeamBotWork.uniqueIndex(projects, by: \.id)
+        let byTeam = MobileTeamBotWork.uniqueIndex(teams, by: \.id)
+        var launch: ProviderLaunchSnapshot?
+        var digests: [String: String] = [:]
+        return stored.directory.entries.filter { binding in
+            guard stored.deployments[binding.deploymentID] == binding else { return false }
+            return permits(binding, uid: uid, hostID: stored.directory.hostID, project: byProject[binding.projectID],
+                           team: byTeam[binding.teamID]) {
+                if let digest = digests[binding.model] { return digest }
+                let current = launch ?? ProviderRepository.shared.makeLaunchSnapshot()
+                launch = current
+                let digest = route(model: binding.model, snapshot: current).digest
+                digests[binding.model] = digest
+                return digest
+            }
+        }
     }
 
     /// The scheduler is only a wake-up hint. A launch still needs a fresh
     /// membership, current project and the exact provider grant below.
     static func needsWake(uid: String, projects: [ProjectSnapshot]? = nil) throws -> Bool {
         guard FirebaseAccount.shared.user?.uid == uid, SafetyConsent.shared.termsAccepted else { return false }
-        if cache[uid] == nil, !FileManager.default.fileExists(atPath: try location(uid).path) { return false }
-        let stored = try directory(uid)
-        return stored.entries.contains { binding in
-            guard binding.uid == uid, binding.hostID == stored.hostID, binding.hostsInBackground, !stored.stopping(binding),
+        if cache.directories[uid] == nil, !FileManager.default.fileExists(atPath: try location(uid).path) { return false }
+        let stored = try snapshot(uid)
+        let byProject = projects.map { MobileTeamBotWork.uniqueIndex($0, by: \.id) }
+        return stored.deployments.values.contains { binding in
+            guard binding.uid == uid, binding.hostID == stored.directory.hostID, binding.hostsInBackground,
                   SafetyConsent.shared.permitsQueued(digest: binding.consentDigest, epoch: binding.consentEpoch),
                   route(model: binding.model).digest == binding.consentDigest else { return false }
-            guard let projects else { return true }
-            return projects.contains {
-                $0.id == binding.projectID && $0.record.storageKind == .internal &&
-                $0.record.personalBot?.revision == binding.profileRevision && $0.record.personalBot?.model == binding.model &&
-                PersonalBotTeamPublication.missingTeamResources($0.record.personalBot?.market).isEmpty
-            }
+            guard let byProject else { return true }
+            guard let project = byProject[binding.projectID], let profile = project.record.personalBot else { return false }
+            return project.record.storageKind == .internal && profile.revision == binding.profileRevision &&
+                profile.model == binding.model && PersonalBotTeamPublication.missingTeamResources(profile.market).isEmpty
         }
     }
 
     static func authorized(_ binding: PersonalBotTeamBinding, projects: [ProjectSnapshot], teams: [TeamSummary]) -> Bool {
-        guard let uid = FirebaseAccount.shared.user?.uid, uid == binding.uid, binding.enabled,
-              let current = try? directory(uid), current.entries.contains(binding), !current.stopping(binding),
-              let project = projects.first(where: { $0.id == binding.projectID }),
+        guard let uid = FirebaseAccount.shared.user?.uid, uid == binding.uid,
+              let stored = try? snapshot(uid), stored.deployments[binding.deploymentID] == binding else { return false }
+        return permits(binding, uid: uid, hostID: stored.directory.hostID,
+                       project: MobileTeamBotWork.unique(projects, id: binding.projectID),
+                       team: MobileTeamBotWork.unique(teams, id: binding.teamID)) { route(model: binding.model).digest }
+    }
+
+    private static func permits(_ binding: PersonalBotTeamBinding, uid: String, hostID: String,
+                                project: ProjectSnapshot?, team: TeamSummary?, digest: () -> String) -> Bool {
+        guard binding.enabled, binding.uid == uid, let team, let project,
               let profile = project.record.personalBot, project.record.storageKind == .internal,
               PersonalBotTeamPublication.missingTeamResources(profile.market).isEmpty,
               SafetyConsent.shared.permitsQueued(digest: binding.consentDigest, epoch: binding.consentEpoch)
         else { return false }
-        return binding.permits(uid: uid, hostID: current.hostID,
-            generation: teams.first(where: { $0.id == binding.teamID })?.generation,
+        return binding.permits(uid: uid, hostID: hostID, generation: team.generation,
             profileRevision: profile.revision, model: profile.model,
-            consentDigest: route(model: binding.model).digest, consentEpoch: SafetyConsent.shared.outboxEpoch)
+            consentDigest: digest(), consentEpoch: SafetyConsent.shared.outboxEpoch)
     }
 
     static func activate(_ binding: PersonalBotTeamBinding, accountEpoch: Int) throws -> PersonalBotTeamBinding {
@@ -101,8 +157,12 @@ enum PersonalBotTeamBindings {
                        send: () async throws -> PersonalBotTeamReceipt) async throws {
         let uid = change.binding.uid
         guard FirebaseAccount.shared.user?.uid == uid, try directory(uid).pendingChange(for: change.binding) == change,
-              inFlight.insert(change.id).inserted else { throw TeamMessageFailure(code: "BOT_REVISION_CONFLICT") }
-        defer { inFlight.remove(change.id) }
+              cache.inFlight[change.id] == nil else { throw TeamMessageFailure(code: "BOT_REVISION_CONFLICT") }
+        cache.inFlight[change.id] = uid
+        defer {
+            cache.inFlight.removeValue(forKey: change.id)
+            cache.retain(active: FirebaseAccount.shared.user?.uid)
+        }
         let receipt: PersonalBotTeamReceipt
         do {
             receipt = try await send()
@@ -119,7 +179,7 @@ enum PersonalBotTeamBindings {
     }
 
     static func rejectUncommitted(_ change: PersonalBotTeamMutation) throws {
-        guard !inFlight.contains(change.id) else { throw TeamMessageFailure(code: "BOT_REVISION_CONFLICT") }
+        guard cache.inFlight[change.id] == nil else { throw TeamMessageFailure(code: "BOT_REVISION_CONFLICT") }
         try resolve(change, receipt: nil)
     }
 
@@ -177,7 +237,7 @@ enum PersonalBotTeamBindings {
     private static func didCommit(_ expected: PersonalBotTeamBinding?, _ next: PersonalBotTeamBinding?) {
         #if canImport(harness_runtimeFFI)
         if let previous = expected, next?.deploymentID != previous.deploymentID || next?.enabled != true {
-            MobileTeamBotWait.Store.discard(for: previous)
+            MobileTeamBotWait.Journal.discard(for: previous)
         }
         if expected?.hostsInBackground != next?.hostsInBackground {
             if let previous = expected, let next {
@@ -199,7 +259,12 @@ enum PersonalBotTeamBindings {
     }
 
     private static func directory(_ uid: String) throws -> Directory {
-        if let cached = cache[uid] { return cached }
+        try snapshot(uid).directory
+    }
+
+    private static func snapshot(_ uid: String) throws -> PersonalBotTeamAccountCache.Snapshot {
+        guard FirebaseAccount.shared.user?.uid == uid else { throw TeamMessageFailure(code: "INVALID_SESSION") }
+        if let cached = cache.directories[uid] { return cached }
         let url = try location(uid)
         let id = try deviceID(account: url.lastPathComponent)
         var current = Directory(hostID: id)
@@ -207,13 +272,14 @@ enum PersonalBotTeamBindings {
             let stored = try JSONDecoder().decode(Directory.self, from: Data(contentsOf: url))
             if stored.hostID == id { current = stored }
         }
-        cache[uid] = current
-        return current
+        let stored = PersonalBotTeamAccountCache.Snapshot(current)
+        cache.directories[uid] = stored
+        return stored
     }
 
     private static func save(_ current: Directory, uid: String) throws {
         try JSONEncoder().encode(current).write(to: location(uid), options: [.atomic, .completeFileProtection])
-        cache[uid] = current
+        cache.directories[uid] = .init(current)
     }
 
     private static func deviceID(account: String) throws -> String {

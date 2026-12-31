@@ -6,6 +6,7 @@ import android.content.Context
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -24,6 +25,7 @@ import com.google.firebase.auth.FirebaseAuth
 import com.lingxi.code.R
 import com.lingxi.code.account.LingxiAccountSection
 import com.lingxi.code.components.ModelSelectionSheet
+import com.lingxi.code.project.BotMarketGrantDraft
 import com.lingxi.code.project.PersonalBotMarketSource
 import com.lingxi.code.safety.SharingConsent
 import com.lingxi.code.settings.SettingsRow
@@ -193,7 +195,7 @@ internal fun BotMarketExamples(examples: List<String>) {
 }
 
 @Composable
-private fun MarketInfo(source: PersonalBotMarketSource) {
+private fun MarketInfo(source: PersonalBotMarketSource, grants: BotMarketGrantDraft? = null) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(stringResource(R.string.local_bot_market_source), style = MaterialTheme.typography.titleSmall)
         Text(source.listingId + " · " + source.versionId + " · " + source.version)
@@ -212,7 +214,7 @@ private fun MarketInfo(source: PersonalBotMarketSource) {
             val optional = stringResource(R.string.local_bot_market_optional)
             val bound = stringResource(R.string.local_bot_market_bound)
             val unbound = stringResource(R.string.local_bot_market_unbound)
-            Text(source.resources.joinToString("\n") { it.id + " · " +
+            Text((grants?.resources ?: source.resources).joinToString("\n") { it.id + " · " +
                 (if (it.required) required else optional) + " · " + (if (it.text == null) unbound else bound) })
         }
     }
@@ -220,22 +222,25 @@ private fun MarketInfo(source: PersonalBotMarketSource) {
 
 /** Draft edits are explicit and mutable only for installer-owned bindings. */
 @Composable
-internal fun BotMarketSourceRow(source: PersonalBotMarketSource, update: ((PersonalBotMarketSource) -> Unit)? = null) {
+internal fun BotMarketSourceRow(
+    source: PersonalBotMarketSource,
+    edits: BotMarketGrantDraft? = null,
+    update: ((BotMarketGrantDraft) -> Unit)? = null,
+) {
     var open by remember { mutableStateOf(false) }
     SettingsRow(stringResource(R.string.local_bot_market_source), value = source.version, onTap = { open = true })
     if (!open) return
+    val initial = if (update != null) remember(source) { BotMarketGrantDraft(source) } else null
+    val grants = edits ?: initial
     ModelSelectionSheet(stringResource(R.string.local_bot_market_source), onDismiss = { open = false }) {
         LazyColumn(Modifier.fillMaxWidth().imePadding().testTag("bots.market.bindings"), contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            item { MarketInfo(source) }
+            item { MarketInfo(source, grants) }
             item { Text("SHA-256 · " + source.releaseDigest, style = MaterialTheme.typography.bodySmall) }
-            if (update != null && source.resources.isNotEmpty()) {
+            if (update != null && grants != null && grants.resources.isNotEmpty()) {
                 item { Text(stringResource(R.string.local_bot_market_resource_hint)) }
-                items(source.resources, key = { it.id }) { resource ->
-                    fun change(text: String) {
-                        val revised = resource.copy(text = text.takeUnless { it.isBlank() })
-                        update(source.copy(resources = source.resources.map { if (it.id == resource.id) revised else it }))
-                    }
+                itemsIndexed(grants.resources, key = { _, row -> row.id }) { index, resource ->
+                    fun change(text: String) = update(grants.edit(index, text))
                     OutlinedTextField(resource.text.orEmpty(), ::change,
                         label = { Text(resource.id + " · " + stringResource(if (resource.required)
                             R.string.local_bot_market_required else R.string.local_bot_market_optional)) },
@@ -245,7 +250,7 @@ internal fun BotMarketSourceRow(source: PersonalBotMarketSource, update: ((Perso
                         Text(stringResource(R.string.local_bot_market_revoke))
                     }
                 }
-                if (!source.validGrants()) item {
+                if (!grants.valid) item {
                     Text(stringResource(R.string.local_bot_market_invalid_resources), color = MaterialTheme.colorScheme.error)
                 }
             }

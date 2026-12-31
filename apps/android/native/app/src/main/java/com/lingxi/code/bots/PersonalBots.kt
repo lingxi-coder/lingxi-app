@@ -161,7 +161,7 @@ private fun PersonalBotDirectory(
     onSelect: (String) -> Unit,
     modifier: Modifier,
 ) {
-    val filtered = remember(rows, query) { rows.filter { it.matches(query.trim()) } }
+    val filtered = remember(rows, query) { searchPersonalBots(rows, query) }
     val now = rememberNowMs()
     val scope = rememberCoroutineScope()
     Column(modifier.testTag("bots.personal")) {
@@ -187,15 +187,13 @@ private fun PersonalBotDirectory(
                 BotSearch(query) { onQuery(it); scope.launch { list.scrollToItem(0) } }
                 if (filtered.isEmpty()) TeamsMessageState(stringResource(R.string.local_bot_no_results))
                 LazyColumn(state = list, modifier = Modifier.fillMaxSize()) {
-                    items(filtered, key = { it.record.id }) { bot ->
-                        val subtitle = if (query.isBlank()) null else bot.chats.firstOrNull {
-                            it.title.contains(query.trim(), ignoreCase = true)
-                        }?.title
+                    items(filtered, key = { it.bot.record.id }) { match ->
+                        val bot = match.bot
                         ListItem(
                             headlineContent = { Text(bot.record.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                             leadingContent = { BotAvatar(bot.record.id, size = 40.dp) },
                             supportingContent = {
-                                Text(subtitle ?: bot.profile.description.ifBlank {
+                                Text(match.title ?: bot.profile.description.ifBlank {
                                     bot.chats.firstOrNull()?.title ?: stringResource(R.string.remote_bot_no_chats)
                                 }, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             },

@@ -3,6 +3,7 @@ import Observation
 import Darwin
 import Foundation
 import XCTest
+import ZIPFoundation
 
 @testable import LingxiCode
 
@@ -403,6 +404,20 @@ final class ProjectRepositoryTests: XCTestCase {
         XCTAssertEqual(try repository.project(projectId: bot.id), bot)
     }
 
+    private func marketFiles(authorization: PersonalBotMarketAuthorization, info: PersonalBotMarketInfo,
+                             license: Data, skills: [String: Data]) throws -> PersonalBotMarketFiles {
+        let zip = try Archive(accessMode: .create)
+        var files: [String: BotMarketRelease.File] = [:]
+        for (path, bytes) in [("LICENSE", license)] + skills.map({ ("skills/\($0.key)/SKILL.md", $0.value) }) {
+            try zip.addEntry(with: path, type: .file, uncompressedSize: Int64(bytes.count)) { offset, count in
+                bytes.subdata(in: Int(offset)..<min(Int(offset) + count, bytes.count))
+            }
+            files[path] = .init(path: path, sizeBytes: bytes.count, sha256: UnifiedAppMarket.digest(bytes), executable: false)
+        }
+        return PersonalBotMarketFiles(authorization: authorization, info: info, licenseFile: "LICENSE",
+                                      archive: .init(bytes: try XCTUnwrap(zip.data), files: files))
+    }
+
     func testMarketBotProjectPreservesFilesAcrossEditsAndRevokesOnlyManagedData() throws {
         let repository = ProjectRepository(projectsRoot: root)
         let bytes = Data("\u{feff}---\r\nname: demo\r\n---\r\nSample\r\n".utf8)
@@ -412,10 +427,10 @@ final class ProjectRepositoryTests: XCTestCase {
                                          resources: [.init(id: "notes", required: true)], examples: ["Try"])
         let license = Data("License\r\n".utf8)
         let permit = PersonalBotMarketAuthorization(owner: "account", isCurrent: { true })
-        let files = PersonalBotMarketFiles(authorization: permit, info: info, license: license, skills: ["demo": bytes])
+        let files = try marketFiles(authorization: permit, info: info, license: license, skills: ["demo": bytes])
         let profile = PersonalBotProfile(skillNames: [], market: info)
         XCTAssertThrowsError(try repository.createPersonalBot(name: "Demo", profile: profile))
-        let altered = PersonalBotMarketFiles(authorization: permit, info: info, license: license, skills: ["demo": Data("Changed".utf8)])
+        let altered = try marketFiles(authorization: permit, info: info, license: license, skills: ["demo": Data("Changed".utf8)])
         XCTAssertThrowsError(try repository.createPersonalBot(name: "Demo", profile: profile, marketFiles: altered))
         XCTAssertEqual(repository.load().projects, [])
 
@@ -465,7 +480,7 @@ final class ProjectRepositoryTests: XCTestCase {
         func authorize() throws -> PersonalBotMarketFiles {
             let permit = PersonalBotMarketAuthorization(owner: "account", isCurrent: { true })
             try permit.observe { origin.user == "account" && origin.consent }
-            return PersonalBotMarketFiles(authorization: permit, info: info, license: Data("License".utf8), skills: [:])
+            return try marketFiles(authorization: permit, info: info, license: Data("License".utf8), skills: [:])
         }
 
         let repository = ProjectRepository(projectsRoot: root)
@@ -498,6 +513,31 @@ final class ProjectRepositoryTests: XCTestCase {
         }
     }
 
+    func testMarketRevocationBetweenSkillWritesDiscardsTheWholeStage() throws {
+        let projects = try XCTUnwrap(root)
+        let repository = ProjectRepository(projectsRoot: projects)
+        let existing = try repository.createInternal(name: "Keep")
+        let permit = PersonalBotMarketAuthorization(owner: "account") {
+            let entries = (try? FileManager.default.contentsOfDirectory(at: projects, includingPropertiesForKeys: nil)) ?? []
+            return !entries.contains { url in
+                url.pathExtension == "stage" &&
+                    FileManager.default.fileExists(atPath: url.appendingPathComponent("market-package/skills/first/SKILL.md").path)
+            }
+        }
+        let bytes = Data("Skill".utf8)
+        let skills = ["first", "second"].map { PersonalBotMarketInfo.Skill(name: $0, sha256: UnifiedAppMarket.digest(bytes)) }
+        let info = PersonalBotMarketInfo(listingId: "a", versionId: "v", releaseDigest: String(repeating: "c", count: 64),
+                                         version: "1.0.0", license: "MIT", skills: skills, resources: [], examples: [])
+        let files = try marketFiles(authorization: permit, info: info, license: Data("License".utf8),
+                                    skills: ["first": bytes, "second": bytes])
+        XCTAssertThrowsError(try repository.createPersonalBot(name: "Demo", profile: .init(skillNames: [], market: info),
+                                                              marketFiles: files)) {
+            XCTAssertTrue($0 is PersonalBotMarketAuthorization.Revoked)
+        }
+        XCTAssertEqual(Set(try FileManager.default.contentsOfDirectory(atPath: projects.path)), [existing.id, projectIndexFileName])
+        XCTAssertEqual(repository.load().projects, [existing])
+    }
+
     func testMarketBindingsEnforceUTF8LimitsAndOnlyExplicitLocalSkillNames() throws {
         let hash = String(repeating: "0", count: 64)
         let info = PersonalBotMarketInfo(listingId: "a", versionId: "v", releaseDigest: hash, version: "1.2.3",
@@ -528,14 +568,14 @@ final class ProjectRepositoryTests: XCTestCase {
         XCTAssertThrowsError(try JSONDecoder().decode(PersonalBotProfile.self, from: invalid))
     }
 
-    private func reviewedPackage() -> PersonalBotMarketFiles {
+    private func reviewedPackage() throws -> PersonalBotMarketFiles {
         let bytes = Data("Run checks".utf8)
         let digest = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
         let info = PersonalBotMarketInfo(listingId: "review", versionId: "v", releaseDigest: String(repeating: "b", count: 64),
                                          version: "1.0.0", license: "MIT", skills: [.init(name: "demo", sha256: digest)],
                                          resources: [], examples: [])
-        return PersonalBotMarketFiles(authorization: .init(owner: "a", isCurrent: { true }), info: info,
-                                      license: Data("License".utf8), skills: ["demo": bytes])
+        return try marketFiles(authorization: .init(owner: "a", isCurrent: { true }), info: info,
+                               license: Data("License".utf8), skills: ["demo": bytes])
     }
 
     func testInterruptedMarketStageNeverBlocksTheCatalogOrReapsALiveWriter() throws {
@@ -567,7 +607,7 @@ final class ProjectRepositoryTests: XCTestCase {
     func testMarketRecoveryFinishesIndexCommitExactlyOnceAndDoesNotReplaceOtherProjects() throws {
         let repository = ProjectRepository(projectsRoot: root)
         let ordinary = try repository.createInternal(name: "Keep")
-        let files = reviewedPackage()
+        let files = try reviewedPackage()
         let bot = try repository.createPersonalBot(name: "Ready", profile: .init(skillNames: [], market: files.info), marketFiles: files)
         let project = root.appendingPathComponent(bot.id)
         let manager = FileManager.default
@@ -588,7 +628,7 @@ final class ProjectRepositoryTests: XCTestCase {
             XCTAssertEqual(Set(cold.load().projects.map(\.id)), [ordinary.id, bot.id])
             XCTAssertEqual(try cold.project(projectId: bot.id), bot)
             XCTAssertEqual(try Data(contentsOf: project.appendingPathComponent("market-package/skills/demo/SKILL.md")),
-                           files.skills["demo"])
+                           Data("Run checks".utf8))
             XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent(projectIndexFileName)), index)
             XCTAssertEqual(Set(try manager.contentsOfDirectory(atPath: root.path)), [ordinary.id, bot.id, projectIndexFileName])
         }
@@ -625,7 +665,7 @@ final class ProjectRepositoryTests: XCTestCase {
     }
 
     func testMarketRemovalRecoversBeforeAndAfterManifestCommitAndRetirement() throws {
-        let files = reviewedPackage()
+        let files = try reviewedPackage()
         let manager = FileManager.default
         for boundary in 0...2 {
             let repository = ProjectRepository(projectsRoot: root)
@@ -663,7 +703,7 @@ final class ProjectRepositoryTests: XCTestCase {
     func testMarketCleanupFailureAfterCommitRetriesWithoutDeletingUnrelatedFiles() throws {
         let manager = FileManager.default
         let repository = ProjectRepository(projectsRoot: root)
-        let files = reviewedPackage()
+        let files = try reviewedPackage()
         let bot = try repository.createPersonalBot(name: "Remove", profile: .init(skillNames: [], market: files.info),
                                                    marketFiles: files)
         let package = root.appendingPathComponent(bot.id).appendingPathComponent("market-package")

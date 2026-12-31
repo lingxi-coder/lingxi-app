@@ -69,9 +69,15 @@ struct PersonalBotTeamReceipt: Decodable {
 }
 
 struct PersonalBotTeamDraft: Equatable {
+    static let maxMembers = 200
     var role = ""
     var everyone = false
-    var members: [TeamMemberRef] = []
+    /// Preserve wire order and duplicates for validation. A later generation
+    /// of the same account must never inherit a previous selection.
+    var members: [TeamMemberRef] = [] {
+        didSet { selectedMembers = Set(members) }
+    }
+    private(set) var selectedMembers = Set<TeamMemberRef>()
     var acceptDelegation = "none"
     var acceptFrom = Set<String>()
     var delegateTo = Set<String>()
@@ -85,6 +91,7 @@ struct PersonalBotTeamDraft: Equatable {
         guard let card else { return }
         everyone = card.usePolicy.mode == "all"
         members = card.usePolicy.members ?? []
+        selectedMembers = Set(members)
         acceptDelegation = card.acceptDelegation ?? "none"
         acceptFrom = Set(card.acceptFrom ?? [])
         delegateTo = Set(card.delegateTo ?? [])
@@ -104,10 +111,19 @@ struct PersonalBotTeamDraft: Equatable {
         return number
     }
 
-    func valid(roster: [TeamMemberRef], peers: Set<String>) -> Bool {
+    mutating func setMember(_ member: TeamMemberRef, selected: Bool) {
+        var next = members.filter { $0.uid != member.uid }
+        if selected {
+            guard next.count < Self.maxMembers else { return }
+            next.append(member)
+        }
+        members = next
+    }
+
+    func valid(roster: Set<TeamMemberRef>, peers: Set<String>) -> Bool {
         guard !JSText.isBlank(role), !role.utf8.contains(0), role.utf16.count <= 12000,
-              everyone || (!members.isEmpty && members.count <= 200 &&
-                  Set(members.map(\.uid)).count == members.count && members.allSatisfy(roster.contains)),
+              everyone || (!members.isEmpty && members.count <= Self.maxMembers &&
+                  Set(members.map(\.uid)).count == members.count && selectedMembers.isSubset(of: roster)),
               ["none", "listed", "team_bots"].contains(acceptDelegation),
               acceptDelegation != "listed" || ((1...20).contains(acceptFrom.count) && acceptFrom.isSubset(of: peers)),
               delegateTo.count <= 20, delegateTo.isSubset(of: peers),
@@ -136,7 +152,7 @@ struct PersonalBotTeamPublication {
 
     init(uid: String, teamID: String, generation: Int, projectID: String, name: String, description: String,
          model: String, profileRevision: Int, hostID: String, hostSession: String, sharedBotID: String,
-         expectedRevision: Int, prior: TeamBotCard?, previousEpoch: Int = 0, draft: PersonalBotTeamDraft, roster: [TeamMemberRef],
+         expectedRevision: Int, prior: TeamBotCard?, previousEpoch: Int = 0, draft: PersonalBotTeamDraft, roster: Set<TeamMemberRef>,
          peers: Set<String>, consentDigest: String, consentEpoch: String, market: PersonalBotMarketInfo?) throws {
         // Mobile can publish a role only. Local resource grants are never
         // substitutes for independently reviewed team grants.

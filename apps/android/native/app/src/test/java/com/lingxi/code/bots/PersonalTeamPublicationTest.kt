@@ -104,6 +104,37 @@ class PersonalTeamPublicationTest {
         assertFalse(draft.copy(from = many).valid(roster, peers + many))
     }
 
+    @Test fun largeDirectoriesKeepRoleAndGenerationSpecificKeysAndEnforceSelectionLimits() {
+        val members = List(1_000) { TeamMember("user_$it", "Same", "member", 5) }
+        val peer = card("published", 1).copy(maintainer = member, instanceId = "elsewhere")
+        val cards = List(300) { peer.copy(sharedBotId = "peer_$it") }
+        val directory = TeamPublicationDirectory.from(owner.uid, team, members, local.id, cards, emptyList())
+        val keys = members.map { team.memberKey(it) } +
+            cards.map { team.peerKey("from", it) } + cards.map { team.peerKey("to", it) }
+        assertEquals(1_600, keys.toSet().size)
+        val first = members.first()
+        assertNotEquals(team.memberKey(first), team.memberKey(first.copy(generation = first.generation + 1)))
+        assertNotEquals(team.memberKey(first), team.copy(generation = 8).memberKey(first))
+        assertNotEquals(team.peerKey("from", peer), team.peerKey("from", peer.copy(revision = 2)))
+        val allowed = directory.roster.take(200).toSet()
+        val selected = directory.peerIds.take(20).toSet()
+        val atLimit = draft.copy(members = allowed, from = selected, to = selected)
+        assertTrue(atLimit.valid(directory.roster, directory.peerIds))
+        assertFalse(atLimit.copy(members = directory.roster.take(201).toSet()).valid(directory.roster, directory.peerIds))
+        assertFalse(atLimit.copy(to = directory.peerIds.take(21).toSet()).valid(directory.roster, directory.peerIds))
+    }
+
+    @Test fun ambiguousMembersAndPeerIdsAreRejectedBeforeShowingTheDirectory() {
+        val row = TeamMember(member.uid, "Member", "member", member.generation)
+        val peer = card("published", 1).copy(maintainer = member, instanceId = "elsewhere")
+        assertThrows(IllegalArgumentException::class.java) {
+            TeamPublicationDirectory.from(owner.uid, team, listOf(row, row.copy(generation = 6)), local.id, emptyList(), emptyList())
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            TeamPublicationDirectory.from(owner.uid, team, listOf(row), local.id, listOf(peer, peer.copy(revision = 2)), emptyList())
+        }
+    }
+
     @Test fun publishingAgainUsesCurrentMembershipAndIncrementsOnlyChangedInputs() {
         val prior = publication().binding
         val paused = card("paused", 2)

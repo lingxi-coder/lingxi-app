@@ -35,7 +35,10 @@ final class FirebaseAccount {
     private var loginGeneration = UUID()
     private(set) var user: LingxiAccountProfile? {
         didSet {
-            if user?.uid != oldValue?.uid { loginGeneration = UUID() }
+            if user?.uid != oldValue?.uid {
+                loginGeneration = UUID()
+                PersonalBotTeamBindings.accountChanged(to: user?.uid)
+            }
         }
     }
     var connectOwner: ConnectOwner { ConnectOwner(uid: user?.uid, generation: loginGeneration) }

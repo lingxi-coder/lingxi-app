@@ -214,6 +214,207 @@ final class MobileTeamBotHostTests: XCTestCase {
         return try .init(starting: source, nonce: "stored-nonce", permitID: "original-permit")
     }
 
+    private final class FileProbe: @unchecked Sendable {
+        typealias Operation = MobileTeamBotWait.Store.Operation
+        private let lock = NSLock()
+        private var calls: [Operation] = []
+        func record(_ op: Operation) {
+            XCTAssertFalse(Thread.isMainThread, "checkpoint I/O on the main thread")
+            lock.lock()
+            defer { lock.unlock() }
+            calls.append(op)
+        }
+        func count(_ op: Operation) -> Int {
+            lock.lock()
+            defer { lock.unlock() }
+            return calls.filter { $0 == op }.count
+        }
+    }
+
+    @MainActor
+    func testIdlePollsSkipDiskAndDueInspectionsAreBounded() async throws {
+        typealias Wait = MobileTeamBotWait
+        for count in [0, 10, 50] {
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let probe = FileProbe()
+            let journal = Wait.Journal(authority: "host", base: root, observe: { probe.record($0) })
+            let empty = try await journal.recover(queued: [], now: 1_000)
+            XCTAssertTrue(empty.isEmpty)
+            for index in 0..<count {
+                var row = request
+                row["taskId"] = "task-\(index)"
+                let source = Wait.Source(authority: "host", task: try decode(row), watermark: 3,
+                                         partition: nil, hasFiles: false, waitId: "wait", target: "bot-2", question: "Help")
+                var ticket = try Wait(source: source, permitID: "permit", deadline: 800_000, accountEpoch: 1, pausedAt: 100)
+                ticket.state = .waiting(expiresAt: 500_000, holdsUntil: 800_000)
+                try await journal.save(ticket, now: 1_000)
+            }
+            for now in stride(from: 6_000, to: 31_000, by: 5_000) {
+                let idle = try await journal.recover(queued: [], now: now)
+                XCTAssertTrue(idle.isEmpty)
+            }
+            XCTAssertEqual(probe.count(.open), 1)
+            XCTAssertEqual(probe.count(.enumerate), 1)
+            XCTAssertEqual(probe.count(.save), count)
+            XCTAssertEqual(probe.count(.read), 0)
+            var ids = Set<String>()
+            for _ in 0...count / 8 {
+                let due = try await journal.recover(queued: [], now: 31_000)
+                XCTAssertLessThanOrEqual(due.count, 8)
+                for (ticket, hint) in due {
+                    XCTAssertNil(hint)
+                    XCTAssertTrue(ids.insert(ticket.source.task.taskId).inserted)
+                    journal.inspected(ticket, now: 31_000)
+                }
+            }
+            XCTAssertEqual(ids.count, count)
+            XCTAssertEqual(probe.count(.read), count)
+            let idle = try await journal.recover(queued: [], now: 60_999)
+            XCTAssertTrue(idle.isEmpty)
+            XCTAssertEqual(probe.count(.enumerate), 1)
+            XCTAssertEqual(probe.count(.read), count)
+        }
+    }
+
+    @MainActor
+    func testHintsUseFirstRowAndExpirationBypassesInspectionInterval() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let probe = FileProbe()
+        let source = try waitSource()
+        let journal = MobileTeamBotWait.Journal(authority: source.authority, base: root, observe: { probe.record($0) })
+        _ = try await journal.recover(queued: [], now: 1_000)
+        var ticket = try MobileTeamBotWait(source: source, permitID: "p", deadline: 80_000, accountEpoch: 1, pausedAt: 500)
+        ticket.state = .waiting(expiresAt: 10_000, holdsUntil: 80_000)
+        try await journal.save(ticket, now: 1_000)
+        var duplicate = request
+        duplicate["conversationId"] = "incorrect"
+        let hinted = try await journal.recover(queued: [source.task, try decode(duplicate)], now: 2_000)
+        XCTAssertEqual(hinted.count, 1)
+        XCTAssertEqual(hinted.first?.1?.conversationId, source.task.conversationId)
+        journal.inspected(ticket, now: 2_000)
+        let idle = try await journal.recover(queued: [], now: 9_999)
+        XCTAssertTrue(idle.isEmpty)
+        let expired = try await journal.recover(queued: [], now: 10_000)
+        XCTAssertEqual(expired.count, 1)
+        try await journal.remove(ticket)
+        let removed = try await journal.recover(queued: [source.task], now: 100_000)
+        XCTAssertTrue(removed.isEmpty)
+        XCTAssertEqual(probe.count(.read), 2)
+        XCTAssertEqual(probe.count(.remove), 1)
+    }
+
+    @MainActor
+    func testReplacementSeesOrderedInterruptionWithoutLosingCompletedOutput() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        func open() -> MobileTeamBotWait.Journal { .init(authority: "host", base: root) }
+        var record = try initialTicket()
+        record.dispatched(deadline: 301_000, startedAt: 1_000)
+        let failed = try record.completed(nil, at: 1_500, fallback: "cancelled")
+        let journal = open()
+        try await journal.save(record, now: 1_000)
+        journal.interrupt(failed)
+        let replacement = open()
+        let interrupted = try await replacement.recover(queued: [], now: 2_000)
+        guard case .delivering(let failure) = interrupted.first?.0.state else { return XCTFail("lost interruption") }
+        XCTAssertFalse(failure.success)
+        XCTAssertEqual(failure.finishedAt, 1_500)
+        let complete = try record.completed("final", at: 1_400, fallback: "cancelled")
+        try await replacement.save(complete, now: 2_000)
+        replacement.interrupt(failed)
+        let delivered = try await open().recover(queued: [], now: 3_000)
+        guard case .delivering(let output) = delivered.first?.0.state else { return XCTFail("lost delivery") }
+        XCTAssertTrue(output.success)
+        XCTAssertEqual(output.text, "final")
+        replacement.discard()
+        let cleared = try await open().recover(queued: [], now: 4_000)
+        XCTAssertTrue(cleared.isEmpty)
+    }
+
+    func testDiscoveryBacksOffOnlyOnTransientFailuresAndRetainsCursor() {
+        var policy = Work.Discovery()
+        let cursor = "2000:task-0001"
+        policy.advance(to: cursor)
+        for maximum in [10_000, 20_000, 40_000, 60_000, 60_000] {
+            policy.failed(URLError(.networkConnectionLost), action: "listHostTasks")
+            XCTAssertTrue(policy.backingOff)
+            XCTAssertEqual(policy.nextDelay { $0.upperBound }, maximum)
+            XCTAssertEqual(policy.cursor, cursor)
+        }
+        XCTAssertEqual(policy.nextDelay(), 5_000)
+        policy.failed(TeamMessageFailure(code: "SERVICE_UNAVAILABLE", statusCode: 503), action: "prepareTask")
+        XCTAssertEqual(policy.nextDelay { $0.upperBound }, 10_000)
+        policy.failed(URLError(.timedOut), action: "heartbeatDeployment")
+        XCTAssertEqual(policy.nextDelay { $0.lowerBound }, 10_000)
+        for action in ["startTask", "continueTask", "completeTask"] {
+            policy.failed(URLError(.timedOut), action: action)
+            XCTAssertFalse(policy.backingOff)
+        }
+        policy.failed(TeamMessageFailure(code: "CHAT_BUSY", statusCode: 409), action: "prepareTask")
+        XCTAssertFalse(policy.backingOff)
+        policy.failed(TeamMessageFailure(code: "INVALID_CURSOR"), action: "prepareTask")
+        XCTAssertEqual(policy.cursor, cursor)
+        policy.failed(TeamMessageFailure(code: "INVALID_CURSOR"), action: "listHostTasks")
+        XCTAssertNil(policy.cursor)
+        policy.advance(to: "9007199254740992:task-0001")
+        XCTAssertNil(policy.cursor)
+        for error: Error in [CancellationError(), URLError(.cancelled)] {
+            XCTAssertTrue(Work.Discovery.cancelled(error))
+            policy.failed(error, action: "listHostTasks")
+            XCTAssertFalse(policy.backingOff)
+        }
+    }
+
+    func testDiscoveryHonorsBothServerRateLimitFormats() throws {
+        let url = try XCTUnwrap(URL(string: "https://example.com"))
+        func failure(_ header: String, _ ms: Int) -> TeamMessageFailure {
+            let response = HTTPURLResponse(url: url, statusCode: 429, httpVersion: nil, headerFields: ["Retry-After": header])
+            let data = Data(#"{"error":{"code":"RATE_LIMITED","retryAfterMs":\#(ms)}}"#.utf8)
+            return TeamMessageFailure(response: response, data: data, now: Date(timeIntervalSince1970: 0))
+        }
+        var policy = Work.Discovery()
+        policy.failed(failure("60", 3_500), action: "listHostTasks")
+        XCTAssertEqual(policy.nextDelay(), 60_000)
+        policy.failed(failure("10", 90_123), action: "prepareTask")
+        XCTAssertEqual(policy.nextDelay(), 90_123)
+        policy.failed(failure("Thu, 01 Jan 1970 00:02:00 GMT", 0), action: "getHostTask")
+        XCTAssertEqual(policy.nextDelay(), 120_000)
+        XCTAssertEqual(policy.nextDelay(), 5_000)
+    }
+
+    func testConflictingIdentifiersCannotSelectAnAuthority() {
+        struct Row: Identifiable { let id: String }
+        let entries = ["ok", "ambiguous", "ambiguous", "ambiguous"].map { Row(id: $0) }
+        XCTAssertEqual(Set(Work.uniqueIndex(entries, by: \.id).keys), ["ok"])
+        XCTAssertEqual(Work.unique(entries, id: "ok")?.id, "ok")
+        XCTAssertNil(Work.unique(entries, id: "ambiguous"))
+        XCTAssertNil(Work.unique(entries, id: "absent"))
+    }
+
+    func testAccountSwitchEvictsIdleDirectoriesAndSessionsAfterLastMutation() {
+        var cache = PersonalBotTeamAccountCache()
+        for uid in ["idle", "pending", "active"] {
+            cache.directories[uid] = .init(.init(hostID: "host-" + uid))
+            cache.sessions[uid] = "session-" + uid
+        }
+        cache.inFlight = ["one": "pending", "two": "pending"]
+        cache.retain(active: "active")
+        XCTAssertEqual(Set(cache.directories.keys), ["pending", "active"])
+        XCTAssertEqual(Set(cache.sessions.keys), ["pending", "active"])
+        cache.inFlight.removeValue(forKey: "one")
+        cache.retain(active: "active")
+        XCTAssertEqual(cache.directories["pending"]?.directory.hostID, "host-pending")
+        cache.inFlight.removeValue(forKey: "two")
+        cache.retain(active: "active")
+        XCTAssertEqual(Set(cache.directories.keys), ["active"])
+        XCTAssertEqual(cache.sessions, ["active": "session-active"])
+        cache.retain(active: nil)
+        XCTAssertTrue(cache.directories.isEmpty)
+        XCTAssertTrue(cache.sessions.isEmpty)
+    }
+
     func testInitialGrantAndAmbiguousDispatchSurviveRestartEvenOnLegacyHosts() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -273,6 +474,7 @@ final class MobileTeamBotHostTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root) }
         let source = try waitSource()
         let store = try MobileTeamBotWait.Store(authority: source.authority, base: root)
+        let journal = MobileTeamBotWait.Journal(authority: source.authority, base: root)
         let ticket = try MobileTeamBotWait(source: source, permitID: "permit-001",
                                            deadline: 2000, accountEpoch: 1, pausedAt: 1500)
         var task = request
@@ -282,21 +484,21 @@ final class MobileTeamBotHostTests: XCTestCase {
                                              watermark: 1, partition: nil, hasFiles: false)
         try store.save(ticket)
         try store.save(.init(starting: other, nonce: "nonce", permitID: "permit-002"))
-        try await store.reconcileFailure("SERVICE_UNAVAILABLE", record: ticket) { _ in
+        try await journal.reconcileFailure("SERVICE_UNAVAILABLE", record: ticket) { _ in
             XCTFail("a network problem must not cancel the task")
             throw Work.Failure.invalidTask
         }
         do {
-            try await store.reconcileFailure("SOURCE_CHANGED", record: ticket) { _ in
+            try await journal.reconcileFailure("SOURCE_CHANGED", record: ticket) { _ in
                 .init(taskId: "other-task", state: "cancelled")
             }
             XCTFail("accepted a cancellation of another task")
         } catch Work.Failure.invalidTask {}
-        try await store.reconcileFailure("SOURCE_CHANGED", record: ticket) { id in
+        try await journal.reconcileFailure("SOURCE_CHANGED", record: ticket) { id in
             .init(taskId: id, state: "running")
         }
         XCTAssertEqual(try store.load().count, 2)
-        try await store.reconcileFailure("SOURCE_CHANGED", record: ticket) { id in
+        try await journal.reconcileFailure("SOURCE_CHANGED", record: ticket) { id in
             XCTAssertEqual(id, "task-001")
             return .init(taskId: id, state: "cancelled")
         }

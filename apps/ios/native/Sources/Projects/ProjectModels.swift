@@ -185,7 +185,7 @@ struct PersonalBotMarketInfo: Codable, Equatable, Sendable {
         return result
     }
 
-    func validationError() -> String? {
+    private func manifestError() -> String? {
         func matches(_ value: String, _ pattern: String) -> Bool {
             value.range(of: pattern, options: .regularExpression) != nil
         }
@@ -202,12 +202,86 @@ struct PersonalBotMarketInfo: Codable, Equatable, Sendable {
               examples.allSatisfy({ $0.utf16.count <= 2000 && !$0.utf8.contains(0) }) else {
             return String(localized: "local_bot_market_verify_failed")
         }
+        return nil
+    }
+
+    private static let maxGrantBytes = 65536
+
+    private struct Grant {
+        let text: String?
+        let bytes: Int
+        let invalid: Bool
+
+        init(_ value: String?, editing: Bool = false) {
+            // Only the editor turns a cleared field into a revoked grant.
+            // Persisted non-nil blank values must still fail verification.
+            let length = value?.utf8.count ?? 0
+            let tooLong = length > 16384
+            let blank = (editing || !tooLong) && value?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == true
+            text = editing && blank ? nil : value
+            bytes = text == nil ? 0 : length
+            invalid = text != nil && (blank || tooLong || text?.utf8.contains(0) == true)
+        }
+    }
+
+    /// An editor owns one immutable manifest and can only change grant text.
+    /// These counters are for feedback. Persistence and use revalidate the full value.
+    struct GrantDraft {
+        private let original: [Resource]
+        private let manifestError: String?
+        private var checks: [Grant]
+        private var invalidCount = 0
+        private var changed = Set<Int>()
+        private(set) var resources: [Resource]
+        private(set) var totalBytes = 0
+
+        init(_ market: PersonalBotMarketInfo?) {
+            manifestError = market?.manifestError()
+            original = market?.resources ?? []
+            resources = original
+            checks = original.map { Grant($0.text) }
+            for check in checks {
+                totalBytes += check.bytes
+                if check.invalid { invalidCount += 1 }
+            }
+        }
+
+        var dirty: Bool { !changed.isEmpty }
+
+        var validationError: String? {
+            if let manifestError { return manifestError }
+            if invalidCount > 0 || totalBytes > maxGrantBytes {
+                return String(localized: "local_bot_market_invalid_resources")
+            }
+            return nil
+        }
+
+        mutating func setText(_ value: String, at index: Int) {
+            let next = Grant(value, editing: true)
+            let previous = checks[index]
+            totalBytes += next.bytes - previous.bytes
+            if previous.invalid { invalidCount -= 1 }
+            if next.invalid { invalidCount += 1 }
+            checks[index] = next
+            resources[index].text = next.text
+            // Canonically equivalent strings can have different byte counts.
+            let same: Bool
+            switch (next.text, original[index].text) {
+            case (nil, nil): same = true
+            case let (next?, initial?): same = next.utf8.elementsEqual(initial.utf8)
+            default: same = false
+            }
+            if same { changed.remove(index) } else { changed.insert(index) }
+        }
+    }
+
+    func validationError() -> String? {
+        if let failure = manifestError() { return failure }
         var total = 0
         for resource in resources {
-            guard let value = resource.text else { continue }
-            total += value.utf8.count
-            guard value.utf8.count <= 16384, total <= 65536, !value.utf8.contains(0),
-                  !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            let grant = Grant(resource.text)
+            total += grant.bytes
+            if grant.invalid || total > Self.maxGrantBytes {
                 return String(localized: "local_bot_market_invalid_resources")
             }
         }
@@ -236,6 +310,10 @@ struct PersonalBotProfile: Codable, Equatable, Sendable {
     }
 
     func validationError(name: String) -> String? {
+        fieldsValidationError(name: name) ?? market?.validationError()
+    }
+
+    func fieldsValidationError(name: String) -> String? {
         func singleLine(_ text: String, limit: Int) -> Bool {
             text.utf16.count <= limit && !text.utf8.contains { $0 < 32 || $0 == 127 }
         }
@@ -266,7 +344,7 @@ struct PersonalBotProfile: Codable, Equatable, Sendable {
         }) {
             return String(localized: "local_bot_invalid_skills")
         }
-        return market?.validationError()
+        return nil
     }
 
     func normalized(name: String, nextRevision: Int) throws -> Self {

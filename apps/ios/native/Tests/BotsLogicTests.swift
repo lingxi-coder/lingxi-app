@@ -22,6 +22,97 @@ final class BotsLogicTests: XCTestCase {
         XCTAssertEqual(market.names, ["market:mine"])
     }
 
+    func testSkillQueriesReuseCandidatesAndRefreshAvailabilityWithTheCatalog() {
+        var reads = 0
+        var restricted = false
+        let commands = (0..<256).lazy.map { index -> ConversationSlashCommand in
+            reads += 1
+            return ConversationSlashCommand(name: "skill-\(index)", description: "", aliases: [], argumentHint: nil,
+                                            menuDescription: nil, source: restricted ? "project" : "user", hidden: false)
+        }
+        let catalog = PersonalBotSkills(commands: commands, selected: ["skill-21", "removed"], marketSkills: ["market:mine"])
+        XCTAssertEqual(catalog.selected, ["skill-21", "removed"])
+        XCTAssertEqual(catalog.matching(" \n "), catalog.names)
+        XCTAssertEqual(catalog.matching(" SKILL-25 "), ["skill-25"] + (250...255).map { "skill-\($0)" })
+        XCTAssertEqual(catalog.matching("removed"), ["removed"])
+        XCTAssertFalse(catalog.available.contains("removed"))
+        for query in ["s", "sk", "skill", "skill-2", "skill-21", "", "market:mine"] {
+            XCTAssertFalse(catalog.matching(query).isEmpty)
+        }
+        XCTAssertEqual(reads, 256)
+
+        restricted = true
+        let changed = PersonalBotSkills(commands: commands, selected: ["skill-21"], marketSkills: ["market:other"])
+        XCTAssertEqual(reads, 512)
+        XCTAssertEqual(changed.names, ["market:other", "skill-21"])
+        XCTAssertEqual(changed.available, ["market:other"])
+        XCTAssertEqual(changed.selected, ["skill-21"])
+    }
+
+    func testGrantEditsTrackUTF8LimitsAndRevocationWithoutChangingTheManifest() {
+        let digest = String(repeating: "a", count: 64)
+        let full = String(repeating: "🌙", count: 4096)
+        let market = PersonalBotMarketInfo(listingId: "listing", versionId: "release", releaseDigest: digest,
+            version: "1.0.0", license: "MIT",
+            skills: (0..<100).map { .init(name: "skill-\($0)", sha256: digest) },
+            resources: (0..<100).map { .init(id: "id-\($0)", required: $0 == 0, text: $0 < 4 ? full : nil) },
+            examples: ["example"])
+        var draft = PersonalBotMarketInfo.GrantDraft(market)
+        func check(_ bytes: Int, valid: Bool) {
+            XCTAssertEqual(draft.totalBytes, bytes)
+            XCTAssertEqual(draft.validationError == nil, valid)
+            var persisted = market
+            persisted.resources = draft.resources
+            XCTAssertEqual(persisted.validationError(), draft.validationError)
+            XCTAssertEqual(persisted.unbound, market.unbound)
+        }
+        check(65536, valid: true)
+        XCTAssertFalse(draft.dirty)
+        draft.setText("中", at: 99)
+        check(65539, valid: false)
+        draft.setText(" \n\t", at: 0)
+        XCTAssertNil(draft.resources[0].text)
+        check(49155, valid: true)
+        draft.setText(full + "a", at: 1)
+        check(49156, valid: false)
+        draft.setText("x\0y", at: 99)
+        draft.setText(full, at: 1)
+        check(49155, valid: false)
+        draft.setText("  a  ", at: 99)
+        XCTAssertEqual(draft.resources[99].text, "  a  ")
+        check(49157, valid: true)
+        XCTAssertTrue(draft.dirty)
+        draft.setText("", at: 99)
+        draft.setText(full, at: 0)
+        check(65536, valid: true)
+        XCTAssertFalse(draft.dirty)
+        XCTAssertEqual(draft.resources, market.resources)
+
+        var canonical = market.unbound
+        canonical.resources[0].text = "é"
+        var decomposed = PersonalBotMarketInfo.GrantDraft(canonical)
+        decomposed.setText("e\u{301}", at: 0)
+        XCTAssertTrue(decomposed.dirty)
+        XCTAssertEqual(decomposed.totalBytes, 3)
+        decomposed.setText("é", at: 0)
+        XCTAssertFalse(decomposed.dirty)
+        XCTAssertEqual(decomposed.totalBytes, 2)
+
+        var corrupt = market.unbound
+        corrupt.resources[0].text = " "
+        XCTAssertNotNil(corrupt.validationError())
+        var blank = PersonalBotMarketInfo.GrantDraft(corrupt)
+        XCTAssertEqual(blank.validationError, corrupt.validationError())
+        blank.setText("", at: 0)
+        XCTAssertNil(blank.validationError)
+        corrupt.resources[1] = corrupt.resources[0]
+        var duplicate = PersonalBotMarketInfo.GrantDraft(corrupt)
+        duplicate.setText("fixed", at: 0)
+        duplicate.setText("fixed", at: 1)
+        XCTAssertNotNil(duplicate.validationError)
+        XCTAssertEqual(duplicate.validationError, corrupt.validationError())
+    }
+
     func testPersonalBotSkillNamesDistinguishDefaultFromNoSkills() throws {
         let form = PersonalBotProfile()
         let encoded = try JSONEncoder().encode(form)
@@ -84,7 +175,7 @@ final class BotsLogicTests: XCTestCase {
     }
 
     @MainActor
-    func testPersonalBotListUsesRecentActivityAndOnlySearchesVisibleOwnedHistory() {
+    func testPersonalBotListUsesRecentActivityAndOnlySearchesVisibleOwnedHistory() throws {
         func session(_ title: String, _ at: Double, count: Int = 1, archived: Bool = false) -> ProjectSessionSummary {
             let id = UUID().uuidString.lowercased()
             return ProjectSessionSummary(sessionId: id, title: title, messageCount: count,
@@ -112,17 +203,42 @@ final class BotsLogicTests: XCTestCase {
         ])
         let projects = [project("Ordinary", created: 9, sessions: [], bot: false),
                         project("Old", created: 3, sessions: []), planner, project("New", created: 5, sessions: [])]
-        let index = SessionCatalogOwnership.ListingIndex(projects: projects, globalSessions: [shared], claims: [:])
-        let rows = PersonalBotRow.list(projects, index: index)
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let repository = ProjectRepository(projectsRoot: root)
+        let store = ProjectStore(repository: repository, synchronizer: ProjectWorkspaceSynchronizer(repository: repository))
+        store.projects = projects
+        store.globalSessions = [shared]
+        var claimReads = 0
+        var evidenceReads = 0
+        store.sessionScopeClaims = { claimReads += 1; return [:] }
+        store.additionalSessionEvidence = { evidenceReads += 1; return [:] }
+        let directory = PersonalBotDirectorySnapshot(store: store)
+        let rows = directory.rows
+        XCTAssertTrue(directory.ready)
         XCTAssertEqual(rows.map(\.project.record.name), ["New", "Planner", "Old"])
         XCTAssertEqual(rows.first { $0.id == planner.id }?.chats.map(\.title), ["Itinerary", "First"])
-        XCTAssertEqual(rows.filter { $0.matches("  itinerary  ") }.map(\.id), [planner.id])
-        XCTAssertEqual(rows.filter { $0.matches("Plan") }.map(\.id), [planner.id])
-        XCTAssertTrue(rows.allSatisfy { $0.matches("travel") })
+        XCTAssertEqual(directory.matching("  itinerary  ").map(\.id), [planner.id])
+        XCTAssertEqual(directory.matching("Plan").map(\.id), [planner.id])
+        XCTAssertEqual(directory.matching("travel").map(\.id), rows.map(\.id))
+        XCTAssertEqual(directory.matching(" \n ").map(\.id), rows.map(\.id))
         for term in ["Archived", "Conflicting", "New Conversation", "Private persona", "Missing transcript"] {
-            XCTAssertFalse(rows.contains { $0.matches(term) })
+            XCTAssertTrue(directory.matching(term).isEmpty)
         }
-        XCTAssertTrue(PersonalBotRow.list(projects, index: nil).isEmpty)
+        XCTAssertEqual(claimReads, 1)
+        XCTAssertEqual(evidenceReads, 1)
+
+        store.globalSessions.append(chat)
+        let conflicted = PersonalBotDirectorySnapshot(store: store)
+        XCTAssertTrue(conflicted.matching("First").isEmpty)
+        XCTAssertEqual(conflicted.matching("Itinerary").map(\.id), [planner.id])
+        XCTAssertEqual(claimReads, 2)
+        XCTAssertEqual(evidenceReads, 2)
+        store.sessionScopeClaims = { nil }
+        let unavailable = PersonalBotDirectorySnapshot(store: store)
+        XCTAssertFalse(unavailable.ready)
+        XCTAssertTrue(unavailable.matching("").isEmpty)
     }
 
     func testBotSearchLooksBeyondFirstFiveAndPreservesExpansion() {

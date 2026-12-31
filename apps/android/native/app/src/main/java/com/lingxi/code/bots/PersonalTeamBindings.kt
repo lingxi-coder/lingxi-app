@@ -148,6 +148,8 @@ internal data class TeamPublicationDirectory(
     companion object {
         fun from(uid: String, team: TeamSummary, members: List<TeamMember>,
                  projectId: String, cards: List<TeamBotCard>, local: List<PersonalTeamPublication>): TeamPublicationDirectory {
+            require(members.mapTo(hashSetOf()) { it.uid }.size == members.size)
+            require(cards.mapTo(hashSetOf()) { it.sharedBotId }.size == cards.size)
             val owned = cards.filter { it.ownedBy(uid, team.generation, projectId) }
             check(owned.size <= 1)
             val current = owned.singleOrNull()

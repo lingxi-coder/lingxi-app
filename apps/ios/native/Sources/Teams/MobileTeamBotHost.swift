@@ -4,6 +4,73 @@ import Foundation
 /// attachment contents, tool definitions or model choices come from a Team message.
 enum MobileTeamBotWork {
     enum Failure: Error { case invalidTask, unsupportedInput, invalidResult }
+
+    /// A duplicate identifier cannot select an authority, even when both
+    /// entries look alike. Keep unrelated publications usable.
+    static func uniqueIndex<T>(_ values: [T], by id: KeyPath<T, String>) -> [String: T] {
+        var result: [String: T] = [:]
+        var seen = Set<String>()
+        for value in values {
+            let key = value[keyPath: id]
+            result[key] = seen.insert(key).inserted ? value : nil
+        }
+        return result
+    }
+
+    static func unique<T: Identifiable>(_ values: [T], id: String) -> T? where T.ID == String {
+        var match: T?
+        for value in values where value.id == id {
+            guard match == nil else { return nil }
+            match = value
+        }
+        return match
+    }
+
+    /// One backoff per deployment. Only discovery is retried by the loop.
+    /// An effect may impose a server cooldown but is never replayed here.
+    struct Discovery {
+        private(set) var cursor: String?
+        private var ceiling = 5_000
+        private var minimum: Int?
+        var backingOff: Bool { minimum != nil }
+
+        mutating func advance(to next: String?) {
+            guard let next, next.utf8.count <= 81,
+                  next.range(of: "^[0-9]{1,16}:[A-Za-z0-9_-]{8,64}$", options: .regularExpression) != nil,
+                  let deadline = Int(next.prefix { $0 != ":" }), deadline <= 9_007_199_254_740_991
+            else { cursor = nil; return }
+            cursor = next
+        }
+
+        static func cancelled(_ error: Error) -> Bool {
+            error is CancellationError || (error as? URLError)?.code == .cancelled
+        }
+
+        mutating func failed(_ error: Error, action: String) {
+            guard !Self.cancelled(error) else { return }
+            let failure = error as? TeamMessageFailure
+            if action == "listHostTasks", let code = failure?.code,
+               ["INVALID_CURSOR", "STALE_CURSOR", "CURSOR_EXPIRED"].contains(code) {
+                cursor = nil
+                return
+            }
+            let status = failure?.statusCode ?? 0
+            let transient = status == 408 || (500...599).contains(status) ||
+                (status == 0 && failure?.code == "SERVICE_UNAVAILABLE") || error is URLError
+            let discovery = ["activateDeployment", "heartbeatDeployment", "listHostTasks", "getHostTask",
+                             "prepareTask", "history"].contains(action)
+            guard (discovery && transient) || status == 429 || failure?.code == "RATE_LIMITED" ||
+                    (transient && failure?.retryAfterMs != nil) else { return }
+            minimum = max(minimum ?? 0, failure?.retryAfterMs ?? 0)
+        }
+
+        mutating func nextDelay(jitter: (ClosedRange<Int>) -> Int = { Int.random(in: $0) }) -> Int {
+            guard let minimum else { ceiling = 5_000; return ceiling }
+            self.minimum = nil
+            ceiling = min(60_000, ceiling * 2)
+            return max(minimum, jitter((ceiling / 2)...ceiling))
+        }
+    }
     struct Request: Codable {
         struct Parent: Codable, Equatable { let parentBotId: String }
         struct Resume: Codable { let waitId: String; let delegation, refusal, target: String? }
@@ -199,8 +266,8 @@ enum MobileTeamBotWork {
 #if canImport(UIKit)
 import CryptoKit
 
-extension MobileTeamBotWait.Store {
-    init(for binding: PersonalBotTeamBinding) throws {
+extension MobileTeamBotWait.Journal {
+    @MainActor convenience init(for binding: PersonalBotTeamBinding) throws {
         var authority = binding
         // Changing the foreground lease or opting in to background execution
         // does not transfer a checkpoint to another published role.
@@ -210,9 +277,7 @@ extension MobileTeamBotWait.Store {
     }
 
     @MainActor static func discard(for binding: PersonalBotTeamBinding) {
-        guard let store = try? Self(for: binding),
-              let records = try? store.load() else { return }
-        for record in records { try? store.remove(record) }
+        try? Self(for: binding).discard()
     }
 }
 
@@ -276,14 +341,15 @@ final class MobileTeamBotHost {
         let current = phase
         defer { if phase == current { stop() } }
         while !Task.isCancelled, current == phase, owner == FirebaseAccount.shared.connectOwner {
-            let active = teams.uid == uid ? PersonalBotTeamBindings.active(
+            let entries = teams.uid == uid ? PersonalBotTeamBindings.active(
                 uid: uid, projects: projects.projects, teams: teams.teams
             ).filter { !backgroundOnly || $0.hostsInBackground } : []
-            for (id, worker) in workers where !active.contains(worker.binding) {
+            let active = MobileTeamBotWork.uniqueIndex(entries, by: \.deploymentID)
+            for (id, worker) in workers where !worker.isRunning || active[id] != worker.binding {
                 workers.removeValue(forKey: id)?.stop()
                 if active.isEmpty { worker.withdraw(phase: current) }
             }
-            for binding in active where workers[binding.deploymentID] == nil {
+            for binding in entries where workers[binding.deploymentID] == nil {
                 guard let session = try? PersonalBotTeamBindings.hostSession(uid: uid) else { continue }
                 let worker = MobileTeamBotWorker(
                     binding: binding, projects: projects, teams: teams, session: session, phase: current,
@@ -358,10 +424,10 @@ private final class MobileTeamBotWorker {
     private var reported = false
     private var lastBeat: TimeInterval?
     private var serverOffset = 0
-    private var cursor: String?
-    private var waitDirectory: Ticket.Store?
+    private var discovery = Work.Discovery()
+    var isRunning: Bool { task != nil }
+    private var waitDirectory: Ticket.Journal?
     private var activeDispatch: Ticket?
-    private var nextInspection: [String: Int] = [:]
 
     init(binding: PersonalBotTeamBinding, projects: ProjectStore, teams: TeamsWorkspace,
          session: String, phase: Int, current: @escaping () -> Bool, available: @escaping @MainActor (String) -> Bool,
@@ -390,20 +456,27 @@ private final class MobileTeamBotWorker {
 
     private func command<T: Decodable>(_ action: String, _ body: Body, id: String = UUID().uuidString) async throws -> T {
         try check()
-        return try await teams.personalBotCommand(uid: binding.uid, teamID: binding.teamID, generation: binding.generation,
-                                                  action: action, payload: body, commandID: id, beforeSend: check)
+        do {
+            return try await teams.personalBotCommand(uid: binding.uid, teamID: binding.teamID, generation: binding.generation,
+                                                      action: action, payload: body, commandID: id, beforeSend: check)
+        } catch {
+            discovery.failed(error, action: action)
+            throw error
+        }
     }
 
     func start() {
         task = Task {
+            defer { task = nil }
             while !Task.isCancelled {
                 do {
                     try await runOnce()
                 } catch {
-                    // Transient failures retry discovery, never the model dispatch.
-                    cursor = nil
+                    if Work.Discovery.cancelled(error) || Task.isCancelled { return }
                 }
-                try? await Task.sleep(for: .seconds(5))
+                let delay = discovery.nextDelay()
+                do { try await Task.sleep(for: .milliseconds(delay)) }
+                catch { return }
             }
         }
     }
@@ -438,7 +511,7 @@ private final class MobileTeamBotWorker {
         else { return }
         // A failed write leaves the original .dispatched marker. Recovery
         // may settle that attempt, but must never start a second model call.
-        try? directory().save(failed)
+        try? directory().interrupt(failed)
     }
 
     /// This cleanup only withdraws presence. It cannot fetch or deliver work.
@@ -490,19 +563,28 @@ private final class MobileTeamBotWorker {
         lastBeat = sent
     }
 
+    private struct Recovery {
+        var saved = Set<String>()
+        var starts: [String: String] = [:]
+    }
+
     private func readQueue() async throws {
         struct Queue: Decodable { let tasks: [Work.Request]; let nextCursor: String? }
         var page = fields
-        if let cursor { page["after"] = cursor }
+        if let cursor = discovery.cursor { page["after"] = cursor }
         let queue: Queue = try await command("listHostTasks", page)
         guard queue.tasks.count <= 100 else { throw Work.Failure.invalidTask }
-        cursor = queue.nextCursor
-        let starts = try await recoverTasks(queued: queue.tasks)
-        for request in queue.tasks where request.eligible && request.sharedBotId == binding.sharedBotID {
+        discovery.advance(to: queue.nextCursor)
+        let recovery = try await recoverTasks(queued: queue.tasks)
+        var seen = Set<String>()
+        for request in queue.tasks where seen.insert(request.taskId).inserted {
+            let nonce = recovery.starts[request.taskId]
+            guard request.eligible, request.sharedBotId == binding.sharedBotID,
+                  nonce != nil || !recovery.saved.contains(request.taskId) else { continue }
             try check()
             if request.deadline <= now { continue }
             do {
-                if try await claim(request, retryNonce: starts[request.taskId]) { break }
+                if try await claim(request, retryNonce: nonce) { break }
             } catch {
                 // A changed or locked conversation does not block the next chat.
                 if let failure = error as? TeamMessageFailure,
@@ -569,13 +651,14 @@ private final class MobileTeamBotWorker {
         let identity = Ticket.Source(authority: store.authority, task: request, watermark: watermark,
                                      partition: source.sessionPartition, hasFiles: history.messages.last?.hasFiles == true)
         var record = try Ticket(starting: identity, nonce: nonce, permitID: permit)
-        try store.save(record)
+        try await save(record)
+        guard available(binding.model), request.deadline > now else { return false }
         do {
             let response: Data = try await command("startTask", start)
             let granted = try JSONDecoder().decode(Admission.self, from: response)
             guard granted.execute else {
                 try check()
-                if retryNonce == nil { try store.remove(record) }
+                if retryNonce == nil { try await remove(record) }
                 return false
             }
             guard granted.permitId == permit else { throw Work.Failure.invalidTask }
@@ -587,9 +670,9 @@ private final class MobileTeamBotWorker {
         }
         try verify(context, request, running: true, partition: source.sessionPartition)
         record.dispatched(deadline: context.task.deadline, startedAt: context.task.startedAt)
-        try store.save(record)
         activeDispatch = record
         defer { preserveInterruption() }
+        try await save(record)
         let lease = lease(record)
         let output: String?
         do {
@@ -659,6 +742,7 @@ private final class MobileTeamBotWorker {
         let choices = String(decoding: try JSONEncoder().encode(offers), as: UTF8.self)
         let model = Task {
             try check()
+            guard available(binding.model), now < permit.deadline else { throw Work.Failure.invalidTask }
             return try await infer(binding.model, binding.role, input, choices)
         }
         let monitor = Task {
@@ -706,7 +790,8 @@ private final class MobileTeamBotWorker {
                 return
             } catch {
                 try check()
-                guard attempt < 2, error is URLError || (error as? TeamMessageFailure)?.code == "SERVICE_UNAVAILABLE"
+                guard attempt < 2, !discovery.backingOff, !Work.Discovery.cancelled(error),
+                      error is URLError || (error as? TeamMessageFailure)?.code == "SERVICE_UNAVAILABLE"
                 else { throw error }
                 try await Task.sleep(for: .seconds(attempt + 1))
             }
@@ -718,11 +803,25 @@ private final class MobileTeamBotWorker {
 /// authorization. A new login session can revalidate the same publication but
 /// a new owner, project, grant set, model or consent cannot adopt its tasks.
 private extension MobileTeamBotWorker {
-    func directory() throws -> Ticket.Store {
+    func directory() throws -> Ticket.Journal {
         if let waitDirectory { return waitDirectory }
-        let store = try Ticket.Store(for: binding)
+        let store = try Ticket.Journal(for: binding)
         waitDirectory = store
         return store
+    }
+
+    /// Authorization can change while the serial file queue is busy. Fence
+    /// both the write and any following network or provider dispatch.
+    func save(_ record: Ticket) async throws {
+        try check()
+        try await directory().save(record, now: now)
+        try check()
+    }
+
+    func remove(_ record: Ticket) async throws {
+        try check()
+        try await directory().remove(record)
+        try check()
     }
 
     private func lease(_ record: Ticket) -> Permit {
@@ -741,7 +840,7 @@ private extension MobileTeamBotWorker {
                                    waitId: UUID().uuidString, target: target, question: question)
         let record = try Ticket(source: source, permitID: permit.permitID, deadline: permit.deadline,
                                 accountEpoch: binding.accountEpoch, pausedAt: max(now, permit.deadline - 300_000))
-        try store.save(record)
+        try await save(record)
         activeDispatch = nil
         // The owner of completion is now the durable record. In particular an
         // ambiguous pause must never be followed by an unconditional failure.
@@ -775,10 +874,10 @@ private extension MobileTeamBotWorker {
             var saved = record
             saved.state = .waiting(expiresAt: expires, holdsUntil: until)
             saved.deadline = until
-            try directory().save(saved)
+            try await save(saved)
         } else if receipt.expiresAt == nil && Self.terminal.contains(receipt.state) {
             // The audience gate settled the task instead of creating a wait.
-            try directory().remove(record)
+            try await remove(record)
         }
     }
 
@@ -787,19 +886,22 @@ private extension MobileTeamBotWorker {
          "revoked", "authorization_required", "needs_reconciliation"]
     }
 
-    func recoverTasks(queued: [Work.Request]) async throws -> [String: String] {
+    private func recoverTasks(queued: [Work.Request]) async throws -> Recovery {
         let store = try directory()
-        var starts: [String: String] = [:]
-        for record in try store.load() {
+        var recovery = Recovery()
+        try check()
+        let records = try await store.recover(queued: queued, now: now)
+        try check()
+        for (record, row) in records {
             try check()
             let source = record.source
             let taskID = source.task.taskId
+            // A stale or conflicting queue row cannot reopen a dispatched
+            // attempt. Only a verified, unacknowledged start may reuse a nonce.
+            recovery.saved.insert(taskID)
             guard source.task.sharedBotId == binding.sharedBotID,
                   source.allowsRecovery(durableWait: binding.durableWait == true, delegateTo: binding.delegateTo)
             else { continue }
-            let row = queued.first { $0.taskId == taskID }
-            if case .waiting(let expiry, _) = record.state, row == nil, expiry > now,
-               (nextInspection[taskID] ?? 0) > now { continue }
             do {
                 let status: Work.Request
                 if let row { status = row }
@@ -813,27 +915,25 @@ private extension MobileTeamBotWorker {
                     continue
                 }
                 if Self.terminal.contains(status.state) {
-                    try store.remove(record)
-                    nextInspection.removeValue(forKey: taskID)
+                    try await remove(record)
                     continue
                 }
                 if status.eligible, let nonce = record.startNonce {
-                    starts[taskID] = nonce
+                    recovery.starts[taskID] = nonce
                     continue
                 }
                 if status.state == "waiting" {
                     guard let waitID = source.waitId, status.epoch == record.epoch, status.wait?.waitId == waitID,
                           status.wait?.kind == "delegation" else { throw Work.Failure.invalidTask }
                     if case .waiting(let expiry, let until) = record.state {
-                        if now >= until { try store.remove(record); continue }
+                        if now >= until { try await remove(record); continue }
                         if expiry <= now {
                             var body = fields
                             body["taskId"] = taskID
                             body["waitId"] = waitID
                             let _: Data = try await command("detachDelegation", body,
                                 id: record.commandID("detachDelegation", accountEpoch: binding.accountEpoch))
-                        }
-                        nextInspection[taskID] = now + 30_000
+                        } else { store.inspected(record, now: now) }
                     } else if case .pausing = record.state {
                         // The first receipt was lost. The same wait ID is a read
                         // of the original pause, even after account reactivation.
@@ -841,10 +941,10 @@ private extension MobileTeamBotWorker {
                     }
                     continue
                 }
-                nextInspection.removeValue(forKey: taskID)
                 try await reconcile(record, status: status)
             } catch let error as TeamMessageFailure {
                 try check()
+                if discovery.backingOff { throw error }
                 do {
                     try await store.reconcileFailure(error.code, record: record) { taskID in
                         let receipt: Ticket.Store.Cancellation = try await self.command("cancelTask",
@@ -852,13 +952,17 @@ private extension MobileTeamBotWorker {
                         try self.check()
                         return receipt
                     }
-                } catch { try check() }
+                } catch {
+                    try check()
+                    if discovery.backingOff || Work.Discovery.cancelled(error) { throw error }
+                }
             } catch {
                 // One transient failure must not starve an unrelated chat.
                 try check()
+                if discovery.backingOff || Work.Discovery.cancelled(error) { throw error }
             }
         }
-        return starts
+        return recovery
     }
 
     func reconcile(_ saved: Ticket, status: Work.Request) async throws {
@@ -892,7 +996,7 @@ private extension MobileTeamBotWorker {
             record.startedAt = status.startedAt
             record.permitID = try candidate(record, epoch: status.epoch, nonce: attempt.nonce)
             record.state = .admitted
-            try directory().save(record)
+            try await save(record)
         }
         switch record.state {
         case .delivering:
@@ -946,7 +1050,7 @@ private extension MobileTeamBotWorker {
             attempt = .init(expectedEpoch: saved.epoch, accountEpoch: binding.accountEpoch,
                             nonce: SymmetricKey(size: .bits256).withUnsafeBytes { Self.digest(Data($0)) }, reason: reason)
             record.state = .continuing(attempt)
-            try directory().save(record)
+            try await save(record)
         }
         var payload = fields
         payload["taskId"] = saved.source.task.taskId
@@ -970,7 +1074,7 @@ private extension MobileTeamBotWorker {
         record.deadline = context.task.deadline
         record.startedAt = context.task.startedAt
         record.state = .admitted
-        try directory().save(record)
+        try await save(record)
         let live = try await validate(lease(record))
         try await performContinuation(record, verified: live)
     }
@@ -984,7 +1088,7 @@ private extension MobileTeamBotWorker {
             guard verified.offers(allowed: binding.delegateTo).contains(where: { $0.sharedBotId == saved.source.target })
             else { try await deliver(saved, output: nil); return }
             record.state = .pausing(pausedAt: max(now, record.startedAt), accountEpoch: binding.accountEpoch)
-            try directory().save(record)
+            try await save(record)
             try await sendPause(record)
             return
         }
@@ -997,9 +1101,9 @@ private extension MobileTeamBotWorker {
         _ = try await validate(permit)
         guard available(binding.model) else { return }
         record.state = .dispatched
-        try directory().save(record)
         activeDispatch = record
         defer { preserveInterruption() }
+        try await save(record)
         let output: String?
         do {
             guard case .text(let text) = try await generate(permit, prompt: prompt, offers: []) else {
@@ -1017,7 +1121,7 @@ private extension MobileTeamBotWorker {
         try check()
         let pending = try record.completed(output, at: now, fallback: String(localized: "local_bot_host_failed"))
         guard case .delivering(let delivery) = pending.state else { throw Work.Failure.invalidTask }
-        try directory().save(pending)
+        try await save(pending)
         activeDispatch = nil
         try await sendDelivery(pending, delivery: delivery)
     }
@@ -1026,7 +1130,7 @@ private extension MobileTeamBotWorker {
         try await finish(lease(record), delivery: delivery,
                          id: record.commandID("completeTask", accountEpoch: binding.accountEpoch))
         try check()
-        try directory().remove(record)
+        try await remove(record)
     }
 }
 #endif

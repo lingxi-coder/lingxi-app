@@ -1146,9 +1146,7 @@ final class TeamsWorkspace {
         guard auth.currentUser?.uid == uid else { throw TeamMessageFailure(code: "INVALID_SESSION") }
         try verify()
         guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
-            let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-            throw TeamMessageFailure(code: (object?["error"] as? [String: Any])?["code"] as? String ?? "SERVICE_UNAVAILABLE",
-                                     statusCode: (response as? HTTPURLResponse)?.statusCode)
+            throw TeamMessageFailure(response: response as? HTTPURLResponse, data: data)
         }
         if let bytes = data as? T { return bytes }
         return try JSONDecoder().decode(T.self, from: data)

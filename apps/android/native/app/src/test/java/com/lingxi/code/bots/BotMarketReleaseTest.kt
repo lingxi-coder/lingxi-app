@@ -9,7 +9,10 @@ import com.lingxi.code.project.ProjectCatalogUnavailableException
 import com.lingxi.code.project.PersonalBotProblem
 import com.lingxi.code.project.ProjectRepository
 import com.lingxi.code.project.ReviewedBotFiles
+import com.lingxi.code.project.ReviewedBotSkills
 import kotlinx.coroutines.runBlocking
+import org.apache.commons.compress.archivers.zip.ZipFile
+import org.apache.commons.compress.utils.SeekableInMemoryByteChannel
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -41,15 +44,21 @@ class BotMarketReleaseTest {
         mutateArchive: (MutableMap<String, String>) -> Unit = {},
         mutateBytes: (ByteBuffer) -> Unit = {},
         skillText: String = skill,
+        skillCount: Int = 1,
     ): Pair<JSONObject, ByteArray> {
         val base = BotMarketPackage.prepare(BotMarketDraft("Writer", "Summary", "Check facts.",
             license = "Custom", licenseText = license))
         val manifest = JSONObject(base.manifest)
-        val files = linkedMapOf("persona.md" to "Check facts.", "LICENSE" to license, skillPath to skillText)
+        val files = linkedMapOf("persona.md" to "Check facts.", "LICENSE" to license)
         fun metadata(path: String, content: String) = JSONObject().put("path", path)
             .put("sizeBytes", content.toByteArray().size).put("sha256", botMarketHash(content.toByteArray()))
-        manifest.getJSONArray("files").put(metadata(skillPath, skillText))
-        manifest.getJSONArray("skills").put(JSONObject().put("path", skillPath))
+        repeat(skillCount) { index ->
+            val path = if (index == 0) skillPath else "skills/demo$index/SKILL.md"
+            val text = if (index == 0) skillText else "$skillText$index"
+            files[path] = text
+            manifest.getJSONArray("files").put(metadata(path, text))
+            manifest.getJSONArray("skills").put(JSONObject().put("path", path))
+        }
         manifest.getJSONArray("resources").put(JSONObject().put("id", "reference").put("binding", "installer").put("required", true))
         manifest.getJSONArray("capabilities").put(JSONObject().put("tool", "shared_resource.search")
             .put("operations", JSONArray().put("read")))
@@ -81,6 +90,49 @@ class BotMarketReleaseTest {
 
     private fun verify(sample: Pair<JSONObject, ByteArray> = fixture()) = runBlocking {
         checkedBotRelease("listing1", "release1", "Summary", sample.first).verify(sample.second)
+    }
+
+    private fun countedRelease(count: Int, channels: MutableList<SeekableInMemoryByteChannel>): VerifiedBotRelease {
+        val sample = fixture(skillCount = count)
+        return VerifiedBotRelease(verify(sample).release) {
+            val channel = SeekableInMemoryByteChannel(sample.second)
+            channels += channel
+            ZipFile.builder().setSeekableByteChannel(channel).setUseUnicodeExtraFields(false).get()
+        }
+    }
+
+    @Test fun eachInstallOpensAndClosesOneArchiveForAllSkills() {
+        for (count in listOf(10, 50, 100)) {
+            val channels = mutableListOf<SeekableInMemoryByteChannel>()
+            val files = countedRelease(count, channels).draft { true }.install!!
+            assertFalse(channels.single().isOpen)
+            repeat(2) { attempt ->
+                val root = temp.newFolder()
+                files.install(root)
+                assertEquals(attempt + 2, channels.size)
+                assertTrue(channels.none { it.isOpen })
+                assertEquals(count, files.source.skills.size)
+                files.source.skills.forEachIndexed { index, row ->
+                    val expected = if (index == 0) skill else "$skill$index"
+                    assertEquals(expected, File(root, "market-package/${row.path}").readText())
+                }
+            }
+        }
+    }
+
+    @Test fun revocationBetweenSkillsClosesTheArchiveAndRollsBackTheProject() {
+        val channels = mutableListOf<SeekableInMemoryByteChannel>()
+        var skillChecks = 0
+        val form = countedRelease(10, channels).draft {
+            !channels.any { it.isOpen } || ++skillChecks < 2
+        }
+        val repo = repository()
+        assertThrows(IllegalStateException::class.java) { repo.installPersonalBot(form.name, form.profile, form.install!!) }
+        assertEquals(2, skillChecks)
+        assertEquals(2, channels.size)
+        assertTrue(channels.none { it.isOpen })
+        assertTrue(repo.load().projects.isEmpty())
+        assertTrue(projects.listFiles()!!.none { it.isDirectory })
     }
 
     @Test fun explicitInstallRetainsExactSkillBytesAndScopesRevocableReferenceTextToTheProject() {
@@ -127,6 +179,12 @@ class BotMarketReleaseTest {
         if (target.name == name) projects.copyRecursively(after)
     }
 
+    private fun ReviewedBotFiles.transformSkills(transform: (String) -> String) =
+        ReviewedBotFiles(source, licenseText, {
+            val reader = openSkills()
+            ReviewedBotSkills(reader) { transform(reader.read(it)) }
+        }, authorized)
+
     @Test fun interruptedInstallIsStagedUntilTheProjectIndexCommits() {
         val existing = repository().createInternal("Existing", SessionMode.Code)
         val staged = temp.newFolder()
@@ -134,10 +192,10 @@ class BotMarketReleaseTest {
         val committed = temp.newFolder()
         val form = verify().draft { true }
         val files = form.install!!
-        val captured = ReviewedBotFiles(files.source, files.licenseText, { row ->
+        val captured = files.transformSkills {
             projects.copyRecursively(staged)
-            files.readSkill(row)
-        }, { true })
+            it
+        }
         val installed = repository(writer = snapshotWriter(PROJECTS_INDEX_FILE, renamed, committed))
             .installPersonalBot(form.name, form.profile, captured)
         val id = installed.record.id
@@ -160,10 +218,10 @@ class BotMarketReleaseTest {
         val draft = verify().draft { true }
         val interrupted = temp.newFolder()
         val files = draft.install!!
-        val captured = ReviewedBotFiles(files.source, files.licenseText, { row ->
+        val captured = files.transformSkills {
             projects.copyRecursively(interrupted)
-            files.readSkill(row)
-        }, { true })
+            it
+        }
         repository().installPersonalBot(draft.name, draft.profile, captured)
         val stage = File(interrupted.listFiles()!!.single { it.isDirectory }, "staged")
         val holder = temp.newFolder()
@@ -347,13 +405,13 @@ class BotMarketReleaseTest {
     }
 
     @Test fun changedAccountOrAlteredSkillRollsBackTheWholeProject() {
-        val form = verify().draft { true }
         val repo = repository()
-        val source = form.profile.market!!
         var active = true
+        val form = verify().draft { active }
+        val reviewed = form.install!!
         for (files in listOf(
-            ReviewedBotFiles(source, license, { "Replaced" }, { true }),
-            ReviewedBotFiles(source, license, { active = false; skill }, { active }),
+            reviewed.transformSkills { "Replaced" },
+            reviewed.transformSkills { active = false; it },
         )) {
             assertThrows(Exception::class.java) { repo.installPersonalBot(form.name, form.profile, files) }
             assertTrue(repo.load().projects.isEmpty())

@@ -1,13 +1,19 @@
 package com.lingxi.code.bots
 
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertHasClickAction
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -15,6 +21,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToKey
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -29,8 +36,13 @@ import com.lingxi.code.project.BotMarketResource
 import com.lingxi.code.project.ProjectRecord
 import com.lingxi.code.project.ProjectSessionSummary
 import com.lingxi.code.project.ProjectStorageKind
+import com.lingxi.code.teams.TeamBotCard
+import com.lingxi.code.teams.TeamMember
+import com.lingxi.code.teams.TeamMemberRef
+import com.lingxi.code.teams.TeamSummary
 import com.lingxi.code.testing.finishComposeFixture
 import com.lingxi.code.theme.LingXiTheme
+import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Rule
@@ -155,11 +167,54 @@ class PersonalBotsUiTest {
         val list = compose.onNodeWithTag("bots.market.bindings")
         list.performScrollToNode(hasTestTag("bots.market.resource.docs"))
         compose.onNodeWithTag("bots.market.resource.docs").performTextInput("Reference")
-        compose.runOnIdle { assertEquals("Reference", draft.profile.market!!.resources.single().text) }
+        compose.runOnIdle {
+            assertEquals(null, draft.profile.market!!.resources.single().text)
+            assertEquals("Reference", draft.profileForSave().market!!.resources.single().text)
+        }
         val revoke = compose.activity.getString(R.string.local_bot_market_revoke)
         list.performScrollToNode(hasText(revoke))
         compose.onNodeWithText(revoke).performClick()
         compose.runOnIdle { assertEquals(marketForm(), draft) }
+    }
+
+    @Test fun teamPublicationLazilyDisplaysMembersAndKeepsPeerDirectionsIndependent() {
+        val profile = PersonalBotProfile(model = "provider/model")
+        val record = ProjectRecord("bot", "Research", ProjectStorageKind.Internal, 1, 1,
+            visibleModes = setOf(SessionMode.Code), personalBot = profile)
+        val bot = PersonalBotRow(record, profile, emptyList(), null, null)
+        val team = TeamSummary("team_001", "Team", 1_000, "member", 7)
+        val members = List(1_000) { TeamMember("member_$it", "Member $it", "member", 1) }
+        val peers = List(300) {
+            TeamBotCard("bot_$it", "Peer $it", "", TeamMemberRef("member_0", 1), 1, "published",
+                true, false, 0, JSONObject(), JSONObject(), null)
+        }
+        val directory = TeamPublicationDirectory.from("owner", team, members, record.id, peers, emptyList())
+        var draft by mutableStateOf(PersonalTeamDraft("Role", members = directory.roster.take(200).toSet(), accept = "listed"))
+        compose.setContent {
+            LingXiTheme {
+                LazyColumn(Modifier.testTag("publication")) {
+                    teamPublicationForm(bot, directory, draft, eligible = true, enabled = true, update = { draft = it }, confirm = {})
+                }
+            }
+        }
+        val list = compose.onNodeWithTag("publication")
+        compose.onNodeWithText("Member 999").assertDoesNotExist()
+        compose.onNodeWithText("Peer 150").assertDoesNotExist()
+        list.performScrollToKey(team.memberKey(members.last()))
+        compose.onNodeWithText("Member 999").assertIsNotEnabled()
+        list.performScrollToKey(team.memberKey(members.first()))
+        compose.onNodeWithText("Member 0").assertIsOn().performClick()
+        list.performScrollToKey(team.memberKey(members.last()))
+        compose.onNodeWithText("Member 999").performClick().assertIsOn()
+        list.performScrollToKey(team.peerKey("from", peers[150]))
+        compose.onNodeWithText("Peer 150").performClick().assertIsOn()
+        list.performScrollToKey(team.peerKey("to", peers[150]))
+        compose.onNodeWithText("Peer 150").assertIsOff()
+        compose.runOnIdle {
+            assertEquals(200, draft.members.size)
+            assertEquals(setOf("bot_150"), draft.from)
+            assertEquals(emptySet<String>(), draft.to)
+        }
     }
 
     @Test fun detailUsesExactChatIdentityAndSeparateProjectAndScheduleActions() {

@@ -31,7 +31,24 @@ internal data class BotListingChange(
 
 internal class BotListingApproval(val change: BotListingChange) : Exception()
 
-private val publishing = Mutex()
+/** Readers and writers share the receipt scope, including across publisher instances. */
+private object Publishing {
+    private class Lease(val mutex: Mutex = Mutex(), var participants: Int = 0)
+    private val scopes = mutableMapOf<String, Lease>()
+
+    suspend fun <T> withLock(scope: String, action: suspend () -> T): T {
+        val lease = synchronized(scopes) {
+            scopes.getOrPut(scope) { Lease() }.also { it.participants++ }
+        }
+        try {
+            return lease.mutex.withLock { action() }
+        } finally {
+            // Count both the holder and suspended waiters, even when a waiter is cancelled.
+            synchronized(scopes) { if (--lease.participants == 0) scopes.remove(scope) }
+        }
+    }
+}
+
 private val marketId = Regex("[A-Za-z0-9_-]{1,128}")
 private val versionStates = setOf("awaiting_upload", "uploading", "uploaded", "queued", "processing",
     "pending_review", "published", "rejected", "failed", "cancelled")
@@ -76,7 +93,7 @@ internal class BotMarketPublisher(
     }
 
     suspend fun latest(refresh: Boolean = false): BotReleaseReceipt? = withContext(Dispatchers.IO) {
-        publishing.withLock {
+        Publishing.withLock(scope) {
             verifyOwner()
             val listing = checkedId(read("listing") ?: return@withLock null)
             val version = checkedId(read("latest") ?: return@withLock null)
@@ -118,7 +135,7 @@ internal class BotMarketPublisher(
 
     suspend fun submit(reviewed: BotMarketPackage, confirmedDigest: String,
                        approved: BotListingChange? = null): BotReleaseReceipt = withContext(Dispatchers.IO) {
-        publishing.withLock {
+        Publishing.withLock(scope) {
             verifyOwner()
             require(confirmedDigest == reviewed.reviewDigest)
             val metadata = reviewed.draft.listing()

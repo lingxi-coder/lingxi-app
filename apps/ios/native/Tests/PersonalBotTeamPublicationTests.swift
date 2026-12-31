@@ -24,11 +24,12 @@ final class PersonalBotTeamPublicationTests: XCTestCase {
     }
 
     private func card(_ binding: PersonalBotTeamBinding, revision: Int = 1,
-                      state: String = "published", owner: String = "owner") throws -> TeamBotCard {
+                      state: String = "published", owner: String = "owner",
+                      policy: String = #"{"mode":"all"}"#) throws -> TeamBotCard {
         let json = """
         {"sharedBotId":"sharedbot_01","name":"Editor","description":"Edits prose","instanceId":"project_01",
          "maintainer":{"uid":"\(owner)","generation":3},"revision":\(revision),"state":"\(state)",
-         "permitted":true,"ready":true,"onlineUntil":0,"usePolicy":{"mode":"all"},"quotas":{"team":100,"member":20,"bot":100},
+         "permitted":true,"ready":true,"onlineUntil":0,"usePolicy":\(policy),"quotas":{"team":100,"member":20,"bot":100},
          "persona":{"resourceId":"\(binding.resourceID)","revision":1,"digest":"\(binding.roleDigest)"},
          "acceptDelegation":"listed","acceptFrom":["inbound_1"],"delegateTo":["outbound_1"],"delegation":{"daily":9}}
         """
@@ -111,6 +112,49 @@ final class PersonalBotTeamPublicationTests: XCTestCase {
         XCTAssertThrowsError(try publication(edited, expected: 2, prior: prior))
         XCTAssertThrowsError(try publication(edited, expected: 1, prior: card(value.binding, owner: "another")))
         XCTAssertThrowsError(try publication(edited, expected: 1))
+    }
+
+    func testListedAudienceRestoresExactMembersFromCard() throws {
+        let binding = try publication(draft()).binding
+        let prior = try card(binding, policy: #"{"mode":"listed","members":[{"uid":"reader","generation":4}]}"#)
+        var choice = PersonalBotTeamDraft(card: prior, role: "Team role")
+        XCTAssertFalse(choice.everyone)
+        XCTAssertEqual(choice.selectedMembers, [member])
+        XCTAssertNoThrow(try publication(choice, expected: 1, prior: prior))
+        choice.members.removeAll()
+        XCTAssertTrue(choice.selectedMembers.isEmpty)
+        XCTAssertThrowsError(try publication(choice, expected: 1, prior: prior))
+    }
+
+    func testAudienceLookupTracksGenerationDuplicatesAndSelectionLimit() {
+        let roster = (0..<1_000).map { TeamMemberRef(uid: "reader\($0)", generation: 4) }
+        let allowed = Set(roster)
+        var choice = PersonalBotTeamDraft(role: "Team role")
+        choice.members = Array(roster.prefix(200))
+        XCTAssertEqual(allowed.filter(choice.selectedMembers.contains), Set(choice.members))
+        XCTAssertTrue(choice.valid(roster: allowed, peers: []))
+        choice.setMember(roster[200], selected: true)
+        XCTAssertEqual(choice.members, Array(roster.prefix(200)))
+        choice.setMember(roster[0], selected: false)
+        choice.setMember(roster[200], selected: true)
+        XCTAssertEqual(choice.members, Array(roster[1...200]))
+        XCTAssertEqual(choice.selectedMembers, Set(choice.members))
+        let replacement = TeamMemberRef(uid: roster[42].uid, generation: 5)
+        XCTAssertFalse(choice.selectedMembers.contains(replacement))
+        choice.setMember(replacement, selected: true)
+        XCTAssertFalse(choice.selectedMembers.contains(roster[42]))
+        XCTAssertTrue(choice.selectedMembers.contains(replacement))
+        XCTAssertFalse(choice.valid(roster: allowed, peers: []))
+        XCTAssertTrue(choice.valid(roster: allowed.union([replacement]), peers: []))
+        choice.members = [roster[42], replacement]
+        XCTAssertFalse(choice.valid(roster: allowed.union([replacement]), peers: []))
+        choice.members = [roster[42], roster[42]]
+        XCTAssertFalse(choice.valid(roster: allowed, peers: []))
+        choice.members = Array(roster.prefix(201))
+        XCTAssertFalse(choice.valid(roster: allowed, peers: []))
+        choice.members.removeAll { !allowed.contains($0) || $0 == roster[0] }
+        XCTAssertEqual(choice.selectedMembers, Set(roster[1...200]))
+        XCTAssertTrue(choice.valid(roster: allowed, peers: []))
     }
 
     func testPublicationDoesNotWidenAnInvalidAudienceOrDelegation() throws {

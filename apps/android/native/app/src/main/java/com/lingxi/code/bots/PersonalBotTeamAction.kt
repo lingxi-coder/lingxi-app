@@ -1,6 +1,10 @@
 package com.lingxi.code.bots
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
@@ -33,6 +37,8 @@ import com.lingxi.code.settings.SettingsStore
 import com.lingxi.code.settings.findModelAvailability
 import com.lingxi.code.tabs.AppTab
 import com.lingxi.code.tabs.LocalTabHost
+import com.lingxi.code.teams.TeamBotCard
+import com.lingxi.code.teams.TeamMember
 import com.lingxi.code.teams.TeamMemberRef
 import com.lingxi.code.teams.TeamMessageFailure
 import com.lingxi.code.teams.TeamSummary
@@ -59,7 +65,7 @@ internal fun PersonalBotTeamAction(bot: PersonalBotRow) {
     }
 }
 
-private enum class PublicationAction(val label: Int, val confirmation: Int) {
+internal enum class PublicationAction(val label: Int, val confirmation: Int) {
     Publish(R.string.local_bot_team_publish, R.string.local_bot_team_confirm_publish),
     Republish(R.string.local_bot_team_republish, R.string.local_bot_team_confirm_publish),
     Pause(R.string.local_bot_team_pause, R.string.local_bot_team_confirm_pause),
@@ -89,7 +95,7 @@ private fun PersonalTeamDialog(user: FirebaseUser?, bot: PersonalBotRow, dismiss
     var confirmation by remember { mutableStateOf<PublicationAction?>(null) }
     var enableBackground by remember { mutableStateOf<PersonalTeamBinding?>(null) }
     var draft by remember { mutableStateOf(PersonalTeamDraft()) }
-    val scroll = rememberScrollState()
+    val scroll = rememberLazyListState()
     fun run(action: suspend PersonalTeamApi.() -> Unit) {
         if (api == null || busy) return
         busy = true
@@ -114,11 +120,13 @@ private fun PersonalTeamDialog(user: FirebaseUser?, bot: PersonalBotRow, dismiss
         val loaded = this.directory(store, team, bot.record.id)
         directory = loaded
         draft = loaded.initialDraft()
-        scroll.scrollTo(0)
+        scroll.scrollToItem(0)
     }
     fun refresh() = run {
         val team = selected
-        if (team == null) teams = this.teams() else load(team)
+        if (team == null) {
+            teams = this.teams().also { rows -> require(rows.mapTo(hashSetOf()) { it.id }.size == rows.size) }
+        } else load(team)
     }
     fun back() {
         if (busy) return
@@ -126,7 +134,7 @@ private fun PersonalTeamDialog(user: FirebaseUser?, bot: PersonalBotRow, dismiss
             selected = null
             directory = null
             message = null
-            scope.launch { scroll.scrollTo(0) }
+            scope.launch { scroll.scrollToItem(0) }
         }
     }
     LaunchedEffect(api) { refresh() }
@@ -139,21 +147,26 @@ private fun PersonalTeamDialog(user: FirebaseUser?, bot: PersonalBotRow, dismiss
                     Text(stringResource(it), Modifier.padding(horizontal = 16.dp),
                         color = if (it == R.string.local_bot_team_saved) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error)
                 }
-                Column(Modifier.verticalScroll(scroll).padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                LazyColumn(state = scroll, contentPadding = PaddingValues(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     if (api == null) {
-                        Text(stringResource(R.string.local_bot_team_sign_in))
-                        TextButton(onClick = { dismiss(); tabs.openSettings(SettingsRoutes.ACCOUNT, AppTab.Bots) }) {
-                            Text(stringResource(R.string.account_sign_in))
+                        teamSection("sign-in") {
+                            Text(stringResource(R.string.local_bot_team_sign_in))
+                            TextButton(onClick = { dismiss(); tabs.openSettings(SettingsRoutes.ACCOUNT, AppTab.Bots) }) {
+                                Text(stringResource(R.string.account_sign_in))
+                            }
                         }
                     } else {
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Text(if (selected == null) stringResource(R.string.local_bot_team_select) else bot.record.name,
-                                modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-                            TextButton(onClick = ::refresh, enabled = !busy) { Text(stringResource(R.string.local_bot_team_retry)) }
+                        item("refresh") {
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Text(if (selected == null) stringResource(R.string.local_bot_team_select) else bot.record.name,
+                                    modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                                TextButton(onClick = ::refresh, enabled = !busy) { Text(stringResource(R.string.local_bot_team_retry)) }
+                            }
                         }
                         if (selected == null) {
                             // The local off switch must also work when the directory is offline.
-                            if (published.any { it.uid == api.user.uid && it.projectId == bot.record.id && it.deploymentId in background }) {
+                            if (published.any { it.uid == api.user.uid && it.projectId == bot.record.id && it.deploymentId in background }) item("disable") {
                                 TextButton(onClick = {
                                     scope.launch {
                                         try { store.disableBackground(api.user.uid, bot.record.id) }
@@ -162,8 +175,8 @@ private fun PersonalTeamDialog(user: FirebaseUser?, bot: PersonalBotRow, dismiss
                                     }
                                 }) { Text(stringResource(R.string.local_bot_background_disable)) }
                             }
-                            if (teams?.isEmpty() == true) Text(stringResource(R.string.local_bot_team_no_teams))
-                            teams.orEmpty().forEach { team ->
+                            if (teams?.isEmpty() == true) item("empty") { Text(stringResource(R.string.local_bot_team_no_teams)) }
+                            items(teams.orEmpty(), key = { "team:${it.generation}:${it.id}" }) { team ->
                                 TextButton(onClick = { selected = team; run { load(team) } }, enabled = !busy,
                                     modifier = Modifier.fillMaxWidth().testTag("bots.team." + team.id)) {
                                     Text(team.name, Modifier.fillMaxWidth())
@@ -171,7 +184,7 @@ private fun PersonalTeamDialog(user: FirebaseUser?, bot: PersonalBotRow, dismiss
                             }
                         } else directory?.let { current ->
                             val binding = current.previous?.binding
-                            if (binding != null && binding in published && current.current?.state == "published") {
+                            if (binding != null && binding in published && current.current?.state == "published") teamSection("background") {
                                 val on = binding.deploymentId in background
                                 val approved by produceState(!on, binding, background, consentRevision) {
                                     value = !on || withContext(Dispatchers.IO) {
@@ -191,7 +204,7 @@ private fun PersonalTeamDialog(user: FirebaseUser?, bot: PersonalBotRow, dismiss
                                 Text(stringResource(if (available) R.string.local_bot_background_hint
                                     else R.string.local_bot_background_unavailable), style = MaterialTheme.typography.bodySmall)
                             }
-                            TeamPublicationForm(bot, current, draft, eligible, !busy, { draft = it }, { confirmation = it })
+                            teamPublicationForm(bot, current, draft, eligible, !busy, { draft = it }, { confirmation = it })
                         }
                     }
                 }
@@ -266,9 +279,20 @@ private fun PersonalTeamDialog(user: FirebaseUser?, bot: PersonalBotRow, dismiss
     )
 }
 
-@Composable
-private fun TeamPublicationForm(bot: PersonalBotRow, directory: TeamPublicationDirectory, draft: PersonalTeamDraft, eligible: Boolean,
-                                enabled: Boolean, update: (PersonalTeamDraft) -> Unit, confirm: (PublicationAction) -> Unit) {
+private fun LazyListScope.teamSection(key: String, content: @Composable ColumnScope.() -> Unit) {
+    item(key) { Column(verticalArrangement = Arrangement.spacedBy(10.dp), content = content) }
+}
+
+internal fun TeamSummary.memberKey(member: TeamMember) =
+    "member:$id:$generation:${member.generation}:${member.uid}"
+
+internal fun TeamSummary.peerKey(direction: String, bot: TeamBotCard) =
+    "$direction:$id:$generation:${bot.sharedBotId}:${bot.revision}:${bot.maintainer.generation}:${bot.maintainer.uid}"
+
+internal fun LazyListScope.teamPublicationForm(
+    bot: PersonalBotRow, directory: TeamPublicationDirectory, draft: PersonalTeamDraft, eligible: Boolean,
+    enabled: Boolean, update: (PersonalTeamDraft) -> Unit, confirm: (PublicationAction) -> Unit,
+) {
     val current = directory.current
     val status = when {
         current == null -> R.string.local_bot_team_new
@@ -276,62 +300,77 @@ private fun TeamPublicationForm(bot: PersonalBotRow, directory: TeamPublicationD
         !current.ready -> R.string.local_bot_team_offline
         else -> R.string.local_bot_team_published
     }
-    Text(stringResource(status))
-    if (current != null) {
-        Row {
-            if (current.state == "published") TextButton(enabled = enabled, onClick = { confirm(PublicationAction.Pause) }) {
-                Text(stringResource(R.string.local_bot_team_pause))
-            }
-            TextButton(enabled = enabled, onClick = { confirm(PublicationAction.Revoke) }) {
-                Text(stringResource(R.string.local_bot_team_revoke), color = MaterialTheme.colorScheme.error)
+    teamSection("status") {
+        Text(stringResource(status))
+        if (current != null) {
+            Row {
+                if (current.state == "published") TextButton(enabled = enabled, onClick = { confirm(PublicationAction.Pause) }) {
+                    Text(stringResource(R.string.local_bot_team_pause))
+                }
+                TextButton(enabled = enabled, onClick = { confirm(PublicationAction.Revoke) }) {
+                    Text(stringResource(R.string.local_bot_team_revoke), color = MaterialTheme.colorScheme.error)
+                }
             }
         }
     }
     val required = bot.profile.missingTeamResources
     if (required.isNotEmpty()) {
-        Text(stringResource(R.string.local_bot_team_required_resources))
-        Text(required.joinToString(", "), style = MaterialTheme.typography.bodySmall)
+        teamSection("required") {
+            Text(stringResource(R.string.local_bot_team_required_resources))
+            Text(required.joinToString(", "), style = MaterialTheme.typography.bodySmall)
+        }
         return
     }
     if (!directory.editable || !eligible) {
-        Text(stringResource(if (!directory.editable) R.string.local_bot_team_other_host else R.string.local_bot_team_model_required))
+        teamSection("ineligible") {
+            Text(stringResource(if (!directory.editable) R.string.local_bot_team_other_host else R.string.local_bot_team_model_required))
+        }
         return
     }
-    if (bot.profile.description.isNotBlank()) Text(bot.profile.description)
-    Text(stringResource(R.string.local_bot_team_privacy), style = MaterialTheme.typography.bodyMedium)
-    OutlinedTextField(draft.role, { if (it.length <= 12000) update(draft.copy(role = it)) },
-        modifier = Modifier.fillMaxWidth().testTag("bots.team.role"), minLines = 3, maxLines = 10, enabled = enabled,
-        colors = lingxiOutlinedColors(), label = { Text(stringResource(R.string.local_bot_team_role)) },
-        placeholder = { Text(stringResource(R.string.local_bot_team_role_hint)) })
-    TeamHeading(R.string.local_bot_team_audience)
-    TeamChoice(R.string.local_bot_team_everyone, draft.allMembers, enabled) { update(draft.copy(allMembers = true)) }
-    TeamChoice(R.string.local_bot_team_listed, !draft.allMembers, enabled) { update(draft.copy(allMembers = false)) }
-    if (!draft.allMembers) directory.members.forEach { member ->
+    teamSection("audience") {
+        if (bot.profile.description.isNotBlank()) Text(bot.profile.description)
+        Text(stringResource(R.string.local_bot_team_privacy), style = MaterialTheme.typography.bodyMedium)
+        OutlinedTextField(draft.role, { if (it.length <= 12000) update(draft.copy(role = it)) },
+            modifier = Modifier.fillMaxWidth().testTag("bots.team.role"), minLines = 3, maxLines = 10, enabled = enabled,
+            colors = lingxiOutlinedColors(), label = { Text(stringResource(R.string.local_bot_team_role)) },
+            placeholder = { Text(stringResource(R.string.local_bot_team_role_hint)) })
+        TeamHeading(R.string.local_bot_team_audience)
+        TeamChoice(R.string.local_bot_team_everyone, draft.allMembers, enabled) { update(draft.copy(allMembers = true)) }
+        TeamChoice(R.string.local_bot_team_listed, !draft.allMembers, enabled) { update(draft.copy(allMembers = false)) }
+    }
+    if (!draft.allMembers) items(directory.members, key = { directory.team.memberKey(it) }, contentType = { "member" }) { member ->
         val ref = TeamMemberRef(member.uid, member.generation)
-        TeamCheck(member.displayName.ifBlank { member.uid }, ref in draft.members, enabled) {
+        val checked = ref in draft.members
+        TeamCheck(member.displayName.ifBlank { member.uid }, checked, enabled && (checked || draft.members.size < 200)) {
             update(draft.copy(members = if (it) draft.members + ref else draft.members - ref))
         }
     }
-    TeamHeading(R.string.local_bot_team_accept)
-    listOf("none" to R.string.local_bot_team_none, "team_bots" to R.string.local_bot_team_all_bots,
-        "listed" to R.string.local_bot_team_listed_bots).forEach { (mode, id) ->
-        TeamChoice(id, draft.accept == mode, enabled) { update(draft.copy(accept = mode)) }
+    teamSection("accept") {
+        TeamHeading(R.string.local_bot_team_accept)
+        listOf("none" to R.string.local_bot_team_none, "team_bots" to R.string.local_bot_team_all_bots,
+            "listed" to R.string.local_bot_team_listed_bots).forEach { (mode, id) ->
+            TeamChoice(id, draft.accept == mode, enabled) { update(draft.copy(accept = mode)) }
+        }
     }
-    if (draft.accept == "listed") TeamPeerList(directory, draft.from, enabled) { update(draft.copy(from = it)) }
-    TeamHeading(R.string.local_bot_team_outgoing)
-    Text(stringResource(R.string.local_bot_team_delegation_hint), style = MaterialTheme.typography.bodySmall)
-    TeamPeerList(directory, draft.to, enabled) { update(draft.copy(to = it)) }
-    if (draft.to.isNotEmpty()) TeamLimit(R.string.local_bot_team_daily, draft.daily, enabled) { update(draft.copy(daily = it)) }
-    TeamHeading(R.string.local_bot_team_quotas)
-    TeamLimit(R.string.local_bot_team_quota_team, draft.teamQuota, enabled) { update(draft.copy(teamQuota = it)) }
-    TeamLimit(R.string.local_bot_team_quota_member, draft.memberQuota, enabled) { update(draft.copy(memberQuota = it)) }
-    TeamLimit(R.string.local_bot_team_quota_bot, draft.botQuota, enabled) { update(draft.copy(botQuota = it)) }
-    val valid = draft.valid(directory.roster, directory.peerIds)
-    if (!valid) Text(stringResource(if (!draft.allMembers && draft.members.isEmpty()) R.string.local_bot_team_member_required
-        else R.string.local_bot_team_invalid), style = MaterialTheme.typography.bodySmall)
-    val action = if (current == null) PublicationAction.Publish else PublicationAction.Republish
-    Button(onClick = { confirm(action) }, enabled = valid && enabled, modifier = Modifier.fillMaxWidth().testTag("bots.team.publish")) {
-        Text(stringResource(action.label))
+    if (draft.accept == "listed") teamPeerList("from", directory, draft.from, enabled) { update(draft.copy(from = it)) }
+    teamSection("outgoing") {
+        TeamHeading(R.string.local_bot_team_outgoing)
+        Text(stringResource(R.string.local_bot_team_delegation_hint), style = MaterialTheme.typography.bodySmall)
+    }
+    teamPeerList("to", directory, draft.to, enabled) { update(draft.copy(to = it)) }
+    teamSection("quotas") {
+        if (draft.to.isNotEmpty()) TeamLimit(R.string.local_bot_team_daily, draft.daily, enabled) { update(draft.copy(daily = it)) }
+        TeamHeading(R.string.local_bot_team_quotas)
+        TeamLimit(R.string.local_bot_team_quota_team, draft.teamQuota, enabled) { update(draft.copy(teamQuota = it)) }
+        TeamLimit(R.string.local_bot_team_quota_member, draft.memberQuota, enabled) { update(draft.copy(memberQuota = it)) }
+        TeamLimit(R.string.local_bot_team_quota_bot, draft.botQuota, enabled) { update(draft.copy(botQuota = it)) }
+        val valid = draft.valid(directory.roster, directory.peerIds)
+        if (!valid) Text(stringResource(if (!draft.allMembers && draft.members.isEmpty()) R.string.local_bot_team_member_required
+            else R.string.local_bot_team_invalid), style = MaterialTheme.typography.bodySmall)
+        val action = if (current == null) PublicationAction.Publish else PublicationAction.Republish
+        Button(onClick = { confirm(action) }, enabled = valid && enabled, modifier = Modifier.fillMaxWidth().testTag("bots.team.publish")) {
+            Text(stringResource(action.label))
+        }
     }
 }
 
@@ -359,11 +398,12 @@ private fun TeamCheck(label: String, checked: Boolean, enabled: Boolean, change:
     }
 }
 
-@Composable
-private fun TeamPeerList(directory: TeamPublicationDirectory, chosen: Set<String>,
-                         enabled: Boolean, update: (Set<String>) -> Unit) {
-    if (directory.peers.isEmpty()) Text(stringResource(R.string.local_bot_team_no_peers))
-    directory.peers.forEach { bot ->
+private fun LazyListScope.teamPeerList(
+    direction: String, directory: TeamPublicationDirectory, chosen: Set<String>,
+    enabled: Boolean, update: (Set<String>) -> Unit,
+) {
+    if (directory.peers.isEmpty()) item("$direction:empty") { Text(stringResource(R.string.local_bot_team_no_peers)) }
+    items(directory.peers, key = { directory.team.peerKey(direction, it) }, contentType = { "peer" }) { bot ->
         val id = bot.sharedBotId
         TeamCheck(bot.name, id in chosen, enabled && (id in chosen || chosen.size < 20)) {
             update(if (it) chosen + id else chosen - id)

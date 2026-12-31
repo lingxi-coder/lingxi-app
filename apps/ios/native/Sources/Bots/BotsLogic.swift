@@ -184,17 +184,38 @@ extension BotsChat {
 }
 #endif
 
+/// The directory owner observes project, ownership and presentation changes.
+/// Search only sees the resulting display rows, never a store or admission index.
+struct PersonalBotDirectorySnapshot {
+    let ready: Bool
+    let rows: [PersonalBotRow]
+
+    @MainActor
+    init(store: ProjectStore, presentation: SessionListPresentation? = nil) {
+        let index = store.sessionListingIndex()
+        ready = index != nil
+        rows = PersonalBotRow.list(store.projects, index: index, presentation: presentation)
+    }
+
+    func matching(_ query: String) -> [PersonalBotRow] {
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !term.isEmpty else { return rows }
+        return rows.filter { row in
+            row.project.record.name.localizedStandardContains(term)
+                || row.profile.description.localizedStandardContains(term)
+                || row.chats.contains { $0.title.localizedStandardContains(term) }
+        }
+    }
+}
+
 /// Project ownership is checked before a title can be shown or found by search.
 struct PersonalBotRow: Identifiable {
     let project: ProjectSnapshot
     let profile: PersonalBotProfile
     let chats: [ProjectSessionSummary]
     let statuses: [String: RecentStatus]
+    let status: RecentStatus
     var id: String { project.id }
-    var status: RecentStatus {
-        if statuses.values.contains(.awaitingConfirmation) { return .awaitingConfirmation }
-        return statuses.values.contains(.running) ? .running : .idle
-    }
 
     @MainActor
     static func list(_ projects: [ProjectSnapshot], index: SessionCatalogOwnership.ListingIndex?,
@@ -214,14 +235,18 @@ struct PersonalBotRow: Identifiable {
             }
             let titles = Dictionary(history.map { ($0.id, $0.displayTitle) }, uniquingKeysWith: { first, _ in first })
             var statuses: [String: RecentStatus] = [:]
+            var status = RecentStatus.idle
             let chats = cached.compactMap { row -> ProjectSessionSummary? in
                 guard let title = titles[row.id] else { return nil }
                 var visible = row
                 visible.title = title
-                statuses[row.id] = presentation?.host.status(sessionID: row.id)
+                if let activity = presentation?.host.status(sessionID: row.id) {
+                    statuses[row.id] = activity
+                    if activity == .awaitingConfirmation || status == .idle { status = activity }
+                }
                 return visible
             }.sorted { $0.updatedAt == $1.updatedAt ? $0.id < $1.id : $0.updatedAt > $1.updatedAt }
-            return Self(project: project, profile: profile, chats: chats, statuses: statuses)
+            return Self(project: project, profile: profile, chats: chats, statuses: statuses, status: status)
         }.sorted {
             let left = $0.chats.first?.updatedAt ?? $0.project.record.createdAt
             let right = $1.chats.first?.updatedAt ?? $1.project.record.createdAt
@@ -229,13 +254,6 @@ struct PersonalBotRow: Identifiable {
             let order = $0.project.record.name.localizedStandardCompare($1.project.record.name)
             return order == .orderedSame ? $0.id < $1.id : order == .orderedAscending
         }
-    }
-
-    func matches(_ query: String) -> Bool {
-        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        return needle.isEmpty || project.record.name.localizedStandardContains(needle)
-            || profile.description.localizedStandardContains(needle)
-            || chats.contains { $0.title.localizedStandardContains(needle) }
     }
 }
 
@@ -268,9 +286,10 @@ struct PersonalBotProposal: Equatable, Sendable {
 /// Unavailable selections remain removable without silently changing the profile.
 struct PersonalBotSkills {
     let available: Set<String>
+    let selected: Set<String>
     let names: [String]
 
-    init(commands: [ConversationSlashCommand], selected: [String], marketSkills: [String] = []) {
+    init(commands: some Sequence<ConversationSlashCommand>, selected: [String], marketSkills: [String] = []) {
         let sources: Set<String> = ["user", "managed", "bundled", "plugin"]
         available = Set(commands.compactMap { command in
             guard !command.hidden, sources.contains(command.source), !command.name.hasPrefix("market:"),
@@ -279,6 +298,13 @@ struct PersonalBotSkills {
             else { return nil }
             return command.name
         }).union(marketSkills)
-        names = available.union(selected).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+        self.selected = Set(selected)
+        names = available.union(self.selected).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+    }
+
+    func matching(_ query: String) -> [String] {
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !term.isEmpty else { return names }
+        return names.filter { $0.localizedStandardContains(term) }
     }
 }

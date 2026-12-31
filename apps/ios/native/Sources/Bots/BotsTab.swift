@@ -19,13 +19,18 @@ extension EnvironmentValues {
     @Entry var offersBotProposals = false
 }
 
+@MainActor @Observable
+private final class PersonalBotSearch {
+    var text = ""
+}
+
 struct BotsTab: View {
     @Environment(AppNavigationModel.self) private var navigation
     @Environment(TabCoordinator.self) private var tabs
     @SceneStorage("bots.showingRemote") private var showingRemote = false
     @State private var selectedID: String?
     @State private var editor: PersonalBotDraft?
-    @State private var search = ""
+    @State private var search = PersonalBotSearch()
 
     var body: some View {
         Group {
@@ -47,7 +52,7 @@ struct BotsTab: View {
                     #endif
                 }
             } else {
-                PersonalBotsView(showingRemote: $showingRemote, selectedID: $selectedID, search: $search,
+                PersonalBotsView(showingRemote: $showingRemote, selectedID: $selectedID, search: search,
                                  edit: { editor = PersonalBotDraft(expected: $0) })
             }
         }
@@ -59,7 +64,7 @@ struct BotsTab: View {
         }
         .sheet(item: $editor, onDismiss: followPendingRequest) { draft in
             PersonalBotEditor(initial: draft) { saved in
-                search = ""
+                search.text = ""
                 selectedID = saved.id
             }
         }
@@ -105,24 +110,24 @@ private struct PersonalBotsView: View {
     @Environment(\.isWideLayout) private var wide
     @Binding var showingRemote: Bool
     @Binding var selectedID: String?
-    @Binding var search: String
+    let search: PersonalBotSearch
     let edit: (ProjectRecord?) -> Void
 
     var body: some View {
-        let index = store.sessionListingIndex()
-        let bots = PersonalBotRow.list(store.projects, index: index, presentation: actions?.presentation)
+        let snapshot = PersonalBotDirectorySnapshot(store: store, presentation: actions?.presentation)
+        let directory = PersonalBotDirectory(snapshot: snapshot, showingRemote: $showingRemote,
+                                             selectedID: $selectedID, search: search, edit: edit)
         Group {
             if wide {
                 HStack(spacing: 0) {
-                    NavigationStack { directory(bots, ready: index != nil) }.frame(width: 360)
+                    NavigationStack { directory }.frame(width: 360)
                     Divider()
-                    NavigationStack { detail(selectedID, in: bots) }
+                    NavigationStack { detail(selectedID, in: snapshot.rows) }
                         .frame(maxWidth: .infinity)
                 }
             } else {
                 NavigationStack {
-                    directory(bots, ready: index != nil)
-                        .navigationDestination(item: $selectedID) { id in detail(id, in: bots) }
+                    directory.navigationDestination(item: $selectedID) { id in detail(id, in: snapshot.rows) }
                 }
             }
         }
@@ -142,20 +147,31 @@ private struct PersonalBotsView: View {
             ContentUnavailableView("local_bot_title", systemImage: "bubble.left.and.bubble.right")
         }
     }
+}
 
-    private func directory(_ bots: [PersonalBotRow], ready: Bool) -> some View {
-        let visible = bots.filter { $0.matches(search) }
-        return ScrollViewReader { proxy in
+private struct PersonalBotDirectory: View {
+    @Environment(ProjectStore.self) private var store
+    @Environment(TabCoordinator.self) private var tabs
+    @Environment(\.isWideLayout) private var wide
+    let snapshot: PersonalBotDirectorySnapshot
+    @Binding var showingRemote: Bool
+    @Binding var selectedID: String?
+    @Bindable var search: PersonalBotSearch
+    let edit: (ProjectRecord?) -> Void
+
+    var body: some View {
+        let visible = snapshot.matching(search.text)
+        ScrollViewReader { proxy in
             Group {
-                if store.loading && bots.isEmpty {
+                if store.loading && snapshot.rows.isEmpty {
                     ProgressView("project_loading_message")
-                } else if !ready {
+                } else if !snapshot.ready {
                     ContentUnavailableView {
                         Label("local_bot_loading_error", systemImage: "exclamationmark.triangle")
                     } actions: {
                         Button("common_retry", action: store.reload)
                     }
-                } else if bots.isEmpty {
+                } else if snapshot.rows.isEmpty {
                     ContentUnavailableView {
                         Label("local_bot_empty", systemImage: "person.crop.square")
                     } description: {
@@ -197,7 +213,7 @@ private struct PersonalBotsView: View {
                             ContentUnavailableView("local_bot_no_results", systemImage: "magnifyingglass")
                         }
                     }
-                    .searchable(text: $search, prompt: Text("mobile_bots_search"))
+                    .searchable(text: $search.text, prompt: Text("mobile_bots_search"))
                     .onChange(of: tabs.scrollToTopRequests[.bots]) { _, _ in
                         if let first = visible.first { proxy.scrollTo(first.id, anchor: .top) }
                     }
@@ -210,7 +226,7 @@ private struct PersonalBotsView: View {
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("local_bot_new", systemImage: "plus") { edit(nil) }
-                        .disabled(!ready || store.loading)
+                        .disabled(!snapshot.ready || store.loading)
                         .accessibilityIdentifier("bots.local.new")
                 }
             }
@@ -350,26 +366,35 @@ private struct PersonalBotDraft: Identifiable {
     let expected: ProjectRecord?
     var name: String
     var profile: PersonalBotProfile
+    var grants: PersonalBotMarketInfo.GrantDraft
 
-    var installation: PersonalBotMarketInstall?
+    let installation: PersonalBotMarketInstall?
+
+    private init(expected: ProjectRecord?, name: String, profile: PersonalBotProfile,
+                 installation: PersonalBotMarketInstall? = nil) {
+        self.expected = expected
+        self.name = name
+        self.profile = profile
+        self.installation = installation
+        grants = .init(profile.market)
+    }
 
     init(installation: PersonalBotMarketInstall) {
-        expected = nil
-        self.installation = installation
-        name = installation.name
-        profile = installation.profile
+        self.init(expected: nil, name: installation.name, profile: installation.profile, installation: installation)
     }
 
     init(proposal: PersonalBotProposal) {
-        expected = nil
-        name = proposal.name
-        profile = proposal.profile
+        self.init(expected: nil, name: proposal.name, profile: proposal.profile)
     }
 
     init(expected: ProjectRecord?) {
-        self.expected = expected
-        name = expected?.name ?? ""
-        profile = expected?.personalBot ?? PersonalBotProfile()
+        self.init(expected: expected, name: expected?.name ?? "", profile: expected?.personalBot ?? PersonalBotProfile())
+    }
+
+    var profileForSave: PersonalBotProfile {
+        var result = profile
+        result.market?.resources = grants.resources
+        return result
     }
 }
 
@@ -391,7 +416,7 @@ private struct PersonalBotEditor: View {
     }
 
     private var dirty: Bool {
-        draft.name != initial.name || draft.profile != initial.profile
+        draft.grants.dirty || draft.name != initial.name || draft.profile != initial.profile
     }
 
     var body: some View {
@@ -409,8 +434,8 @@ private struct PersonalBotEditor: View {
                         .lineLimit(4...12)
                         .accessibilityIdentifier("bots.local.persona")
                 }
-                if let info = draft.profile.market, !info.resources.isEmpty {
-                    PersonalBotMarketBindings(profile: $draft.profile)
+                if !draft.grants.resources.isEmpty {
+                    PersonalBotMarketBindings(grants: $draft.grants)
                 }
                 Section("local_bot_memory") {
                     TextField("local_bot_memory", text: $draft.profile.memory, axis: .vertical)
@@ -453,10 +478,10 @@ private struct PersonalBotEditor: View {
                 }
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                if attempted, let failure = draft.profile.validationError(name: draft.name) ?? errorMessage {
-                    Text(failure).font(.callout).foregroundStyle(.red)
-                        .padding().frame(maxWidth: .infinity, alignment: .leading)
-                        .background(.regularMaterial)
+                if attempted {
+                    PersonalBotEditorError(name: draft.name, profile: draft.profile,
+                                           fallback: draft.grants.validationError ?? errorMessage)
+                        .equatable()
                 }
             }
             .disabled(saving)
@@ -495,7 +520,9 @@ private struct PersonalBotEditor: View {
 
     private func save() {
         attempted = true
-        guard !saving, draft.profile.validationError(name: draft.name) == nil else { return }
+        let profile = draft.profileForSave
+        let name = draft.name
+        guard !saving, profile.validationError(name: name) == nil else { return }
         saving = true
         errorMessage = nil
         Task {
@@ -503,13 +530,13 @@ private struct PersonalBotEditor: View {
             do {
                 let project: ProjectSnapshot
                 if let expected = initial.expected {
-                    project = try await store.updatePersonalBot(expected: expected, name: draft.name, profile: draft.profile)
+                    project = try await store.updatePersonalBot(expected: expected, name: name, profile: profile)
                 } else {
                     if let installation = initial.installation, !installation.isAuthorized {
                         errorMessage = String(localized: "local_bot_market_changed")
                         return
                     }
-                    project = try await store.createPersonalBot(name: draft.name, profile: draft.profile,
+                    project = try await store.createPersonalBot(name: name, profile: profile,
                                                                 marketFiles: initial.installation?.materials)
                     guard initial.installation?.isAuthorized != false else { return }
                 }
@@ -518,6 +545,21 @@ private struct PersonalBotEditor: View {
             } catch {
                 errorMessage = error.localizedDescription
             }
+        }
+    }
+}
+
+/// Changes to a single grant need not rescan the persona, memory or skills.
+private struct PersonalBotEditorError: View, Equatable {
+    let name: String
+    let profile: PersonalBotProfile
+    let fallback: String?
+
+    var body: some View {
+        if let failure = profile.fieldsValidationError(name: name) ?? fallback {
+            Text(failure).font(.callout).foregroundStyle(.red)
+                .padding().frame(maxWidth: .infinity, alignment: .leading)
+                .background(.regularMaterial)
         }
     }
 }
@@ -576,17 +618,28 @@ private struct PersonalBotSkillPicker: View {
     @EnvironmentObject private var conversation: ConversationModel
     @Binding var selection: [String]?
     let marketSkills: [String]
+
+    var body: some View {
+        PersonalBotSkillList(selection: $selection,
+            skills: PersonalBotSkills(commands: conversation.slashCommands, selected: selection ?? [], marketSkills: marketSkills),
+            loaded: conversation.slashCommandsLoaded, allowAll: marketSkills.isEmpty)
+    }
+}
+
+private struct PersonalBotSkillList: View {
+    @Binding var selection: [String]?
+    let skills: PersonalBotSkills
+    let loaded: Bool
+    let allowAll: Bool
     @State private var previousSelection: [String] = []
     @State private var search = ""
 
     var body: some View {
         let selected = selection ?? []
-        let skills = PersonalBotSkills(commands: conversation.slashCommands, selected: selected, marketSkills: marketSkills)
-        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
-        let visible = skills.names.filter { query.isEmpty || $0.localizedStandardContains(query) }
+        let visible = skills.matching(search)
         List {
             Section {
-                if marketSkills.isEmpty {
+                if allowAll {
                     Picker("local_bot_skills", selection: Binding(
                         get: { selection != nil },
                         set: { restricted in
@@ -605,15 +658,15 @@ private struct PersonalBotSkillPicker: View {
             } footer: { Text("local_bot_skills_hint") }
 
             if selection != nil {
-                if !conversation.slashCommandsLoaded && skills.names.isEmpty {
+                if !loaded && skills.names.isEmpty {
                     ProgressView()
                 } else if skills.names.isEmpty {
                     Text("skills_empty_state").foregroundStyle(.secondary)
                 } else if visible.isEmpty {
-                    ContentUnavailableView.search(text: query)
+                    ContentUnavailableView.search(text: search.trimmingCharacters(in: .whitespacesAndNewlines))
                 } else {
                     ForEach(visible, id: \.self) { name in
-                        let checked = selected.contains(name)
+                        let checked = skills.selected.contains(name)
                         Button {
                             selection = checked ? selected.filter { $0 != name } : selected + [name]
                         } label: {

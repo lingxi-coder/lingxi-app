@@ -3,6 +3,7 @@ package com.lingxi.code.tabs
 import androidx.compose.runtime.saveable.SaverScope
 import com.lingxi.code.friends.FriendLink
 import com.lingxi.code.model.SessionMode
+import com.lingxi.code.project.ComposerDraftCatalog
 import com.lingxi.code.settings.SettingsRoutes
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
@@ -13,6 +14,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -22,6 +24,22 @@ import org.junit.Test
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class TabShellStateTest {
+    @Test fun botSessionReportsReuseTheVisibleCatalogAndDropItWhenTheHostHides() {
+        val shell = TabShellState()
+        val catalog = ComposerDraftCatalog(emptyMap(), emptySet(), "Attachment", "Handoff", "Draft")
+        val skills = listOf("build", "inspect")
+        shell.reportBotSessions(catalog, null, null, skills)
+        shell.reportBotSessions(catalog, "running", "waiting", skills)
+        assertSame(skills, shell.botSkills)
+        assertEquals("running", shell.runningBotSession)
+        assertEquals("waiting", shell.awaitingBotSession)
+        shell.reportBotSessions(catalog, null, null, listOf("build"))
+        assertEquals(listOf("build"), shell.botSkills)
+        shell.reportBotSessions(null, null, null, skills)
+        assertNull(shell.botDraftCatalog)
+        assertTrue(shell.botSkills.isEmpty())
+    }
+
     @Test fun drawerTeamsResetsPendingTargetsAndPreservesTheMessagesShortcut() {
         val state = TabShellState()
         state.requestTeams("INVITE")

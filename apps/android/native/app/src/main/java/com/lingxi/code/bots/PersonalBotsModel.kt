@@ -9,6 +9,7 @@ import com.google.firebase.auth.FirebaseAuth
 import com.lingxi.code.R
 import com.lingxi.code.conversation.ConversationSlashCommand
 import com.lingxi.code.model.isNewConversationTitle
+import com.lingxi.code.project.BotMarketGrantDraft
 import com.lingxi.code.project.ComposerDraftCatalog
 import com.lingxi.code.project.PersonalBotConflictException
 import com.lingxi.code.project.PersonalBotProblem
@@ -31,9 +32,21 @@ internal data class PersonalBotRow(
     val awaiting: String?,
 ) {
     val lastActivity: Long? get() = chats.firstOrNull()?.updatedAtEpochMillis
+}
 
-    fun matches(query: String): Boolean = query.isBlank() || record.name.contains(query, ignoreCase = true) ||
-        profile.description.contains(query, ignoreCase = true) || chats.any { it.title.contains(query, ignoreCase = true) }
+/** Name/description hits only need the history lookup if their subtitle is drawn. */
+internal class PersonalBotMatch(val bot: PersonalBotRow, private val query: String) {
+    val title by lazy(LazyThreadSafetyMode.NONE) {
+        if (query.isEmpty()) null else bot.chats.firstOrNull { it.title.contains(query, ignoreCase = true) }?.title
+    }
+
+    fun matches() = query.isEmpty() || bot.record.name.contains(query, ignoreCase = true) ||
+        bot.profile.description.contains(query, ignoreCase = true) || title != null
+}
+
+internal fun searchPersonalBots(rows: List<PersonalBotRow>, query: String): List<PersonalBotMatch> {
+    val needle = query.trim()
+    return rows.mapNotNull { PersonalBotMatch(it, needle).takeIf(PersonalBotMatch::matches) }
 }
 
 /** Project metadata is authoritative. Exclude empty session anchors and archived or non-resumable rows. */
@@ -65,14 +78,34 @@ internal fun personalBotSkills(commands: List<ConversationSlashCommand>): List<S
         .map { it.name }.filter { '\uFFFD' !in it && !it.startsWith("market:") && validPersonalBotSkill(it) }
         .distinct().sorted().toList()
 
+internal class PersonalBotSkillChoices(available: List<String>, previous: List<String>, selected: List<String>?) {
+    val availableNames = available.toSet()
+    val selectedNames = selected.orEmpty().toSet()
+    private val ordered = (availableNames + previous + selectedNames).sorted()
+
+    fun matching(query: String): List<String> {
+        val needle = query.trim()
+        return if (needle.isEmpty()) ordered else ordered.filter { it.contains(needle, ignoreCase = true) }
+    }
+}
+
 internal data class PersonalBotDraft(
     val expected: ProjectRecord?,
     val name: String = expected?.name.orEmpty(),
     val profile: PersonalBotProfile = expected?.personalBot ?: PersonalBotProfile(),
     val install: ReviewedBotFiles? = null,
+    val grants: BotMarketGrantDraft? = null,
 ) {
-    val dirty: Boolean get() = name != expected?.name.orEmpty() || profile != (expected?.personalBot ?: PersonalBotProfile())
+    init { require(grants == null || grants.source === profile.market) }
+
+    val dirty: Boolean get() = grants != null || name != expected?.name.orEmpty() || profile != (expected?.personalBot ?: PersonalBotProfile())
     val authorized: Boolean get() = install?.authorized?.invoke() ?: true
+
+    fun withGrants(value: BotMarketGrantDraft) = copy(grants = value.takeUnless { it.resources == it.source.resources })
+
+    fun profileForSave(): PersonalBotProfile = grants?.let {
+        profile.copy(market = it.source.copy(resources = it.resources))
+    } ?: profile
 }
 
 private fun observeMarketAccount(changed: () -> Unit): AutoCloseable {
@@ -175,7 +208,8 @@ internal class PersonalBotsModel(
 
     fun save(store: ProjectStore) {
         val form = draft ?: return discardUnauthorizedReviews()
-        val problem = form.profile.validationError(form.name)
+        val profile = form.profileForSave()
+        val problem = profile.validationError(form.name)
         if (problem != null) {
             error = when (problem) {
                 PersonalBotProblem.NameRequired -> R.string.local_bot_name_required
@@ -192,9 +226,9 @@ internal class PersonalBotsModel(
         }
         mutate {
             val saved = when {
-                form.expected != null -> store.updatePersonalBot(form.expected, form.name, form.profile)
-                form.install != null -> store.installPersonalBot(form.name, form.profile, form.install)
-                else -> store.createPersonalBot(form.name, form.profile)
+                form.expected != null -> store.updatePersonalBot(form.expected, form.name, profile)
+                form.install != null -> store.installPersonalBot(form.name, profile, form.install)
+                else -> store.createPersonalBot(form.name, profile)
             }
             if (activeDraft === form) {
                 query = ""

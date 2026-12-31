@@ -123,17 +123,22 @@ async function main() {
     await key('Escape');
     const focusRestored = await run(`!document.querySelector('.image-viewer') && document.activeElement.matches('#portrait .image-preview-trigger')`);
     const backgroundScrollRestored = await run(`document.body.style.overflow !== 'hidden'`);
-    window.setContentSize(375, 812); await delay(100);
+    // A hidden window can take several frames to publish a native resize.
+    // Remember the real desktop width in case the host display clamps it.
+    const desktopWidth = await run('window.innerWidth');
+    window.setContentSize(375, 812);
+    await waitForFixture(wc, 'Math.abs(window.innerWidth - 375) <= 1');
     await open('portrait'); const narrow = await inspect(); await screenshot('portrait-narrow');
     await run(`document.querySelector('.image-viewer-control[aria-label="Close preview (Esc)"]').click()`);
     const buttonClosed = await run(`!document.querySelector('.image-viewer')`);
-    window.setContentSize(1440, 960); await delay(100);
+    window.setContentSize(1440, 960);
+    await waitForFixture(wc, `window.innerWidth === ${desktopWidth}`);
     await open('landscape'); const landscape = await inspect(); await screenshot('landscape-desktop');
     await key('1');
-    const originalWidth = await run('window.innerWidth');
+    await waitForFixture(wc, `document.querySelector('.image-viewer-percentage').textContent === '100%'`);
     window.setContentSize(768, 600);
     // A resize reaches the renderer before ResizeObserver restores fit mode.
-    await waitForFixture(wc, `window.innerWidth < ${originalWidth} &&
+    await waitForFixture(wc, `window.innerWidth < ${desktopWidth} && Math.abs(window.innerWidth - 768) <= 1 &&
       document.querySelector('.image-viewer-percentage').textContent !== '100%'`);
     await waitForFixture(wc, `(() => {
       const image = document.querySelector('.image-viewer-image').getBoundingClientRect();

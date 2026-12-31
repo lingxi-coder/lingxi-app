@@ -123,6 +123,7 @@ struct MessageBubble: View, Equatable {
     let message: Message
     // Message.streamed also stays true after completion to preserve disclosure state.
     var isStreamingTail = false
+    var finalReply = true
     var detail: ConversationMessageDetail? = nil
     var expandedToolBlocks: Set<String> = []
     var onToggleToolBlock: (String) -> Void = { _ in }
@@ -138,7 +139,7 @@ struct MessageBubble: View, Equatable {
 
     static func == (lhs: MessageBubble, rhs: MessageBubble) -> Bool {
         lhs.message == rhs.message &&
-            lhs.isStreamingTail == rhs.isStreamingTail &&
+            lhs.isStreamingTail == rhs.isStreamingTail && lhs.finalReply == rhs.finalReply &&
             lhs.detail == rhs.detail &&
             lhs.expandedToolBlocks == rhs.expandedToolBlocks &&
             // Without this the fold toggle would change no observed property
@@ -248,7 +249,7 @@ struct MessageBubble: View, Equatable {
                     }
                     if !isStreamingTail {
                         if message.hasResponseActions(detail: detail) {
-                            AssistantMessageActions(message: message)
+                            if finalReply { AssistantMessageActions(message: message) }
                         } else {
                             SafetyReportButton(kind: .ai, reference: (message.transcriptUUID ?? message.id).uuidString)
                                 .labelStyle(.iconOnly)

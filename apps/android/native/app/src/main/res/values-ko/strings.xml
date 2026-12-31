@@ -193,6 +193,7 @@
     <string name="chat_compact_during_turn">채팅 진행 중에는 압축할 수 없습니다</string>
     <string name="chat_message_copy">복사</string>
     <string name="chat_message_copied">복사됨</string>
+    <string name="chat_response_branch">새 채팅으로 분기</string>
     <string name="chat_response_feedback">답변 평가</string>
     <string name="chat_response_good">좋은 답변</string>
     <string name="chat_response_bad">아쉬운 답변</string>

@@ -269,6 +269,7 @@ fun ChatScreen(
     inboxReadThrough: Long = 0,
     draftReady: Boolean = true,
     readOnly: Boolean = false,
+    onBranch: ((String) -> Unit)? = null,
     onReadAloud: ((String) -> kotlinx.coroutines.Job)? = null,
 ) {
     val suggestionLifecycle = LocalLifecycleOwner.current.lifecycle
@@ -553,6 +554,8 @@ fun ChatScreen(
                     MessageList(
                         state = state,
                         items = renderItems,
+                        replyIds = remember(history, state.isStreaming) { finalReplyIds(history.rows, state.isStreaming) },
+                        onBranch = onBranch,
                         listState = listState,
                         onShare = onShare,
                         linkedRowHighlight = linkedRowHighlight,
@@ -921,6 +924,8 @@ private data class TranscriptViewport(
 private fun MessageList(
     state: ChatState,
     items: List<ChatRenderItem>,
+    replyIds: Set<String>,
+    onBranch: ((String) -> Unit)?,
     listState: androidx.compose.foundation.lazy.LazyListState,
     onShare: (String) -> Unit = {},
     linkedRowHighlight: String? = null,
@@ -985,6 +990,8 @@ private fun MessageList(
                     is ChatRenderItem.Message, is ChatRenderItem.Streaming -> Column(Modifier.background(if (item.key == linkedRowHighlight) LingXiTheme.palette.accent.copy(alpha = 0.12f) else androidx.compose.ui.graphics.Color.Transparent)) {
                         MessageBubble(
                             streaming = item is ChatRenderItem.Streaming,
+                            finalReply = item.key in replyIds,
+                            onBranch = onBranch,
                             message = when (item) {
                                 is ChatRenderItem.Message -> item.message
                                 is ChatRenderItem.Streaming -> item.message

@@ -130,7 +130,12 @@ final class AssistantResponseStore {
     }
 }
 
+extension EnvironmentValues {
+    @Entry var branchReply: ((UUID) -> Void)? = nil
+}
+
 struct AssistantMessageActions: View {
+    @Environment(\.branchReply) private var branchReply
     @Environment(\.theme) private var t
     @Environment(\.responseAudioOwner) private var audioOwner
     @Environment(AssistantResponseStore.self) private var responses
@@ -158,6 +163,10 @@ struct AssistantMessageActions: View {
             .accessibilityLabel(Text(String(localized: reading ? "chat_response_stop" : "audio_settings_output")))
             .accessibilityIdentifier("conversation.message.assistant.read")
             Menu {
+                if let branchReply, let uuid = message.transcriptUUID {
+                    Button("chat_response_branch", systemImage: "arrow.triangle.branch") { branchReply(uuid) }
+                        .accessibilityIdentifier("conversation.message.assistant.branch")
+                }
                 ShareLink(item: message.text) {
                     Label("chat_share_reply", systemImage: "square.and.arrow.up")
                 }

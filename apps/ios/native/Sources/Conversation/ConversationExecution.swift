@@ -137,6 +137,7 @@ enum ConversationRenderLayout {
                             appendGroup(
                                 id: "message:\(boundaryMessage.id.uuidString)",
                                 runID: nil,
+                                status: run.status,
                                 rows: [.message(boundaryMessage)]
                             )
                             consumedBoundaryMessages.insert(boundaryMessage.id)

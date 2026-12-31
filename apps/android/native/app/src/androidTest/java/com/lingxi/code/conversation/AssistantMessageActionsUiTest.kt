@@ -26,7 +26,8 @@ class AssistantMessageActionsUiTest {
     @get:Rule val rule = createComponentComposeRule()
 
     @Test fun settledAssistantReplyShowsOneRatingMenuAndKeepsShareAndReport() {
-        val message = Message(role = Role.Ai, text = "Example", sentAtMs = 123456L)
+        val message = Message(role = Role.Ai, text = "Example", sentAtMs = 123456L, transcriptUuid = java.util.UUID.randomUUID().toString())
+        var branch: String? = null
         val streaming = mutableStateOf(true)
         val reactions = mutableListOf<ResponseReaction>()
         val speech = Job()
@@ -35,7 +36,7 @@ class AssistantMessageActionsUiTest {
         rule.setContent {
             LingXiTheme(darkTheme = false) {
                 CompositionLocalProvider(LocalResponseActions provides actions) {
-                    MessageBubble(message, streaming = streaming.value, onShare = { shared = it })
+                    MessageBubble(message, streaming = streaming.value, onShare = { shared = it }, onBranch = { branch = it })
                 }
             }
         }
@@ -58,6 +59,9 @@ class AssistantMessageActionsUiTest {
         button("read").performClick()
         button("read").performClick()
         rule.runOnIdle { assertTrue(speech.isCancelled) }
+        button("more").performClick()
+        button("branch").performClick()
+        rule.runOnIdle { assertEquals(message.transcriptUuid, branch) }
         button("more").performClick()
         rule.onNodeWithText(rule.activity.getString(R.string.safety_report_ai)).assertIsDisplayed()
         rule.onNodeWithText(rule.activity.getString(R.string.chat_share_reply)).performClick()

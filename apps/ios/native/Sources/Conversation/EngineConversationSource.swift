@@ -3449,6 +3449,19 @@ final class EngineConversationSource: ConversationSource {
         Task { try? await submitCommand(.promptSuggestionFeedback(sessionId: sessionId, uuid: uuid, action: action)) }
     }
 
+    var canBranchReply: Bool {
+        !isRemoteProjection && !isSideChat && authoringOwner == nil && !model.authoringBindingPending &&
+            !model.streaming && !model.sessionTransitionPending && model.sessionModeKnown
+    }
+
+    func branchAtReply(sessionID: String, reply: UUID, mode: SessionMode) async throws -> String {
+        let epoch = sessionEpoch
+        let handle = try await ensureHandle()
+        guard canBranchReply, sessionEpoch == epoch, canonicalSessionID(model.activeSessionId) == sessionID,
+              model.sessionMode == mode else { throw CancellationError() }
+        return try await handle.branchAtReply(sessionId: sessionID, messageUuid: reply.uuidString.lowercased(), mode: mode.dto)
+    }
+
     func submitEngineCommand(_ command: ClientCommand) async throws {
         if case .forceCompact = command, model.streaming || model.slashCommandPending {
             model.compactRejectionID = UUID()

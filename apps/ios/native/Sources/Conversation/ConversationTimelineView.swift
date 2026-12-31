@@ -33,10 +33,11 @@ struct ConversationTimelineView: View {
     var body: some View {
         @Bindable var actions = responses
         let segments = timelineSegments
+        let replies = Self.finalReplyIDs(groups, streaming: streaming)
         let thumbnails = Self.thumbnailLayout(segments)
         LazyVStack(alignment: .leading, spacing: 0) {
             ForEach(Array(segments.enumerated()), id: \.element.id) { index, segment in
-                visibleSegment(segment, streamingTail: streaming && hasLiveOwner && index == segments.count - 1)
+                visibleSegment(segment, finalReply: replies.contains(segment.id), streamingTail: streaming && hasLiveOwner && index == segments.count - 1)
                     .background(t.accent.opacity(highlightedRowID == segment.id ? 0.12 : 0), in: .rect(cornerRadius: 10))
                     .padding(.top, index == 0 ? 0 : Self.spacing(before: segments[index - 1], current: segment) * spacingScale)
             }
@@ -99,7 +100,32 @@ struct ConversationTimelineView: View {
         )
     }
 
-    private func visibleSegment(_ segment: Segment, streamingTail: Bool) -> some View {
+    // Use the full ledger: completed reasoning is hidden by the visual projection.
+    static func finalReplyIDs(_ groups: [ConversationTimelineGroup], streaming: Bool) -> Set<String> {
+        var replies = Set<String>()
+        var candidate: String?
+        func finish() {
+            if let candidate { replies.insert(candidate) }
+            candidate = nil
+        }
+        for group in groups {
+            for row in group.rows {
+                switch row {
+                case let .message(message):
+                    if message.startsFileChangeTurn { finish() }
+                    else if message.skillName != nil { candidate = nil }
+                    else if message.hasResponseActions() { candidate = row.id }
+                case .tool, .reasoning: candidate = nil
+                default: break
+                }
+            }
+            if group.status == .cancelled || group.status == .failed || group.status == .maxTurns { candidate = nil }
+        }
+        if !streaming { finish() }
+        return replies
+    }
+
+    private func visibleSegment(_ segment: Segment, finalReply: Bool, streamingTail: Bool) -> some View {
         func visibilityChanged(_ visible: Bool) {
             if let onResultVisibility, case let .message(_, message) = segment, message.role == .ai,
                let uuid = message.transcriptUUID {
@@ -107,7 +133,7 @@ struct ConversationTimelineView: View {
             }
             imagePrefetcher.setVisible(segment.id, visible)
         }
-        return segmentView(segment, streamingTail: streamingTail)
+        return segmentView(segment, finalReply: finalReply, streamingTail: streamingTail)
             .onScrollVisibilityChange(threshold: 0.01, visibilityChanged)
             .onDisappear { visibilityChanged(false) }
     }
@@ -146,7 +172,7 @@ struct ConversationTimelineView: View {
     }
 
     @ViewBuilder
-    private func segmentView(_ segment: Segment, streamingTail: Bool) -> some View {
+    private func segmentView(_ segment: Segment, finalReply: Bool, streamingTail: Bool) -> some View {
         switch segment {
         case let .fileChanges(id, files):
             ConversationTurnFileSummary(files: files, isExpanded: expandedToolCalls.contains(id),
@@ -168,6 +194,7 @@ struct ConversationTimelineView: View {
             MessageBubble(
                 message: message,
                 isStreamingTail: streamingTail,
+                finalReply: finalReply,
                 detail: messageDetails[message.id],
                 expandedToolBlocks: ConversationToolExpansionKey.structuredToolIDs(
                     in: expandedToolCalls,

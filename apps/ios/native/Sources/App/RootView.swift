@@ -281,6 +281,7 @@ struct RootView: View {
     @State private var sessionPinnedAt: [String: Date]
     @State private var sessionOrders: [String: [String]]
     @State private var cronResultsSeenAt: Date?
+    @State private var branchingReply = false
     @State private var pendingSessionFork: PendingSessionFork?
     @State private var handoffSubmission: Task<Void, Never>?
     @State private var pendingHandoffDrafts: [SessionHandoffDraft] = []
@@ -1961,6 +1962,7 @@ struct RootView: View {
                     inbox.dismissNotificationPreview()
                 }
             )
+            .environment(\.branchReply, branchReplyAction)
             .safeAreaInset(edge: .top, spacing: 0) {
                 if let notice = inbox.inlineNotice, notice.ref == localInboxContext {
                     Label("inbox_notice", systemImage: "bell").font(.caption).padding(5)
@@ -2410,6 +2412,47 @@ struct RootView: View {
         let sessionID = confirmedSession.isEmpty ? activeSession : confirmedSession
         guard !sessionID.isEmpty, canonicalSessionID(sessionID) == canonicalSessionID(source.model.activeSessionId) else { return }
         requestContinueInMode(scope: activeScope, sessionID: sessionID, sourceMode: activeMode, targetMode: target)
+    }
+
+    private var branchReplyAction: ((UUID) -> Void)? {
+        #if canImport(harness_runtimeFFI)
+        guard !branchingReply, !projectSwitching, activeScope != .scheduled,
+              let engine = source as? EngineConversationSource, engine.canBranchReply else { return nil }
+        let origin = activeScope, mode = activeMode
+        let title = engine.model.messages.first { $0.role == .user }.map { firstSubmittedSessionTitle($0.text) }
+        let id = canonicalSessionID(engine.model.activeSessionId)
+        let account = scopedPreferences.draftAccountRevision
+        let navigation = handoffNavigationRevision
+        return { reply in
+            guard !branchingReply, source === engine, engine.canBranchReply else { return }
+            branchingReply = true
+            Task { @MainActor in
+                defer { branchingReply = false }
+                @MainActor func current() -> Bool {
+                    source === engine && activeScope == origin && activeMode == mode && !projectSwitching &&
+                        handoffNavigationRevision == navigation && account == scopedPreferences.draftAccountRevision &&
+                        canonicalSessionID(engine.model.activeSessionId) == id
+                }
+                do {
+                    guard current(), projectStore.admitsSessionIdentity(id, in: origin, mode: mode) else { return }
+                    let path = try await engine.branchAtReply(sessionID: id, reply: reply, mode: mode)
+                    let child = URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent
+                    guard current(), child != id, UUID(uuidString: child) != nil,
+                          cronOwnerGate.allowsNewOwner(sessionID: child) else { return }
+                    try await projectStore.recordStartedSession(projectId: origin.projectID, sessionId: child,
+                        title: title ?? String(localized: "chat_new_conversation"), mode: mode, initialMessageCount: 1,
+                        transcriptPath: path)
+                    guard current(), scopedPreferences.claimSessionScope(sessionID: child, scope: origin),
+                          isConversationSurfaceVisible else { return }
+                    openRecentSession(scope: origin, mode: mode, sessionID: child, transcriptPath: path)
+                } catch {
+                    if current() { projectStore.errorMessage = String(localized: "chat_resume_session_failed") }
+                }
+            }
+        }
+        #else
+        return nil
+        #endif
     }
 
     private func openHandoffSource(_ reference: SessionHandoffReference) {

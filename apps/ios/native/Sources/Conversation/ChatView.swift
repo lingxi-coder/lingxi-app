@@ -955,6 +955,7 @@ struct ChatView: View {
                     highlightedRowID: convo.deepLinkScrollRowID,
                     onVisualizationFollowup: { convo.visualizationFollowup = $0 }
                 )
+                .environment(\.branchReply, nil)
             }
         }
         .environment(\.responseAudioOwner, source.voiceAudioOwner)

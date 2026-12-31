@@ -193,6 +193,7 @@
     <string name="chat_compact_during_turn">對話進行中，暫時無法壓縮上下文</string>
     <string name="chat_message_copy">複製</string>
     <string name="chat_message_copied">已複製</string>
+    <string name="chat_response_branch">在新對話中建立分支</string>
     <string name="chat_response_feedback">評價回覆</string>
     <string name="chat_response_good">回覆得好</string>
     <string name="chat_response_bad">回覆得不好</string>

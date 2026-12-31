@@ -463,6 +463,13 @@ class EngineConversationSource internal constructor(
         observeMobileSurface(::submitClientCommand)
     }
 
+    internal suspend fun branchAtReply(id: String, uuid: String, mode: SessionMode): String {
+        val active = checkNotNull(activeSession.value)
+        check(!closed.get() && authoringSessionBoundary == null && turnAdmissionReady &&
+            active.transcriptComplete && canonicalSessionId(active.sessionId) == id && active.mode == mode)
+        return handle.branchAtReply(id, uuid, mode.toDto())
+    }
+
     override suspend fun submitClientCommand(command: ClientCommand) {
         if ((command is ClientCommand.UpdatePromptSuggestionContext || command is ClientCommand.RecordPromptSuggestionSubmission)
             && !SharingConsent.admit(prompt = false, launch = providerLaunch)) return

@@ -13,6 +13,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.CallSplit
 import androidx.compose.material.icons.outlined.Flag
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Stop
@@ -56,7 +57,7 @@ private val ResponseRating.label get() =
     if (this == ResponseRating.Good) R.string.chat_response_good else R.string.chat_response_bad
 
 @Composable
-internal fun AssistantMessageActions(message: Message, onShare: (String) -> Unit) {
+internal fun AssistantMessageActions(message: Message, onShare: (String) -> Unit, onBranch: ((String) -> Unit)? = null) {
     val actions = LocalResponseActions.current ?: rememberResponseActions(message.id)
     val palette = LingXiTheme.palette
     val muted = if (palette.isDark) palette.text3 else Color(0xFF909193)
@@ -106,6 +107,15 @@ internal fun AssistantMessageActions(message: Message, onShare: (String) -> Unit
         ResponseMenu("more", stringResource(R.string.composer_more), icon = {
             Icon(painterResource(R.drawable.ic_response_more), null, Modifier.size(16.dp), muted)
         }) { close ->
+            val replyId = message.transcriptUuid
+            if (onBranch != null && !replyId.isNullOrBlank()) {
+                DropdownMenuItem(
+                    modifier = Modifier.testTag(TAG + "branch"),
+                    text = { Text(stringResource(R.string.chat_response_branch), color = palette.text) },
+                    leadingIcon = { Icon(Icons.Outlined.CallSplit, null, Modifier.size(20.dp), palette.text) },
+                    onClick = { close(); onBranch(replyId) },
+                )
+            }
             DropdownMenuItem(
                 text = { Text(stringResource(R.string.chat_share_reply), color = palette.text) },
                 leadingIcon = { Icon(Icons.Outlined.Share, null, Modifier.size(20.dp), palette.text) },

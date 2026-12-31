@@ -11,6 +11,18 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ResponseActionsTest {
+    @Test fun onlyFinalProseOfSettledTurnsHasActions() {
+        fun row(role: Role, id: String) = ChatRenderItem.Message(Message(role, id, id = id))
+        val tool = ChatRenderItem.Tools(listOf(ToolCallUi(id = "read", tool = "Read")))
+        val items = listOf(row(Role.User, "question"), row(Role.Ai, "checking"), tool,
+            row(Role.Ai, "answer"), row(Role.User, "next"), row(Role.Ai, "working"), row(Role.Ai, "done"))
+        assertEquals(setOf("answer"), finalReplyIds(items, streaming = true))
+        assertEquals(setOf("answer", "done"), finalReplyIds(items, streaming = false))
+        assertEquals(setOf("answer"), finalReplyIds(items + tool, streaming = false))
+        val cancelled = ChatRenderItem.AgentRun(AgentRunState(1, active = false, outcome = AgentRunOutcome.Cancelled))
+        assertEquals(setOf("answer"), finalReplyIds(items + cancelled, streaming = false))
+    }
+
     @Test fun actionsRequireAssistantProse() {
         val message = Message(Role.Ai, "Reply")
         assertTrue(message.hasResponseActions())

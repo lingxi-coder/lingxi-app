@@ -2749,6 +2749,41 @@ internal fun RootScreen(
         }
     }
 
+    var branching by remember { mutableStateOf(false) }
+    fun branchReply(uuid: String) {
+        val engine = currentEngineSource as? EngineConversationSource ?: return
+        val mode = state.sessionMode ?: return
+        val origin = sourceScope
+        val id = canonicalSessionId(state.session.id)
+        val revision = tabState.selectionRevision
+        val navigation = navigationSequence.get()
+        if (branching || origin == ConversationScope.Scheduled || state.isStreaming || state.sessionTransitioning) return
+        branching = true
+        scope.launch {
+            fun current() = navigationSequence.get() == navigation && tabState.selectionRevision == revision &&
+                scopeStateValid == true && sourceScope == origin && currentEngineSource === engine &&
+                canonicalSessionId(state.session.id) == id && state.sessionMode == mode
+            try {
+                projectStore.validateOwnerIndexes()
+                if (!current() || !scopeStore.matchesSessionOwner(id, origin.persistenceKey(), mode)) return@launch
+                val path = engine.branchAtReply(id, uuid, mode)
+                val child = java.io.File(path).nameWithoutExtension
+                check(path.startsWith('/') && child != id && java.util.UUID.fromString(child).toString() == child)
+                if (!current()) return@launch
+                val title = state.session.title
+                check(scopeStore.claimSessionOwner(child, origin.persistenceKey(), mode) { current() })
+                check(projectStore.recordStartedSession((origin as? ConversationScope.Project)?.projectId,
+                    child, title, mode, initialMessageCount = 1, transcriptPath = path,
+                    allowCommit = { current() }, markActive = { false }))
+                if (current()) openSession(origin, SessionRef(child, title), mode, path)
+            } catch (cancel: kotlinx.coroutines.CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                if (current()) reportSessionActionFailure(resources.getString(R.string.chat_resume_session_failed))
+            } finally { branching = false }
+        }
+    }
+
     fun openHandoffSource() {
         sessionPanelOpen = false
         val reference = handoffReference
@@ -3371,6 +3406,9 @@ internal fun RootScreen(
                 val requestedMessageUuid = linkedMessageUuid.takeIf { linkedSessionId == state.session.id }
                 val messageRequest = linkedMessageRequest
                 ChatScreen(
+                    onBranch = if (currentEngineSource is EngineConversationSource && state.sessionReady &&
+                        sourceScope != ConversationScope.Scheduled && !state.isStreaming && !state.sessionTransitioning &&
+                        !branching && workspaceStorageHealthy) ::branchReply else null,
                     mentionContext = if (workspaceStorageHealthy) com.lingxi.code.conversation.rememberComposerMentionContext(
                         chatViewModel, currentEngineSource, liveWorkspace, state, state.canChangePlan(pendingPermission != null),
                     ) else null,

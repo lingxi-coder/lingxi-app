@@ -112,6 +112,8 @@ fun MessageBubble(
     loadRemoteImage: (suspend (String, Boolean) -> ByteArray)? = null,
     agents: List<SessionAgentUi> = emptyList(),
     streaming: Boolean = false,
+    finalReply: Boolean = true,
+    onBranch: ((String) -> Unit)? = null,
 ) {
     val t = LingXiTheme.palette
     val lineHeight = LocalMessageStyle.current.lineHeight
@@ -265,7 +267,9 @@ fun MessageBubble(
                     }
                 }
                 if (!streaming) {
-                    if (message.hasResponseActions()) AssistantMessageActions(message, onShare)
+                    if (message.hasResponseActions()) {
+                        if (finalReply) AssistantMessageActions(message, onShare, onBranch)
+                    }
                     else ReportButton(ReportKind.AI, message.id)
                 }
             }

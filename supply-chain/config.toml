@@ -278,7 +278,7 @@ version = "0.1.7"
 criteria = "safe-to-deploy"
 
 [[exemptions.enigo]]
-version = "0.3.0-harness.1@git:0321309918de787e5421b7e249a9cd71f3e8c098"
+version = "0.3.0-harness.1@git:c9e67497779205ad10c50ac67bd2303c093a359c"
 criteria = "safe-to-deploy"
 
 [[exemptions.error-code]]
@@ -354,7 +354,7 @@ version = "0.22.9"
 criteria = "safe-to-deploy"
 
 [[exemptions.git2]]
-version = "0.21.0@git:0321309918de787e5421b7e249a9cd71f3e8c098"
+version = "0.21.0@git:c9e67497779205ad10c50ac67bd2303c093a359c"
 criteria = "safe-to-deploy"
 
 [[exemptions.glib]]
@@ -438,7 +438,7 @@ version = "0.27.5"
 criteria = "safe-to-deploy"
 
 [[exemptions.icu_collator]]
-version = "2.3.1@git:0321309918de787e5421b7e249a9cd71f3e8c098"
+version = "2.3.1@git:c9e67497779205ad10c50ac67bd2303c093a359c"
 criteria = "safe-to-deploy"
 
 [[exemptions.icu_locale]]
@@ -502,7 +502,7 @@ version = "2.0.2"
 criteria = "safe-to-deploy"
 
 [[exemptions.libgit2-sys]]
-version = "0.18.5+1.9.4@git:0321309918de787e5421b7e249a9cd71f3e8c098"
+version = "0.18.5+1.9.4@git:c9e67497779205ad10c50ac67bd2303c093a359c"
 criteria = "safe-to-deploy"
 
 [[exemptions.libredox]]
@@ -510,7 +510,7 @@ version = "0.1.16"
 criteria = "safe-to-deploy"
 
 [[exemptions.libssh2-sys]]
-version = "0.3.1@git:0321309918de787e5421b7e249a9cd71f3e8c098"
+version = "0.3.1@git:c9e67497779205ad10c50ac67bd2303c093a359c"
 criteria = "safe-to-deploy"
 
 [[exemptions.libyaml-rs]]
@@ -566,7 +566,7 @@ version = "0.3.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.mbedtls-sys]]
-version = "3.6.7@git:0321309918de787e5421b7e249a9cd71f3e8c098"
+version = "3.6.7@git:c9e67497779205ad10c50ac67bd2303c093a359c"
 criteria = "safe-to-deploy"
 
 [[exemptions.md-5]]
@@ -994,7 +994,7 @@ version = "0.28.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.syntect]]
-version = "5.3.0-harness.1@git:0321309918de787e5421b7e249a9cd71f3e8c098"
+version = "5.3.0-harness.1@git:c9e67497779205ad10c50ac67bd2303c093a359c"
 criteria = "safe-to-deploy"
 
 [[exemptions.system-deps]]
@@ -1150,7 +1150,7 @@ version = "0.18.1"
 criteria = "safe-to-deploy"
 
 [[exemptions.xcap]]
-version = "0.9.8@git:0321309918de787e5421b7e249a9cd71f3e8c098"
+version = "0.9.8@git:c9e67497779205ad10c50ac67bd2303c093a359c"
 criteria = "safe-to-deploy"
 
 [[exemptions.xml5ever]]

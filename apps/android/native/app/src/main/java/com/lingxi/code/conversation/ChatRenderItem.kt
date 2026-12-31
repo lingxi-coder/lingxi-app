@@ -121,6 +121,29 @@ internal fun ChatState.historyKey(anchor: String?) = ChatHistoryKey(
     (agentRun?.activeWorkers ?: 0) > 0, agentRun?.tools.orEmpty(), anchor, isNew && messages.isEmpty() && !streaming,
 )
 
+/** Work from the ordered prose/tool rows, before the live tail or lazy window. */
+internal fun finalReplyIds(rows: List<ChatRenderItem>, streaming: Boolean): Set<String> = buildSet {
+    var candidate: String? = null
+    fun finish() {
+        candidate?.let { add(it) }
+        candidate = null
+    }
+    for (row in rows) when (row) {
+        is ChatRenderItem.Message -> when {
+            row.message.beginsTurn() -> finish()
+            row.message.hasResponseActions() -> candidate = row.message.id
+        }
+        is ChatRenderItem.Tools, is ChatRenderItem.SkillInstructions,
+        is ChatRenderItem.Streaming, ChatRenderItem.StreamingIndicator -> candidate = null
+        is ChatRenderItem.AgentRun -> when (row.run.outcome) {
+            AgentRunOutcome.Cancelled, AgentRunOutcome.Failed, AgentRunOutcome.Running -> candidate = null
+            else -> Unit
+        }
+        else -> Unit
+    }
+    if (!streaming) finish()
+}
+
 internal class ChatHistory(val rows: List<ChatRenderItem>, val hidden: Set<String>)
 
 internal fun buildChatHistory(state: ChatState, anchoredMessageUuid: String?): ChatHistory {

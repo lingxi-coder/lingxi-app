@@ -8,6 +8,25 @@ import SwiftUI
 /// `ForEach` id, SwiftUI tears the row down and rebuilds it, which moves the
 /// scroll position under the reader.
 final class ConversationTimelineSegmentsTests: XCTestCase {
+    @MainActor
+    func testOnlyFinalProseOfSettledTurnsHasActions() {
+        let first = ConversationTimelineRow.message(Message(role: .ai, text: "Answer"))
+        let second = ConversationTimelineRow.message(Message(role: .ai, text: "Done"))
+        let thought = ConversationTimelineRow.reasoning(runID: "run", activityID: "thinking", text: "Thinking")
+        let groups = [ConversationTimelineGroup(id: "history", runID: nil, rows: [
+            .message(Message(role: .user, text: "Question")),
+            .message(Message(role: .ai, text: "Checking")), thought, first,
+            .message(Message(role: .user, text: "Next")),
+            .message(Message(role: .ai, text: "Working")), second,
+        ])]
+        XCTAssertEqual(ConversationTimelineView.finalReplyIDs(groups, streaming: true), [first.id])
+        XCTAssertEqual(ConversationTimelineView.finalReplyIDs(groups, streaming: false), [first.id, second.id])
+        let cancelled = ConversationTimelineGroup(id: "partial", runID: nil, rows: [second], status: .cancelled)
+        XCTAssertEqual(ConversationTimelineView.finalReplyIDs(groups + [cancelled], streaming: false), [first.id])
+        let trailing = ConversationTimelineGroup(id: "end", runID: "run", rows: [thought])
+        XCTAssertEqual(ConversationTimelineView.finalReplyIDs(groups + [trailing], streaming: false), [first.id])
+    }
+
     func testResponseActionsRequireAssistantProse() {
         var reply = Message(role: .ai, text: "Reply")
         XCTAssertTrue(reply.hasResponseActions())

@@ -1,8 +1,12 @@
 package com.lingxi.code.cron
 
 import android.content.Context
+import com.lingxi.code.conversation.SessionAdmissionGate
 import com.lingxi.code.model.canonicalSessionId
+import com.lingxi.code.model.ConversationScope
+import com.lingxi.code.model.persistenceKey
 import com.lingxi.code.project.MobileUserStorage
+import com.lingxi.code.project.ProjectRecord
 import com.lingxi.code.project.ProjectRepository
 import com.lingxi.code.project.ProjectStore
 import com.lingxi.code.project.ScopeStateStore
@@ -14,6 +18,19 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.nio.file.Files
+
+/** A scheduled write makes a retained reader reload device-wide model and permission defaults. */
+internal fun CronScope.hasRetainedBotReader(sessionId: String): Boolean {
+    val bot = personalBotProjectId ?: return false
+    return SessionAdmissionGate.runtimeIdentity(sessionId)?.workspace == ConversationScope.Project(bot).persistenceKey()
+}
+
+/** A scheduled engine has already loaded its own Bot instructions. Neither an
+ * ordinary task nor another Bot may target a different Bot's conversation. */
+internal fun CronScope.matchesBotOwner(candidate: ProjectRecord?): Boolean {
+    val target = candidate?.takeIf { it.personalBot != null }?.id
+    return personalBotProjectId == target && (target == null || target == projectId && target == scopeId)
+}
 
 /** Admits a durable SDK reservation without re-entering the SDK's Cron lock. */
 internal class AndroidCronOwnerAdmission(context: Context, private val scope: CronScope) {
@@ -63,6 +80,9 @@ internal class AndroidCronOwnerAdmission(context: Context, private val scope: Cr
     suspend fun validateCandidate(candidate: CronOwnerCandidate, token: Long): Boolean = withContext(Dispatchers.IO) {
         val mode = validateCronOwnerCandidate(candidate)
         val id = canonicalSessionId(candidate.sessionId)
+        // The SDK already holds this UUID's reservation. Returning false here
+        // queues a busy retry without invalidating the owner catalog.
+        if (scope.hasRetainedBotReader(id)) return@withContext false
         // A turn accepted before process death may not have a native engine yet.
         // It still owns the session until its durable recovery has finished.
         com.lingxi.code.conversation.ConversationServiceOwners.initialize(appContext)
@@ -81,8 +101,13 @@ internal class AndroidCronOwnerAdmission(context: Context, private val scope: Cr
                 "A project owner index is unavailable"
             }
             check(repository.knownProjectIds() == scannedProjectIds) { "Project scopes changed during scheduled owner validation" }
-            val project = com.lingxi.code.model.conversationScopeFromKey(candidate.scopeKey) as? com.lingxi.code.model.ConversationScope.Project
-            if (project != null) check(state.projects.any { it.record.id == project.projectId }) { "The scheduled project owner is unavailable" }
+            val project = com.lingxi.code.model.conversationScopeFromKey(candidate.scopeKey) as? ConversationScope.Project
+            val ownerRecord = project?.let { target ->
+                checkNotNull(state.projects.singleOrNull { it.record.id == target.projectId }) {
+                    "The scheduled project owner is unavailable"
+                }.record
+            }
+            if (!scope.matchesBotOwner(ownerRecord)) return@withLock false
             val indexed = repository.indexedSessionOwners(state.globalSessions)
             val indexedPath = (state.globalSessions + state.projects.flatMap { it.sessions })
                 .firstOrNull { canonicalSessionId(it.sessionId) == id }?.transcriptPath

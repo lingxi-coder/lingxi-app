@@ -47,6 +47,8 @@ data class ProjectRecord(
     val visibleModes: Set<SessionMode>,
     /** Exact app-private source selection to offer for explicit authoring recovery. */
     val authoringIntentId: String? = null,
+    /** Only a dedicated internal project may own a personal Bot. */
+    val personalBot: PersonalBotProfile? = null,
 )
 
 data class SessionWorkspaceState(

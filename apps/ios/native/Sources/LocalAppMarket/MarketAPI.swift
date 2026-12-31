@@ -165,16 +165,60 @@ final class MarketAPI: Sendable {
         let envelope: MarketEnvelope<T> = try await request(path, body: body, bearer: bearer, idempotencyKey: idempotencyKey)
         return envelope.data
     }
+    /// The server's appTag binds the exact listing ID and reviewed revision.
+    func patchBotListing<T: Decodable>(_ id: String, revision: Int, fields: [String: LocalAppJSON],
+                                       bearer: String, idempotencyKey: String) async throws -> T {
+        guard (1...9_007_199_254_740_991).contains(revision), !fields.isEmpty,
+              Set(fields.keys).isSubset(of: ["name", "summary"]) else { throw MarketFailure("INVALID_BOT_METADATA") }
+        let url = baseURL.appendingPathComponent("bots/\(try identifier(id))")
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
+        request.httpMethod = "PATCH"
+        request.httpBody = try JSONEncoder().encode(fields)
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("Bearer \(bearer)", forHTTPHeaderField: "Authorization")
+        request.setValue(idempotencyKey, forHTTPHeaderField: "Idempotency-Key")
+        request.setValue("\"app-\(id)-r\(revision)\"", forHTTPHeaderField: "If-Match")
+        let (data, response) = try await session.data(for: request)
+        try Self.check(response, data: data)
+        return try JSONDecoder().decode(MarketEnvelope<T>.self, from: data).data
+    }
+
     func ownedVersion(_ id: String, bearer: String) async throws -> LocalAppJSON {
         let value: MarketEnvelope<LocalAppJSON> = try await request("versions/\(try identifier(id))", bearer: bearer)
         return value.data
     }
-    func upload(versionID: String, artifact: Data, bearer: String) async throws {
+    @discardableResult
+    func upload(versionID: String, artifact: Data, bearer: String, idempotencyKey: String? = nil) async throws -> Data {
         var request = URLRequest(url: baseURL.appendingPathComponent("versions/\(try identifier(versionID))/artifact"))
         request.httpMethod = "PUT"; request.httpBody = artifact; request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
         request.setValue("Bearer \(bearer)", forHTTPHeaderField: "Authorization")
+        if let idempotencyKey { request.setValue(idempotencyKey, forHTTPHeaderField: "Idempotency-Key") }
         let (data,response) = try await session.data(for: request); try Self.check(response,data:data)
+        return data
     }
+    /// Never forward a bearer to a URL supplied by a listing. The caller uses
+    /// the redirect-denying market session and pins the catalog's release ID.
+    func botArchive(listing: String, version: String, size: Int, bearer: String) async throws -> Data {
+        guard (1...25 * 1024 * 1024).contains(size) else { throw MarketFailure("INVALID_BOT_SIZE") }
+        let path = "bots/\(try identifier(listing))/versions/\(try identifier(version))/download"
+        let url = baseURL.appendingPathComponent(path)
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
+        request.setValue("Bearer \(bearer)", forHTTPHeaderField: "Authorization")
+        let (stream, response) = try await session.bytes(for: request)
+        try Self.check(response)
+        guard response.url == url, response.expectedContentLength < 0 || response.expectedContentLength == size else {
+            throw MarketFailure("INVALID_BOT_SIZE")
+        }
+        var bytes = Data(capacity: size)
+        for try await byte in stream {
+            guard bytes.count < size else { throw MarketFailure("INVALID_BOT_SIZE") }
+            if bytes.count % 65536 == 0 { try Task.checkCancellation() }
+            bytes.append(byte)
+        }
+        guard bytes.count == size else { throw MarketFailure("INVALID_BOT_SIZE") }
+        return bytes
+    }
+
     private func identifier(_ id: String) throws -> String {
         guard id.range(of: "^[A-Za-z0-9_-]{1,128}$", options: .regularExpression) != nil else { throw MarketFailure("INVALID_ID") }; return id
     }
@@ -183,7 +227,10 @@ final class MarketAPI: Sendable {
         parts.queryItems = query.isEmpty ? nil : query
         var request = URLRequest(url: parts.url!)
         if let body { request.setValue(idempotencyKey ?? UUID().uuidString, forHTTPHeaderField: "Idempotency-Key"); request.httpMethod = "POST"; request.httpBody = try JSONEncoder().encode(body); request.setValue("application/json", forHTTPHeaderField: "Content-Type") }
-        if let bearer { request.setValue("Bearer \(bearer)", forHTTPHeaderField: "Authorization") }
+        if let bearer {
+            request.cachePolicy = .reloadIgnoringLocalCacheData
+            request.setValue("Bearer \(bearer)", forHTTPHeaderField: "Authorization")
+        }
         let (data,response) = try await session.data(for: request); try Self.check(response,data:data)
         return try JSONDecoder().decode(T.self, from:data)
     }

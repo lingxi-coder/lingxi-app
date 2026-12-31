@@ -55,6 +55,7 @@ struct EngineConfig {
     var projectMountGrants: [String] = []
     var initialSessionId: String? = nil
     var initialSessionTranscriptPath: String? = nil
+    var personalBotProjectID: String? = nil
 
     /// Persisted API keys are resolved per request from native secure storage.
     static func fromEnvironment(appSandboxRoot: String,

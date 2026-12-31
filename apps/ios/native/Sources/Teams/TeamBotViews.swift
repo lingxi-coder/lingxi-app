@@ -34,7 +34,7 @@ struct TeamBotMemberInfo: View {
             Text(verbatim: TeamBotMemberText.line([TeamBotMemberText.remaining(unverified ? nil : bot.memberRemaining)]))
                 .accessibilityIdentifier("teams.bot.remaining.\(bot.sharedBotId)")
             if !unverified, let reset = TeamBotMemberText.reset(bot.memberQuotaReset) { Text(verbatim: TeamBotMemberText.line([reset])) }
-            // Read only: whom the Bot takes requests from and whom it may ask is chosen where it is published, on Desktop.
+            // Read only: whom the Bot takes requests from and whom it may ask is chosen by its maintainer at publication.
             let delegation = TeamBotMemberText.delegation(bot, cards: cards)
             if !delegation.isEmpty {
                 Text(verbatim: TeamBotMemberText.line(delegation)).accessibilityIdentifier("teams.bot.delegation.\(bot.sharedBotId)")

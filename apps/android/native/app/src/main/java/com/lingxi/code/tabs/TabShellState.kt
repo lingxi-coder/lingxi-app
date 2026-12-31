@@ -9,8 +9,11 @@ import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import com.lingxi.code.bots.personalBotSkills
+import com.lingxi.code.conversation.ConversationSlashCommand
 import com.lingxi.code.friends.FriendLink
 import com.lingxi.code.model.SessionMode
+import com.lingxi.code.project.ComposerDraftCatalog
 import com.lingxi.code.settings.SettingsRoutes
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.Flow
@@ -35,6 +38,7 @@ class TabShellState(
     chatProject: String? = null,
     codeProject: String? = null,
     conversationOrigin: AppTab? = null,
+    remoteBotsSelected: Boolean = false,
 ) : TabHost {
     private val selectionSequence = java.util.concurrent.atomic.AtomicLong()
 
@@ -48,6 +52,7 @@ class TabShellState(
         private set(value) {
             if (value.mode != null) sessionTab = value
             if (selectedState != value) {
+                if (selectedState == AppTab.Bots) personalBotRequest = null
                 selectionSequence.incrementAndGet()
                 selectedState = value
             }
@@ -95,7 +100,7 @@ class TabShellState(
         if (project != null) {
             setStack(selected, project, conversation = true)
         } else {
-            if (selected == AppTab.Cron) conversationOrigin = AppTab.Cron
+            if (selected == AppTab.Cron || selected == AppTab.Bots) conversationOrigin = selected
             val tab = AppTab.of(mode)
             setStack(tab, null, conversation = true)
             selected = tab
@@ -219,6 +224,59 @@ class TabShellState(
     var botsRequest: BotsRequest? by mutableStateOf(null)
         private set
 
+    internal var remoteBotsSelected by mutableStateOf(remoteBotsSelected)
+        private set
+    internal var personalBotRequest: PersonalBotRequest? by mutableStateOf(null)
+        private set
+
+    internal var botDraftCatalog by mutableStateOf<ComposerDraftCatalog?>(null)
+        private set
+    internal var runningBotSession by mutableStateOf<String?>(null)
+        private set
+    internal var awaitingBotSession by mutableStateOf<String?>(null)
+        private set
+    internal var botSkills by mutableStateOf(emptyList<String>())
+        private set
+    // Valid only while the foreground session host owns a live model transport.
+    internal var localBotTurn by mutableStateOf<(suspend (String, String, String) -> String)?>(null)
+
+    /** The mounted session host is the only source of live draft and turn state. Never persist it. */
+    internal fun reportBotSessions(catalog: ComposerDraftCatalog?, running: String?, awaiting: String?,
+                                   commands: List<ConversationSlashCommand>) {
+        botDraftCatalog = catalog
+        runningBotSession = running
+        awaitingBotSession = awaiting
+        botSkills = if (catalog == null) emptyList() else personalBotSkills(commands)
+    }
+
+    internal fun requestPersonalBot(projectId: String, sessionId: String? = null, schedule: Boolean = false) {
+        if (selected == AppTab.Bots && !remoteBotsSelected) {
+            selectionSequence.incrementAndGet()
+            personalBotRequest = PersonalBotRequest(nextId(), projectId, sessionId, schedule)
+        }
+    }
+
+    internal fun onPersonalBotRequestHandled(id: Long) {
+        if (personalBotRequest?.id == id) personalBotRequest = null
+    }
+
+    /** Back or a different Bot must also invalidate a launch already consumed by the session host. */
+    internal fun leavePersonalBot() {
+        personalBotRequest = null
+        selectionSequence.incrementAndGet()
+    }
+
+    internal fun openDeviceBots() {
+        botsRequest = null
+        remoteBotsSelected = false
+    }
+
+    internal fun openRemoteBots() {
+        leavePersonalBot()
+        remoteBotsSelected = true
+        selected = AppTab.Bots
+    }
+
     var teamsFromMessages by mutableStateOf(fromMessages)
         private set
     var teamsHomeRequested by mutableStateOf(false)
@@ -257,7 +315,7 @@ class TabShellState(
     /** Select Bots and open the computer (or the session on it) a link or a notification names. */
     fun requestBots(hostId: String, sessionId: String?) {
         botsRequest = BotsRequest(nextId(), hostId, sessionId)
-        selected = AppTab.Bots
+        openRemoteBots()
     }
 
     fun onBotsRequestHandled(id: Long) {
@@ -360,6 +418,7 @@ class TabShellState(
                     state.selected.key, state.settingsNav.origin?.key.orEmpty(), if (state.teamsFromMessages) "1" else "",
                     state.sessionTab.key, state.conversationTab?.key.orEmpty(),
                     state.chatProject.orEmpty(), state.codeProject.orEmpty(), state.conversationOrigin?.key.orEmpty(),
+                    state.remoteBotsSelected.toString(),
                 )
             },
             restore = {
@@ -367,6 +426,7 @@ class TabShellState(
                     selected = AppTab.fromKey(it[0]) ?: AppTab.Chat, settingsOrigin = AppTab.fromKey(it[1]), fromMessages = it[2].isNotEmpty(),
                     sessionTab = AppTab.fromKey(it[3]) ?: AppTab.Chat, conversationTab = AppTab.fromKey(it[4]),
                     chatProject = it[5].ifEmpty { null }, codeProject = it[6].ifEmpty { null }, conversationOrigin = AppTab.fromKey(it[7]),
+                    remoteBotsSelected = it.getOrNull(8).toBoolean(),
                 )
             },
         )

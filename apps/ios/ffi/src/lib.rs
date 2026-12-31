@@ -95,6 +95,12 @@ pub use harness_runtime::mobile::{
 mod callbacks;
 mod configuration;
 mod distribution;
+#[cfg(feature = "uniffi")]
+#[path = "../../../../packages/mobile-ffi/src/hosted_bot.rs"]
+mod hosted_bot;
+#[cfg(feature = "uniffi")]
+#[path = "../../../../packages/mobile-ffi/src/personal_bot.rs"]
+mod personal_bot;
 pub use distribution::configure_ios_distribution;
 mod host;
 mod linux_conversion;

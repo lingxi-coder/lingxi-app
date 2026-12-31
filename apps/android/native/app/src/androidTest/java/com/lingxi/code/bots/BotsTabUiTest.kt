@@ -156,9 +156,11 @@ class BotsTabUiTest {
         assertEvents("signIn")
     }
 
-    @Test fun theTabUsesTheRemoteControllersDrawerTitle() {
+    @Test fun theRemotePaneKeepsTheRemoteControllersLabelAndTheDeviceSwitch() {
         showRoot(RootState.NoComputers)
+        compose.onNodeWithText(text(R.string.local_bot_title)).assertIsDisplayed()
         compose.onNodeWithText(text(R.string.drawer_remote_controllers)).assertIsDisplayed()
+        compose.onNodeWithTag("bots.device").assertIsDisplayed()
     }
 
     @Test fun listedComputersLoadingShowsASpinnerAndLoadingText() {

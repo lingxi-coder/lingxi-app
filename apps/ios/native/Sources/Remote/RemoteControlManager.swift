@@ -26,7 +26,8 @@ final class RemoteControlManager {
     @ObservationIgnored private var foreground = true
     @ObservationIgnored private var lifecycleEpoch = 0
     @ObservationIgnored private var lifecycleTask: Task<Void, Never>?
-    @ObservationIgnored private var botsVisible = false
+    // Only the remote pane takes over permission presentation from RootView.
+    private(set) var botsVisible = false
     @ObservationIgnored private var sessionOpen = false
     @ObservationIgnored private var autoConnectPending = true
     @ObservationIgnored private var client: IosRemoteControlClient?

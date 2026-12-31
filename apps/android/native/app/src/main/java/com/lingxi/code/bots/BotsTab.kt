@@ -87,6 +87,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
 import com.lingxi.code.R
 import com.lingxi.code.bindings.android.RemoteBotStatusFfi
 import com.lingxi.code.bindings.android.RemoteBotWorkspaceDecisionFfi
@@ -97,7 +98,9 @@ import com.lingxi.code.bindings.android.RemoteConnectionPhaseFfi
 import com.lingxi.code.bindings.android.RemoteHostFfi
 import com.lingxi.code.bindings.android.RemotePendingActionFfi
 import com.lingxi.code.bindings.android.RemoteSessionStatusFfi
+import com.lingxi.code.components.PageTopBar
 import com.lingxi.code.connectivity.rememberOnlineState
+import com.lingxi.code.project.ProjectStore
 import com.lingxi.code.remote.BotFolderAction
 import com.lingxi.code.remote.BotFolderTarget
 import com.lingxi.code.remote.RemoteConnectionUi
@@ -118,14 +121,15 @@ import com.lingxi.code.remote.platformLabel
 import com.lingxi.code.remote.rememberCountdown
 import com.lingxi.code.remote.sessionStatusText
 import com.lingxi.code.remote.summaryOf
+import com.lingxi.code.settings.ProviderAccountModelAvailability
 import com.lingxi.code.settings.SettingsRoutes
 import com.lingxi.code.tabs.AppTab
 import com.lingxi.code.tabs.BotsRequest
 import com.lingxi.code.tabs.LocalTabHost
 import com.lingxi.code.tabs.LocalWideLayout
-import com.lingxi.code.tabs.MainDrawerTitle
 import com.lingxi.code.tabs.OnTabReselected
 import com.lingxi.code.tabs.TabLogic
+import com.lingxi.code.tabs.TabShellState
 import com.lingxi.code.teams.TeamsMessageState
 import com.lingxi.code.teams.disclosure
 import com.lingxi.code.teams.listTimeText
@@ -189,8 +193,28 @@ internal class BotsActions(
     val onRepair: (hostId: String) -> Unit = {},
 )
 
+/** Mount the remote connection and its account gates only when the remote pane is selected. */
+@Composable
+internal fun BotsTab(
+    request: BotsRequest?,
+    onRequestHandled: (Long) -> Unit,
+    modifier: Modifier,
+    shell: TabShellState,
+    projectStore: ProjectStore? = null,
+    models: List<ProviderAccountModelAvailability> = emptyList(),
+) {
+    if (shell.remoteBotsSelected) {
+        RemoteBotsTab(request, onRequestHandled, modifier, shell::openDeviceBots)
+    } else {
+        val store = projectStore ?: viewModel<ProjectStore>(
+            key = "projects", factory = ProjectStore.factory(LocalContext.current.applicationContext),
+        )
+        PersonalBots(shell, store, models, modifier)
+    }
+}
+
 /**
- * The Bots tab (SPEC-mobile-team-bot-ui section 4): the user's computers with their Bots and the Bots' chats as one tree,
+ * Remote control (SPEC-mobile-team-bot-ui section 4): the user's computers with their Bots and the Bots' chats as one tree,
  * Remote Control being the transport underneath. A computer's header collapses it and its (i) opens the Computer page;
  * a Bot opens to its chats and a chat opens the remote session. [request] is a computer or session a link or a
  * notification named; it is consumed once through [onRequestHandled].
@@ -203,7 +227,7 @@ internal class BotsActions(
  * starts a [RemoteControlManager.LEAVE_GRACE_MS] wait after which the connection ends, and coming back calls it off.
  */
 @Composable
-fun BotsTab(request: BotsRequest?, onRequestHandled: (Long) -> Unit, modifier: Modifier = Modifier) {
+private fun RemoteBotsTab(request: BotsRequest?, onRequestHandled: (Long) -> Unit, modifier: Modifier, onDevice: () -> Unit) {
     val context = LocalContext.current
     val manager = remember(context) { RemoteControl.manager(context) }
     val stores = remember(context) { BotsStores.get(context) }
@@ -450,6 +474,7 @@ fun BotsTab(request: BotsRequest?, onRequestHandled: (Long) -> Unit, modifier: M
             actions = actions,
             listState = listState,
             modifier = m,
+            onDevice = onDevice,
         )
     }
 
@@ -504,9 +529,11 @@ internal fun BotsRootContent(
     modifier: Modifier = Modifier,
     search: String = "",
     onSearch: (String) -> Unit = {},
+    onDevice: () -> Unit = {},
 ) {
     Column(modifier) {
-        MainDrawerTitle(stringResource(AppTab.Bots.titleRes), Modifier.padding(horizontal = 16.dp).heightIn(min = 48.dp))
+        PageTopBar(stringResource(AppTab.Bots.titleRes), onBack = null)
+        BotLocationSwitch(remote = true, onChange = onDevice)
         when {
             state == RootState.SignedOut -> Box(Modifier.fillMaxSize().testTag(BotsTags.SIGNED_OUT)) { RemoteSignedOut(actions.onSignIn) }
             state == RootState.Loading || loading -> Box(Modifier.fillMaxSize().testTag(BotsTags.LOADING), contentAlignment = Alignment.Center) {
@@ -536,7 +563,7 @@ internal fun BotsRootContent(
 }
 
 @Composable
-private fun BotSearch(query: String, onSearch: (String) -> Unit) {
+internal fun BotSearch(query: String, onSearch: (String) -> Unit) {
     val palette = LocalPalette.current
     val prompt = stringResource(R.string.mobile_bots_search)
     var focused by remember { mutableStateOf(false) }

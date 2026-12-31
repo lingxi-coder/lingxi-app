@@ -18,7 +18,7 @@ enum class AppTab(val key: String, @StringRes val titleRes: Int) {
     Code("code", R.string.session_mode_code),
     Cron("cron", R.string.settings_title_cron),
     Notifications("notifications", R.string.notifications_title),
-    Bots("bots", R.string.drawer_remote_controllers),
+    Bots("bots", R.string.local_bot_title),
     Teams("teams", R.string.teams_title),
     Messages("messages", R.string.inbox_title),
     Friends("friends", R.string.friends_title),
@@ -74,6 +74,9 @@ data class SettingsJump(val id: Long, val route: String, val origin: AppTab?)
 
 /** A request to open a computer, or one of its sessions, in the Bots tab; consumed once through `onRequestHandled(id)`. */
 data class BotsRequest(val id: Long, val hostId: String, val sessionId: String?)
+
+/** Only identifiers cross into the local session host. A null session starts a new conversation. */
+internal data class PersonalBotRequest(val id: Long, val projectId: String, val sessionId: String?, val schedule: Boolean)
 
 /** Only inbox rows and notifications carry the expected pair team. Keep Back in their own section. */
 data class FriendsRequest(val id: Long, val link: FriendLink) {

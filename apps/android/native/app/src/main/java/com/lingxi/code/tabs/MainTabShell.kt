@@ -33,6 +33,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigationevent.compose.LocalNavigationEventDispatcherOwner
 import androidx.navigationevent.compose.rememberNavigationEventDispatcherOwner
 import com.lingxi.code.AdaptiveConversationDrawer
@@ -40,6 +41,9 @@ import com.lingxi.code.R
 import com.lingxi.code.account.AccountProfile
 import com.lingxi.code.bots.BotsBadge
 import com.lingxi.code.bots.BotsTab
+import com.lingxi.code.bots.LocalBotProposalReview
+import com.lingxi.code.bots.PersonalBotDraft
+import com.lingxi.code.bots.PersonalBotsModel
 import com.lingxi.code.components.LXIcon
 import com.lingxi.code.components.LXIconName
 import com.lingxi.code.components.UiTags
@@ -115,7 +119,7 @@ internal fun MainTabShell(
     sessions: @Composable () -> Unit,
     settings: @Composable (Modifier) -> Unit,
     modifier: Modifier = Modifier,
-    bots: @Composable (Modifier) -> Unit = { BotsTab(state.botsRequest, state::onBotsRequestHandled, it) },
+    bots: @Composable (Modifier) -> Unit = { BotsTab(state.botsRequest, state::onBotsRequestHandled, it, state) },
     teams: @Composable (Modifier) -> Unit = { TeamsTab(state.teamsJoinCode, state::onTeamsJoinCodeHandled, it) },
     messages: @Composable (Modifier) -> Unit = {},
     friends: @Composable (Modifier) -> Unit = { FriendsTab(state.friendsRequest, state::onFriendsRequestHandled, modifier = it) },
@@ -314,7 +318,21 @@ private fun TabBodies(
         }
     }
     Box(modifier) {
-        SessionHostLayer(active = selected.usesLocalHost, content = sessions)
+        val reviewBot: ((PersonalBotDraft) -> Unit)? = if (selected.mode != null && state.conversationVisible) {
+            val botsModel: PersonalBotsModel = viewModel()
+            remember(state, botsModel) {
+                { draft: PersonalBotDraft ->
+                    if (state.selected.mode != null && state.conversationVisible) {
+                        botsModel.review(draft)
+                        state.openDeviceBots()
+                        state.select(AppTab.Bots)
+                    }
+                }
+            }
+        } else null
+        CompositionLocalProvider(LocalBotProposalReview provides reviewBot) {
+            SessionHostLayer(active = selected.usesLocalHost, content = sessions)
+        }
         if (!selected.usesLocalHost) {
             saveable.SaveableStateProvider(selected.key) {
                 val body = Modifier.fillMaxSize()
@@ -456,7 +474,7 @@ private fun AppTab.icon(): LXIconName = when (this) {
     AppTab.Code -> LXIconName.Code
     AppTab.Cron -> LXIconName.Clock
     AppTab.Notifications -> LXIconName.Bell
-    AppTab.Bots -> LXIconName.Computer
+    AppTab.Bots -> LXIconName.Bot
     AppTab.Teams -> LXIconName.Users
     AppTab.Messages -> LXIconName.SideChat
     AppTab.Friends -> LXIconName.User

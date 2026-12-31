@@ -198,7 +198,7 @@ final class TabNavigationUITests: XCTestCase {
         XCTAssertTrue(app.descendants(matching: .any)["teams.signedout"].firstMatch.waitForExistence(timeout: 10), app.debugDescription)
         assertTitle("团队")
         let titles: [(ShellTab, String)] = [
-            (.code, "Code"), (.messages, "私聊"), (.friends, "好友"), (.bots, "远程控制器"), (.cron, "定时任务"), (.notifications, "通知")
+            (.code, "Code"), (.messages, "私聊"), (.friends, "好友"), (.bots, "Bots"), (.cron, "定时任务"), (.notifications, "通知")
         ]
         for (section, title) in titles {
             app.selectTab(section)
@@ -209,6 +209,54 @@ final class TabNavigationUITests: XCTestCase {
         assertTitle("设置")
         app.selectTab(.chat)
         XCTAssertTrue(app.buttons["home.new-session"].waitForExistence(timeout: 10))
+    }
+
+    func testBotsSwitchesBetweenLocalAndRemoteWhileSignedOut() {
+        app.openBotsTab()
+        let sources = app.segmentedControls["bots.source"].firstMatch
+        XCTAssertTrue(sources.waitForExistence(timeout: 8), app.debugDescription)
+        let local = sources.buttons.element(boundBy: 0)
+        let remote = sources.buttons.element(boundBy: 1)
+        XCTAssertTrue(local.isSelected)
+        remote.tap()
+        XCTAssertTrue(remote.wait(for: \.isSelected, toEqual: true, timeout: 5))
+        XCTAssertFalse(app.buttons["bots.local.new"].firstMatch.isHittable)
+        local.tap()
+        XCTAssertTrue(app.buttons["bots.local.new"].firstMatch.wait(for: \.isHittable, toEqual: true, timeout: 5))
+    }
+
+    func testPersonalBotEditorKeepsItsDraftAndOpensTheBotsProject() {
+        app.openBotsTab()
+        let create = app.buttons["bots.local.new"].firstMatch
+        XCTAssertTrue(create.waitForExistence(timeout: 8), app.debugDescription)
+        create.tap()
+        let field = app.textFields["bots.local.name"].firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        let name = "Bot " + UUID().uuidString.prefix(8)
+        field.tap()
+        field.typeText(name)
+        app.buttons["bots.local.cancel"].firstMatch.tap()
+        let stay = app.buttons["继续编辑"].firstMatch
+        XCTAssertTrue(stay.waitForExistence(timeout: 5))
+        stay.tap()
+        XCTAssertEqual(field.value as? String, name)
+        app.buttons["bots.local.save"].firstMatch.tap()
+        let project = app.buttons["bots.local.project"].firstMatch
+        XCTAssertTrue(project.wait(for: \.isHittable, toEqual: true, timeout: 12), app.debugDescription)
+        XCTAssertTrue(app.buttons["bots.local.newChat"].firstMatch.exists)
+        for action in ["delegate", "team", "market"] {
+            let button = app.buttons["bots.local.\(action)"].firstMatch
+            if !button.exists { app.swipeUp() }
+            XCTAssertTrue(button.waitForExistence(timeout: 3), app.debugDescription)
+        }
+        if !project.isHittable { app.swipeDown() }
+        app.buttons["bots.local.edit"].firstMatch.tap()
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        XCTAssertEqual(field.value as? String, name)
+        app.buttons["bots.local.cancel"].firstMatch.tap()
+        XCTAssertTrue(project.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        project.tap()
+        XCTAssertTrue(app.buttons["project.new-session"].firstMatch.waitForExistence(timeout: 12), app.debugDescription)
     }
 
     func testCompactDrawerUsesTheEdgeAndDismissesFromTheBackdrop() throws {

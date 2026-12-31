@@ -1026,6 +1026,17 @@ internal fun RootScreen(
         chatViewModel.setNotificationPreferences(settingsState.notifs)
     }
     val currentEngineSource by key(chatViewModel) { chatViewModel.engineSource.collectAsStateWithLifecycle() }
+    val botHostEngine = currentEngineSource as? EngineConversationSource
+    com.lingxi.code.bots.PersonalTeamBotHost(
+        projectStore, resolvedSettingsStore.providerAccounts.state,
+        if (botHostEngine != null && scopeStateValid == true && !projectState.storageUnavailable) botHostEngine::runHostedBot else null,
+    )
+    if (appInForeground && botHostEngine != null && scopeStateValid == true && !projectState.storageUnavailable) {
+        DisposableEffect(tabState, botHostEngine) {
+            tabState.localBotTurn = botHostEngine::runLocalBotTurn
+            onDispose { tabState.localBotTurn = null }
+        }
+    }
     val currentWorkspace by key(currentEngineSource) { currentEngineSource.workspaceState.collectAsStateWithLifecycle() }
     val ownerControls by key(currentEngineSource) { currentEngineSource.modelState.collectAsStateWithLifecycle() }
     RootAudioOwners(resolvedSettingsStore, currentEngineSource, lifecycleOwner, flowVoiceController, voiceSpeechPlayer)
@@ -2245,7 +2256,8 @@ internal fun RootScreen(
             EngineSessionState.ready(cachedGlobalRows)
         }).let { it.copy(rows = (it.rows + scheduledSessionRows).distinctBy(SessionRow::uuid)) }
     }
-    val listsVisible = tabState.selected.mode != null && !tabState.conversationVisible
+    val localBotsVisible = tabState.selected == AppTab.Bots && !tabState.remoteBotsSelected
+    val listsVisible = localBotsVisible || (tabState.selected.mode != null && !tabState.conversationVisible)
     var savedDrafts by remember(scopeStore) { mutableStateOf(emptyMap<ComposerKey, ComposerDraft>()) }
     LaunchedEffect(listsVisible, ownerRevision, scopeStateValid, projectState.storageUnavailable, projectState.projects, projectState.globalSessions) {
         if (!listsVisible || scopeStateValid != true || projectState.storageUnavailable) return@LaunchedEffect
@@ -2258,6 +2270,14 @@ internal fun RootScreen(
         }
     }
     val draftCatalog = composerCatalog(savedDrafts, includeLive = listsVisible)
+    androidx.compose.runtime.SideEffect {
+        tabState.reportBotSessions(
+            draftCatalog.takeIf { localBotsVisible },
+            state.session.id.takeIf { it != "new" && state.isStreaming },
+            state.session.id.takeIf { it != "new" && (pendingPermission != null || state.pendingQuestions.isNotEmpty()) },
+            commands = if (localBotsVisible) state.slashCommands else emptyList(),
+        )
+    }
     val listProjects = remember(projectState.projects, context, draftCatalog) {
         val strings = com.lingxi.code.conversation.conversationStrings(context)
         projectState.projects.map { draftCatalog.project(it).toDrawerProject(strings) }
@@ -2881,6 +2901,32 @@ internal fun RootScreen(
             } else if (intent == navigationSequence.get() && tabState.selectionRevision == revision &&
                 (carryDraft || !tabState.conversationVisible)) {
                 reportRefusal()
+            }
+        }
+    }
+
+    // Re-resolve the exact owner and transcript at tap time. In particular, a
+    // stale history row must never be interpreted as a request for a new chat.
+    LaunchedEffect(tabState.personalBotRequest, localBotsVisible, projectState.loading, scopeStateValid) {
+        val request = tabState.personalBotRequest ?: return@LaunchedEffect
+        if (projectState.loading || scopeStateValid == null) return@LaunchedEffect
+        tabState.onPersonalBotRequestHandled(request.id)
+        if (!localBotsVisible) return@LaunchedEffect
+        val target = ConversationScope.Project(request.projectId)
+        val project = projectSnapshotForScope(target)
+        val row = project?.sessions?.singleOrNull { it.sessionId == request.sessionId && !it.isArchived }
+        when {
+            scopeStateValid != true || projectState.storageUnavailable || project?.record?.personalBot == null ||
+                (request.sessionId != null && row == null) ->
+                android.widget.Toast.makeText(context, R.string.chat_resume_session_failed, android.widget.Toast.LENGTH_LONG).show()
+            request.schedule -> {
+                tabState.select(AppTab.Cron)
+                openCronPage(CronPageRoute.New(prompt = "", projectId = request.projectId))
+            }
+            row != null -> openSession(target, SessionRef(row.sessionId, row.title), row.mode, row.transcriptPath)
+            else -> {
+                rememberModeSelection(SessionMode.Code)
+                startNewSessionIn(target, SessionMode.Code)
             }
         }
     }

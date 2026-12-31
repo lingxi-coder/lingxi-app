@@ -4,6 +4,7 @@ import SwiftUI
 /// The Bots tab owns the tree and a stack whose Back destination is always that tree.
 @MainActor
 struct RemoteControlView: View {
+    @Binding var showingRemote: Bool
     let openAccount: () -> Void
     @Environment(RemoteControlManager.self) private var manager
     @Environment(TabCoordinator.self) private var tabs
@@ -43,6 +44,7 @@ struct RemoteControlView: View {
             applyPendingRequest()
             updatePresentation()
         }
+        .onDisappear { manager.setPresentation(selected: false, sessionOpen: false) }
         .onChange(of: tabs.botsRequest) { _, _ in applyPendingRequest() }
         .onChange(of: path) { _, _ in saveNavigation(); updatePresentation() }
         .onChange(of: wideRoute) { _, _ in saveNavigation(); updatePresentation() }
@@ -92,6 +94,8 @@ struct RemoteControlView: View {
                     .searchable(text: $botSearch, prompt: Text("mobile_bots_search"))
                 }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .safeAreaInset(edge: .top, spacing: 0) { BotsSourcePicker(showingRemote: $showingRemote) }
             .navigationTitle(AppTab.bots.title)
             .mainDrawerToolbar(.bots)
             .onChange(of: tabs.scrollToTopRequests[.bots]) { _, _ in proxy.scrollTo("bots.top", anchor: .top) }

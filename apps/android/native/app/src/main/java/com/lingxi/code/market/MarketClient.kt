@@ -14,7 +14,7 @@ import kotlin.coroutines.coroutineContext
 data class MarketDistribution(val appId: String, val versionId: String, val sequence: Long, val format: String, val sizeBytes: Long, val sha256: String, val downloadUrl: String)
 class MarketException(val code: String, message: String = code) : Exception(message)
 
-/** Anonymous transport. Supply an HTTPS API root including /api/v2. */
+/** Market transport. Authenticated calls never follow HTTP redirects. */
 open class MarketClient(val apiRoot: String) {
     init { require(URI(apiRoot).scheme == "https" && URI(apiRoot).host != null && URI(apiRoot).userInfo == null && URI(apiRoot).fragment == null) }
     internal open fun connection(address: String): HttpURLConnection {
@@ -32,24 +32,58 @@ open class MarketClient(val apiRoot: String) {
     }
     protected open suspend fun request(path: String, body: JSONObject? = null): JSONObject = requestWithHeaders(path, body)
     suspend fun authenticatedRequest(path: String, bearer: String, body: JSONObject? = null, idempotencyKey: String? = null): JSONObject = requestWithHeaders(path, body, bearer, idempotencyKey)
-    private suspend fun requestWithHeaders(path: String, body: JSONObject?, bearer: String? = null, idempotencyKey: String? = null): JSONObject = withContext(Dispatchers.IO) {
+    /** appTag is the market's strong ETag for a specific reviewed listing revision. */
+    internal suspend fun patchBotListing(path: String, bearer: String, revision: Long, fields: JSONObject,
+                                         key: String): JSONObject {
+        require(path.matches(Regex("/bots/[A-Za-z0-9_-]{1,128}")) && revision in 1..9_007_199_254_740_991L)
+        require(fields.length() > 0 && fields.keys().asSequence().all { it == "name" || it == "summary" })
+        val tag = "\"app-${path.substringAfterLast('/')}-r$revision\""
+        return requestWithHeaders(path, fields, bearer, key, ifMatch = tag)
+    }
+
+    internal suspend fun uploadArtifact(path: String, bearer: String, bytes: ByteArray, idempotencyKey: String): JSONObject {
+        require(path.matches(Regex("/versions/[A-Za-z0-9_-]{1,128}/artifact")) && bytes.size in 1..25 * 1024 * 1024)
+        return requestWithHeaders(path, null, bearer, idempotencyKey, bytes)
+    }
+    private suspend fun requestWithHeaders(path: String, body: JSONObject?, bearer: String? = null, idempotencyKey: String? = null,
+                                           artifact: ByteArray? = null, ifMatch: String? = null): JSONObject {
+        val (status, bytes) = exchange(path, body, bearer, idempotencyKey, artifact, ifMatch = ifMatch)
+        val json = runCatching { JSONObject(String(bytes, Charsets.UTF_8)) }.getOrElse { throw MarketException("HTTP_$status") }
+        if (status !in 200..299) throw MarketException(json.optJSONObject("error")?.optString("code")?.takeIf { it.isNotEmpty() } ?: "HTTP_$status")
+        return json
+    }
+    internal suspend fun botArchive(listing: String, version: String, size: Int, bearer: String): ByteArray {
+        val id = Regex("[A-Za-z0-9_-]{1,128}")
+        require(listing.matches(id) && version.matches(id) && size in 1..25 * 1024 * 1024)
+        val path = "/bots/$listing/versions/$version/download"
+        val (status, bytes) = exchange(path, null, bearer, null, null, limit = size)
+        if (status != 200 || bytes.size != size) throw MarketException("INVALID_BOT_DOWNLOAD")
+        return bytes
+    }
+    private suspend fun exchange(path: String, body: JSONObject?, bearer: String?, idempotencyKey: String?,
+                                 artifact: ByteArray?, limit: Int = 2 * 1024 * 1024, ifMatch: String? = null): Pair<Int, ByteArray> = withContext(Dispatchers.IO) {
         require(path.startsWith("/") && !path.startsWith("//") && !path.contains("..") && !path.contains('#'))
         val c = if(body == null && bearer == null) connection(apiRoot.trimEnd('/') + path) else (URL(apiRoot.trimEnd('/') + path).openConnection() as HttpURLConnection).apply {
             instanceFollowRedirects = false; connectTimeout = 15000; readTimeout = 30000
-            requestMethod = if (body == null) "GET" else "POST"
+            requestMethod = when { artifact != null -> "PUT"; ifMatch != null -> "PATCH"; body == null -> "GET"; else -> "POST" }
+            if (ifMatch != null) setRequestProperty("If-Match", ifMatch)
             if (bearer != null) { useCaches = false; setRequestProperty("Authorization", "Bearer $bearer") }
             if (idempotencyKey != null) setRequestProperty("Idempotency-Key", idempotencyKey)
-            if (body != null) { doOutput = true; setRequestProperty("Content-Type", "application/json"); outputStream.use { it.write(body.toString().toByteArray()) } }
         }
         try {
+            if (artifact != null || body != null) {
+                c.doOutput = true
+                c.setRequestProperty("Content-Type", if (artifact != null) "application/octet-stream" else "application/json")
+                if (artifact != null) c.setFixedLengthStreamingMode(artifact.size)
+                coroutineContext.ensureActive()
+                c.outputStream.use { it.write(artifact ?: body.toString().toByteArray()) }
+            }
             val ok = c.responseCode in 200..299
             val bytes = (if(ok) c.inputStream else c.errorStream)?.use { input ->
                 val output = java.io.ByteArrayOutputStream(); val buffer = ByteArray(8192)
-                while(true) { coroutineContext.ensureActive(); val n=input.read(buffer); if(n<0) break; if(output.size()+n>2*1024*1024) throw MarketException("RESPONSE_TOO_LARGE"); output.write(buffer,0,n) }; output.toByteArray()
+                while(true) { coroutineContext.ensureActive(); val n=input.read(buffer); if(n<0) break; if(output.size()+n>limit) throw MarketException("RESPONSE_TOO_LARGE"); output.write(buffer,0,n) }; output.toByteArray()
             } ?: ByteArray(0)
-            val json = runCatching { JSONObject(String(bytes, Charsets.UTF_8)) }.getOrElse { throw MarketException("HTTP_${c.responseCode}") }
-            if(!ok) throw MarketException(json.optJSONObject("error")?.optString("code")?.takeIf { it.isNotEmpty() } ?: "HTTP_${c.responseCode}")
-            json
+            c.responseCode to bytes
         } finally { c.disconnect() }
     }
     open suspend fun download(d: MarketDistribution, target: File, progress: (Long,Long)->Unit) = withContext(Dispatchers.IO) {

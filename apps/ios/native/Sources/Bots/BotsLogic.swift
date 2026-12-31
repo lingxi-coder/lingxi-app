@@ -183,3 +183,102 @@ extension BotsChat {
     }
 }
 #endif
+
+/// Project ownership is checked before a title can be shown or found by search.
+struct PersonalBotRow: Identifiable {
+    let project: ProjectSnapshot
+    let profile: PersonalBotProfile
+    let chats: [ProjectSessionSummary]
+    let statuses: [String: RecentStatus]
+    var id: String { project.id }
+    var status: RecentStatus {
+        if statuses.values.contains(.awaitingConfirmation) { return .awaitingConfirmation }
+        return statuses.values.contains(.running) ? .running : .idle
+    }
+
+    @MainActor
+    static func list(_ projects: [ProjectSnapshot], index: SessionCatalogOwnership.ListingIndex?,
+                     presentation: SessionListPresentation? = nil) -> [Self] {
+        guard let index else { return [] }
+        return projects.compactMap { project -> Self? in
+            guard let profile = project.record.personalBot, project.record.storageKind == .internal else { return nil }
+            let scope = ConversationScope.project(project.id)
+            let cached = project.sessions.filter { row in
+                guard !row.isArchived, let path = row.transcriptPath, (path as NSString).isAbsolutePath else { return false }
+                return index.allows(row.id, in: scope, mode: row.mode)
+            }
+            let history = Dictionary(grouping: cached, by: \.mode).flatMap { mode, sessions in
+                presentation?.rows(live: [], cached: sessions, scope: scope, mode: mode)
+                    ?? WorkspaceGroupBuilder.visibleRows(WorkspaceGroupBuilder.mergedSessionRows(live: [], cached: sessions),
+                                                          mode: mode, keep: { _ in false }, preview: { _ in nil })
+            }
+            let titles = Dictionary(history.map { ($0.id, $0.displayTitle) }, uniquingKeysWith: { first, _ in first })
+            var statuses: [String: RecentStatus] = [:]
+            let chats = cached.compactMap { row -> ProjectSessionSummary? in
+                guard let title = titles[row.id] else { return nil }
+                var visible = row
+                visible.title = title
+                statuses[row.id] = presentation?.host.status(sessionID: row.id)
+                return visible
+            }.sorted { $0.updatedAt == $1.updatedAt ? $0.id < $1.id : $0.updatedAt > $1.updatedAt }
+            return Self(project: project, profile: profile, chats: chats, statuses: statuses)
+        }.sorted {
+            let left = $0.chats.first?.updatedAt ?? $0.project.record.createdAt
+            let right = $1.chats.first?.updatedAt ?? $1.project.record.createdAt
+            if left != right { return left > right }
+            let order = $0.project.record.name.localizedStandardCompare($1.project.record.name)
+            return order == .orderedSame ? $0.id < $1.id : order == .orderedAscending
+        }
+    }
+
+    func matches(_ query: String) -> Bool {
+        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        return needle.isEmpty || project.record.name.localizedStandardContains(needle)
+            || profile.description.localizedStandardContains(needle)
+            || chats.contains { $0.title.localizedStandardContains(needle) }
+    }
+}
+
+/// Desktop /create-bot proposals can supply only text. Permission, account,
+/// model and workspace choices always start with the native form's defaults.
+struct PersonalBotProposal: Equatable, Sendable {
+    let name: String
+    let description: String
+    let persona: String
+    var profile: PersonalBotProfile { PersonalBotProfile(description: description, persona: persona) }
+
+    static func parse(_ source: String) -> Self? {
+        guard source.utf16.count <= 100_000,
+              let object = try? JSONSerialization.jsonObject(with: Data(source.utf8)) as? [String: Any],
+              object.count == 4, let version = object["schemaVersion"] as? NSNumber,
+              CFGetTypeID(version) != CFBooleanGetTypeID(), version == 1,
+              let name = object["name"] as? String, let description = object["description"] as? String,
+              let persona = object["persona"] as? String else { return nil }
+        // Foundation tolerates a trailing comma in an object. Desktop JSON.parse rejects it.
+        let whitespace = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "\u{feff}"))
+        guard source.trimmingCharacters(in: whitespace).dropLast().last(where: { !$0.isWhitespace }) != ",",
+              !persona.trimmingCharacters(in: whitespace).isEmpty else { return nil }
+        let proposal = Self(name: name.trimmingCharacters(in: whitespace),
+                            description: description.trimmingCharacters(in: whitespace), persona: persona)
+        return proposal.profile.validationError(name: proposal.name) == nil ? proposal : nil
+    }
+}
+
+/// A project-only skill in the current conversation does not belong to a new Bot.
+/// Unavailable selections remain removable without silently changing the profile.
+struct PersonalBotSkills {
+    let available: Set<String>
+    let names: [String]
+
+    init(commands: [ConversationSlashCommand], selected: [String], marketSkills: [String] = []) {
+        let sources: Set<String> = ["user", "managed", "bundled", "plugin"]
+        available = Set(commands.compactMap { command in
+            guard !command.hidden, sources.contains(command.source), !command.name.hasPrefix("market:"),
+                  PersonalBotProfile.validSkillName(command.name),
+                  command.sourceNameCodeUnits.map({ command.name.utf16.elementsEqual($0) }) ?? true
+            else { return nil }
+            return command.name
+        }).union(marketSkills)
+        names = available.union(selected).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+    }
+}

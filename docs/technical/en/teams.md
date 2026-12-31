@@ -109,7 +109,7 @@ In an enabled channel, ask a participating Bot for a table. Only the team owner 
 
 In a group or channel, a Bot that is working on your request can hand part of it to another Bot that takes part in the same chat. It does this as a step of its own work, not because its text contains an @. It either waits for the other Bot’s answer and goes on with it, or lets the other Bot answer in the chat itself.
 
-Both Bots have to agree. The Bot that is asked publishes whom it takes requests from: no Bot (the default), any Bot of the team, or only the Bots its maintainer lists. The Bot that asks publishes the Bots it may ask, with a daily limit. This is set only on the publishing Mac, as described under Personal and shared Bots. Everyone else reads it, without changing it, in the Bot directory and in a Bot’s details as “Accepts delegation from” and “May delegate to”.
+Both Bots have to agree. The Bot that is asked publishes whom it takes requests from: no Bot (the default), any Bot of the team, or only the Bots its maintainer lists. The Bot that asks publishes the Bots it may ask, with a daily limit. Maintainers set these choices on the device that hosts each Bot. On mobile, open the local Bot and choose Team sharing. Everyone else reads it, without changing it, in the Bot directory and in a Bot’s details as “Accepts delegation from” and “May delegate to”.
 
 Your own rights apply. The other Bot works for you, the person who sent the message: you must be allowed to use it, exactly as if you had written to it yourself, and it uses only what has been shared with it, never what the first Bot may use.
 
@@ -126,7 +126,7 @@ Your own rights apply. The other Bot works for you, the person who sent the mess
 
 ## View Bots shared with your team
 
-On Desktop or Web, open the team’s details, choose Bots and select a Bot. Its details show its availability, maintainer, shared resources and limits. If you have access and the host is available, choose Message Bot to start a chat.
+Open the team’s details, choose Bots and select a Bot. Its details show its availability, maintainer, shared resources and limits. If you have access and the host is available, choose Message Bot to start a chat.
 
 - [Other ways to share a Bot](bots.md#audience)
 

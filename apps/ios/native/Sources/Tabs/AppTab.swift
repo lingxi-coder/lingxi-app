@@ -85,6 +85,25 @@ final class TabCoordinator {
     var depth: [AppTab: Int] = [:]
     /// Set by deep links and push routes; `BotsTab` consumes it and sets it back to nil.
     var botsRequest: BotsRequest?
+    var personalBotProposal: PersonalBotProposal?
+    var marketBotInstall: PersonalBotMarketInstall?
+
+    func reviewMarketBot(_ install: PersonalBotMarketInstall) {
+        guard selected.mode != nil else { return }
+        botsRequest = nil
+        personalBotProposal = nil
+        marketBotInstall = install
+        select(.bots)
+    }
+
+    func reviewPersonalBot(_ proposal: PersonalBotProposal) {
+        guard selected.mode != nil else { return }
+        botsRequest = nil
+        marketBotInstall = nil
+        personalBotProposal = proposal
+        select(.bots)
+    }
+
     var teamsFromMessages = false
     var teamsHomeRequested = false
     /// A join link prefills the form. Joining still requires confirmation.

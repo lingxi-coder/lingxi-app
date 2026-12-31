@@ -66,7 +66,7 @@ internal fun PlanAwareText(markdown: String, onOpenLink: (String) -> Unit = {}, 
     val parts = remember(markdown) { planTextParts(markdown) }
     parts.forEach { part ->
         if (part.plan) PlanDocumentCard(part.text, part.writing, onOpenLink, streamId)
-        else AIText(part.text, onOpenLink = onOpenLink, streamId = streamId)
+        else AIText(part.text, onOpenLink = onOpenLink, streamId = streamId, allowBotProposals = streamId == null)
     }
 }
 

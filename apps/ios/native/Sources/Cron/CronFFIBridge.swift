@@ -155,6 +155,9 @@ final class FfiCronOwnerAdmission: MobileCronOwnerAdmission, @unchecked Sendable
                 sessionScopeKey: candidate.sessionScopeKey, sessionTranscriptPath: candidate.sessionTranscriptPath)
             guard gate.ownerCatalogIsCurrent?() ?? true,
                   cronCandidateMatchesTask(owner, task: task), prepare(owner, scope, task),
+                  // A scheduled write reloads device-wide model and permission defaults in
+                  // retained readers. Defer just this Bot UUID via the SDK's busy retry.
+                  scope.personalBotProjectID == nil || gate.allowsUnclaimedReservation(sessionID: owner.sessionId),
                   gate.begin(sessionID: owner.sessionId, token: token) else { return false }
             reservedCandidate = owner
             return true

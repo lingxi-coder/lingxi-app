@@ -347,6 +347,47 @@ class TabShellStateTest {
     // --- requests ---------------------------------------------------------------------------
 
     @Test
+    fun aPersonalBotLaunchStaysLocalAndBackReturnsToTheBot() {
+        val state = TabShellState(AppTab.Bots)
+        assertFalse(state.remoteBotsSelected)
+        state.requestPersonalBot("bot")
+        val create = state.personalBotRequest!!
+        assertNull(create.sessionId)
+        assertFalse(create.schedule)
+        state.requestPersonalBot("bot", "thread")
+        state.onPersonalBotRequestHandled(create.id)
+        assertEquals("thread", state.personalBotRequest!!.sessionId)
+        state.showConversation(SessionMode.Code)
+        assertNull(state.personalBotRequest)
+        assertEquals(AppTab.Code, state.selected)
+        state.leaveConversation()
+        assertEquals(AppTab.Bots, state.selected)
+        state.requestPersonalBot("bot", schedule = true)
+        assertTrue(state.personalBotRequest!!.schedule)
+        state.openProject("bot")
+        assertNull(state.personalBotRequest)
+        assertEquals(AppTab.Code, state.selected)
+        assertEquals("bot", state.projectOn(AppTab.Code))
+    }
+
+    @Test
+    fun aRemoteLinkSupersedesLocalNavigationAndRestoresOnlyThePane() {
+        val state = TabShellState(AppTab.Bots)
+        state.requestPersonalBot("bot")
+        state.requestBots("host", "thread")
+        assertTrue(state.remoteBotsSelected)
+        assertNull(state.personalBotRequest)
+        state.requestPersonalBot("stale")
+        assertNull(state.personalBotRequest)
+        val restored = TabShellState.Saver.restore(with(TabShellState.Saver) { SaverScope { true }.save(state) }!!)!!
+        assertTrue(restored.remoteBotsSelected)
+        assertNull(restored.botsRequest)
+        state.openDeviceBots()
+        assertFalse(state.remoteBotsSelected)
+        assertNull(state.botsRequest)
+    }
+
+    @Test
     fun aBotsRequestSelectsBotsAndIsConsumedOnce() {
         val state = TabShellState()
 
@@ -428,7 +469,7 @@ class TabShellStateTest {
 
         // Only tab navigation is saved (D8: a pending friend link lives in memory only).
         val saved = with(TabShellState.Saver) { SaverScope { true }.save(state) }.toString()
-        assertEquals("[friends, , , chat, , , , ]", saved)
+        assertEquals("[friends, , , chat, , , , , false]", saved)
         assertFalse(saved.contains("aB0_"))
     }
 

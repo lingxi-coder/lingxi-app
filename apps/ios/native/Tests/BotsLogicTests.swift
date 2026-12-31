@@ -2,6 +2,129 @@ import XCTest
 @testable import LingxiCode
 
 final class BotsLogicTests: XCTestCase {
+    func testPersonalBotSkillsHidePrivateAndHiddenCommandsAndKeepExistingSelections() {
+        func command(_ name: String, _ source: String, hidden: Bool = false) -> ConversationSlashCommand {
+            ConversationSlashCommand(name: name, description: "", aliases: [], argumentHint: nil,
+                                     menuDescription: nil, source: source, hidden: hidden)
+        }
+        var lossy = command("�", "user")
+        lossy.sourceNameCodeUnits = [0xd800]
+        let skills = PersonalBotSkills(commands: [
+            command("public", "user"), command("deployment", "managed"), command("installed", "bundled"),
+            command("vendor:hello", "plugin"), command("public", "plugin"), command("builtin", "builtin"),
+            command("private", "project"), command("secret", "managed", hidden: true), command("two words", "user"), lossy
+        ], selected: ["public", "no-longer-installed"])
+        XCTAssertEqual(skills.available, ["public", "deployment", "installed", "vendor:hello"])
+        XCTAssertEqual(Set(skills.names), skills.available.union(["no-longer-installed"]))
+        XCTAssertEqual(skills.names.count, 5)
+        let market = PersonalBotSkills(commands: [command("market:other", "plugin"), command("private", "project")],
+                                       selected: [], marketSkills: ["market:mine"])
+        XCTAssertEqual(market.names, ["market:mine"])
+    }
+
+    func testPersonalBotSkillNamesDistinguishDefaultFromNoSkills() throws {
+        let form = PersonalBotProfile()
+        let encoded = try JSONEncoder().encode(form)
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        XCTAssertNil(json["skillNames"])
+        XCTAssertNil(try JSONDecoder().decode(PersonalBotProfile.self, from: encoded).skillNames)
+        json["skillNames"] = NSNull()
+        let invalid = try JSONSerialization.data(withJSONObject: json)
+        XCTAssertThrowsError(try JSONDecoder().decode(PersonalBotProfile.self, from: invalid))
+        for names in [[], ["vendor:hello"], [String(repeating: "🌙", count: 128)], (0..<128).map(String.init)] {
+            let chosen = PersonalBotProfile(skillNames: names)
+            XCTAssertNil(chosen.validationError(name: "Writer"))
+            let data = try JSONEncoder().encode(chosen)
+            XCTAssertEqual(try JSONDecoder().decode(PersonalBotProfile.self, from: data).skillNames, names)
+        }
+        for invalid in [[""], [" leading"], ["trailing "], ["line\nfeed"], ["a\u{007f}"], ["a\0b"], ["a　b"],
+                        ["a", "a"], [String(repeating: "🌙", count: 129)], (0...128).map(String.init)] {
+            XCTAssertNotNil(PersonalBotProfile(skillNames: invalid).validationError(name: "Writer"))
+        }
+    }
+
+    @MainActor
+    func testPersonalBotProposalRequiresOptInAndAClosedFence() throws {
+        let json = #"{"schemaVersion":1,"name":"  Writer ","description":" Edit prose  ","persona":" Keep the voice.\n"}"#
+        let proposal = try XCTUnwrap(PersonalBotProposal.parse(json))
+        XCTAssertEqual(proposal.name, "Writer")
+        XCTAssertEqual(proposal.profile, PersonalBotProfile(description: "Edit prose", persona: " Keep the voice.\n"))
+        let open = "```lingxi-bot\n" + json
+        let closed = open + "\n```"
+        let fallback = [MDBlock.code(json, lang: "lingxi-bot")]
+        XCTAssertEqual(AIText.parseBlocks(closed), fallback)
+        XCTAssertEqual(AIText.parseBlocks(open, botProposals: true), fallback)
+        XCTAssertEqual(AIText.parseBlocks(closed, botProposals: true), [.botProposal(proposal, source: json)])
+        XCTAssertEqual(AIText.parseBlocks("```json\n" + json + "\n```", botProposals: true), [.code(json, lang: "json")])
+        XCTAssertEqual(AIText.parseBlocks("```lingxi-bot\n{}\n```", botProposals: true), [.code("{}", lang: "lingxi-bot")])
+    }
+
+    func testPersonalBotProposalRejectsAccessSettingsAndMalformedText() throws {
+        let valid: [String: Any] = ["schemaVersion": 1, "name": "Planner", "description": "Travel", "persona": "Help"]
+        func parse(_ changes: [String: Any]) throws -> PersonalBotProposal? {
+            let value = valid.merging(changes) { _, new in new }
+            return PersonalBotProposal.parse(String(decoding: try JSONSerialization.data(withJSONObject: value), as: UTF8.self))
+        }
+        for key in ["permissionMode", "workspaces", "model", "memory", "skillNames", "market", "remote", "acceptFrom", "other"] {
+            XCTAssertNil(try parse([key: "untrusted"]))
+        }
+        for version: Any in [true, 2, "1", 1.5] { XCTAssertNil(try parse(["schemaVersion": version])) }
+        XCTAssertNil(try parse(["name": "bad\nname"]))
+        XCTAssertNil(try parse(["name": String(repeating: "🌙", count: 41)]))
+        XCTAssertNil(try parse(["description": String(repeating: "a", count: 501)]))
+        XCTAssertNil(try parse(["description": NSNull()]))
+        XCTAssertNil(try parse(["persona": "  \n "]))
+        XCTAssertNil(try parse(["persona": "bad\0text"]))
+        XCTAssertNil(try parse(["persona": String(repeating: "中", count: 65536 / 3 + 1)]))
+        XCTAssertNotNil(try parse(["persona": String(repeating: "a", count: 65536)]))
+        let source = #"{"schemaVersion":1,"name":"A","description":"","persona":"B"}"#
+        for invalid in ["null", "[]", "{}", source + source, source.dropLast() + ",}", source + String(repeating: " ", count: 100_000)] {
+            XCTAssertNil(PersonalBotProposal.parse(invalid))
+        }
+    }
+
+    @MainActor
+    func testPersonalBotListUsesRecentActivityAndOnlySearchesVisibleOwnedHistory() {
+        func session(_ title: String, _ at: Double, count: Int = 1, archived: Bool = false) -> ProjectSessionSummary {
+            let id = UUID().uuidString.lowercased()
+            return ProjectSessionSummary(sessionId: id, title: title, messageCount: count,
+                                         relativeTime: "", updatedAt: Date(timeIntervalSince1970: at),
+                                         isArchived: archived, transcriptPath: "/transcripts/\(id).jsonl")
+        }
+        func project(_ name: String, created: Double, sessions: [ProjectSessionSummary], bot: Bool = true) -> ProjectSnapshot {
+            let id = UUID().uuidString.lowercased()
+            let date = Date(timeIntervalSince1970: created)
+            let path = "/projects/\(id)/workspace"
+            var record = ProjectRecord(id: id, name: name, storageKind: .internal, createdAt: date,
+                                       updatedAt: date, directory: path)
+            if bot { record.personalBot = PersonalBotProfile(description: "Travel", persona: "Private persona") }
+            let workspace = ProjectWorkspace(projectId: id, hostURL: URL(fileURLWithPath: path), guestPath: path)
+            return ProjectSnapshot(record: record, workspace: workspace, sessions: sessions)
+        }
+        let shared = session("Conflicting", 500)
+        var broken = session("Missing transcript", 600)
+        broken.transcriptPath = "relative.jsonl"
+        var chat = session("First", 2)
+        chat.mode = .chat
+        let planner = project("Planner", created: 1, sessions: [
+            session("Archived", 400, archived: true), session("New Conversation", 300, count: 0),
+            shared, broken, chat, session("Itinerary", 4)
+        ])
+        let projects = [project("Ordinary", created: 9, sessions: [], bot: false),
+                        project("Old", created: 3, sessions: []), planner, project("New", created: 5, sessions: [])]
+        let index = SessionCatalogOwnership.ListingIndex(projects: projects, globalSessions: [shared], claims: [:])
+        let rows = PersonalBotRow.list(projects, index: index)
+        XCTAssertEqual(rows.map(\.project.record.name), ["New", "Planner", "Old"])
+        XCTAssertEqual(rows.first { $0.id == planner.id }?.chats.map(\.title), ["Itinerary", "First"])
+        XCTAssertEqual(rows.filter { $0.matches("  itinerary  ") }.map(\.id), [planner.id])
+        XCTAssertEqual(rows.filter { $0.matches("Plan") }.map(\.id), [planner.id])
+        XCTAssertTrue(rows.allSatisfy { $0.matches("travel") })
+        for term in ["Archived", "Conflicting", "New Conversation", "Private persona", "Missing transcript"] {
+            XCTAssertFalse(rows.contains { $0.matches(term) })
+        }
+        XCTAssertTrue(PersonalBotRow.list(projects, index: nil).isEmpty)
+    }
+
     func testBotSearchLooksBeyondFirstFiveAndPreservesExpansion() {
         let chats = (1...7).map { BotsChat(id: "c\($0)", title: $0 == 7 ? "Weekly REVIEW" : "Chat \($0)") }
         let bots = [BotsItem(id: "b", name: "Planner", chats: chats), BotsItem(id: "x")]

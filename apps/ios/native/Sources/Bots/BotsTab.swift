@@ -1,23 +1,642 @@
 import SwiftUI
+import FirebaseAuth
 
-/// Computers, their live or last-known Bots, and remote conversations. The manager and its
-/// uid-scoped snapshots belong to the app root; signed-out users can jump to Settings/Account.
+/// Route all local conversation launches through the same owner checks as Code.
+struct PersonalBotActions {
+    let newChat: @MainActor (ProjectSnapshot) -> Void
+    let openChat: @MainActor (ProjectSnapshot, ProjectSessionSummary) -> Void
+    let openProject: @MainActor (ProjectSnapshot) -> Void
+    var openSchedule: (@MainActor (ProjectSnapshot) -> Void)? = nil
+    var localBotTurn: (@MainActor (String, String, String) async throws -> String)? = nil
+    let presentation: SessionListPresentation
+}
+
+typealias PersonalBotReview = @MainActor (PersonalBotProposal) -> Void
+
+extension EnvironmentValues {
+    @Entry var personalBotActions: PersonalBotActions? = nil
+    @Entry var reviewPersonalBot: PersonalBotReview? = nil
+    @Entry var offersBotProposals = false
+}
+
 struct BotsTab: View {
     @Environment(AppNavigationModel.self) private var navigation
+    @Environment(TabCoordinator.self) private var tabs
+    @SceneStorage("bots.showingRemote") private var showingRemote = false
+    @State private var selectedID: String?
+    @State private var editor: PersonalBotDraft?
+    @State private var search = ""
 
     var body: some View {
-        #if canImport(harness_runtimeFFI)
-        RemoteControlView(openAccount: { navigation.showSettings(.account, origin: .bots) })
-        #else
-        NavigationStack {
-            ContentUnavailableView {
-                Label(AppTab.bots.title, systemImage: "desktopcomputer")
-            } description: {
-                Text("chat_engine_unavailable")
+        Group {
+            if showingRemote {
+                CommunityTerms(onDecline: {
+                    tabs.botsRequest = nil
+                    showingRemote = false
+                }) {
+                    #if canImport(harness_runtimeFFI)
+                    RemoteControlView(showingRemote: $showingRemote,
+                        openAccount: { navigation.showSettings(.account, origin: .bots) })
+                    #else
+                    NavigationStack {
+                        ContentUnavailableView("chat_engine_unavailable", systemImage: "desktopcomputer")
+                            .safeAreaInset(edge: .top) { BotsSourcePicker(showingRemote: $showingRemote) }
+                            .navigationTitle(AppTab.bots.title)
+                            .mainDrawerToolbar(.bots)
+                    }
+                    #endif
+                }
+            } else {
+                PersonalBotsView(showingRemote: $showingRemote, selectedID: $selectedID, search: $search,
+                                 edit: { editor = PersonalBotDraft(expected: $0) })
             }
-            .navigationTitle(AppTab.bots.title)
-            .mainDrawerToolbar(.bots)
         }
-        #endif
+        .onChange(of: tabs.botsRequest, initial: true) { _, _ in followPendingRequest() }
+        .onChange(of: tabs.marketBotInstall) { _, _ in followPendingRequest() }
+        .onChange(of: tabs.personalBotProposal) { _, _ in followPendingRequest() }
+        .onChange(of: showingRemote) { _, remote in
+            if !remote { tabs.botsRequest = nil }
+        }
+        .sheet(item: $editor, onDismiss: followPendingRequest) { draft in
+            PersonalBotEditor(initial: draft) { saved in
+                search = ""
+                selectedID = saved.id
+            }
+        }
+    }
+
+    // A link arriving during editing waits until the owner saves or discards.
+    private func followPendingRequest() {
+        guard editor == nil else { return }
+        if tabs.botsRequest != nil {
+            showingRemote = true
+        } else if let installation = tabs.marketBotInstall {
+            tabs.marketBotInstall = nil
+            guard installation.isAuthorized else { return }
+            showingRemote = false
+            editor = PersonalBotDraft(installation: installation)
+        } else if let proposal = tabs.personalBotProposal {
+            tabs.personalBotProposal = nil
+            showingRemote = false
+            editor = PersonalBotDraft(proposal: proposal)
+        }
+    }
+}
+
+struct BotsSourcePicker: View {
+    @Binding var showingRemote: Bool
+
+    var body: some View {
+        Picker("local_bot_title", selection: $showingRemote) {
+            Text("project_storage_local").tag(false)
+            Text("drawer_remote_controllers").tag(true)
+        }
+        .pickerStyle(.segmented)
+        .padding(.horizontal)
+        .padding(.vertical, 8)
+        .accessibilityIdentifier("bots.source")
+    }
+}
+
+private struct PersonalBotsView: View {
+    @Environment(ProjectStore.self) private var store
+    @Environment(\.personalBotActions) private var actions
+    @Environment(TabCoordinator.self) private var tabs
+    @Environment(\.isWideLayout) private var wide
+    @Binding var showingRemote: Bool
+    @Binding var selectedID: String?
+    @Binding var search: String
+    let edit: (ProjectRecord?) -> Void
+
+    var body: some View {
+        let index = store.sessionListingIndex()
+        let bots = PersonalBotRow.list(store.projects, index: index, presentation: actions?.presentation)
+        Group {
+            if wide {
+                HStack(spacing: 0) {
+                    NavigationStack { directory(bots, ready: index != nil) }.frame(width: 360)
+                    Divider()
+                    NavigationStack { detail(selectedID, in: bots) }
+                        .frame(maxWidth: .infinity)
+                }
+            } else {
+                NavigationStack {
+                    directory(bots, ready: index != nil)
+                        .navigationDestination(item: $selectedID) { id in detail(id, in: bots) }
+                }
+            }
+        }
+        .onChange(of: tabs.popToRootRequests[.bots]) { _, _ in selectedID = nil }
+        .onChange(of: wide || selectedID == nil, initial: true) { _, root in
+            tabs.reportDepth(.bots, root ? 0 : 1)
+        }
+    }
+
+    @ViewBuilder private func detail(_ id: String?, in bots: [PersonalBotRow]) -> some View {
+        if let bot = bots.first(where: { $0.id == id }) {
+            PersonalBotDetail(bot: bot, edit: { edit(bot.project.record) }, removed: {
+                if selectedID == bot.id { selectedID = nil }
+            })
+            .id(bot.id)
+        } else {
+            ContentUnavailableView("local_bot_title", systemImage: "bubble.left.and.bubble.right")
+        }
+    }
+
+    private func directory(_ bots: [PersonalBotRow], ready: Bool) -> some View {
+        let visible = bots.filter { $0.matches(search) }
+        return ScrollViewReader { proxy in
+            Group {
+                if store.loading && bots.isEmpty {
+                    ProgressView("project_loading_message")
+                } else if !ready {
+                    ContentUnavailableView {
+                        Label("local_bot_loading_error", systemImage: "exclamationmark.triangle")
+                    } actions: {
+                        Button("common_retry", action: store.reload)
+                    }
+                } else if bots.isEmpty {
+                    ContentUnavailableView {
+                        Label("local_bot_empty", systemImage: "person.crop.square")
+                    } description: {
+                        Text("local_bot_empty_body")
+                    } actions: {
+                        Button("local_bot_new") { edit(nil) }
+                            .accentButtonStyle()
+                            .accessibilityIdentifier("bots.local.first")
+                    }
+                } else {
+                    List(visible) { bot in
+                        Button { selectedID = bot.id } label: {
+                            HStack(spacing: 12) {
+                                AgentAvatar(agentID: bot.id, size: 40)
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(bot.project.record.name).font(.body.weight(.semibold)).lineLimit(2)
+                                    if !bot.profile.description.isEmpty {
+                                        Text(bot.profile.description).font(.subheadline)
+                                            .foregroundStyle(.secondary).lineLimit(2)
+                                    }
+                                    PersonalBotActivity(status: bot.status, date: bot.chats.first?.updatedAt)
+                                }
+                                Spacer(minLength: 0)
+                                if !wide {
+                                    Image(systemName: "chevron.right").font(.caption.weight(.semibold))
+                                        .foregroundStyle(.tertiary).accessibilityHidden(true)
+                                }
+                            }
+                            .padding(.vertical, 4)
+                            .contentShape(.rect)
+                        }
+                        .buttonStyle(.plain)
+                        .listRowBackground(wide && selectedID == bot.id ? Color.accentColor.opacity(0.12) : nil)
+                        .accessibilityIdentifier("bots.local.row.\(bot.id)")
+                    }
+                    .listStyle(.plain)
+                    .overlay {
+                        if visible.isEmpty {
+                            ContentUnavailableView("local_bot_no_results", systemImage: "magnifyingglass")
+                        }
+                    }
+                    .searchable(text: $search, prompt: Text("mobile_bots_search"))
+                    .onChange(of: tabs.scrollToTopRequests[.bots]) { _, _ in
+                        if let first = visible.first { proxy.scrollTo(first.id, anchor: .top) }
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .safeAreaInset(edge: .top, spacing: 0) { BotsSourcePicker(showingRemote: $showingRemote) }
+            .navigationTitle(AppTab.bots.title)
+            .mainDrawerToolbar(.bots, titleDisplayMode: .inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("local_bot_new", systemImage: "plus") { edit(nil) }
+                        .disabled(!ready || store.loading)
+                        .accessibilityIdentifier("bots.local.new")
+                }
+            }
+        }
+    }
+}
+
+private struct PersonalBotActivity: View {
+    let status: RecentStatus
+    let date: Date?
+
+    var body: some View {
+        Group {
+            switch status {
+            case .idle:
+                if let date { Text(date, format: .relative(presentation: .named)).foregroundStyle(.secondary) }
+                else { Text("remote_bot_no_chats").foregroundStyle(.secondary) }
+            case .running: Text("chat_status_running").foregroundStyle(Color.accentColor)
+            case .awaitingConfirmation: Text("drawer_status_awaiting").foregroundStyle(.orange)
+            }
+        }
+        .font(.caption)
+    }
+}
+
+private struct PersonalBotDetail: View {
+    @Environment(ProjectStore.self) private var store
+    @Environment(\.personalBotActions) private var actions
+    let bot: PersonalBotRow
+    let edit: () -> Void
+    let removed: () -> Void
+    @State private var removal: ProjectRecord?
+    @State private var removing = false
+    @State private var errorMessage: String?
+
+    var body: some View {
+        List {
+            Section {
+                HStack(spacing: 12) {
+                    AgentAvatar(agentID: bot.id, size: 56)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(bot.project.record.name).font(.headline)
+                        if !bot.profile.description.isEmpty {
+                            Text(bot.profile.description).font(.subheadline).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                if let actions {
+                    Button { actions.newChat(bot.project) } label: {
+                        Label("remote_bot_new_chat", systemImage: "square.and.pencil")
+                    }
+                    .accessibilityIdentifier("bots.local.newChat")
+                    Button { actions.openProject(bot.project) } label: {
+                        Label("local_bot_workspace", systemImage: "folder")
+                    }
+                    .accessibilityIdentifier("bots.local.project")
+                    if let openSchedule = actions.openSchedule {
+                        Button { openSchedule(bot.project) } label: {
+                            Label("local_bot_schedule", systemImage: "clock")
+                        }
+                        .accessibilityIdentifier("bots.local.schedule")
+                    }
+                }
+            }
+            Section {
+                PersonalBotDelegationAction(bot: bot)
+                PersonalBotTeamAction(bot: bot)
+                PersonalBotMarketAction(bot: bot)
+            }
+            if let market = bot.profile.market {
+                PersonalBotMarketDetails(info: market)
+            }
+            Section("local_bot_chats") {
+                if bot.chats.isEmpty { Text("remote_bot_no_chats").foregroundStyle(.secondary) }
+                ForEach(bot.chats) { chat in
+                    Button { actions?.openChat(bot.project, chat) } label: {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(chat.title.isEmpty ? String(localized: "remote_untitled") : chat.title)
+                                .foregroundStyle(.primary).lineLimit(2)
+                            PersonalBotActivity(status: bot.statuses[chat.id] ?? .idle, date: chat.updatedAt)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(actions == nil)
+                    .accessibilityIdentifier("bots.local.chat.\(chat.id)")
+                }
+            }
+            Section {
+                if let errorMessage { Text(errorMessage).foregroundStyle(.red) }
+                Button("local_bot_remove", role: .destructive) { removal = bot.project.record }
+                    .accessibilityIdentifier("bots.local.remove")
+                    .confirmationDialog("local_bot_remove", isPresented: Binding(
+                        get: { removal != nil }, set: { if !$0 { removal = nil } }
+                    ), titleVisibility: .visible, presenting: removal) { expected in
+                        Button("common_delete", role: .destructive) { remove(expected) }
+                        Button("common_cancel", role: .cancel) {}
+                    } message: { expected in
+                        if expected.personalBot?.market != nil {
+                            Text(String(localized: "local_bot_remove_body") + "\n" + String(localized: "local_bot_market_remove_hint"))
+                        } else {
+                            Text("local_bot_remove_body")
+                        }
+                    }
+            }
+        }
+        .navigationTitle(bot.project.record.name)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button("local_bot_edit", systemImage: "pencil", action: edit)
+                    .disabled(removing)
+                    .accessibilityIdentifier("bots.local.edit")
+            }
+        }
+        .disabled(removing)
+    }
+
+    private func remove(_ expected: ProjectRecord) {
+        guard !removing else { return }
+        removing = true
+        Task {
+            defer { removing = false }
+            do {
+                try await store.removePersonalBot(expected: expected)
+                removed()
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+        }
+    }
+}
+
+private struct PersonalBotDraft: Identifiable {
+    let id = UUID()
+    let expected: ProjectRecord?
+    var name: String
+    var profile: PersonalBotProfile
+
+    var installation: PersonalBotMarketInstall?
+
+    init(installation: PersonalBotMarketInstall) {
+        expected = nil
+        self.installation = installation
+        name = installation.name
+        profile = installation.profile
+    }
+
+    init(proposal: PersonalBotProposal) {
+        expected = nil
+        name = proposal.name
+        profile = proposal.profile
+    }
+
+    init(expected: ProjectRecord?) {
+        self.expected = expected
+        name = expected?.name ?? ""
+        profile = expected?.personalBot ?? PersonalBotProfile()
+    }
+}
+
+private struct PersonalBotEditor: View {
+    @Environment(ProjectStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+    let initial: PersonalBotDraft
+    let saved: (ProjectSnapshot) -> Void
+    @State private var draft: PersonalBotDraft
+    @State private var saving = false
+    @State private var confirmingDiscard = false
+    @State private var attempted = false
+    @State private var errorMessage: String?
+
+    init(initial: PersonalBotDraft, saved: @escaping (ProjectSnapshot) -> Void) {
+        self.initial = initial
+        self.saved = saved
+        _draft = State(initialValue: initial)
+    }
+
+    private var dirty: Bool {
+        draft.name != initial.name || draft.profile != initial.profile
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("teams_settings_channel_name", text: $draft.name)
+                        .accessibilityIdentifier("bots.local.name")
+                    TextField("teams_settings_channel_description", text: $draft.profile.description, axis: .vertical)
+                        .lineLimit(2...5)
+                        .accessibilityIdentifier("bots.local.description")
+                }
+                Section("local_bot_persona") {
+                    TextField("local_bot_persona", text: $draft.profile.persona, axis: .vertical)
+                        .lineLimit(4...12)
+                        .accessibilityIdentifier("bots.local.persona")
+                }
+                if let info = draft.profile.market, !info.resources.isEmpty {
+                    PersonalBotMarketBindings(profile: $draft.profile)
+                }
+                Section("local_bot_memory") {
+                    TextField("local_bot_memory", text: $draft.profile.memory, axis: .vertical)
+                        .lineLimit(3...10)
+                        .accessibilityIdentifier("bots.local.memory")
+                }
+                Section {
+                    NavigationLink {
+                        PersonalBotModelPicker(selection: $draft.profile.model)
+                    } label: {
+                        LabeledContent("session_details_model") {
+                            if draft.profile.model.isEmpty { Text("settings_provider_default_model") }
+                            else { Text(draft.profile.model).lineLimit(2) }
+                        }
+                    }
+                    NavigationLink {
+                        PersonalBotSkillPicker(selection: $draft.profile.skillNames,
+                                               marketSkills: draft.profile.market?.skills.map(\.command) ?? [])
+                    } label: {
+                        LabeledContent("local_bot_skills") {
+                            if let names = draft.profile.skillNames { Text(names.count, format: .number) }
+                            else { Text("local_bot_skills_all") }
+                        }
+                    }
+                    .accessibilityIdentifier("bots.local.skills")
+                    Picker("settings_permission_mode_title", selection: $draft.profile.permissionMode) {
+                        ForEach(["default", "auto", "acceptEdits"], id: \.self) { mode in
+                            Text(ModelDetailFormat.permissionModeLabel(mode)).tag(mode)
+                        }
+                    }
+                } footer: {
+                    VStack(alignment: .leading, spacing: 6) {
+                        switch draft.profile.permissionMode {
+                        case "auto": Text("settings_permission_mode_auto_detail")
+                        case "acceptEdits": Text("settings_permission_mode_accept_edits_detail")
+                        default: Text("settings_permission_mode_default_detail")
+                        }
+                        Text("local_bot_apply_hint")
+                    }
+                }
+            }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if attempted, let failure = draft.profile.validationError(name: draft.name) ?? errorMessage {
+                    Text(failure).font(.callout).foregroundStyle(.red)
+                        .padding().frame(maxWidth: .infinity, alignment: .leading)
+                        .background(.regularMaterial)
+                }
+            }
+            .disabled(saving)
+            .navigationTitle(initial.expected == nil ? Text("local_bot_new") : Text("local_bot_edit"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("common_cancel") {
+                        if dirty { confirmingDiscard = true } else { dismiss() }
+                    }
+                    .disabled(saving)
+                    .accessibilityIdentifier("bots.local.cancel")
+                    .confirmationDialog("connect_discard_action", isPresented: $confirmingDiscard, titleVisibility: .visible) {
+                        Button("cron_discard", role: .destructive) { dismiss() }
+                        Button("cron_keep_editing", role: .cancel) {}
+                    } message: { Text("local_bot_discard_body") }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(action: save) {
+                        if initial.installation != nil { Text("local_bot_market_install") }
+                        else { Text("common_save") }
+                    }
+                        .disabled(saving || (initial.expected != nil && !dirty))
+                        .accessibilityIdentifier("bots.local.save")
+                }
+            }
+        }
+        .interactiveDismissDisabled(dirty || saving)
+        .onChange(of: FirebaseAccount.shared.connectOwner, initial: true) { _, _ in
+            if initial.installation?.isAuthorized == false { dismiss() }
+        }
+        .onChange(of: SafetyConsent.shared.revocation) { _, _ in
+            if initial.installation?.isAuthorized == false { dismiss() }
+        }
+    }
+
+    private func save() {
+        attempted = true
+        guard !saving, draft.profile.validationError(name: draft.name) == nil else { return }
+        saving = true
+        errorMessage = nil
+        Task {
+            defer { saving = false }
+            do {
+                let project: ProjectSnapshot
+                if let expected = initial.expected {
+                    project = try await store.updatePersonalBot(expected: expected, name: draft.name, profile: draft.profile)
+                } else {
+                    if let installation = initial.installation, !installation.isAuthorized {
+                        errorMessage = String(localized: "local_bot_market_changed")
+                        return
+                    }
+                    project = try await store.createPersonalBot(name: draft.name, profile: draft.profile,
+                                                                marketFiles: initial.installation?.materials)
+                    guard initial.installation?.isAuthorized != false else { return }
+                }
+                saved(project)
+                dismiss()
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+        }
+    }
+}
+
+private struct PersonalBotModelPicker: View {
+    @EnvironmentObject private var conversation: ConversationModel
+    @Environment(\.dismiss) private var dismiss
+    @Binding var selection: String
+    @State private var query = ""
+
+    var body: some View {
+        let projected = ProviderAccountRepository.shared.snapshot.modelAvailability.map {
+            "\($0.executionBindingId)/\($0.modelId)"
+        }
+        let models = ProviderRepository.shared.pickerModels(conversation.availableModels + projected)
+        let shown = ModelDisplay.filter(models.visible, matching: query, detailsByReference: conversation.availableModelDetails)
+        let sections = ModelDisplay.pickerSections(for: shown, detailsByReference: conversation.availableModelDetails,
+                                                    eligibleReferences: models.eligible)
+        List {
+            if query.isEmpty {
+                option(String(localized: "settings_provider_default_model"), reference: "")
+            } else if sections.isEmpty {
+                Text("composer_no_matching_models").foregroundStyle(.secondary)
+            }
+            ForEach(sections) { section in
+                Section(section.name) {
+                    ForEach(section.models) { model in
+                        option(model.name, reference: model.reference)
+                            .disabled(!models.eligible.contains(model.reference))
+                    }
+                }
+            }
+        }
+        .navigationTitle("session_details_model")
+        .searchable(text: $query, prompt: Text("composer_search_models_placeholder"))
+    }
+
+    private func option(_ label: String, reference: String) -> some View {
+        Button {
+            selection = reference
+            dismiss()
+        } label: {
+            HStack {
+                Text(label)
+                Spacer()
+                if selection == reference { Image(systemName: "checkmark").foregroundStyle(Color.accentColor) }
+            }
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selection == reference ? .isSelected : [])
+    }
+}
+
+private struct PersonalBotSkillPicker: View {
+    @EnvironmentObject private var conversation: ConversationModel
+    @Binding var selection: [String]?
+    let marketSkills: [String]
+    @State private var previousSelection: [String] = []
+    @State private var search = ""
+
+    var body: some View {
+        let selected = selection ?? []
+        let skills = PersonalBotSkills(commands: conversation.slashCommands, selected: selected, marketSkills: marketSkills)
+        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        let visible = skills.names.filter { query.isEmpty || $0.localizedStandardContains(query) }
+        List {
+            Section {
+                if marketSkills.isEmpty {
+                    Picker("local_bot_skills", selection: Binding(
+                        get: { selection != nil },
+                        set: { restricted in
+                            if let selection { previousSelection = selection }
+                            selection = restricted ? previousSelection : nil
+                        }
+                    )) {
+                        Text("local_bot_skills_all").tag(false)
+                        Text("local_bot_skills_selected").tag(true)
+                    }
+                    .pickerStyle(.inline)
+                    .labelsHidden()
+                } else {
+                    Text("local_bot_skills_selected")
+                }
+            } footer: { Text("local_bot_skills_hint") }
+
+            if selection != nil {
+                if !conversation.slashCommandsLoaded && skills.names.isEmpty {
+                    ProgressView()
+                } else if skills.names.isEmpty {
+                    Text("skills_empty_state").foregroundStyle(.secondary)
+                } else if visible.isEmpty {
+                    ContentUnavailableView.search(text: query)
+                } else {
+                    ForEach(visible, id: \.self) { name in
+                        let checked = selected.contains(name)
+                        Button {
+                            selection = checked ? selected.filter { $0 != name } : selected + [name]
+                        } label: {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(name)
+                                    if !skills.available.contains(name) {
+                                        Text("skills_unavailable").font(.caption).foregroundStyle(.secondary)
+                                    }
+                                }
+                                Spacer()
+                                if checked { Image(systemName: "checkmark").foregroundStyle(Color.accentColor) }
+                            }
+                            .contentShape(.rect)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityAddTraits(checked ? .isSelected : [])
+                        .disabled(!checked && selected.count >= PersonalBotProfile.maxSkills)
+                    }
+                }
+            }
+        }
+        .navigationTitle("local_bot_skills")
+        .searchable(text: $search)
     }
 }

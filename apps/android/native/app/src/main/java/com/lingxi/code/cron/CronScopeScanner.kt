@@ -8,7 +8,7 @@ import java.util.UUID
 import com.lingxi.code.project.MobileUserStorage
 
 /**
- * Discovers managed Project workspaces without parsing or exposing project.json.
+ * Discovers managed Project workspaces without exposing project.json.
  * A malformed, symlinked or escaped Project is ignored independently.
  */
 internal class CronScopeScanner(context: Context) {
@@ -30,7 +30,7 @@ internal class CronScopeScanner(context: Context) {
                 val canonicalDirectory = directory.canonicalFile
                 require(canonicalDirectory.parentFile == canonicalProjectsRoot)
                 val manifest = File(canonicalDirectory, "project.json")
-                require(manifest.isFile)
+                require(manifest.isFile && !Files.isSymbolicLink(manifest.toPath()))
                 val project = JSONObject(manifest.readText(Charsets.UTF_8))
                 require(project.getString("id") == directory.name)
                 val projectName = project.getString("name").trim().also { require(it.isNotEmpty()) }
@@ -45,6 +45,7 @@ internal class CronScopeScanner(context: Context) {
                     projectName = projectName,
                     workspacePath = canonicalWorkspace.path,
                     guestPath = "${directories.projectsGuestPath}/${directory.name}/workspace",
+                    personalBotProjectId = if (project.isNull("personalBot")) null else directory.name,
                 )
             }.getOrNull()
             if (scope != null) scopes += scope

@@ -96,10 +96,16 @@ pub use harness_runtime::mobile::{
 mod callbacks;
 mod configuration;
 mod host;
+#[cfg(feature = "uniffi")]
+#[path = "../../../../packages/mobile-ffi/src/hosted_bot.rs"]
+mod hosted_bot;
 mod linux_conversion;
 mod linux_runtime;
 #[cfg(feature = "uniffi")]
 mod local_apps;
+#[cfg(feature = "uniffi")]
+#[path = "../../../../packages/mobile-ffi/src/personal_bot.rs"]
+mod personal_bot;
 #[cfg(feature = "uniffi")]
 pub use local_apps::{
     build_android_local_app_service, configure_android_local_apps, MobileLocalAppError,

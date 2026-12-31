@@ -22,7 +22,7 @@ struct BotMarketHandoff: Codable, Equatable {
     var requestID: String = UUID().uuidString
     var instanceID: String? = nil
     var canRestart: Bool { intentID != nil && ["awaiting_desktop", "claimed", "replaced", "expired"].contains(stage) }
-    static func validID(_ value: String) -> Bool { value.range(of: "^[A-Za-z0-9_-]{1,128}$", options: .regularExpression) != nil }
+    static func validID(_ value: String) -> Bool { value.range(of: #"^[A-Za-z0-9_-]{1,128}\z"#, options: .regularExpression) != nil }
     static func validatedAPIRoot(_ value: String) -> URL? {
         guard let parts = URLComponents(string: value), parts.scheme == "https", parts.host?.isEmpty == false,
               parts.user == nil, parts.password == nil, parts.query == nil, parts.fragment == nil,
@@ -38,7 +38,7 @@ struct BotMarketHandoff: Codable, Equatable {
         parts.queryItems = query.isEmpty ? nil : query
         return parts.url
     }
-    fileprivate static var currentUser: FirebaseAuth.User? {
+    static var currentUser: FirebaseAuth.User? {
         FirebaseApp.app().flatMap { Auth.auth(app: $0).currentUser }
     }
     static func key() -> String { "bot-market-handoff:" + (BotMarketHandoff.currentUser?.uid ?? "anonymous") }
@@ -125,14 +125,18 @@ struct BotMarketHandoffPage: View {
     var body: some View {
         List {
             Section("bot_market_download") {
-                Text(handoff.stage == "installed" ? "bot_market_downloaded_desktop" : "bot_market_continue_desktop").font(.headline)
-                Text("bot_market_desktop_setup_hint")
                 SafetyReportButton(kind: .bot, reference: listingID)
                 LabeledContent("bot_market_listing") { Text(verbatim: listingID).textSelection(.enabled) }
                 if let versionID = handoff.versionID { LabeledContent("bot_market_release") { Text(verbatim: versionID).textSelection(.enabled) } }
+                if let botAPIURL, intentID == nil {
+                    BotMarketCopyAction(listing: listingID, version: handoff.versionID, apiRoot: botAPIURL)
+                        .disabled(busy)
+                }
+                if let detailURL { Button("bot_market_view") { handoff.save(); openURL(detailURL) { accepted in if !accepted { error = String(localized: "bot_market_browser_failed") } } } }
             }
             Section {
-                if let detailURL { Button("bot_market_view") { handoff.save(); openURL(detailURL) { accepted in if !accepted { error = String(localized: "bot_market_browser_failed") } } } }
+                Text(handoff.stage == "installed" ? "bot_market_downloaded_desktop" : "bot_market_continue_desktop").font(.headline)
+                Text("bot_market_desktop_setup_hint")
                 Button("bot_market_prepare_handoff") { Task { await refresh(create: true) } }.disabled(busy)
                 if handoff.intentID != nil, let desktopURL = handoff.desktopURL {
                     if handoff.stage != "replaced" && handoff.stage != "expired" {
@@ -151,7 +155,9 @@ struct BotMarketHandoffPage: View {
                 if handoff.stage == "expired" {
                     Text("The install link expired. Generate a new link to continue with the same release.").foregroundStyle(.secondary)
                 }
-                Text(handoff.stage == "installed" ? "bot_market_installed_note" : "bot_market_handoff_saved_note").foregroundStyle(.secondary)
+                if handoff.intentID != nil {
+                    Text(handoff.stage == "installed" ? "bot_market_installed_note" : "bot_market_handoff_saved_note").foregroundStyle(.secondary)
+                }
             }
             if let error { Text(error).foregroundStyle(.red) }
         }

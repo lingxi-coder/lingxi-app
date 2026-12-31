@@ -3,7 +3,7 @@ import Foundation
 // A Bot offered outside its publisher's Teams (a hosted Bot service), as a phone meets it: the person looks a service
 // up by its link, agrees to its terms, and talks to its Bot in sessions of their own. A service is not a Team: nothing
 // of it can be watched, so everything here is asked through the API (`/v1/services` for the service, the Team message
-// route with `serviceId` for its sessions and requests). A phone hosts no Bots and offers no service.
+// route with `serviceId` for its sessions and requests). This is separate from the foreground Team Bot host.
 //
 // Foundation only: the rules are the ones of `packages/teams/hosted-service.ts` and are tested on macOS.
 

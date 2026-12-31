@@ -6,7 +6,43 @@ Create a persistent assistant, choose who can use it and check a missing reply.
 
 ## Create a personal Bot
 
-In Chat or Code enter /create-bot followed by what the assistant should do. Review its proposed name, description and role. On Mac choose Review & create, check the model and permissions and confirm Create Bot. On clients without that card, copy the draft into the manual form in Desktop → Bots → New Bot.
+On iPhone or Android, open Bots → This device → New Bot. Give it a name, describe its role, and add anything it should remember across conversations. Choose a model and permission mode, then save.
+
+You can also enter /create-bot in Chat or Code and describe the assistant you want. On Desktop or mobile, choose Review and create Bot on the proposal. Check its name, description and persona, then choose the model and permissions yourself. Saving the form creates the Bot.
+
+To control which skills the Bot can invoke automatically, allow all available skills or select specific ones. Leave the selection empty to disable automatic calls. You can still use slash commands yourself.
+
+Each Bot on this device has its own Code project. Open the Bot to start a conversation, resume one or schedule a task. Changes take effect when the engine starts again. Deleting the Bot removes its profile and saved instructions. The project, files and past conversations stay in Code. Check Scheduled Tasks separately for any tasks you want to stop.
+
+Local Bots stay on this device and use your configured model providers. To use a Bot hosted on a paired computer, switch to Bots → Remote Controllers.
+
+<a id="mobile-host"></a>
+
+## Host a team Bot on a phone
+
+Select a specific model in the local Bot editor. Open Team sharing, choose a team and write a separate role for the team. Review the name and description, select who may use the Bot, set daily limits and confirm model use. Your model account may incur charges.
+
+Stay signed in to handle team text requests. The team role cannot read your personal memory, conversations, workspace files, package skills or bound resources. After editing the local Bot, review and republish the team configuration. Pause or revoke sharing before deleting the Bot.
+
+To allow replies while you use other apps, enable Background hosting in Team sharing for this publication. It is off by default and needs fresh approval after republishing. It uses battery, data and your model account. Android and iOS decide when the app may run. If the device is locked or a reply is late, unlock it and open the app.
+
+On iPhone you can turn off background hosting for this Bot across all teams from Team sharing, even when offline. If a publication request is interrupted, refresh that team to check its status before trying again.
+
+A Bot with required package resources needs separate team bindings. Use Desktop to configure those bindings before sharing the package. Personal resource access never authorizes team use.
+
+<a id="mobile-market"></a>
+
+## Publish and install Bots
+
+In Publish to Bot Market, review the name, summary, public persona, version and license. You can export the reviewed package or sign in and submit it. New listings start private. Check the publication status and use Manage publications to set the audience. Deleting a local Bot leaves its listing in place.
+
+When you change the name or summary of an existing listing, check the current and proposed values before confirming. Confirmed listing changes take effect immediately and remain if the version upload fails. If another device changed the listing, review its latest values first.
+
+Open a Bot Market link and choose Install on this device. Check the license, role, skills, resource requirements and examples. The phone verifies the release and its files. Choose your own model and permissions, then save to install a local copy.
+
+Review each included skill before allowing automatic use. No package skill is enabled automatically. You can invoke it yourself with /market: followed by the skill name. Examples are for you to try and never run on installation.
+
+A resource requirement names data you can provide. Enter read-only text in the Bot editor to let this local Bot and its scheduled tasks use it with your model provider. Leave it blank to withhold access, or clear it and save to revoke access at the next engine start. Prior messages are preserved. Each item accepts up to 16 KiB, with 64 KiB in total.
 
 <a id="audience"></a>
 
@@ -22,6 +58,14 @@ In Chat or Code enter /create-bot followed by what the assistant should do. Revi
 <a id="delegation"></a>
 
 ## Let Bots ask each other
+
+On a phone, open a local Bot and choose Delegate to another Bot. Select a second local Bot and review the task and both models. The receiving Bot answers first and the requesting Bot summarizes the result. You can cancel either step. The two calls use only their respective roles and the task text and response.
+
+For team delegation, put both Bots in the same conversation. Publish the outgoing list and daily limit on the requesting Bot and allow that Bot on the receiving side. The requester must have access to both. A phone host can ask for a direct reply in the conversation or wait for a result before answering. Republish older hosts to enable waiting.
+
+Waiting releases the model. The phone checks the task again when it can run, including after a restart. The wait lasts up to ten minutes and the final response can be delayed by background scheduling. If the other Bot cannot share its answer, the requesting Bot receives only the status.
+
+If you lose connectivity after an answer is ready, the host can retry delivery without asking the model again. If the model call was interrupted before a result could be saved, the task may show a failure to prevent a duplicate charge. Review the task card before submitting a new request.
 
 A Bot can ask another Bot on the same team when both published configurations allow it. Select the Bot in the team’s Bots settings to see which Bots it can ask and which Bots it takes requests from.
 
@@ -42,9 +86,9 @@ When a shared Bot can work with cloud tables, a DM table belongs to the person w
 
 Check the conversation first. In a team, check the published Bot’s availability, your access, remaining quota and any waiting task card. For an unaddressed group message, check this Bot’s auto-reply publication option and then the conversation switch. Even with both enabled it may choose silence. For a personal Bot opened remotely, check the Mac and the Bot’s remote access.
 
-In a group or channel a reply can also be late for these reasons. If the Bot’s Mac is offline, the message still posts and the task card says the Bot will reply when it is back online; after a day it expires. A message that @mentions only people reaches no Bot unless the chat’s “Let Bots also judge messages that @mention only people” is on, and an edit never asks a Bot, so send a new message.
+In a group or channel a reply can also be late for these reasons. If the device hosting the Bot is offline, the message still posts and the task card says the Bot will reply when it is back online; after a day it expires. A message that @mentions only people reaches no Bot unless the chat’s “Let Bots also judge messages that @mention only people” is on, and an edit never asks a Bot, so send a new message.
 
-A task card that says “Waiting for Travel” means the Bot asked another Bot and goes on when that Bot answers, or after ten minutes. To see whether the other Bot is working or its Mac is off, look at that Bot’s own task card.
+A task card that says “Waiting for Travel” means the Bot asked another Bot and goes on when that Bot answers, or after ten minutes. To see whether the other Bot is working or its host is offline, look at that Bot’s own task card.
 
 - [Auto-reply settings](teams.md#auto-reply)
 - [Which messages ask a Bot](teams.md#bot-mentions)

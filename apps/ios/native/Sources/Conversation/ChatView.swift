@@ -72,6 +72,7 @@ struct ChatView: View {
     #endif
 
     @Environment(AppState.self) private var app
+    @Environment(TabCoordinator.self) private var appTabs: TabCoordinator?
     @Environment(\.theme) private var t
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -121,6 +122,12 @@ struct ChatView: View {
         return nil
         #endif
     }
+    private var personalBotReview: PersonalBotReview? {
+        guard usesLocalAccountCatalog, !source.isTemporaryConversation,
+              workspaceKey != ConversationScope.scheduled.workspaceKey, let appTabs else { return nil }
+        return appTabs.reviewPersonalBot
+    }
+
     private var usesLocalAccountCatalog: Bool {
         #if canImport(harness_runtimeFFI)
         !(source is RemoteConversationSource)
@@ -934,6 +941,7 @@ struct ChatView: View {
                     onResultVisibility: pendingAgentDetailID == nil && convo.deepLinkRuntimeTarget == nil
                         ? onInboxResultVisibility : nil
                 )
+                .environment(\.reviewPersonalBot, personalBotReview)
             } else if convo.isAgentTranscriptLoading {
                 childAgentLoadingState
             } else if let error = convo.agentTranscriptError {

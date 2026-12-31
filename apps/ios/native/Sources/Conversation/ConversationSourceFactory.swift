@@ -34,6 +34,7 @@ enum ConversationSourceFactory {
         var projectMountGrants: [String] = []
         var initialSessionId: String? = nil
         var initialSessionTranscriptPath: String? = nil
+        var personalBotProjectID: String? = nil
         #if canImport(harness_runtimeFFI)
         var mediaHostComposition: IOSNativeMediaHostComposition? = nil
         #endif
@@ -150,6 +151,7 @@ enum ConversationSourceFactory {
                 config.additionalWorkspaceDirectories = options.additionalWorkspaceDirectories
                 config.initialSessionId = options.initialSessionId
                 config.initialSessionTranscriptPath = options.initialSessionTranscriptPath
+                config.personalBotProjectID = options.personalBotProjectID
                 let source = EngineConversationSource(config: config, mediaHostComposition: options.mediaHostComposition)
                 source.model.providerConfigured = options.providerConfigured
                 return source

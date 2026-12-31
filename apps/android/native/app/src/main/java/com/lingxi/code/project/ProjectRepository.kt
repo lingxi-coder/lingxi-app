@@ -183,9 +183,10 @@ internal class ProjectRepository(
         val index = try { readIndex() } catch (error: Exception) {
             throw ProjectCatalogUnavailableException(listOf("projects-index"), "Project index is unavailable", error)
         }
-        val projectDirectories = projectsRoot.listFiles()
-            .orEmpty()
-            .filter { it.isDirectory && isLowercaseUuid(it.name) }
+        val initial = projectsRoot.listFiles().orEmpty()
+        val recovery = BotMarketTransaction.recover(initial, index.projectIds, emptySessionIndex)
+        val entries = if (recovery.rescan) projectsRoot.listFiles().orEmpty() else initial
+        val projectDirectories = entries.filter { it.isDirectory && isLowercaseUuid(it.name) }
         val loaded = projectDirectories.map { projectDir ->
             projectDir to runCatching { loadProject(projectDir.name) }
         }
@@ -226,20 +227,68 @@ internal class ProjectRepository(
             activeProjectId = active,
             globalSessions = globalSessions,
             loading = false,
-            errorMessage = if (corruptCount > 0) {
-                strings.resolve(
+            errorMessage = when {
+                corruptCount > 0 -> strings.resolve(
                     R.string.project_corrupt_projects_message_fmt,
                     "%1\$d 个项目数据损坏或路径异常，已隔离；其他项目仍可使用。",
                     corruptCount,
                 )
-            } else {
-                null
+                discovered.any { it.record.id in recovery.pendingRemovals && it.record.personalBot == null } ->
+                    strings.resolve(R.string.local_bot_market_cleanup_pending, "Bot 已移除，残留安装文件将在下次加载时重试清理。")
+                else -> null
             },
         )
     }
 
     fun createInternal(name: String, mode: SessionMode): ProjectSnapshot =
         createProject(name, ProjectStorageKind.Internal, null, null, mode)
+
+    fun createPersonalBot(name: String, profile: PersonalBotProfile): ProjectSnapshot {
+        require(profile.market == null) { "Market packages require a reviewed installation" }
+        return createProject(name, ProjectStorageKind.Internal, null, null, SessionMode.Code,
+            personalBot = profile.normalized(name, nextRevision = 1))
+    }
+
+    fun installPersonalBot(name: String, profile: PersonalBotProfile, files: ReviewedBotFiles): ProjectSnapshot {
+        require(profile.market?.withoutGrants() == files.source && files.authorized())
+        return withWritePublication({ _, publish -> check(files.authorized()); publish() }) {
+            createProject(name, ProjectStorageKind.Internal, null, null, SessionMode.Code,
+                personalBot = profile.normalized(name, nextRevision = 1), marketFiles = files)
+        }
+    }
+
+    fun updatePersonalBot(expected: ProjectRecord, name: String, profile: PersonalBotProfile): ProjectSnapshot =
+        changePersonalBot(expected, name, profile)
+
+    /** Keep the project and its exact session ownership after the Bot is removed. */
+    fun removePersonalBot(expected: ProjectRecord) {
+        changePersonalBot(expected, expected.name, null)
+    }
+
+    private fun changePersonalBot(expected: ProjectRecord, name: String, profile: PersonalBotProfile?): ProjectSnapshot {
+        val current = load().projects.singleOrNull { it.record.id == expected.id }?.record
+            ?: throw PersonalBotConflictException()
+        val previous = current.personalBot ?: throw PersonalBotConflictException()
+        if (expected.name != current.name || expected.personalBot != previous) throw PersonalBotConflictException()
+        if (profile != null) require(profile.market?.withoutGrants() == previous.market?.withoutGrants())
+        // Session refreshes can update this manifest while the form is open. Merge into the latest record.
+        val next = current.copy(
+            name = name.trim(),
+            personalBot = profile?.normalized(name, previous.revision + 1),
+            updatedAtEpochMillis = now(),
+        )
+        val removingPackage = profile == null && previous.market != null &&
+            !Files.notExists(File(projectDirectory(current.id), MARKET_PACKAGE_DIR).toPath(), LinkOption.NOFOLLOW_LINKS)
+        val pending = if (removingPackage) BotMarketTransaction.start(
+            projectsRoot, current.id, encodeProject(next), removing = true
+        ) else null
+        try {
+            writeProject(next)
+        } finally {
+            pending?.finish(indexed = true)
+        }
+        return loadProject(current.id)
+    }
 
     fun createAuthoringPlaceholder(name: String, mode: SessionMode, projectId: String, authoringIntentId: String): ProjectSnapshot {
         com.lingxi.code.apps.requireCodeAuthoring(mode)
@@ -288,6 +337,8 @@ internal class ProjectRepository(
         requestedProjectId: String? = null,
         initialDirectory: String? = null,
         authoringIntentId: String? = null,
+        personalBot: PersonalBotProfile? = null,
+        marketFiles: ReviewedBotFiles? = null,
     ): ProjectSnapshot {
         val id = requestedProjectId ?: newId()
         require(isLowercaseUuid(id)) { "project id must be a lowercase UUID" }
@@ -297,11 +348,9 @@ internal class ProjectRepository(
             "project name is too long"
         }
         val dir = projectDirectory(id)
-        require(!dir.exists()) { "project already exists: $id" }
         load()
+        require(Files.notExists(dir.toPath(), LinkOption.NOFOLLOW_LINKS)) { "project already exists: $id" }
         val index = readIndex()
-        val workspace = File(dir, PROJECT_WORKSPACE_DIR)
-        require(workspace.mkdirs()) { "cannot create project workspace" }
         val timestamp = now()
         val guestWorkspace = "$projectsGuestRoot/$id/workspace"
         val record = ProjectRecord(
@@ -316,21 +365,39 @@ internal class ProjectRepository(
             activeDirectory = initialDirectory ?: guestWorkspace,
             visibleModes = setOf(mode),
             authoringIntentId = authoringIntentId,
+            personalBot = personalBot,
         )
-        try {
-            writeProject(record)
-            writeSessions(id, emptyList())
-            writeBaseline(id, ProjectSyncBaseline())
-            writeIndex(
-                ProjectIndex(
-                    activeProjectId = index.activeProjectId,
-                    projectIds = (index.projectIds + id).distinct(),
-                ),
-            )
-        } catch (t: Throwable) {
-            dir.deleteRecursively()
-            throw t
+        val next = ProjectIndex(index.activeProjectId, index.projectIds + id)
+        val manifest = encodeProject(record)
+        val pending = marketFiles?.let {
+            BotMarketTransaction.start(projectsRoot, id, manifest, removing = false)
         }
+        val destination = pending?.staged ?: Files.createDirectory(dir.toPath()).toFile()
+        try {
+            Files.createDirectory(File(destination, PROJECT_WORKSPACE_DIR).toPath())
+            marketFiles?.install(destination)
+            writeJson(File(destination, PROJECT_MANIFEST_FILE), manifest, ::decodeProject)
+            writeJson(File(destination, PROJECT_SESSION_INDEX_FILE), emptySessionIndex, ::decodeSessions)
+            writeJson(File(destination, PROJECT_SYNC_BASELINE_FILE), encodeBaseline(ProjectSyncBaseline()), ::decodeBaseline)
+            if (pending != null) {
+                check(marketFiles.authorized())
+                pending.publishInstall()
+            }
+            writeIndex(next)
+        } catch (error: Throwable) {
+            if (pending == null) {
+                dir.deleteRecursively()
+                throw error
+            }
+            // An I/O failure can be reported after the index rename. Read the
+            // commit record before deciding whether rollback is still safe.
+            val committed = runCatching { id in readIndex().projectIds }.getOrNull()
+            if (committed == null) throw error
+            pending.finish(committed, emptySessionIndex)
+            if (!committed) throw error
+            return loadProject(id)
+        }
+        pending?.finish(indexed = true)
         return loadProject(id)
     }
 
@@ -362,9 +429,12 @@ internal class ProjectRepository(
     }
 
     fun updateProject(record: ProjectRecord): ProjectSnapshot {
-        load()
+        val state = load()
         validateProjectId(record.id)
-        require(projectDirectory(record.id).isDirectory) { "project does not exist: ${record.id}" }
+        val current = requireNotNull(state.projects.singleOrNull { it.record.id == record.id }) {
+            "project does not exist: ${record.id}"
+        }
+        require(current.record.personalBot == null && record.personalBot == null) { "Use the Bot editor" }
         val normalized = record.copy(updatedAtEpochMillis = now())
         writeProject(normalized)
         return loadProject(record.id)
@@ -605,7 +675,9 @@ internal class ProjectRepository(
         }
         workspaceForDirectory(projectId, state.cwd)
         state.additionalDirectories.forEach { workspaceForDirectory(projectId, it, requireExisting = false) }
-        if (updateProjectDirectory) {
+        // A Bot's new conversations always start in its own directory. A /cd still follows
+        // that specific session via workspaceDirectory in the index below.
+        if (updateProjectDirectory && snapshot.record.personalBot == null) {
             writeProject(snapshot.record.copy(
                 activeDirectory = state.cwd,
                 additionalDirectories = (snapshot.record.additionalDirectories + state.additionalDirectories + state.cwd)
@@ -835,7 +907,37 @@ internal class ProjectRepository(
         .put("lastActiveSessionId", value.lastActiveSessionId)
         .put("syncState", value.syncState.name)
         .put("authoringIntentId", value.authoringIntentId)
+        .put("personalBot", value.personalBot?.let { bot ->
+            JSONObject()
+                .put("description", bot.description)
+                .put("persona", bot.persona)
+                .put("memory", bot.memory)
+                .put("model", bot.model)
+                .put("permissionMode", bot.permissionMode)
+                .put("revision", bot.revision)
+                .put("skillNames", bot.skillNames?.let { JSONArray(it) })
+                .put("market", bot.market?.encode())
+        })
         .toString(2)
+
+    private fun decodePersonalBot(json: JSONObject): PersonalBotProfile {
+        val revision = json.get("revision")
+        require(revision is Int || revision is Long)
+        return PersonalBotProfile(
+            description = json.get("description") as String,
+            persona = json.get("persona") as String,
+            memory = json.get("memory") as String,
+            model = json.get("model") as String,
+            permissionMode = json.get("permissionMode") as String,
+            revision = (revision as Number).toLong(),
+            // A malformed allowlist must never fall back to the unrestricted default.
+            skillNames = if (json.has("skillNames")) json.getJSONArray("skillNames").let { names ->
+                require(names.length() <= MAX_PERSONAL_BOT_SKILLS)
+                List(names.length()) { names.get(it) as String }
+            } else null,
+            market = if (json.has("market")) PersonalBotMarketSource.decode(json.getJSONObject("market")) else null,
+        )
+    }
 
     private fun decodeProject(text: String): ProjectRecord {
         val json = JSONObject(text)
@@ -861,8 +963,22 @@ internal class ProjectRepository(
                 ?.let(::canonicalSessionId),
             syncState = ProjectSyncState.valueOf(json.getString("syncState")),
             authoringIntentId = authoringIntentId,
-        )
+            personalBot = if (json.isNull("personalBot")) null else decodePersonalBot(json.getJSONObject("personalBot")),
+        ).also { record ->
+            val bot = record.personalBot ?: return@also
+            require(record.storageKind == ProjectStorageKind.Internal && record.sourceTreeUri == null &&
+                record.authoringIntentId == null && SessionMode.Code in record.visibleModes &&
+                record.directory == "$projectsGuestRoot/$id/$PROJECT_WORKSPACE_DIR" &&
+                record.activeDirectory == record.directory && record.additionalDirectories.isEmpty()) {
+                "Invalid personal Bot workspace"
+            }
+            require(record.name == record.name.trim() && bot.normalized(record.name, bot.revision) == bot) {
+                "Invalid personal Bot"
+            }
+        }
     }
+
+    private val emptySessionIndex by lazy { encodeSessions(emptyList()) }
 
     private fun encodeSessions(value: List<ProjectSessionSummary>): String = JSONObject()
         .put("version", 1)

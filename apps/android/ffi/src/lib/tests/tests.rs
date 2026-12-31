@@ -10,6 +10,9 @@ use lingxi_core::host::{
 };
 use tokio::sync::Mutex;
 
+#[path = "hosted_bot_loopback.rs"]
+mod hosted_bot_loopback;
+
 struct FakeAndroidLocation {
     failure: Option<&'static str>,
 }
@@ -138,6 +141,7 @@ struct HostFakePlatform {
     process: Arc<dyn ProcessRunner>,
     sandbox: Arc<dyn Sandbox>,
     worktree: Arc<dyn WorktreeManager>,
+    storage: Option<Arc<dyn lingxi_core::host::SecureStorage>>,
 }
 
 impl HostFakePlatform {
@@ -152,11 +156,16 @@ impl HostFakePlatform {
             process: Arc::new(PosixProcess::new()),
             sandbox: Arc::new(PosixSandbox::new()),
             worktree: Arc::new(PosixWorktree::new()),
+            storage: None,
         }
     }
 }
 
 impl Platform for HostFakePlatform {
+    fn secure_storage(&self) -> Option<Arc<dyn lingxi_core::host::SecureStorage>> {
+        self.storage.clone()
+    }
+
     fn filesystem(&self) -> Arc<dyn FileSystem> {
         self.fs.clone()
     }

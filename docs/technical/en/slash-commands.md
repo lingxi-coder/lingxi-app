@@ -15,7 +15,7 @@ Type / to open the list. A command that opens a screen belongs to the interactiv
 | /memory | Show the loaded instruction files. |
 | /model | Choose the model. |
 | /lingxi-api | Ask how to create a team, approve a table or change a record in a card. |
-| /create-bot | Draft a personal Bot for review on Desktop. |
+| /create-bot | Draft a personal Bot for review on Desktop, iPhone or Android. |
 | /permissions | Manage allow and deny rules. |
 | /plan | Enter planning or view the current plan. Use /plan off to exit without changing permissions. |
 | /doctor | Check this setup from inside the session. |

@@ -1,8 +1,15 @@
+import CryptoKit
+import Observation
 import Darwin
 import Foundation
 import XCTest
 
 @testable import LingxiCode
+
+@MainActor @Observable private final class MarketOrigin {
+    var user = "account"
+    var consent = true
+}
 
 final class ProjectRepositoryTests: XCTestCase {
     private var root: URL!
@@ -322,6 +329,384 @@ final class ProjectRepositoryTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath:
             root.appendingPathComponent(".local-app-create-\(request.requestId).json").path))
         XCTAssertTrue(try repository.pendingLocalAppSourceCreations().isEmpty)
+    }
+
+    func testPersonalBotProfileIsGuardedAndSurvivesSessionWorkspaceChanges() throws {
+        let repository = ProjectRepository(projectsRoot: root)
+        let original = try repository.createInternal(name: "Project")
+        _ = try repository.setActiveProject(original.id)
+        let profile = PersonalBotProfile(description: " Reads ", persona: "  Role\n", memory: "Remember this",
+                                         model: " provider/model ", permissionMode: "acceptEdits")
+        let bot = try repository.createPersonalBot(name: " Reader ", profile: profile)
+        XCTAssertEqual(bot.record.name, "Reader")
+        XCTAssertEqual(bot.record.visibleModes, [.code])
+        XCTAssertEqual(bot.record.personalBot, PersonalBotProfile(description: "Reads", persona: "  Role\n",
+                       memory: "Remember this", model: "provider/model", permissionMode: "acceptEdits"))
+        XCTAssertNotEqual(bot.sourceWorkspace.hostURL, original.sourceWorkspace.hostURL)
+        XCTAssertEqual(repository.load().activeProjectId, original.id)
+
+        let path = "/catalog/chat.jsonl"
+        _ = try repository.recordStartedSession(projectId: bot.id, sessionId: "chat", title: "Saved", initialMessageCount: 1,
+                                                authoritativeTranscriptPath: path)
+        _ = try recordWorkspace(repository, projectId: bot.id, state: SessionWorkspaceState(
+            sessionId: "chat", cwd: original.record.directory, projectRoot: bot.record.directory,
+            additionalDirectories: [original.record.directory], transcriptPath: path), mode: .code, updateProjectDirectory: true)
+        let reader = ProjectRepository(projectsRoot: root)
+        let restored = try reader.project(projectId: bot.id)
+        XCTAssertEqual(restored.record.personalBot, bot.record.personalBot)
+        XCTAssertEqual(restored.record.activeDirectory, bot.record.directory)
+        XCTAssertTrue(restored.record.additionalDirectories.isEmpty)
+        XCTAssertEqual(restored.sessions.first?.workspaceDirectory, original.record.directory)
+        let updated = try reader.updatePersonalBot(expected: bot.record, name: "Writer", profile: PersonalBotProfile())
+        XCTAssertEqual(updated.record.personalBot?.revision, 2)
+        XCTAssertEqual(updated.record.name, "Writer")
+        XCTAssertThrowsError(try repository.updatePersonalBot(expected: bot.record, name: "Older", profile: profile))
+        XCTAssertThrowsError(try repository.removePersonalBot(expected: bot.record))
+        XCTAssertThrowsError(try repository.updateProject(bot.record))
+        let converted = try repository.removePersonalBot(expected: updated.record)
+        XCTAssertNil(converted.record.personalBot)
+        XCTAssertEqual(converted.sessions, restored.sessions)
+        XCTAssertEqual(converted.sourceWorkspace, bot.sourceWorkspace)
+        XCTAssertThrowsError(try reader.updateProject(updated.record))
+        XCTAssertEqual(reader.load().activeProjectId, original.id)
+    }
+
+    func testPersonalBotValidatesFieldsAndNeverAttachesToOrdinaryProjects() throws {
+        let repository = ProjectRepository(projectsRoot: root)
+        let project = try repository.createInternal(name: "Unrelated")
+        var altered = project.record
+        altered.personalBot = PersonalBotProfile()
+        XCTAssertThrowsError(try repository.updateProject(altered))
+        XCTAssertThrowsError(try repository.updatePersonalBot(expected: altered, name: "Bot", profile: PersonalBotProfile()))
+        for name in [" ", "a\nb", "a\u{7f}", String(repeating: "🎯", count: 41)] {
+            XCTAssertThrowsError(try repository.createPersonalBot(name: name, profile: PersonalBotProfile()))
+        }
+        for profile in [
+            PersonalBotProfile(description: String(repeating: "🎯", count: 251)),
+            PersonalBotProfile(persona: "bad\0data"),
+            PersonalBotProfile(persona: String(repeating: "🎯", count: 16 * 1024 + 1)),
+            PersonalBotProfile(memory: String(repeating: "🎯", count: 32 * 1024 + 1)),
+            PersonalBotProfile(model: "x\ny"), PersonalBotProfile(permissionMode: "bypassPermissions")
+        ] {
+            XCTAssertThrowsError(try repository.createPersonalBot(name: "Invalid", profile: profile))
+        }
+        XCTAssertEqual(repository.load().projects, [project])
+        let valid = PersonalBotProfile(description: String(repeating: "🎯", count: 250),
+                                       persona: String(repeating: "🎯", count: 16 * 1024),
+                                       memory: String(repeating: "🎯", count: 32 * 1024), permissionMode: "auto")
+        let bot = try repository.createPersonalBot(name: String(repeating: "🎯", count: 40), profile: valid)
+        XCTAssertEqual(bot.record.personalBot, valid)
+        var moved = bot.record
+        moved.directory = project.record.directory
+        moved.activeDirectory = moved.directory
+        XCTAssertThrowsError(try repository.updateProject(moved))
+        XCTAssertEqual(try repository.project(projectId: bot.id), bot)
+    }
+
+    func testMarketBotProjectPreservesFilesAcrossEditsAndRevokesOnlyManagedData() throws {
+        let repository = ProjectRepository(projectsRoot: root)
+        let bytes = Data("\u{feff}---\r\nname: demo\r\n---\r\nSample\r\n".utf8)
+        let hash = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+        let info = PersonalBotMarketInfo(listingId: "a", versionId: "v", releaseDigest: String(repeating: "c", count: 64),
+                                         version: "1.0.0", license: "MIT", skills: [.init(name: "demo", sha256: hash)],
+                                         resources: [.init(id: "notes", required: true)], examples: ["Try"])
+        let license = Data("License\r\n".utf8)
+        let permit = PersonalBotMarketAuthorization(owner: "account", isCurrent: { true })
+        let files = PersonalBotMarketFiles(authorization: permit, info: info, license: license, skills: ["demo": bytes])
+        let profile = PersonalBotProfile(skillNames: [], market: info)
+        XCTAssertThrowsError(try repository.createPersonalBot(name: "Demo", profile: profile))
+        let altered = PersonalBotMarketFiles(authorization: permit, info: info, license: license, skills: ["demo": Data("Changed".utf8)])
+        XCTAssertThrowsError(try repository.createPersonalBot(name: "Demo", profile: profile, marketFiles: altered))
+        XCTAssertEqual(repository.load().projects, [])
+
+        let installed = try repository.createPersonalBot(name: "Demo", profile: profile, marketFiles: files)
+        let project = root.appendingPathComponent(installed.id)
+        let package = project.appendingPathComponent("market-package")
+        let skill = package.appendingPathComponent("skills/demo/SKILL.md")
+        XCTAssertEqual(try Data(contentsOf: skill), bytes)
+        XCTAssertEqual(try Data(contentsOf: package.appendingPathComponent("LICENSE")), license)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: project.appendingPathComponent("workspace").path), [])
+        let userFile = project.appendingPathComponent("workspace/keep.txt")
+        try bytes.write(to: userFile)
+
+        XCTAssertThrowsError(try repository.updatePersonalBot(expected: installed.record, name: "Demo", profile: .init()))
+        var grant = profile
+        grant.skillNames = ["market:demo"]
+        grant.market?.resources[0].text = "local reference"
+        let changed = try repository.updatePersonalBot(expected: installed.record, name: "Renamed", profile: grant)
+        let loaded = try repository.project(projectId: installed.id)
+        XCTAssertEqual(loaded.record.personalBot?.market, grant.market)
+        XCTAssertEqual(loaded.record.personalBot?.skillNames, ["market:demo"])
+        XCTAssertEqual(try Data(contentsOf: skill), bytes)
+        let revoked = try repository.updatePersonalBot(expected: changed.record, name: "Renamed", profile: profile)
+        XCTAssertNil(revoked.record.personalBot?.market?.resources.first?.text)
+        XCTAssertEqual(revoked.record.personalBot?.skillNames, [])
+
+        let failed = ProjectRepository(projectsRoot: root, writer: FailingWriter(failingFileName: projectManifestFileName))
+        XCTAssertThrowsError(try failed.removePersonalBot(expected: revoked.record))
+        XCTAssertEqual(try Data(contentsOf: skill), bytes)
+        XCTAssertEqual(try repository.project(projectId: installed.id).record, revoked.record)
+        let remaining = try repository.removePersonalBot(expected: revoked.record)
+        XCTAssertNil(remaining.record.personalBot)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: package.path))
+        XCTAssertEqual(try Data(contentsOf: userFile), bytes)
+
+        // Missing app-owned files must not strand the Bot in the catalog.
+        let damaged = try repository.createPersonalBot(name: "Demo", profile: profile, marketFiles: files)
+        try FileManager.default.removeItem(at: root.appendingPathComponent(damaged.id).appendingPathComponent("market-package"))
+        XCTAssertNil(try repository.removePersonalBot(expected: damaged.record).record.personalBot)
+    }
+
+    @MainActor
+    func testQueuedMarketInstallRevocationAndIndexCommitRaceLeaveNoProject() throws {
+        let origin = MarketOrigin()
+        let info = PersonalBotMarketInfo(listingId: "a", versionId: "v", releaseDigest: String(repeating: "c", count: 64),
+                                         version: "1.0.0", license: "MIT", skills: [], resources: [], examples: [])
+        func authorize() throws -> PersonalBotMarketFiles {
+            let permit = PersonalBotMarketAuthorization(owner: "account", isCurrent: { true })
+            try permit.observe { origin.user == "account" && origin.consent }
+            return PersonalBotMarketFiles(authorization: permit, info: info, license: Data("License".utf8), skills: [:])
+        }
+
+        let repository = ProjectRepository(projectsRoot: root)
+        let ordinary = try repository.createInternal(name: "Keep")
+        let index = root.appendingPathComponent(projectIndexFileName)
+        let original = try Data(contentsOf: index)
+        let profile = PersonalBotProfile(skillNames: [], market: info)
+        let signOut = try authorize()
+        origin.user = "other"
+        origin.user = "account"
+        XCTAssertThrowsError(try repository.createPersonalBot(name: "Demo", profile: profile, marketFiles: signOut))
+        let revoke = try authorize()
+        origin.consent = false
+        origin.consent = true
+        XCTAssertThrowsError(try repository.createPersonalBot(name: "Demo", profile: profile, marketFiles: revoke))
+
+        for file in [projectManifestFileName, projectIndexFileName] {
+            let pending = try authorize()
+            let writer = DefaultProjectAtomicWriter(onGuardedStaged: { staged in
+                if staged.lastPathComponent.hasPrefix(".\(file).") { pending.authorization.revoke() }
+            })
+            let interrupted = ProjectRepository(projectsRoot: root, writer: writer)
+            XCTAssertThrowsError(try interrupted.createPersonalBot(name: "Demo", profile: profile, marketFiles: pending)) {
+                XCTAssertTrue($0 is PersonalBotMarketAuthorization.Revoked)
+            }
+            XCTAssertEqual(try Data(contentsOf: index), original)
+            XCTAssertEqual(repository.load().projects, [ordinary])
+            XCTAssertNil(repository.load().errorMessage)
+            XCTAssertEqual(Set(try FileManager.default.contentsOfDirectory(atPath: root.path)), [ordinary.id, projectIndexFileName])
+        }
+    }
+
+    func testMarketBindingsEnforceUTF8LimitsAndOnlyExplicitLocalSkillNames() throws {
+        let hash = String(repeating: "0", count: 64)
+        let info = PersonalBotMarketInfo(listingId: "a", versionId: "v", releaseDigest: hash, version: "1.2.3",
+                                         license: "MIT", skills: [.init(name: "demo", sha256: hash)],
+                                         resources: (0..<5).map { .init(id: "item-\($0)", required: true) },
+                                         examples: [String(repeating: "例", count: 2000)])
+        var profile = PersonalBotProfile(market: info)
+        XCTAssertNotNil(profile.validationError(name: "Test"))
+        profile.skillNames = ["market:unrelated"]
+        XCTAssertNotNil(profile.validationError(name: "Test"))
+        profile.skillNames = ["market:demo"]
+        XCTAssertNil(profile.validationError(name: "Test"))
+        let full = String(repeating: "🧩", count: 4096)
+        for index in 0..<4 { profile.market?.resources[index].text = full }
+        XCTAssertNil(profile.validationError(name: "Test"))
+        profile.market?.resources[4].text = "x"
+        XCTAssertNotNil(profile.validationError(name: "Test"))
+        profile.market?.resources[4].text = nil
+        for value in [" ", "bad\0text", full + "x"] {
+            profile.market?.resources[0].text = value
+            XCTAssertNotNil(profile.validationError(name: "Test"))
+        }
+        XCTAssertEqual(profile.market?.unbound, info)
+        let encoded = try JSONEncoder().encode(PersonalBotProfile(skillNames: [], market: info))
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        object["market"] = NSNull()
+        let invalid = try JSONSerialization.data(withJSONObject: object)
+        XCTAssertThrowsError(try JSONDecoder().decode(PersonalBotProfile.self, from: invalid))
+    }
+
+    private func reviewedPackage() -> PersonalBotMarketFiles {
+        let bytes = Data("Run checks".utf8)
+        let digest = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+        let info = PersonalBotMarketInfo(listingId: "review", versionId: "v", releaseDigest: String(repeating: "b", count: 64),
+                                         version: "1.0.0", license: "MIT", skills: [.init(name: "demo", sha256: digest)],
+                                         resources: [], examples: [])
+        return PersonalBotMarketFiles(authorization: .init(owner: "a", isCurrent: { true }), info: info,
+                                      license: Data("License".utf8), skills: ["demo": bytes])
+    }
+
+    func testInterruptedMarketStageNeverBlocksTheCatalogOrReapsALiveWriter() throws {
+        let repository = ProjectRepository(projectsRoot: root)
+        let ordinary = try repository.createInternal(name: "Keep")
+        let id = UUID().uuidString.lowercased()
+        let staging: URL
+        do {
+            let tx = try BotPackageTransaction.install(in: root, projectID: id)
+            staging = tx.staged
+            try reviewedPackage().install(in: staging)
+            withExtendedLifetime(tx) {
+                let concurrent = ProjectRepository(projectsRoot: root).load()
+                XCTAssertNil(concurrent.errorMessage)
+                XCTAssertEqual(concurrent.projects, [ordinary])
+                XCTAssertTrue(FileManager.default.fileExists(atPath: staging.appendingPathComponent("market-package/LICENSE").path))
+                XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent(id).path))
+            }
+            // Dropping the lock with the skill staged, before manifest and index writes,
+            // leaves the same files a new process sees after an interrupted install.
+        }
+        let cold = ProjectRepository(projectsRoot: root)
+        XCTAssertEqual(cold.load().projects, [ordinary])
+        XCTAssertNil(cold.load().errorMessage)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: staging.path))
+        _ = try cold.createInternal(name: "Still writable")
+    }
+
+    func testMarketRecoveryFinishesIndexCommitExactlyOnceAndDoesNotReplaceOtherProjects() throws {
+        let repository = ProjectRepository(projectsRoot: root)
+        let ordinary = try repository.createInternal(name: "Keep")
+        let files = reviewedPackage()
+        let bot = try repository.createPersonalBot(name: "Ready", profile: .init(skillNames: [], market: files.info), marketFiles: files)
+        let project = root.appendingPathComponent(bot.id)
+        let manager = FileManager.default
+        let index = try Data(contentsOf: root.appendingPathComponent(projectIndexFileName))
+        for alreadyRenamed in [false, true] {
+            do {
+                // Reproduce the two boundaries after the index is durable, with
+                // the same manifest, session catalog and skill bytes as a real install.
+                let tx = try BotPackageTransaction.install(in: root, projectID: bot.id)
+                for file in try manager.contentsOfDirectory(at: project, includingPropertiesForKeys: nil) {
+                    try manager.moveItem(at: file, to: tx.staged.appendingPathComponent(file.lastPathComponent))
+                }
+                try manager.removeItem(at: project)
+                if alreadyRenamed { try manager.moveItem(at: tx.staged, to: project) }
+            }
+            let cold = ProjectRepository(projectsRoot: root)
+            XCTAssertNil(cold.load().errorMessage)
+            XCTAssertEqual(Set(cold.load().projects.map(\.id)), [ordinary.id, bot.id])
+            XCTAssertEqual(try cold.project(projectId: bot.id), bot)
+            XCTAssertEqual(try Data(contentsOf: project.appendingPathComponent("market-package/skills/demo/SKILL.md")),
+                           files.skills["demo"])
+            XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent(projectIndexFileName)), index)
+            XCTAssertEqual(Set(try manager.contentsOfDirectory(atPath: root.path)), [ordinary.id, bot.id, projectIndexFileName])
+        }
+    }
+
+    func testMarketRecoveryRejectsReplacedStageOrSymlinkAndRetainsUnknownOrphans() throws {
+        let manager = FileManager.default
+        let repository = ProjectRepository(projectsRoot: root)
+        let keep = try repository.createInternal(name: "Existing")
+        let workspace = root.appendingPathComponent(keep.id).appendingPathComponent(projectWorkspaceDirectoryName)
+        let userFile = workspace.appendingPathComponent("keep")
+        try Data("work".utf8).write(to: userFile)
+        for useLink in [true, false] {
+            let stage: URL
+            do {
+                let tx = try BotPackageTransaction.install(in: root, projectID: UUID().uuidString.lowercased())
+                stage = tx.staged
+                try manager.moveItem(at: stage, to: root.appendingPathComponent(".replaced-" + UUID().uuidString))
+                if useLink {
+                    try manager.createSymbolicLink(at: stage, withDestinationURL: workspace)
+                } else {
+                    try manager.createDirectory(at: stage, withIntermediateDirectories: false)
+                    try Data("unrelated".utf8).write(to: stage.appendingPathComponent("keep"))
+                }
+            }
+            XCTAssertNil(ProjectRepository(projectsRoot: root).load().errorMessage)
+            XCTAssertEqual(try Data(contentsOf: stage.appendingPathComponent("keep")), Data((useLink ? "work" : "unrelated").utf8))
+        }
+        let unknown = root.appendingPathComponent(UUID().uuidString.lowercased())
+        try manager.createDirectory(at: unknown, withIntermediateDirectories: false)
+        XCTAssertNotNil(ProjectRepository(projectsRoot: root).load().errorMessage)
+        XCTAssertTrue(manager.fileExists(atPath: unknown.path))
+        XCTAssertEqual(try Data(contentsOf: userFile), Data("work".utf8))
+    }
+
+    func testMarketRemovalRecoversBeforeAndAfterManifestCommitAndRetirement() throws {
+        let files = reviewedPackage()
+        let manager = FileManager.default
+        for boundary in 0...2 {
+            let repository = ProjectRepository(projectsRoot: root)
+            let bot = try repository.createPersonalBot(name: "Remove", profile: .init(skillNames: [], market: files.info),
+                                                       marketFiles: files)
+            let project = root.appendingPathComponent(bot.id)
+            let package = project.appendingPathComponent("market-package")
+            let userFile = project.appendingPathComponent("workspace/keep")
+            let sessionFile = project.appendingPathComponent(projectSessionIndexFileName)
+            let sessions = try Data(contentsOf: sessionFile)
+            try Data("work".utf8).write(to: userFile)
+            let stage: URL
+            do {
+                let tx = try XCTUnwrap(BotPackageTransaction.removal(in: project))
+                stage = tx.staged
+                if boundary > 0 {
+                    var record = bot.record
+                    record.personalBot = nil
+                    let encoder = JSONEncoder()
+                    encoder.dateEncodingStrategy = .iso8601
+                    try encoder.encode(record).write(to: project.appendingPathComponent(projectManifestFileName), options: .atomic)
+                }
+                if boundary == 2 { try manager.moveItem(at: package, to: stage) }
+            }
+            let cold = ProjectRepository(projectsRoot: root)
+            XCTAssertNil(cold.load().errorMessage)
+            XCTAssertEqual(try cold.project(projectId: bot.id).record.personalBot != nil, boundary == 0)
+            XCTAssertEqual(manager.fileExists(atPath: package.path), boundary == 0)
+            XCTAssertFalse(manager.fileExists(atPath: stage.path))
+            XCTAssertEqual(try Data(contentsOf: userFile), Data("work".utf8))
+            XCTAssertEqual(try Data(contentsOf: sessionFile), sessions)
+        }
+    }
+
+    func testMarketCleanupFailureAfterCommitRetriesWithoutDeletingUnrelatedFiles() throws {
+        let manager = FileManager.default
+        let repository = ProjectRepository(projectsRoot: root)
+        let files = reviewedPackage()
+        let bot = try repository.createPersonalBot(name: "Remove", profile: .init(skillNames: [], market: files.info),
+                                                   marketFiles: files)
+        let package = root.appendingPathComponent(bot.id).appendingPathComponent("market-package")
+        let writer = DefaultProjectAtomicWriter(onGuardedStaged: { file in
+            let base = file.deletingLastPathComponent().deletingLastPathComponent()
+            guard let journal = try? FileManager.default.contentsOfDirectory(at: base, includingPropertiesForKeys: nil)
+                .first(where: { $0.lastPathComponent.hasPrefix(".market-bot-") && $0.pathExtension == "json" }) else {
+                XCTFail("Expected a pending cleanup")
+                return
+            }
+            // A collision must prevent retirement without clobbering another file.
+            try? Data("foreign".utf8).write(to: journal.deletingPathExtension().appendingPathExtension("stage"))
+        })
+        let deleting = ProjectRepository(projectsRoot: root, writer: writer)
+        XCTAssertNil(try deleting.removePersonalBot(expected: bot.record).record.personalBot)
+        XCTAssertNil(deleting.load().errorMessage)
+        XCTAssertTrue(manager.fileExists(atPath: package.path))
+        let foreign = try XCTUnwrap(manager.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
+            .first(where: { $0.pathExtension == "stage" }))
+        XCTAssertEqual(try Data(contentsOf: foreign), Data("foreign".utf8))
+        try manager.removeItem(at: foreign)
+        let cold = ProjectRepository(projectsRoot: root)
+        XCTAssertNil(cold.load().errorMessage)
+        XCTAssertNil(try cold.project(projectId: bot.id).record.personalBot)
+        XCTAssertFalse(manager.fileExists(atPath: package.path))
+        XCTAssertEqual(Set(try manager.contentsOfDirectory(atPath: root.path)), [bot.id, projectIndexFileName])
+    }
+
+    func testPersonalBotFailedPublicationPreservesThePreviousProfileAndName() throws {
+        let repository = ProjectRepository(projectsRoot: root)
+        let bot = try repository.createPersonalBot(name: "Reader", profile: .init(persona: "Original"))
+        let failed = ProjectRepository(projectsRoot: root, writer: FailingWriter(failingFileName: projectManifestFileName))
+        XCTAssertThrowsError(try failed.updatePersonalBot(expected: bot.record, name: "Renamed", profile: .init(persona: "New")))
+        XCTAssertThrowsError(try failed.removePersonalBot(expected: bot.record))
+        XCTAssertEqual(try repository.project(projectId: bot.id), bot)
+        let manifest = root.appendingPathComponent(bot.id).appendingPathComponent(projectManifestFileName)
+        var invalid = bot.record
+        invalid.personalBot?.permissionMode = "bypassPermissions"
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        try encoder.encode(invalid).write(to: manifest)
+        XCTAssertThrowsError(try repository.project(projectId: bot.id))
+        XCTAssertNotNil(repository.load().errorMessage)
     }
 
     func testModeMembershipSurvivesAnEmptyCatalog() throws {

@@ -33,7 +33,7 @@ class IOSStoreReleaseTests(unittest.TestCase):
             self.assertNotIn(key, info)
         self.assertEqual(info["UIBackgroundModes"], ["processing"])
         self.assertEqual(info["BGTaskSchedulerPermittedIdentifiers"], [
-            "com.lingxi.code.cron.reconcile", "com.lingxi.code.conversation.continued.*"])
+            "com.lingxi.code.cron.reconcile", "com.lingxi.code.team-bots.process", "com.lingxi.code.conversation.continued.*"])
         for name in ("Camera", "Microphone", "PhotoLibrary", "SpeechRecognition", "LocalNetwork"):
             self.assertTrue(info[f"NS{name}UsageDescription"])
         for config in ("StoreRelease", "FullRelease"):

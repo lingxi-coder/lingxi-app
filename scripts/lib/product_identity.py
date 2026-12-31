@@ -40,12 +40,18 @@ def android_package():
 
 
 @lru_cache(maxsize=1)
+def ios_project_name():
+    source = (HOST / "apps/ios/native/project.yml").read_text()
+    return literal(r"^name: ([A-Za-z][A-Za-z0-9_]*)$", source, "XcodeGen project name")
+
+
+@lru_cache(maxsize=1)
 def ios_bundle_id():
     source = (HOST / "apps/ios/native/project.yml").read_text()
     # Read only the main application's settings.base, excluding flavor,
     # widget and test identities. These anchors intentionally require the
     # checked-in XcodeGen block/scalar shape instead of guessing YAML values.
-    target = literal(r"^name: ([A-Za-z][A-Za-z0-9_]*)$", source, "XcodeGen project name")
+    target = ios_project_name()
     targets = literal(r"^targets:\n([\s\S]*?)(?=^\S|\Z)", source, "XcodeGen targets")
     application = literal(r"^  " + re.escape(target) + r":\n([\s\S]*?)(?=^  \S|\Z)",
                           targets, "main application target")

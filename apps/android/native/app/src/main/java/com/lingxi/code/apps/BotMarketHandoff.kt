@@ -27,12 +27,14 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.google.firebase.auth.FirebaseAuth
 import com.lingxi.code.BuildConfig
+import com.lingxi.code.R
 import com.lingxi.code.market.MarketClient
 import com.lingxi.code.navigation.DeepLink
 import kotlinx.coroutines.launch
@@ -105,7 +107,8 @@ data class BotMarketHandoff(val listingId: String, val versionId: String? = null
 }
 
 @Composable
-fun BotMarketHandoffPage(listingId: String, versionId: String?, intentId: String?, onBack: () -> Unit) {
+fun BotMarketHandoffPage(listingId: String, versionId: String?, intentId: String?, onBack: () -> Unit,
+                         onReview: (() -> Unit)? = null) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val owner = LocalLifecycleOwner.current
@@ -127,27 +130,38 @@ fun BotMarketHandoffPage(listingId: String, versionId: String?, intentId: String
         onDispose { owner.lifecycle.removeObserver(observer) }
     }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        TextButton(onClick = onBack) { Text("Back") }
-        Text(if (handoff.status == "installed") "Downloaded on Desktop" else "Continue on Desktop", style = MaterialTheme.typography.headlineSmall)
-        Text("Choose your own model and authorize your own resources on Desktop before sharing this Bot with a Team.")
+        TextButton(onClick = onBack) { Text(stringResource(R.string.remote_back)) }
+        val review = onReview.takeIf { intentId == null }
+        Text(stringResource(when {
+            review != null -> R.string.bot_market_title
+            handoff.status == "installed" -> R.string.bot_market_downloaded_desktop
+            else -> R.string.bot_market_continue_desktop
+        }), style = MaterialTheme.typography.headlineSmall)
         ReportButton(ReportKind.BOT, listingId)
-        Text("Listing: $listingId")
-        handoff.versionId?.let { Text("Release: $it") }
-        Button(enabled = !busy, onClick = { runCatching { handoff.save(context); LocalAppBrowser.openBotMarket(context, handoff) }.onFailure { error = it.message } }) { Text("View in market") }
+        Text(stringResource(R.string.bot_market_listing) + " · " + listingId)
+        handoff.versionId?.let { Text(stringResource(R.string.bot_market_release) + " · " + it) }
+        Button(enabled = !busy, onClick = { runCatching { handoff.save(context); LocalAppBrowser.openBotMarket(context, handoff) }.onFailure { error = it.message } }) { Text(stringResource(R.string.bot_market_view)) }
+        if (review != null) {
+            com.lingxi.code.bots.BotMarketCopyAction(listingId, handoff.versionId, enabled = !busy, onReview = review)
+        }
+        Text(stringResource(R.string.bot_market_desktop_setup_hint))
+        val sendLabel = stringResource(R.string.bot_market_send_desktop)
         Button(enabled = !busy && handoff.canShare, onClick = { scope.launch { busy = true; try {
             handoff = handoff.resolve(context, true)
             check(handoff.canShare) { "Generate a new Desktop install link" }
             val share = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, handoff.desktopUrl)
-            context.startActivity(Intent.createChooser(share, "Send to Desktop")); error = null
-        } catch (failure: Exception) { error = failure.message } finally { busy = false } } }) { Text("Send to Desktop") }
-        if (handoff.intentId != null) Button(enabled = !busy, onClick = { scope.launch { refresh() } }) { Text("Check Desktop download") }
+            context.startActivity(Intent.createChooser(share, sendLabel)); error = null
+        } catch (failure: Exception) { error = failure.message } finally { busy = false } } }) { Text(sendLabel) }
+        if (handoff.intentId != null) Button(enabled = !busy, onClick = { scope.launch { refresh() } }) { Text(stringResource(R.string.bot_market_check_download)) }
         if (handoff.canRestart) Button(enabled = !busy, onClick = { scope.launch { refresh(restart = true) } }) { Text("Generate a new Desktop install link") }
         if (handoff.status == "expired") Text("The install link expired. Generate a new link to continue with the same release.")
         if (handoff.status == "committing") {
             Text("Continue on the Desktop that started installation.")
             Button(enabled = !busy, onClick = { confirmRecovery = true }) { Text("Original Desktop unavailable") }
         }
-        Text(if (handoff.status == "installed") "Desktop confirmed the personal Bot was created. Enable and share it there. No worker runs on this phone." else "Handoff saved. This page checks the authenticated Desktop receipt when you return. No Bot is installed on this phone.", style = MaterialTheme.typography.bodySmall)
+        if (review == null || handoff.intentId != null) {
+            Text(stringResource(if (handoff.status == "installed") R.string.bot_market_installed_note else R.string.bot_market_handoff_saved_note), style = MaterialTheme.typography.bodySmall)
+        }
         error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
     }
     if (confirmRecovery) AlertDialog(onDismissRequest = { confirmRecovery = false },

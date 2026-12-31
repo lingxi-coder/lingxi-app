@@ -17,8 +17,11 @@ final class RemoteBotsDeviceAcceptanceUITests: XCTestCase {
         let marker = "BOT_E2E_IOS_" + UUID().uuidString.replacingOccurrences(of: "-", with: "")
 
         func openBot() {
-            // Remote Control is the Bots tab now (it left the drawer); the bar button appears once the real app has started.
             app.openBotsTab(timeout: 30)
+            let sources = app.segmentedControls["bots.source"].firstMatch
+            XCTAssertTrue(sources.waitForExistence(timeout: 12))
+            let remote = sources.buttons.element(boundBy: 1)
+            if !remote.isSelected { remote.tap() }
             let host = app.buttons["bots.host.\(hostID)"]
             XCTAssertTrue(host.waitForExistence(timeout: 45), "Acceptance host must be available to the existing account")
             // Sections start expanded; connect only if presence has not auto-connected the paired host.

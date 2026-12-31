@@ -20,7 +20,7 @@ import sys
 from xml.parsers.expat import ExpatError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
-from product_identity import ios_bundle_id
+from product_identity import ios_bundle_id, ios_project_name
 
 INFO = Path("apps/ios/native/Info.plist")
 SOURCES = Path("apps/ios/native/Sources")
@@ -30,6 +30,7 @@ def reviewed_identifiers():
     prefix = ios_bundle_id()
     return {
         prefix + ".cron.reconcile",
+        prefix + ".team-bots.process",
         prefix + ".conversation.continued.*",
         prefix + ".local-app.*",
         prefix + ".full.local-app.*",
@@ -175,12 +176,59 @@ def validate_local_agent_lifecycle(path, source):
                 raise ValueError(f"{path}: missing reviewed Local App Agent {name} lifecycle source contract: {pattern}")
 
 
+def validate_team_bot_lifecycle(path, source):
+    # The cron adapter owns the OS completion/expiration handoff. The team
+    # worker still needs its own scope, grant and finite execution window.
+    contracts = {
+        "register": [
+            r'LiveCronBackgroundTaskRegistrar\(\)\.register\(identifier:\s*Self\.identifier\)\s*\{\s*await\s+MobileTeamBotBackground\.shared\.process\(\)',
+        ],
+        "requestWake": [
+            r'BGProcessingTaskRequest\(identifier:\s*Self\.identifier\)',
+            r'request\.requiresNetworkConnectivity\s*=\s*true',
+            r'BGTaskScheduler\.shared\.submit\(request\)',
+        ],
+        "updateSchedule": [
+            r'BGTaskScheduler\.shared\.cancel\(taskRequestWithIdentifier:\s*Self\.identifier\)',
+        ],
+        "synchronize": [
+            r'host\.limitToBackground\(\),\s*finite\.begin\(duration:\s*\.seconds\(20\)',
+            r'expirationHandler:\s*expired',
+            r'app\.endBackgroundTask\(\$0\)',
+        ],
+        "process": [
+            r'guard\s+UIApplication\.shared\.isProtectedDataAvailable',
+            r'PersonalBotTeamBindings\.needsWake\(uid:\s*uid\)\)\s*==\s*true\s+else\s*\{\s*return\s*\}',
+            r'await\s+wake\.process\(duration:\s*\.seconds\(90\),\s*stopped:\s*\{\s*\[self\]\s+in\s+wakeOwner\s*=\s*nil\s+host\.stop\(\)',
+            r'guard\s+try\s+PersonalBotTeamBindings\.needsWake\(uid:\s*uid,\s*projects:\s*projects\.projects\)',
+            r'host\.runOnce\(',
+        ],
+    }
+    for name, patterns in contracts.items():
+        body = function_body(source, name)
+        for pattern in patterns:
+            if not re.search(pattern, body):
+                raise ValueError(f"{path}: missing reviewed team Bot {name} lifecycle source contract: {pattern}")
+
+
 def validate_processing_sources(repo_root):
     # Limit the exception to the actual declared task owners and their reviewed
     # registration, expiration and completion paths. Comments cannot supply an
     # absent identifier or lifecycle anchor.
     prefix = re.escape(ios_bundle_id())
     contracts = {
+        f"App/{ios_project_name()}App.swift": [r'MobileTeamBotBackground\.shared\.register\(mediaHost:'],
+        "Teams/MobileTeamBotBackground.swift": [
+            r'static\s+let\s+identifier\s*=\s*"' + prefix + r'\.team-bots\.process"'],
+        "Teams/MobileTeamBotWindow.swift": [
+            r'Task\.sleep\(for:\s*duration\)\s*\}\s*catch\s*\{\s*return\s*\}\s*expire\(\)',
+            r'guard\s+let\s+self,\s*self\.identifier\s*==\s*id\s+else',
+            r'end:\s*\{\s*task\s+in\s*task\.cancel\(\)\s*stopped\(\)',
+            r'onCancel:\s*\{\s*task\.cancel\(\)',
+            r'defer\s*\{\s*if\s+identifier\s*==\s*current\s*\{\s*close\(\)'],
+        "Teams/MobileTeamBotBackgroundEngine.swift": [
+            r'runCancellableHostedBotTurn\([\s\S]*?cancellation:\s*token\)',
+            r'onCancel:\s*\{\s*token\.cancel\(\)'],
         "Cron/CronModels.swift": [r'let\s+cronBackgroundTaskIdentifier\s*=\s*"' + prefix + r'\.cron\.reconcile"'],
         "Cron/CronSystemAdapters.swift": [r'BGProcessingTaskRequest\(identifier:\s*taskIdentifier\)',
             r'BGTaskScheduler\.shared\.register\(forTaskWithIdentifier:\s*identifier',
@@ -208,6 +256,8 @@ def validate_processing_sources(repo_root):
     for relative, patterns in contracts.items():
         path = repo_root / SOURCES / relative
         source = code_without_comments(path.read_text())
+        if relative == "Teams/MobileTeamBotBackground.swift":
+            validate_team_bot_lifecycle(path, source)
         if relative == "Apps/LocalAppAgentBackground.swift":
             validate_local_agent_lifecycle(path, source)
         if relative == "Voice/VoiceAudioSessionCoordinator.swift":

@@ -13,7 +13,11 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 
-internal data class AdmittedProjectSource(val identity: AuthoringSourceIdentity?, val recovery: AuthoringIntent?)
+internal data class AdmittedProjectSource(
+    val identity: AuthoringSourceIdentity?,
+    val recovery: AuthoringIntent?,
+    val personalBotProjectId: String? = null,
+)
 
 /** A missing receipt permits only a gated native resume, never a pre-resume registration. */
 internal suspend fun admitProjectSource(
@@ -37,7 +41,7 @@ internal suspend fun admitProjectSource(
         repository.load().projects.single { it.record.id == projectId }
     }
     var recovery: AuthoringIntent? = null
-    val identity = verifyProjectSource(roots, workspaceKey, workspace, mode, sessionId, pending,
+    val verified = verifyProjectSource(roots, workspaceKey, workspace, mode, sessionId, pending,
         loadProject = { snapshot() },
         ownerMatches = { id, key, ownerMode ->
             ScopeStateStore(context).readSessionOwners()[id] == ScopeStateStore.SessionOwner(key, ownerMode)
@@ -70,5 +74,5 @@ internal suspend fun admitProjectSource(
                 AuthoringGrantReceipt(source, id, session, intent.workspaceId, intent.appId)
             }
         })
-    AdmittedProjectSource(identity, recovery)
+    AdmittedProjectSource(verified.identity, recovery, verified.personalBotProjectId)
 }

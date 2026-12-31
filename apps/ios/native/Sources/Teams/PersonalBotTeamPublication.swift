@@ -1,0 +1,326 @@
+import CryptoKit
+import Foundation
+
+/// A Team publication has a separate, explicitly authored role. No private
+/// instructions, skill documents, file references or provider settings cross
+/// the publication boundary.
+struct PersonalBotTeamBinding: Equatable, Codable, Sendable {
+    let uid: String
+    let teamID: String
+    let generation: Int
+    let projectID: String
+    let profileRevision: Int
+    let sharedBotID: String
+    let deploymentID: String
+    let hostID: String
+    let revision: Int
+    var accountEpoch: Int
+    let role: String
+    let model: String
+    let definitionDigest: String
+    let resourceID: String
+    let roleDigest: String
+    let documentRevision: Int
+    let grantIDs: [String]
+    let delegateTo: [String]
+    let consentDigest: String
+    let consentEpoch: String
+    var pending = true
+    var enabled = false
+    // Optional for publications written before durable waits and background
+    // hosting. Neither capability is granted by decoding an older record.
+    var durableWait: Bool? = nil
+    var backgroundEnabled: Bool? = nil
+
+    var hostsInBackground: Bool { enabled && !pending && backgroundEnabled == true }
+
+    func matches(uid: String, teamID: String, generation: Int, projectID: String) -> Bool {
+        self.uid == uid && self.teamID == teamID && self.generation == generation && self.projectID == projectID
+    }
+
+    func permits(uid: String, hostID: String, generation: Int?, profileRevision: Int?, model: String?,
+                 consentDigest: String, consentEpoch: String) -> Bool {
+        enabled && !pending && self.uid == uid && self.hostID == hostID && self.generation == generation
+            && self.profileRevision == profileRevision && self.model == model && self.consentDigest == consentDigest
+            && self.consentEpoch == consentEpoch && grantIDs.count == 1
+    }
+
+    /// Only this host's publication may be edited. A pending write can have
+    /// reached the server or failed before commit. Either way a retry must use
+    /// the same Bot identity and the revision freshly read from the server.
+    func mayEdit(_ card: TeamBotCard) -> Bool {
+        guard revision > 0, card.revision > 0, card.sharedBotId == sharedBotID, card.instanceId == projectID,
+              card.sharedList == nil, card.autoReply == nil, card.scope?.isEmpty != false,
+              card.maintainer == TeamMemberRef(uid: uid, generation: generation) else { return false }
+        return card.revision == revision
+            || (card.state == "paused" && card.revision - 1 == revision)
+            || (pending && card.revision == revision - 1)
+    }
+}
+
+struct PersonalBotTeamReceipt: Decodable {
+    let sharedBotId: String
+    let revision: Int
+    let grantIds: [String]?
+
+    func confirms(_ binding: PersonalBotTeamBinding) -> Bool {
+        sharedBotId == binding.sharedBotID && revision == binding.revision && grantIds == binding.grantIDs
+    }
+}
+
+struct PersonalBotTeamDraft: Equatable {
+    var role = ""
+    var everyone = false
+    var members: [TeamMemberRef] = []
+    var acceptDelegation = "none"
+    var acceptFrom = Set<String>()
+    var delegateTo = Set<String>()
+    var delegationDaily = "10"
+    var teamDaily = "100"
+    var memberDaily = "20"
+    var botDaily = "100"
+
+    init(card: TeamBotCard? = nil, role: String = "") {
+        self.role = role
+        guard let card else { return }
+        everyone = card.usePolicy.mode == "all"
+        members = card.usePolicy.members ?? []
+        acceptDelegation = card.acceptDelegation ?? "none"
+        acceptFrom = Set(card.acceptFrom ?? [])
+        delegateTo = Set(card.delegateTo ?? [])
+        delegationDaily = String(card.delegation?.daily ?? 10)
+        teamDaily = String(card.quotas.team)
+        memberDaily = String(card.quotas.member)
+        botDaily = String(card.quotas.bot)
+    }
+
+    static func validModel(_ model: String) -> Bool {
+        let parts = model.split(separator: "/", maxSplits: 1, omittingEmptySubsequences: false)
+        return parts.count == 2 && parts.allSatisfy { !$0.isEmpty && !$0.contains(where: \.isWhitespace) }
+    }
+
+    static func quota(_ text: String) -> Int? {
+        guard let number = Int(text), (1...10000).contains(number) else { return nil }
+        return number
+    }
+
+    func valid(roster: [TeamMemberRef], peers: Set<String>) -> Bool {
+        guard !JSText.isBlank(role), !role.utf8.contains(0), role.utf16.count <= 12000,
+              everyone || (!members.isEmpty && members.count <= 200 &&
+                  Set(members.map(\.uid)).count == members.count && members.allSatisfy(roster.contains)),
+              ["none", "listed", "team_bots"].contains(acceptDelegation),
+              acceptDelegation != "listed" || ((1...20).contains(acceptFrom.count) && acceptFrom.isSubset(of: peers)),
+              delegateTo.count <= 20, delegateTo.isSubset(of: peers),
+              delegateTo.isEmpty || Self.quota(delegationDaily) != nil else { return false }
+        return [teamDaily, memberDaily, botDaily].allSatisfy { Self.quota($0) != nil }
+    }
+}
+
+/// Mirrors the server's revisioned publishSharedBot command. The receipt
+/// covers the exact persona grant before any host is allowed to claim work.
+struct PersonalBotTeamPublication {
+    let binding: PersonalBotTeamBinding
+    let payload: [String: Any]
+
+    static func missingTeamResources(_ market: PersonalBotMarketInfo?) -> [String] {
+        market?.resources.filter(\.required).map(\.id) ?? []
+    }
+
+    private static func digest(_ data: Data) -> String {
+        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+
+    private static func digest(_ fields: [Any]) throws -> String {
+        try digest(JSONSerialization.data(withJSONObject: fields, options: [.withoutEscapingSlashes]))
+    }
+
+    init(uid: String, teamID: String, generation: Int, projectID: String, name: String, description: String,
+         model: String, profileRevision: Int, hostID: String, hostSession: String, sharedBotID: String,
+         expectedRevision: Int, prior: TeamBotCard?, previousEpoch: Int = 0, draft: PersonalBotTeamDraft, roster: [TeamMemberRef],
+         peers: Set<String>, consentDigest: String, consentEpoch: String, market: PersonalBotMarketInfo?) throws {
+        // Mobile can publish a role only. Local resource grants are never
+        // substitutes for independently reviewed team grants.
+        guard Self.missingTeamResources(market).isEmpty else { throw TeamMessageFailure(code: "RESOURCE_BINDING_REQUIRED") }
+        guard expectedRevision == (prior?.revision ?? 0), expectedRevision >= 0, expectedRevision < 9_007_199_254_740_991,
+              generation > 0, profileRevision > 0, (0..<9_007_199_254_740_990).contains(previousEpoch),
+              PersonalBotTeamDraft.validModel(model),
+              draft.valid(roster: roster, peers: peers.subtracting([sharedBotID])),
+              let teamQuota = Int(draft.teamDaily), let memberQuota = Int(draft.memberDaily), let botQuota = Int(draft.botDaily)
+        else { throw TeamMessageFailure(code: "INVALID_INPUT") }
+        if let prior {
+            guard prior.maintainer == TeamMemberRef(uid: uid, generation: generation), prior.instanceId == projectID,
+                  prior.sharedBotId == sharedBotID, ["published", "paused"].contains(prior.state),
+                  let persona = prior.persona, (1..<9_007_199_254_740_991).contains(persona.revision)
+            else { throw TeamMessageFailure(code: "BOT_REVISION_CONFLICT") }
+        }
+
+        let revision = expectedRevision + 1
+        let roleDigest = Self.digest(Data(draft.role.utf8))
+        let resourceID = try prior?.persona?.resourceId ?? Self.digest([teamID, sharedBotID, "persona"])
+        let documentRevision = prior?.persona.map { $0.revision + ($0.digest == roleDigest ? 0 : 1) } ?? 1
+        let grantID = try Self.digest([sharedBotID, revision, resourceID])
+        let definition = try Self.digest([model, roleDigest, profileRevision])
+        let deploymentID = UUID().uuidString.lowercased()
+        let accountEpoch = previousEpoch + 1
+        binding = PersonalBotTeamBinding(uid: uid, teamID: teamID, generation: generation,
+            projectID: projectID, profileRevision: profileRevision, sharedBotID: sharedBotID,
+            deploymentID: deploymentID, hostID: hostID, revision: revision, accountEpoch: accountEpoch,
+            role: draft.role, model: model, definitionDigest: definition,
+            resourceID: resourceID, roleDigest: roleDigest, documentRevision: documentRevision, grantIDs: [grantID],
+            delegateTo: draft.delegateTo.sorted(), consentDigest: consentDigest, consentEpoch: consentEpoch,
+            durableWait: true)
+        let capabilities = ["durableWait": true, "writeOperations": false, "delegation": true]
+        let deployment: [String: Any] = [
+            "deploymentId": deploymentID, "sharedBotId": sharedBotID, "revision": revision, "hostId": hostID,
+            "owner": ["uid": uid, "generation": generation], "instanceId": projectID, "definitionDigest": definition,
+            "capabilitySnapshotDigest": try Self.digest(JSONSerialization.data(withJSONObject: capabilities, options: .sortedKeys)),
+            "executionVersion": 2, "accountEpoch": accountEpoch, "enabled": true,
+            "capabilities": capabilities
+        ]
+        let input: [String: Any] = [
+            "resourceId": resourceID, "revision": documentRevision, "digest": roleDigest,
+            "kind": "persona", "sourceAudience": ["mode": "team"]
+        ]
+        var audience: [String: Any] = ["mode": draft.everyone ? "all" : "listed"]
+        if !draft.everyone {
+            audience["members"] = draft.members.map { ["uid": $0.uid, "generation": $0.generation] as [String: Any] }
+        }
+        var body: [String: Any] = [
+            "sharedBotId": sharedBotID, "expectedRevision": expectedRevision, "name": name, "description": description,
+            "deployment": deployment, "hostSession": hostSession, "inputs": [input], "usePolicy": audience,
+            "quotas": ["team": teamQuota, "member": memberQuota, "bot": botQuota],
+            "acceptDelegation": draft.acceptDelegation
+        ]
+        if draft.acceptDelegation == "listed" { body["acceptFrom"] = draft.acceptFrom.sorted() }
+        if !draft.delegateTo.isEmpty, let daily = Int(draft.delegationDaily) {
+            body["delegateTo"] = binding.delegateTo
+            body["delegation"] = ["daily": daily]
+        }
+        payload = body
+    }
+}
+
+/// Journal the approved operation separately from the last confirmed host.
+/// A directory refresh never creates a publication. It can replay the original
+/// command to retrieve its receipt only after the server shows the new revision.
+struct PersonalBotTeamMutation: Equatable, Codable {
+    enum Operation: String, Codable {
+        case publish = "publishSharedBot"
+        case pause = "pauseSharedBot"
+        case revoke = "deleteSharedBot"
+    }
+    let id: String
+    let action: Operation
+    let binding: PersonalBotTeamBinding
+    let expectedRevision: Int
+    private let encodedPayload: Data
+
+    init(publishing publication: PersonalBotTeamPublication) throws {
+        id = UUID().uuidString
+        action = .publish
+        binding = publication.binding
+        expectedRevision = binding.revision - 1
+        encodedPayload = try JSONSerialization.data(withJSONObject: publication.payload, options: .sortedKeys)
+    }
+
+    init(stopping binding: PersonalBotTeamBinding, revision: Int, revoke: Bool) throws {
+        id = UUID().uuidString
+        action = revoke ? .revoke : .pause
+        self.binding = binding
+        expectedRevision = revision
+        encodedPayload = try JSONSerialization.data(withJSONObject: [
+            "sharedBotId": binding.sharedBotID, "expectedRevision": revision
+        ], options: .sortedKeys)
+    }
+
+    func payload() throws -> [String: Any] {
+        guard let body = try JSONSerialization.jsonObject(with: encodedPayload) as? [String: Any],
+              body["sharedBotId"] as? String == binding.sharedBotID, body["expectedRevision"] as? Int == expectedRevision
+        else { throw TeamMessageFailure(code: "INVALID_DATA") }
+        return body
+    }
+
+    func canRecover(from remote: TeamBotCard?) -> Bool {
+        guard let remote else { return action == .revoke }
+        guard remote.revision == expectedRevision + 1, remote.sharedBotId == binding.sharedBotID,
+              remote.maintainer == TeamMemberRef(uid: binding.uid, generation: binding.generation),
+              remote.instanceId == binding.projectID else { return false }
+        switch action {
+        case .publish: return remote.state == "published" && remote.persona?.digest == binding.roleDigest
+        case .pause: return remote.state == "paused"
+        case .revoke: return false
+        }
+    }
+}
+
+struct PersonalBotTeamDirectory: Codable {
+    let hostID: String
+    var serial: Int64 = 0
+    var entries: [PersonalBotTeamBinding] = []
+    // Optional so directories written before journaling retain their grants.
+    private(set) var pending: [PersonalBotTeamMutation]?
+
+    func pendingChange(for key: PersonalBotTeamBinding) -> PersonalBotTeamMutation? {
+        pending?.first { $0.binding.matches(uid: key.uid, teamID: key.teamID, generation: key.generation, projectID: key.projectID) }
+    }
+
+    func stopping(_ entry: PersonalBotTeamBinding) -> Bool {
+        guard let change = pendingChange(for: entry) else { return false }
+        return change.action != .publish && change.binding.deploymentID == entry.deploymentID
+    }
+
+    private func index(for key: PersonalBotTeamBinding) -> Int? {
+        entries.firstIndex { $0.matches(uid: key.uid, teamID: key.teamID, generation: key.generation, projectID: key.projectID) }
+    }
+
+    mutating func stage(_ change: PersonalBotTeamMutation, replacing expected: PersonalBotTeamBinding?) throws {
+        let key = change.binding
+        guard hostID == key.hostID, pendingChange(for: key) == nil, index(for: key).map({ entries[$0] }) == expected,
+              change.action == .publish ? (key.pending && !key.enabled) : (expected == key)
+        else { throw TeamMessageFailure(code: "BOT_REVISION_CONFLICT") }
+        pending = (pending ?? []) + [change]
+    }
+
+    /// No receipt means the operation was rejected, or a fresh read proved
+    /// the candidate was not committed. Preserve local edits to the old grant.
+    mutating func resolve(_ change: PersonalBotTeamMutation, receipt: PersonalBotTeamReceipt?) throws
+        -> (previous: PersonalBotTeamBinding?, next: PersonalBotTeamBinding?) {
+        let key = change.binding
+        guard pendingChange(for: key) == change else { throw TeamMessageFailure(code: "BOT_REVISION_CONFLICT") }
+        let position = index(for: key)
+        let previous = position.map { entries[$0] }
+        var next = previous
+        if let receipt {
+            guard receipt.sharedBotId == key.sharedBotID, receipt.revision == change.expectedRevision + 1
+            else { throw TeamMessageFailure(code: "INVALID_DATA") }
+            switch change.action {
+            case .publish:
+                guard receipt.confirms(key) else { throw TeamMessageFailure(code: "INVALID_DATA") }
+                next = key
+                next?.pending = false
+                next?.enabled = true
+            case .pause, .revoke:
+                guard previous?.deploymentID == key.deploymentID else { throw TeamMessageFailure(code: "BOT_REVISION_CONFLICT") }
+                next?.enabled = false
+                next?.backgroundEnabled = false
+                if change.action == .revoke { next = nil }
+            }
+            if let position { entries.remove(at: position) }
+            if let next { entries.append(next) }
+        }
+        pending?.removeAll { $0.id == change.id }
+        return (previous, next)
+    }
+
+    func backgroundHosts(uid: String, projectID: String) -> [PersonalBotTeamBinding] {
+        entries.filter { $0.uid == uid && $0.projectID == projectID && $0.hostID == hostID && $0.hostsInBackground }
+    }
+
+    mutating func disableBackground(uid: String, projectID: String) -> [PersonalBotTeamBinding] {
+        let matches = backgroundHosts(uid: uid, projectID: projectID)
+        for index in entries.indices where matches.contains(entries[index]) {
+            entries[index].backgroundEnabled = false
+        }
+        return matches
+    }
+}

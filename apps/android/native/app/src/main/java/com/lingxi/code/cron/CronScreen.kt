@@ -94,6 +94,7 @@ fun CronScreen(
     initialRunId: String? = null,
     // Opens the new-task form with this prompt filled in ("设为定时" on a chat).
     initialPrompt: String? = null,
+    initialProjectId: String? = null,
     engineSource: com.lingxi.code.conversation.ConversationSource? = null,
     projectStore: com.lingxi.code.project.ProjectStore? = null,
     onOpenSession: (CronRunRecord) -> Unit = {},
@@ -166,8 +167,9 @@ fun CronScreen(
         formMode = if (existing.runMode == "selected_session") existing.targetSessionMode else existing.sessionMode
         detail = true; dirty = false; formError = null
     }
-    fun create(template: CronTemplate? = null) {
-        editingTaskId = null; selectedScopeId = GLOBAL_CRON_SCOPE_ID
+    fun create(template: CronTemplate? = null, projectId: String? = null) {
+        editingTaskId = null
+        selectedScopeId = projectId ?: GLOBAL_CRON_SCOPE_ID
         useProjectDefault = true
         prompt = template?.let { context.getString(it.instructions) }.orEmpty()
         cronExpr = template?.cron ?: CronEditorSchedule.DEFAULT
@@ -175,7 +177,7 @@ fun CronScreen(
         expiresAtMs = null
         draftZone = ZoneId.systemDefault().id
         reasoningReset = false
-        formMode = activeMode?.wireValue
+        formMode = if (projectId != null) com.lingxi.code.model.SessionMode.Code.wireValue else activeMode?.wireValue
         metadata = CronAutomation.defaults("")
             .change("name", template?.let { context.getString(it.title) })
             .change("sessionMode", formMode).change("sessionScopeKey", cronCreatedSessionScope(selectedScopeId)).json
@@ -190,7 +192,7 @@ fun CronScreen(
     }
     LaunchedEffect(initialPrompt) {
         if (!appliedInitialPrompt && initialPrompt != null) {
-            create()
+            create(projectId = initialProjectId)
             prompt = initialPrompt
             appliedInitialPrompt = true
         }

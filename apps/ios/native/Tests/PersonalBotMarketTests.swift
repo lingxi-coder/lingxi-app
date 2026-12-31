@@ -1,0 +1,333 @@
+import XCTest
+import ZIPFoundation
+@testable import LingxiCode
+
+private final class BotPublicationURLProtocol: URLProtocol, @unchecked Sendable {
+    static let lock = NSLock()
+    static var requests: [URLRequest] = []
+    static var responses: [(Int, Data)] = []
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        let (status, data) = Self.lock.withLock {
+            Self.requests.append(request)
+            return Self.responses.isEmpty ? (500, Data()) : Self.responses.removeFirst()
+        }
+        let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil,
+                                       headerFields: ["Content-Type": "application/json"])!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: data)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
+}
+
+final class PersonalBotMarketTests: XCTestCase {
+    private var marketDraft: PersonalBotMarketDraft {
+        .init(name: "手机 / Test Agent 🫧", summary: "Public demo", persona: "Test persona.\n第二行",
+              license: "LicenseRef-Demo", licenseText: "Only for testing.")
+    }
+
+    func testPersonalBotMarketPackageMatchesServiceFixtureAndRefusesPrivateText() throws {
+        let release = try PersonalBotMarketPackage(marketDraft)
+        XCTAssertEqual(release.bytes, try PersonalBotMarketPackage(marketDraft).bytes)
+        // Fixture verified by local-app-market's validateBotPackage.
+        XCTAssertEqual(release.digest, "368ab0488683240ed45b0c349cdc82f875dc333b03e9536825f515cfabde8e7c")
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: release.manifest) as? [String: Any])
+        XCTAssertEqual((object["files"] as? [[String: Any]])?.compactMap { $0["path"] as? String }, ["persona.md", "LICENSE"])
+        XCTAssertEqual(object["skills"] as? [String], [])
+        XCTAssertEqual(object["resources"] as? [String], [])
+        XCTAssertNil(object["memory"])
+        for secret in ["ownerUid: abc", "/Users/mine", "/home/admin", "/private/var/mobile/Documents",
+                       "/data/user/0/app", "sk-" + String(repeating: "a", count: 24), "api_key=abc"] {
+            var draft = marketDraft
+            draft.persona = secret
+            XCTAssertThrowsError(try PersonalBotMarketPackage(draft))
+            draft = marketDraft
+            draft.summary = secret
+            XCTAssertThrowsError(try PersonalBotMarketPackage(draft))
+        }
+        var invalid = marketDraft
+        invalid.version = "beta"
+        XCTAssertThrowsError(try PersonalBotMarketPackage(invalid))
+        invalid = marketDraft
+        invalid.name = String(repeating: "🫧", count: 31)
+        XCTAssertThrowsError(try PersonalBotMarketPackage(invalid))
+    }
+
+    func testBotMarketRequiresUploadProofAndIngestedReleaseDigest() throws {
+        let package = try PersonalBotMarketPackage(marketDraft)
+        var version: [String: Any] = ["id": "v", "appId": "a", "schema": 3, "resourceKind": "bot",
+                                       "expectedBytes": package.bytes.count, "status": "uploaded"]
+        func validate() throws {
+            let bytes = try JSONSerialization.data(withJSONObject: version)
+            try JSONDecoder().decode(PersonalBotMarketVersion.self, from: bytes)
+                .validate(listing: "a", version: "v", package: package)
+        }
+        func validateReceipt() throws {
+            let bytes = try JSONSerialization.data(withJSONObject: ["data": version])
+            try PersonalBotMarketVersion.verifyUpload(bytes, version: "v", package: package)
+        }
+        XCTAssertThrowsError(try validate())
+        XCTAssertThrowsError(try validateReceipt())
+        version["sha256"] = package.sha256
+        XCTAssertThrowsError(try validate())
+        version["sizeBytes"] = package.bytes.count + 1
+        XCTAssertThrowsError(try validate())
+        XCTAssertThrowsError(try validateReceipt())
+        version["sizeBytes"] = package.bytes.count
+        XCTAssertNoThrow(try validate())
+        XCTAssertNoThrow(try validateReceipt())
+        version["status"] = "pending_review"
+        XCTAssertThrowsError(try validate())
+        version["releaseDigest"] = package.digest
+        XCTAssertNoThrow(try validate())
+        version["status"] = "published"
+        version["sha256"] = NSNull()
+        XCTAssertThrowsError(try validate())
+    }
+
+    @MainActor
+    func testListingUpdatesRequireTheReviewedRevisionAndKeepIndependentDescription() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [BotPublicationURLProtocol.self]
+        let api = try MarketAPI(baseURL: URL(string: "https://market.test/api/v3/")!, configuration: config,
+                                followsRedirects: false)
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let receipts = try await LocalAppPublicationReceipts.open(directory: dir)
+        let publisher = PersonalBotMarketPublisher(api: api, receipts: receipts, owner: "owner", botID: "bot")
+        let scope = UnifiedAppMarket.digest(Data("\(api.baseURL.absoluteString)\0owner\0bot".utf8))
+        let package = try PersonalBotMarketPackage(marketDraft)
+        try await receipts.set(scope + ":listing", "listing")
+        try await receipts.set(scope + ":" + package.digest + ":initial:version", "v1")
+
+        func listing(_ revision: Int, _ summary: String) throws -> Data {
+            try JSONSerialization.data(withJSONObject: ["data": [
+                "id": "listing", "resourceKind": "bot", "name": marketDraft.name, "revision": revision,
+                "summary": summary, "description": "Keep this description", "permissions": ["canEdit": true]
+            ]])
+        }
+        let version = try JSONSerialization.data(withJSONObject: ["data": [
+            "id": "v1", "appId": "listing", "schema": 3, "resourceKind": "bot", "status": "published",
+            "expectedBytes": package.bytes.count, "sizeBytes": package.bytes.count, "sha256": package.sha256,
+            "releaseDigest": package.digest
+        ]])
+        let original = try listing(7, "Old summary")
+        let edited = try listing(8, "Another edit")
+        let updated = try listing(8, marketDraft.summary)
+        let responses: [(Int, Data)] = [
+            (200, original), (200, edited), (200, original), (412, Data()), (200, original),
+            (200, updated), (200, version), (200, updated), (200, version)
+        ]
+        BotPublicationURLProtocol.lock.withLock {
+            BotPublicationURLProtocol.responses = responses
+            BotPublicationURLProtocol.requests = []
+        }
+        let change: PersonalBotListingChange
+        do {
+            _ = try await publisher.submit(package) { "token" }
+            return XCTFail("Changing a live listing needs separate approval")
+        } catch let required as PersonalBotListingChange { change = required }
+        XCTAssertEqual(change.patch, ["summary": .string(marketDraft.summary)])
+        XCTAssertEqual(change.summary, "Old summary")
+        let rename = PersonalBotListingChange(listing: "listing", revision: 7, name: "Old name",
+            summary: marketDraft.summary, newName: marketDraft.name, newSummary: marketDraft.summary)
+        XCTAssertEqual(rename.patch, ["name": .string(marketDraft.name)])
+        for code in ["REVISION_CONFLICT", "HTTP_412"] {
+            do {
+                _ = try await publisher.submit(package, approved: change) { "token" }
+                XCTFail("Reject a concurrent update before touching the version")
+            } catch { XCTAssertEqual((error as? MarketFailure)?.code, code) }
+        }
+        let result = try await publisher.submit(package, approved: change) { "token" }
+        XCTAssertEqual(result.id, "v1")
+        let retry = try await publisher.submit(package) { "token" }
+        XCTAssertEqual(retry.id, "v1")
+        let requests = BotPublicationURLProtocol.lock.withLock { BotPublicationURLProtocol.requests }
+        XCTAssertEqual(requests.map(\.httpMethod), ["GET", "GET", "GET", "PATCH", "GET", "PATCH", "GET", "GET", "GET"])
+        let patches = requests.filter { $0.httpMethod == "PATCH" }
+        XCTAssertTrue(patches.allSatisfy { $0.value(forHTTPHeaderField: "If-Match") == "\"app-listing-r7\"" &&
+            $0.url?.path == "/api/v3/bots/listing" && $0.value(forHTTPHeaderField: "Authorization") == "Bearer token" })
+        XCTAssertEqual(Set(patches.compactMap { $0.value(forHTTPHeaderField: "Idempotency-Key") }).count, 1)
+    }
+
+    @MainActor
+    func testMarketPublicationRetriesOnlyUnconfirmedStepsAndPinsUploadRoute() async throws {
+        let package = try PersonalBotMarketPackage(marketDraft)
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [BotPublicationURLProtocol.self]
+        let api = try MarketAPI(baseURL: URL(string: "https://market.test/api/v3/")!, configuration: config,
+                                followsRedirects: false)
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let receipts = try await LocalAppPublicationReceipts.open(directory: dir)
+        let publisher = PersonalBotMarketPublisher(api: api, receipts: receipts, owner: "owner", botID: "bot")
+        func envelope(_ data: [String: Any]) throws -> Data {
+            try JSONSerialization.data(withJSONObject: ["data": data])
+        }
+        func version(_ status: String, upload: String? = nil) throws -> Data {
+            var response: [String: Any] = ["id": "v1", "appId": "listing", "schema": 3, "resourceKind": "bot",
+                                           "expectedBytes": package.bytes.count, "status": status]
+            if status != "awaiting_upload" {
+                response["sha256"] = package.sha256
+                response["sizeBytes"] = package.bytes.count
+            }
+            if let upload {
+                response["upload"] = ["method": "PUT", "path": upload, "contentType": "application/octet-stream"]
+            }
+            return try envelope(response)
+        }
+        let listing = try envelope(["id": "listing", "resourceKind": "bot", "name": marketDraft.name,
+                                    "summary": marketDraft.summary, "revision": 1, "permissions": ["canEdit": true]])
+        let responses = try [(201, listing), (201, version("awaiting_upload", upload: "/api/v3/versions/v1/artifact")),
+                             (200, version("uploaded")), (503, Data()), (200, listing), (200, version("uploaded")), (202, version("queued")),
+                             (201, listing), (201, version("awaiting_upload", upload: "https://evil.test/file"))]
+        BotPublicationURLProtocol.lock.withLock {
+            BotPublicationURLProtocol.responses = responses
+            BotPublicationURLProtocol.requests = []
+        }
+        do {
+            _ = try await publisher.submit(package) { "token" }
+            XCTFail("A lost publish response must be retryable")
+        } catch { XCTAssertEqual((error as? MarketFailure)?.code, "HTTP_503") }
+        let receipt = try await publisher.submit(package) { "token" }
+        XCTAssertEqual(receipt.status, "queued")
+        let other = PersonalBotMarketPublisher(api: api, receipts: receipts, owner: "other", botID: "bot")
+        do {
+            _ = try await other.submit(package) { "token" }
+            XCTFail("Reject a mismatched artifact path before uploading")
+        } catch { XCTAssertEqual((error as? MarketFailure)?.code, "INVALID_UPLOAD_URL") }
+        let requests = BotPublicationURLProtocol.lock.withLock { BotPublicationURLProtocol.requests }
+        XCTAssertEqual(requests.map { $0.url!.path }, [
+            "/api/v3/bots", "/api/v3/bots/listing/versions", "/api/v3/versions/v1/artifact",
+            "/api/v3/versions/v1/publish", "/api/v3/bots/listing", "/api/v3/versions/v1", "/api/v3/versions/v1/publish",
+            "/api/v3/bots", "/api/v3/bots/listing/versions"
+        ])
+        XCTAssertTrue(requests.allSatisfy { $0.url?.host == "market.test" && $0.value(forHTTPHeaderField: "Authorization") == "Bearer token" })
+        let keys = requests.map { $0.value(forHTTPHeaderField: "Idempotency-Key") }
+        guard keys.count == 9 else { return XCTFail("Unexpected number of requests") }
+        XCTAssertNotNil(keys[2])
+        XCTAssertEqual(keys[3], keys[6])
+        XCTAssertNotEqual(keys[0], keys[7])
+    }
+}
+
+extension PersonalBotMarketTests {
+    private func reviewedPackage(
+        skill: String = "\u{feff}---\r\nname: demo\r\n---\r\nSummarize.",
+        binding: [String: Any] = ["id": "notes", "binding": "installer", "required": true],
+        skillMode: UInt16 = 0o644, extraFile: Bool = false,
+        modify: (inout [String: Any]) -> Void = { _ in }
+    ) throws -> PersonalBotMarketInstall {
+        let draft = marketDraft
+        let package = try PersonalBotMarketPackage(draft)
+        var manifest = try XCTUnwrap(JSONSerialization.jsonObject(with: package.manifest) as? [String: Any])
+        let path = "skills/demo/SKILL.md"
+        var files = ["persona.md": Data(draft.persona.utf8), "LICENSE": Data(draft.licenseText.utf8), path: Data(skill.utf8)]
+        manifest["files"] = files.keys.sorted().map { PersonalBotMarketPackage.file($0, files[$0]!) }
+        manifest["resources"] = [binding]
+        manifest["examples"] = ["Try it"]
+        manifest["skills"] = [["path": path]]
+        files["lingxi-bot.json"] = try PersonalBotMarketPackage.canonical(manifest)
+        let inventory = files.keys.sorted().map {
+            PersonalBotMarketPackage.file($0, files[$0]!).merging(["executable": false]) { _, new in new }
+        }
+        if extraFile { files["unlisted.txt"] = Data("Unlisted".utf8) }
+        let archive = try Archive(accessMode: .create)
+        for (key, bytes) in files {
+            try archive.addEntry(with: key, type: .file, uncompressedSize: Int64(bytes.count),
+                                 permissions: key == path ? skillMode : 0o644) { offset, count in
+                bytes.subdata(in: Int(offset)..<min(Int(offset) + count, bytes.count))
+            }
+        }
+        let bytes = try XCTUnwrap(archive.data)
+        let hash = UnifiedAppMarket.digest(bytes)
+        let digest = try PersonalBotMarketPackage.releaseDigest(archiveHash: hash, manifest: manifest, files: inventory)
+        var release: [String: Any] = [
+            "id": "v", "appId": "a", "resourceKind": "bot", "schema": 3, "publishedAt": "2026-11-01T12:00:00Z",
+            "manifest": manifest, "dependencies": [], "files": inventory, "sha256": hash, "releaseDigest": digest,
+            "downloadPath": "/api/v3/bots/a/versions/v/download", "sizeBytes": bytes.count, "format": "zip"
+        ]
+        modify(&release)
+        let data = try JSONSerialization.data(withJSONObject: release)
+        return try JSONDecoder().decode(BotMarketRelease.self, from: data)
+            .verified(listing: "a", version: "v", summary: draft.summary,
+                      authorization: .init(owner: "account", isCurrent: { true }), archive: bytes)
+    }
+
+    func testBotMarketIncludesReadOnlySkillsAndExamplesWithoutGrantingResourceAccess() throws {
+        let text = "\u{feff}---\r\nname: demo\r\n---\r\nSummarize."
+        let install = try reviewedPackage(skill: text)
+        XCTAssertEqual(install.info.skills.map(\.command), ["market:demo"])
+        XCTAssertEqual(install.materials.skills["demo"], Data(text.utf8))
+        XCTAssertEqual(install.materials.license, Data(marketDraft.licenseText.utf8))
+        XCTAssertEqual(install.info.resources, [.init(id: "notes", required: true)])
+        XCTAssertEqual(install.info.examples, ["Try it"])
+        XCTAssertEqual(install.profile.skillNames, [])
+        XCTAssertEqual(install.profile.persona, marketDraft.persona)
+        XCTAssertEqual(install.profile.market, install.info)
+        XCTAssertEqual(install.profile.permissionMode, "default")
+        XCTAssertEqual(install.profile.memory, "")
+    }
+
+    func testBotMarketRejectsChangedOrUnsafeReleases() throws {
+        XCTAssertThrowsError(try reviewedPackage { $0["downloadPath"] = "https://example.invalid/steal" })
+        XCTAssertThrowsError(try reviewedPackage { $0["id"] = "other" })
+        XCTAssertThrowsError(try reviewedPackage { $0["format"] = "other" })
+        XCTAssertThrowsError(try reviewedPackage { $0["dependencies"] = ["custom"] })
+        XCTAssertThrowsError(try reviewedPackage { $0["publishedAt"] = NSNull() })
+        XCTAssertThrowsError(try reviewedPackage { $0["releaseDigest"] = String(repeating: "0", count: 64) })
+        XCTAssertThrowsError(try reviewedPackage { $0["sha256"] = String(repeating: "0", count: 64) })
+        XCTAssertThrowsError(try reviewedPackage { $0["sizeBytes"] = 1 })
+        XCTAssertThrowsError(try reviewedPackage(binding: ["id": "n", "binding": "installer", "required": true, "text": "bind me"]))
+        XCTAssertThrowsError(try reviewedPackage(binding: ["id": "n", "binding": "automatic", "required": true]))
+        XCTAssertThrowsError(try reviewedPackage(skill: "ownerUid: secret"))
+        XCTAssertThrowsError(try reviewedPackage(skill: " \r\n\t "))
+        XCTAssertThrowsError(try reviewedPackage(skillMode: 0o755))
+        XCTAssertThrowsError(try reviewedPackage(extraFile: true))
+    }
+
+    @MainActor
+    func testMarketArchiveDownloadsOnlyPinnedBytesWithAuthentication() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [BotPublicationURLProtocol.self]
+        let api = try MarketAPI(baseURL: URL(string: "https://market.test/api/v3/")!, configuration: config, followsRedirects: false)
+        let fixture = Data("test".utf8)
+        BotPublicationURLProtocol.lock.withLock {
+            BotPublicationURLProtocol.requests = []
+            BotPublicationURLProtocol.responses = Array(repeating: (200, fixture), count: 3)
+        }
+        let body = try await api.botArchive(listing: "a", version: "v", size: fixture.count, bearer: "token")
+        XCTAssertEqual(body, fixture)
+        let request = try XCTUnwrap(BotPublicationURLProtocol.lock.withLock { BotPublicationURLProtocol.requests.first })
+        XCTAssertEqual(request.url?.absoluteString, "https://market.test/api/v3/bots/a/versions/v/download")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer token")
+        for size in [fixture.count - 1, fixture.count + 1] {
+            do {
+                _ = try await api.botArchive(listing: "a", version: "v", size: size, bearer: "token")
+                XCTFail("Mismatched archive size")
+            } catch let error as MarketFailure { XCTAssertEqual(error.code, "INVALID_BOT_SIZE") }
+        }
+    }
+}
+
+extension PersonalBotMarketTests {
+    @MainActor
+    func testMarketLinksFromEverySectionRouteToLocalReviewWithoutSaving() throws {
+        let install = try reviewedPackage()
+        for origin in AppTab.allCases {
+            let navigation = AppNavigationModel()
+            navigation.tabs.select(origin)
+            navigation.openMarketBot("listing", versionID: "release", intentID: nil)
+            XCTAssertNotNil(navigation.tabs.selected.mode)
+            XCTAssertNil(navigation.tabs.marketBotInstall)
+            navigation.tabs.reviewMarketBot(install)
+            XCTAssertEqual(navigation.tabs.selected, .bots)
+            XCTAssertEqual(navigation.tabs.marketBotInstall, install)
+            XCTAssertNil(navigation.tabs.personalBotProposal)
+            XCTAssertNil(navigation.tabs.botsRequest)
+        }
+    }
+}

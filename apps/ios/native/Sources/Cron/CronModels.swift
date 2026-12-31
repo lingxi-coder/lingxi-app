@@ -13,6 +13,7 @@ struct CronScope: Identifiable, Hashable, Codable, Sendable {
     let projectName: String
     let projectCwd: String?
     let guestWorkspacePath: String?
+    var personalBotProjectID: String? = nil
 
     var id: String { scopeID }
     var displayName: String { projectID == nil ? String(localized: "common_none") : projectName }
@@ -30,7 +31,8 @@ struct CronScope: Identifiable, Hashable, Codable, Sendable {
     static func project(_ project: ProjectSnapshot) -> CronScope {
         CronScope(scopeID: project.record.id, projectID: project.record.id, projectName: project.record.name,
                   projectCwd: project.sourceWorkspace.hostURL.path,
-                  guestWorkspacePath: project.sourceWorkspace.guestPath)
+                  guestWorkspacePath: project.sourceWorkspace.guestPath,
+                  personalBotProjectID: project.personalBotProjectID)
     }
 }
 

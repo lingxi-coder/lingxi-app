@@ -81,6 +81,11 @@ BASE_LOCALE = "zh-Hans"
 # Reviewed labels and format-only strings can legitimately match zh-Hans.
 # Keep each exception exact: locale, key, and both values must all match.
 INTENTIONAL_IDENTICAL_TO_BASE = {
+    # The Bots navigation label is shared across all locales.
+    ("en", "local_bot_title"): "Bots",
+    ("ja", "local_bot_title"): "Bots",
+    ("ko", "local_bot_title"): "Bots",
+    ("zh-Hant", "local_bot_title"): "Bots",
     # Shared CJK labels and locale-neutral Bot display formats.
     ("en", "tw_bot_computer_fmt"): "%1$s · %2$s",
     ("ja", "drawer_notification"): "通知",

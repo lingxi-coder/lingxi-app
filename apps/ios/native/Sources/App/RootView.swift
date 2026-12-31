@@ -428,7 +428,8 @@ struct RootView: View {
             mobileLinux: runtime,
             projectMountGrants: initialProjectMountGrants,
             initialSessionId: storedSessionID.isEmpty ? nil : storedSessionID,
-            initialSessionTranscriptPath: initialTranscriptPath
+            initialSessionTranscriptPath: initialTranscriptPath,
+            personalBotProjectID: activeProject?.personalBotProjectID
         )
         #if canImport(harness_runtimeFFI)
         launchOptions.mediaHostComposition = mediaHostComposition
@@ -912,8 +913,9 @@ struct RootView: View {
             #if canImport(harness_runtimeFFI)
                 // Keep one root-mounted native sheet presenter so permission
                 // requests work over both the chat and any active SwiftUI sheet.
-                // A remote session in the Bots tab mounts its own for the remote engine.
-                if navigation.tabs.selected != .bots {
+                // The remote pane mounts its own presenter. Keep local approvals
+                // available over the personal Bot list and editor.
+                if navigation.tabs.selected != .bots || !remoteManager.botsVisible {
                     EnginePermissionPromptHost(
                         model: source.model,
                         onApprove: { source.approvePermission($0, $1) },
@@ -923,6 +925,9 @@ struct RootView: View {
             #endif
         }
         .environment(botsBadge)
+        .environment(projectStore)
+        .environmentObject(source.model)
+        .environment(\.personalBotActions, personalBotActions)
         .environment(teamsWorkspace)
         .environment(friendsWorkspace)
         .environment(inbox)
@@ -1002,15 +1007,16 @@ struct RootView: View {
         }
         #if canImport(harness_runtimeFFI)
         .environment(remoteManager)
+        .onChange(of: botHostingSession, initial: true) { _, _ in
+            synchronizeBotHosting(phase: scenePhase)
+        }
+        .onDisappear { MobileTeamBotBackground.shared.detach(botHostingSession) }
         .task(id: FirebaseAccount.shared.user?.uid) {
             await remoteManager.configure(uid: FirebaseAccount.shared.user?.uid, watchHosts: false)
         }
         .onChange(of: remoteManager.waitingChats, initial: true) { _, count in botsBadge.count = count }
         .onChange(of: remoteManager.sessions, initial: true) { _, _ in refreshRemoteInbox() }
         .onChange(of: remoteManager.connectedHostID) { _, _ in refreshRemoteInbox() }
-        .onChange(of: navigation.tabs.selected) { _, selected in
-            remoteManager.setSelected(selected == .bots)
-        }
         #endif
     }
 
@@ -1803,6 +1809,28 @@ struct RootView: View {
         #else
         return nil
         #endif
+    }
+
+    private var personalBotActions: PersonalBotActions {
+        PersonalBotActions(
+            newChat: { project in startNewChat(in: .project(project.id), mode: .code) },
+            openChat: { project, row in
+                openRecentSession(scope: .project(project.id), mode: row.mode,
+                                  sessionID: row.sessionId, transcriptPath: row.transcriptPath)
+            },
+            openProject: { project in navigation.openProject(project.id) },
+            openSchedule: { project in requestCron(.cron(scopeID: project.id, taskID: nil)) },
+            localBotTurn: { model, role, prompt in
+                #if canImport(harness_runtimeFFI)
+                guard scenePhase == .active, navigation.selectedTab == .bots,
+                      let engine = source as? EngineConversationSource else { throw CancellationError() }
+                return try await engine.runLocalBotTurn(model: model, role: role, prompt: prompt)
+                #else
+                throw CancellationError()
+                #endif
+            },
+            presentation: sessionListPresentation
+        )
     }
 
     private var sessionListPresentation: SessionListPresentation {
@@ -2736,7 +2764,12 @@ struct RootView: View {
     #endif
 
     private func configureCronEditor() {
-        cronRepository.editorMode = activeMode
+        if case let .cron(scopeID?, nil) = navigation.cronEntry,
+           projectStore.projects.contains(where: { $0.id == scopeID && $0.record.personalBot != nil }) {
+            cronRepository.editorMode = .code
+        } else {
+            cronRepository.editorMode = activeMode
+        }
         let cron = cronRepository
         let projects = projectStore
         cron.sessionChoiceProvider = { [weak cron, weak projects] mode in
@@ -3256,7 +3289,8 @@ struct RootView: View {
             mobileLinux: runtime,
             projectMountGrants: resolvedGrants.grants,
             initialSessionId: sessionID.flatMap { $0.isEmpty ? nil : $0 },
-            initialSessionTranscriptPath: transcriptPath
+            initialSessionTranscriptPath: transcriptPath,
+            personalBotProjectID: project?.personalBotProjectID
         )
         #if canImport(harness_runtimeFFI)
         launchOptions.mediaHostComposition = mediaHostComposition
@@ -4258,9 +4292,24 @@ struct RootView: View {
         scopedPreferences.setActiveSessionID(sessionID, scope: scope, mode: mode)
     }
 
+    #if canImport(harness_runtimeFFI)
+    private var botHostingSession: MobileTeamBotBackground.Session {
+        .init(owner: actionOwner, source: sourceGeneration, ready: app.setupDone && SafetyConsent.shared.termsAccepted,
+              revocation: SafetyConsent.shared.revocation)
+    }
+
+    private func synchronizeBotHosting(phase: ScenePhase) {
+        MobileTeamBotBackground.shared.synchronize(
+            botHostingSession, phase: phase, projects: projectStore, teams: teamsWorkspace,
+            engine: source as? EngineConversationSource
+        )
+    }
+    #endif
+
     private func handleScenePhase(_ oldPhase: ScenePhase, _ phase: ScenePhase) {
         sessionHost.setScenePhase(phase)
         #if canImport(harness_runtimeFFI)
+        synchronizeBotHosting(phase: phase)
         if phase != .inactive { Task { await remoteManager.setForeground(phase == .active) } }
         #endif
         ProviderAccountRepository.shared.setForeground(phase == .active)

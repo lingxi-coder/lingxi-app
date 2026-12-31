@@ -1076,12 +1076,19 @@ pub fn build_ios_engine_with_config(
                 }));
                 let permission_sink: Arc<dyn PermissionRequestSink> =
                     Arc::new(IosPermissionSinkBridge { inner: permissions });
+                let bot = super::personal_bot::prepare(
+                    &mut cfg,
+                    config.personal_bot_project_id.as_deref(),
+                )?;
                 let engine = harness_runtime::mobile::build_mobile_engine(
                     cfg,
                     platform,
                     listener,
                     permission_sink,
                 )?;
+                if let Some(bot) = bot {
+                    bot.apply(&engine)?;
+                }
                 if let (Some(host), Some((route_guard, _))) =
                     (media_host.as_ref(), route_scope.as_ref())
                 {

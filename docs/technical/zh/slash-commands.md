@@ -15,7 +15,7 @@
 | /memory | 显示已加载的说明文件。 |
 | /model | 选择模型。 |
 | /lingxi-api | 询问如何创建团队、审批建表或在卡片中修改记录。 |
-| /create-bot | 起草个人 Bot，在桌面版审核并创建。 |
+| /create-bot | 起草个人 Bot，在桌面版、iPhone 或 Android 上审核并创建。 |
 | /permissions | 管理允许和拒绝规则。 |
 | /plan | 进入规划或查看当前计划。输入 /plan off 退出，保留当前权限。 |
 | /doctor | 在会话里检查当前环境。 |

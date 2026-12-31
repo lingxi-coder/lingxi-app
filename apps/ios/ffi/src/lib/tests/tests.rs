@@ -63,6 +63,7 @@ fn launch_config_with_project_mounts(
         provider_config: None,
         mobile_linux: Some(linux),
         physical_memory_bytes: 0,
+        personal_bot_project_id: None,
         host_environment: None,
     }
 }
@@ -997,6 +998,7 @@ fn ios_launch_config_parses_provider_json_and_project_scope() {
         }),
         mobile_linux: Some(linux),
         physical_memory_bytes: 7 * 1024_u64.pow(3),
+        personal_bot_project_id: None,
         host_environment: None,
     })
     .expect("launch config");
@@ -1073,6 +1075,7 @@ fn ios_host_environment_maps_stable_native_facts_without_model_state() {
         provider_config: None,
         mobile_linux: Some(linux),
         physical_memory_bytes: 0,
+        personal_bot_project_id: None,
         host_environment: Some(super::IosHostEnvironmentFfi {
             os_version: "19.0".to_string(),
             device_class: super::IosDeviceClassFfi::Tablet,
@@ -1130,6 +1133,7 @@ fn ios_provider_only_app_agent_uses_native_brand_config_without_mobile_linux_set
         provider_config: None,
         mobile_linux: None,
         physical_memory_bytes: 0,
+        personal_bot_project_id: None,
         host_environment: None,
     };
 

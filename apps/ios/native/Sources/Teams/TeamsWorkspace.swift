@@ -1067,10 +1067,71 @@ final class TeamsWorkspace {
                                                  "generation": team.generation, "request": request])
     }
 
-    private func call<T: Decodable>(_ path: String = "", body: [String: Any]? = nil) async throws -> T {
+    /// Cold background launches only need a server-confirmed membership list.
+    /// Do not select a conversation, start listeners, or drain the chat outbox.
+    static func personalBotBackgroundWorkspace(owner: ConnectOwner) async throws -> TeamsWorkspace {
+        let workspace = TeamsWorkspace()
+        guard let uid = owner.uid, !uid.isEmpty, !IsolatedSimulatorTesting.enabled else { throw CancellationError() }
+        workspace.uid = uid
+        workspace.started = true
+        let list: TeamsList = try await workspace.call {
+            try Task.checkCancellation()
+            guard FirebaseAccount.shared.connectOwner == owner, SafetyConsent.shared.termsAccepted else {
+                throw CancellationError()
+            }
+        }
+        workspace.teams = list.teams
+        workspace.listed = true
+        return workspace
+    }
+
+    /// Publishing a Bot does not switch the selected Team or reuse a chat's outbox.
+    /// Check the captured membership again after fetching the bearer token.
+    func personalBotCommand<T: Decodable>(uid: String, teamID: String, generation: Int, action: String,
+                                           payload: [String: Any], commandID: String = UUID().uuidString,
+                                           beforeSend: () throws -> Void = {}) async throws -> T {
+        let life = lifecycle
+        var body: [String: Any] = ["teamId": teamID, "generation": generation, "action": action]
+        if action == "history" {
+            body["conversationId"] = payload["conversationId"]
+            body["before"] = payload["before"]
+        } else {
+            body["schemaVersion"] = 1
+            body["commandId"] = commandID
+            body["payload"] = payload
+        }
+        return try await call("/messages", body: body) {
+            try self.requireBotMembership(uid: uid, teamID: teamID, generation: generation, life: life)
+            try beforeSend()
+        }
+    }
+
+    func personalBotRoster(uid: String, team: TeamSummary) async throws -> [TeamMember] {
+        let life = lifecycle
+        let detail: TeamDetail = try await call("/" + Self.pathComponent(team.id)) {
+            try self.requireBotMembership(uid: uid, teamID: team.id, generation: team.generation, life: life)
+        }
+        guard detail.team.id == team.id, detail.team.generation == team.generation else {
+            throw TeamMessageFailure(code: "STALE_MEMBERSHIP")
+        }
+        return detail.members
+    }
+
+    private func requireBotMembership(uid: String, teamID: String, generation: Int, life: Int) throws {
+        try Task.checkCancellation()
+        guard started, pair == nil, life == lifecycle, self.uid == uid,
+              teams.contains(where: { $0.id == teamID && $0.generation == generation }) else {
+            throw TeamMessageFailure(code: "STALE_MEMBERSHIP")
+        }
+    }
+
+    private func call<T: Decodable>(_ path: String = "", body: [String: Any]? = nil,
+                                     verify: () throws -> Void = {}) async throws -> T {
         guard let uid, let user = auth.currentUser, user.uid == uid else { throw TeamMessageFailure(code: "INVALID_SESSION") }
+        try verify()
         let token = try await user.getIDToken()
         guard auth.currentUser?.uid == uid else { throw TeamMessageFailure(code: "INVALID_SESSION") }
+        try verify()
         guard let url = URL(string: apiRoot + path) else { throw TeamMessageFailure(code: "INVALID_INPUT") }
         var request = URLRequest(url: url)
         request.timeoutInterval = 20
@@ -1083,10 +1144,13 @@ final class TeamsWorkspace {
         }
         let (data, response) = try await session.data(for: request)
         guard auth.currentUser?.uid == uid else { throw TeamMessageFailure(code: "INVALID_SESSION") }
+        try verify()
         guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
             let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-            throw TeamMessageFailure(code: (object?["error"] as? [String: Any])?["code"] as? String ?? "SERVICE_UNAVAILABLE")
+            throw TeamMessageFailure(code: (object?["error"] as? [String: Any])?["code"] as? String ?? "SERVICE_UNAVAILABLE",
+                                     statusCode: (response as? HTTPURLResponse)?.statusCode)
         }
+        if let bytes = data as? T { return bytes }
         return try JSONDecoder().decode(T.self, from: data)
     }
 

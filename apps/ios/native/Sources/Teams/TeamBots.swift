@@ -4,6 +4,12 @@ struct TeamMemberRef: Codable, Equatable, Sendable { let uid: String; let genera
 struct TeamUsePolicy: Codable, Equatable, Sendable { let mode: String; var members: [TeamMemberRef]? }
 struct TeamRequestQuotas: Codable, Equatable, Sendable { let team: Int; let member: Int; let bot: Int }
 struct TeamBotAutoReply: Decodable, Equatable, Sendable { let daily: Int }
+struct TeamBotDelegationQuota: Decodable, Equatable, Sendable { let daily: Int }
+struct TeamBotPersonaGrant: Decodable, Equatable, Sendable {
+    let resourceId: String
+    let revision: Int
+    let digest: String
+}
 /// Only member-safe state crosses this boundary; detailed host/model failures stay on Desktop.
 enum TeamBotAvailability: String, Decodable, Equatable, Sendable {
     case ready, paused, offline, maintenance, quota_exhausted, unverified
@@ -43,6 +49,9 @@ struct TeamBotCard: Decodable, Identifiable, Equatable, Sendable {
     var acceptDelegation: String? = nil
     var acceptFrom: [String]? = nil
     var delegateTo: [String]? = nil
+    var delegation: TeamBotDelegationQuota? = nil
+    /// Only returned to the maintainer by the single-Bot detail endpoint.
+    var persona: TeamBotPersonaGrant? = nil
     var dailyRemaining: Int? = nil
     /// UTC epoch milliseconds, already projected for this member by the service.
     var quotaResetsAt: Double? = nil
@@ -53,6 +62,7 @@ struct TeamBotCard: Decodable, Identifiable, Equatable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case sharedBotId, name, description, maintainer, revision, state, permitted, ready, onlineUntil, usePolicy, quotas, instanceId
         case sharedList, examples, capabilities, availability, dailyRemaining, quotaResetsAt, statusExpiresAt, autoReply, scope, acceptDelegation, acceptFrom, delegateTo
+        case delegation, persona
     }
     var newRequestBlock: TeamBotAvailability? {
         [.paused, .offline, .maintenance, .quota_exhausted].contains(memberAvailability) ? memberAvailability : unavailableUntilRevalidated

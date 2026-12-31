@@ -52,6 +52,7 @@ object HeadlessEngineFactory {
             routingJson = providerLaunch.routingJson,
             visionDelegationEnabled = providerLaunch.visionDelegationEnabled,
             mediaHost = mediaHost,
+            personalBotProjectId = scope.personalBotProjectId,
             projectWorkspace = run {
                 ProjectWorkspace(
                     projectId = scope.projectId ?: "b51bca68-b85f-4caa-8881-07dd33eba24d",

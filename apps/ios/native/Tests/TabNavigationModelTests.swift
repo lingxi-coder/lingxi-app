@@ -270,6 +270,24 @@ final class TabNavigationModelTests: XCTestCase {
         }
     }
 
+    func testBotProposalRequiresAnExplicitReviewAndBackReturnsToBots() {
+        let nav = AppNavigationModel()
+        let proposal = PersonalBotProposal(name: "Writer", description: "", persona: "Review copy")
+        nav.tabs.select(.teams)
+        nav.tabs.reviewPersonalBot(proposal)
+        XCTAssertNil(nav.tabs.personalBotProposal)
+        nav.tabs.select(.chat)
+        nav.tabs.reviewPersonalBot(proposal)
+        XCTAssertEqual(nav.selectedTab, .bots)
+        XCTAssertEqual(nav.tabs.personalBotProposal, proposal)
+        nav.tabs.personalBotProposal = nil
+        nav.showConversation(mode: .code)
+        XCTAssertEqual(nav.selectedTab, .code)
+        nav.path = []
+        nav.sessionPathChanged(in: .code, from: [.conversation], to: [])
+        XCTAssertEqual(nav.selectedTab, .bots)
+    }
+
     func testAConversationOpenedFromAScheduledTaskReturnsThere() {
         let nav = AppNavigationModel()
         nav.requestCron(.cronRun(runID: "r1"), hasUnsavedChanges: false)

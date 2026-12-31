@@ -207,6 +207,9 @@ pub struct AndroidEngineLaunchConfigFfi {
     pub physical_memory_bytes: u64,
     /// Stable native-host facts. Optional for deterministic embedders.
     pub host_environment: Option<AndroidHostEnvironmentFfi>,
+    /// Host-selected owner of a personal Bot. Working directory changes never select a Bot.
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
+    pub personal_bot_project_id: Option<String>,
 }
 
 #[cfg(feature = "uniffi")]

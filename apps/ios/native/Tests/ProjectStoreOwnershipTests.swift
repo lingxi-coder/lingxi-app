@@ -5,6 +5,29 @@ import XCTest
 
 @MainActor
 final class ProjectStoreOwnershipTests: XCTestCase {
+    func testPersonalBotStorePublishesWithoutSwitchingTheActiveProject() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let repository = ProjectRepository(projectsRoot: root)
+        let project = try repository.createInternal(name: "Keep selected")
+        _ = try repository.setActiveProject(project.id)
+        let store = ProjectStore(repository: repository, synchronizer: ProjectWorkspaceSynchronizer(repository: repository))
+        let bot = try await store.createPersonalBot(name: "Reader", profile: .init())
+        XCTAssertEqual(store.activeProjectId, project.id)
+        XCTAssertEqual(store.projects.filter { $0.record.personalBot != nil }, [bot])
+        let saved = try await store.updatePersonalBot(expected: bot.record, name: "Writer", profile: .init(memory: "book"))
+        XCTAssertEqual(store.projects.first { $0.id == bot.id }, saved)
+        do {
+            try await store.removePersonalBot(expected: bot.record)
+            XCTFail("Removed a newer profile")
+        } catch ProjectRepositoryError.personalBotChanged {}
+        XCTAssertEqual(store.projects.first { $0.id == bot.id }, saved)
+        try await store.removePersonalBot(expected: saved.record)
+        XCTAssertEqual(store.activeProjectId, project.id)
+        XCTAssertEqual(store.projects.count, 2)
+        XCTAssertTrue(store.projects.allSatisfy { $0.record.personalBot == nil })
+    }
+
     func testCatalogValidationIsPerPhaseAndRechecksAfterSuspension() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

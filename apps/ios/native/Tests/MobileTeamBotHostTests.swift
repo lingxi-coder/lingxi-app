@@ -1,0 +1,305 @@
+import Foundation
+import XCTest
+@testable import LingxiCode
+
+final class MobileTeamBotHostTests: XCTestCase {
+    typealias Work = MobileTeamBotWork
+    typealias JSON = [String: Any]
+
+    private var request: JSON {
+        ["taskId": "task-001", "conversationId": "chat-001", "sharedBotId": "bot-0001",
+         "messageId": "message-0003", "messageSeq": 3, "state": "queued", "epoch": 0, "deadline": 2000,
+         "requester": ["uid": "reader", "generation": 3]]
+    }
+
+    private var deployment: JSON {
+        ["deploymentId": "deploy-01", "hostId": "phone-01", "hostSession": "v2_101_1234", "sharedBotId": "bot-0001",
+         "accountEpoch": 9, "revision": 5, "instanceId": "project1", "definitionDigest": "snapshot",
+         "owner": ["uid": "owner", "generation": 1], "enabled": true]
+    }
+
+    private var grant: JSON {
+        ["grantId": "published", "resourceId": "role", "kind": "persona", "digest": "role-digest", "revision": 4]
+    }
+
+    private func decode<T: Decodable>(_ value: JSON) throws -> T {
+        try JSONDecoder().decode(T.self, from: JSONSerialization.data(withJSONObject: value))
+    }
+
+    private func context(_ task: JSON, kind: String = "bot_dm", host: JSON? = nil, inputs: [JSON]? = nil) throws -> Work.Context {
+        try decode(["task": task, "messageId": "message-0003", "messageSeq": 3, "sourceLastChangeSeq": 8,
+                    "conversationKind": kind, "deployment": host ?? deployment, "inputs": inputs ?? [grant],
+                    "delegates": [["sharedBotId": "bot-0002", "name": "Travel"], ["sharedBotId": "bot-0003", "name": "Work"]]])
+    }
+
+    func testGrantPinsOwnerHostPublicationTaskAndSingleRole() throws {
+        let queued: Work.Request = try decode(request)
+        let expected: Work.Deployment = try decode(deployment)
+        let input: Work.Input = try decode(grant)
+        var running = request
+        running["state"] = "running"
+        running["epoch"] = 1
+        func verify(_ value: Work.Context) throws {
+            try value.verify(queued, expected: expected, grant: input, running: true, partition: nil, now: 1000)
+        }
+        try verify(context(running))
+        XCTAssertThrowsError(try verify(context(request)))
+        XCTAssertThrowsError(try verify(context(running, inputs: [grant, grant])))
+        for (field, value) in ["hostSession": "later", "accountEpoch": 8, "revision": 4, "enabled": false,
+                                "hostId": "phone-02", "definitionDigest": "new", "owner": ["uid": "other", "generation": 1]] as JSON {
+            var wrong = deployment
+            wrong[field] = value
+            XCTAssertThrowsError(try verify(context(running, host: wrong)), field)
+        }
+        for (field, value) in ["taskId": "task-002", "deadline": 999, "cancelRequestedAt": 800,
+                                "optional": true, "conversationId": "otherchat", "epoch": 2] as JSON {
+            var wrong = running
+            wrong[field] = value
+            XCTAssertThrowsError(try verify(context(wrong)), field)
+        }
+        var wrong = grant
+        wrong["digest"] = "stale-role"
+        XCTAssertThrowsError(try verify(context(running, inputs: [wrong])))
+    }
+
+    private func message(_ seq: Int, from bot: String? = nil) -> JSON {
+        let author = bot.map { ["kind": "shared_bot", "sharedBotId": $0] } ?? ["kind": "user", "uid": "reader"]
+        return ["id": "message-000\(seq)", "seq": seq, "changeSeq": seq, "text": "text\(seq)", "author": author,
+                "taskIds": ["task-001"]]
+    }
+
+    private func prompt(_ current: JSON, source: Work.Context) throws -> Work.Prompt {
+        let history: Work.History = try decode(["lastSeq": 4, "lastChangeSeq": 8,
+            "messages": [message(1), message(2, from: "bot-0001"), current]])
+        return try history.prompt(for: source)
+    }
+
+    func testHistoryRejectsUnrelatedTasksEditsAndRecalledMessages() throws {
+        let source = try context(request)
+        let input = try prompt(message(3), source: source)
+        XCTAssertEqual(input.context.map(\.text), ["text1", "text2"])
+        XCTAssertEqual(input.request, "text3")
+        XCTAssertTrue(try prompt(message(3), source: context(request, kind: "group")).context.isEmpty)
+        for (field, value) in ["id": "other", "changeSeq": 9, "taskIds": ["other"], "seq": 4, "recalled": true,
+                                "restrictedReply": true, "author": ["kind": "user", "uid": "other"]] as JSON {
+            var row = message(3)
+            row[field] = value
+            XCTAssertThrowsError(try prompt(row, source: source), field)
+        }
+    }
+
+    func testIncomingDelegationMustHaveTheAuthorizedParentAsItsAuthor() throws {
+        var task = request
+        task["delegation"] = ["parentBotId": "bot-0002"]
+        let source = try context(task)
+        XCTAssertTrue(try prompt(message(3, from: "bot-0002"), source: source).context.isEmpty)
+        XCTAssertThrowsError(try prompt(message(3), source: source))
+        XCTAssertThrowsError(try prompt(message(3, from: "bot-0003"), source: source))
+    }
+
+    func testDelegationRequiresBothLocalAndLiveOffersAndCannotRepeat() throws {
+        let valid = #"{"delegate":{"target":"bot-0002","request":"Plan a visit"}}"#
+        let offered = try context(request).offers(allowed: ["bot-0002", "bot-0004"])
+        XCTAssertEqual(offered.map(\.sharedBotId), ["bot-0002"])
+        XCTAssertEqual(try Work.Answer(valid, offers: offered), .delegate(target: "bot-0002", request: "Plan a visit"))
+        XCTAssertThrowsError(try Work.Answer(valid, offers: []))
+        XCTAssertThrowsError(try Work.Answer(valid.replacingOccurrences(of: "bot-0002", with: "bot-0003"), offers: offered))
+        XCTAssertThrowsError(try Work.Answer(valid.replacingOccurrences(of: "Plan a visit", with: String(repeating: "行", count: 667)), offers: offered))
+        XCTAssertThrowsError(try Work.Answer(#"{"text":"ok","tool":"device"}"#, offers: offered))
+        XCTAssertThrowsError(try Work.Answer(#"{"text":"  "}"#, offers: []))
+        XCTAssertEqual(try Work.Answer(#"{"text":"ok"}"#, offers: []), .text("ok"))
+    }
+
+    func testExplicitWaitRequiresABooleanAndALiveTarget() throws {
+        var host = deployment
+        host["capabilities"] = ["durableWait": true]
+        let verified = try context(request, host: host)
+        let offers = verified.offers(allowed: ["bot-0002"], durableWait: true)
+        let json = #"{"delegate":{"target":"bot-0002","request":"Check","expectReply":true}}"#
+        XCTAssertThrowsError(try Work.Answer(json, offers: verified.offers(allowed: ["bot-0002"])))
+        XCTAssertThrowsError(try Work.Answer(json, offers: context(request).offers(allowed: ["bot-0002"], durableWait: true)))
+        XCTAssertEqual(try Work.Answer(json, offers: offers), .wait(target: "bot-0002", request: "Check"))
+        XCTAssertEqual(try Work.Answer(json.replacingOccurrences(of: "true", with: "false"), offers: offers),
+                       .delegate(target: "bot-0002", request: "Check"))
+        for invalid in ["null", "1", "\"yes\""] {
+            XCTAssertThrowsError(try Work.Answer(json.replacingOccurrences(of: "true", with: invalid), offers: offers))
+        }
+        XCTAssertThrowsError(try Work.Answer(json, offers: []))
+    }
+
+    private func waitSource() throws -> MobileTeamBotWait.Source {
+        .init(authority: "owner-team-project-revision-1", task: try decode(request),
+              watermark: 8, partition: nil, hasFiles: false, waitId: "wait-001",
+              target: "bot-0002", question: "Check the current revision")
+    }
+
+    func testOnlyAnAuthorizedCompletedDelegationCanReturnText() throws {
+        let source = try waitSource()
+        let id = try source.delegationID
+        let waitID = try XCTUnwrap(source.waitId)
+        let target = try XCTUnwrap(source.target)
+        let resume = Work.Request.Resume(waitId: waitID, delegation: id, refusal: nil, target: nil)
+        func reply(_ outcome: String, text: String? = nil, target: String = "bot-0002",
+                   waitId: String = "wait-001") -> MobileTeamBotWait.Result {
+            .init(waitId: waitId, delegation: .init(targetBotId: target, outcome: outcome,
+                  delegationId: id, text: text, code: nil))
+        }
+        XCTAssertEqual(try reply("done", text: "Safe reply").checked(for: source, resume: resume).text, "Safe reply")
+        XCTAssertThrowsError(try reply("done", text: "Wrong", target: "bot-0003").checked(for: source, resume: resume))
+        XCTAssertThrowsError(try reply("done", text: "Wrong", waitId: "other").checked(for: source, resume: resume))
+        XCTAssertThrowsError(try reply("done", text: String(repeating: "a", count: 7169)).checked(for: source, resume: resume))
+        for state in ["detached", "withheld", "cancelled", "failed"] {
+            XCTAssertNil(try reply(state).checked(for: source, resume: resume).text)
+            XCTAssertThrowsError(try reply(state, text: "Not authorized").checked(for: source, resume: resume))
+        }
+        let refused = MobileTeamBotWait.Result(waitId: waitID, delegation: .init(targetBotId: target,
+            outcome: "refused", delegationId: nil, text: nil, code: "DELEGATION_WITHHELD"))
+        let refusal = Work.Request.Resume(waitId: waitID, delegation: nil, refusal: "DELEGATION_WITHHELD", target: source.target)
+        XCTAssertFalse(try refused.checked(for: source, resume: refusal).sent)
+        XCTAssertThrowsError(try refused.checked(for: source, resume: resume))
+    }
+
+    func testCheckpointsSurviveRestartAndRejectAnUnrelatedGrantOrCorruption() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = try waitSource()
+        func reopened() throws -> MobileTeamBotWait.Store { try .init(authority: source.authority, base: root) }
+        var record = try MobileTeamBotWait(source: source, permitID: "permit-001", deadline: 2000, accountEpoch: 1, pausedAt: 1500)
+        let id = try record.commandID("pauseTask", accountEpoch: 1)
+        let store = try reopened()
+        try store.save(record)
+        let recovered = try XCTUnwrap(reopened().load().first)
+        XCTAssertEqual(try recovered.commandID("pauseTask", accountEpoch: 1), id)
+        XCTAssertNotEqual(try recovered.commandID("pauseTask", accountEpoch: 2), id)
+        let replacement = try MobileTeamBotWait.Store(authority: "owner-team-project-revision-2", base: root)
+        XCTAssertTrue(try replacement.load().isEmpty)
+        XCTAssertThrowsError(try replacement.save(record))
+        record.state = .continuing(.init(expectedEpoch: 1, accountEpoch: 2, nonce: "nonce", reason: "answer"))
+        try store.save(record)
+        let pending = try XCTUnwrap(reopened().load().first)
+        guard case .continuing(let continuation) = pending.state else { return XCTFail("grant intent was lost") }
+        XCTAssertEqual(continuation.nonce, "nonce")
+        record.state = .dispatched
+        try store.save(record)
+        guard case .dispatched = try XCTUnwrap(reopened().load().first).state else { return XCTFail("may dispatch twice") }
+        let url = try XCTUnwrap(FileManager.default.contentsOfDirectory(at: store.root, includingPropertiesForKeys: nil)
+            .first { $0.pathExtension == "json" })
+        let data = try String(contentsOf: url, encoding: .utf8)
+        try data.replacingOccurrences(of: "bot-0002", with: "bot-0003").write(to: url, atomically: true, encoding: .utf8)
+        XCTAssertTrue(try reopened().load().isEmpty)
+        try store.remove(record)
+        XCTAssertTrue(try reopened().load().isEmpty)
+    }
+
+    func testLongRepliesKeepWholeUTF8ScalarsAndAnExplicitMarker() throws {
+        func reply(_ text: String) throws -> String {
+            let data = try JSONEncoder().encode(["text": text])
+            let answer = try Work.Answer(String(decoding: data, as: UTF8.self), offers: [])
+            guard case .text(let text) = answer else { throw Work.Failure.invalidResult }
+            return text
+        }
+        let boundary = String(repeating: "a", count: 8192)
+        XCTAssertEqual(try reply(boundary), boundary)
+        XCTAssertEqual(try reply(boundary + "x"), String(boundary.prefix(8189)) + "…")
+        let head = String(repeating: "文", count: 2729)
+        XCTAssertEqual(try reply(head + "🙂还有"), head + "…")
+        XCTAssertEqual(try reply(String(repeating: "a", count: 128 * 1024)).utf8.count, 8192)
+        XCTAssertThrowsError(try reply(boundary + "\0"))
+        XCTAssertThrowsError(try reply(String(repeating: "a", count: 128 * 1024 + 1)))
+    }
+
+    private func initialTicket() throws -> MobileTeamBotWait {
+        let source = MobileTeamBotWait.Source(authority: "host", task: try decode(request),
+                                              watermark: 3, partition: nil, hasFiles: false)
+        return try .init(starting: source, nonce: "stored-nonce", permitID: "original-permit")
+    }
+
+    func testInitialGrantAndAmbiguousDispatchSurviveRestartEvenOnLegacyHosts() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        func reopen() throws -> MobileTeamBotWait.Store { try .init(authority: "host", base: root) }
+        let starting = try initialTicket()
+        XCTAssertTrue(starting.source.allowsRecovery(durableWait: false, delegateTo: []))
+        XCTAssertFalse(try waitSource().allowsRecovery(durableWait: false, delegateTo: ["bot-0002"]))
+        try reopen().save(starting)
+        var record = try XCTUnwrap(reopen().load().first)
+        XCTAssertEqual(record.startNonce, "stored-nonce")
+        XCTAssertEqual(record.permitID, "original-permit")
+        record.dispatched(deadline: 301_000, startedAt: 1000)
+        try reopen().save(record)
+        let interrupted = try XCTUnwrap(reopen().load().first)
+        XCTAssertNil(interrupted.startNonce)
+        guard case .dispatched = interrupted.state else { return XCTFail("ambiguous dispatch lost") }
+        let failed = try interrupted.completed(nil, at: 2000, fallback: "Interrupted")
+        try reopen().save(failed)
+        guard case .delivering(let result) = try XCTUnwrap(reopen().load().first).state else {
+            return XCTFail("cancellation should be settled without executing again")
+        }
+        XCTAssertFalse(result.success)
+        XCTAssertEqual(result.finishedAt, 2000)
+        XCTAssertEqual(result.text, "Interrupted")
+    }
+
+    func testDelayedDeliveryUsesFinishedAtAndDoesNotAuthorizeLateExecution() throws {
+        var record = try initialTicket()
+        record.dispatched(deadline: 301_000, startedAt: 1000)
+        var late = request
+        late["state"] = "interrupted"
+        late["epoch"] = 1
+        late["deadline"] = 301_000
+        let status: Work.Request = try decode(late)
+        XCTAssertNil(try record.savedDelivery(for: status))
+        let finished = try record.completed("Ready", at: 300_999, fallback: "Failure")
+        XCTAssertThrowsError(try record.completed("Too late", at: 301_001, fallback: "Failure"))
+        let restored = try JSONDecoder().decode(MobileTeamBotWait.self, from: JSONEncoder().encode(finished))
+        let delivery = try XCTUnwrap(restored.savedDelivery(for: status))
+        XCTAssertEqual(delivery.finishedAt, 300_999)
+        XCTAssertEqual(delivery.text, "Ready")
+        XCTAssertTrue(delivery.success)
+        XCTAssertEqual(try finished.commandID("completeTask", accountEpoch: 3),
+                       try restored.commandID("completeTask", accountEpoch: 3))
+        for (field, value) in ["state": "cancelled", "epoch": 2, "deadline": 301_001] as JSON {
+            var different = late
+            different[field] = value
+            XCTAssertNil(try restored.savedDelivery(for: decode(different)))
+        }
+        late["taskId"] = "other-task"
+        XCTAssertThrowsError(try restored.savedDelivery(for: decode(late)))
+    }
+
+    @MainActor
+    func testChangedSourceOnlyDropsConfirmedCancellationsAndKeepsOtherWork() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = try waitSource()
+        let store = try MobileTeamBotWait.Store(authority: source.authority, base: root)
+        let ticket = try MobileTeamBotWait(source: source, permitID: "permit-001",
+                                           deadline: 2000, accountEpoch: 1, pausedAt: 1500)
+        var task = request
+        task["taskId"] = "other-task"
+        task["conversationId"] = "other-chat"
+        let other = MobileTeamBotWait.Source(authority: source.authority, task: try decode(task),
+                                             watermark: 1, partition: nil, hasFiles: false)
+        try store.save(ticket)
+        try store.save(.init(starting: other, nonce: "nonce", permitID: "permit-002"))
+        try await store.reconcileFailure("SERVICE_UNAVAILABLE", record: ticket) { _ in
+            XCTFail("a network problem must not cancel the task")
+            throw Work.Failure.invalidTask
+        }
+        do {
+            try await store.reconcileFailure("SOURCE_CHANGED", record: ticket) { _ in
+                .init(taskId: "other-task", state: "cancelled")
+            }
+            XCTFail("accepted a cancellation of another task")
+        } catch Work.Failure.invalidTask {}
+        try await store.reconcileFailure("SOURCE_CHANGED", record: ticket) { id in
+            .init(taskId: id, state: "running")
+        }
+        XCTAssertEqual(try store.load().count, 2)
+        try await store.reconcileFailure("SOURCE_CHANGED", record: ticket) { id in
+            XCTAssertEqual(id, "task-001")
+            return .init(taskId: id, state: "cancelled")
+        }
+        XCTAssertEqual(try store.load().map { $0.source.task.taskId }, ["other-task"])
+    }
+}

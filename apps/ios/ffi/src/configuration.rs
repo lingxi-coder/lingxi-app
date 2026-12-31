@@ -114,6 +114,9 @@ pub struct IosEngineLaunchConfigFfi {
     /// Stable native host facts used to describe the device execution surface.
     /// Dynamic UI state and model/provider selection deliberately stay out.
     pub host_environment: Option<IosHostEnvironmentFfi>,
+    /// Host-selected owner of a personal Bot. Working directory changes never select a Bot.
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
+    pub personal_bot_project_id: Option<String>,
 }
 
 /// Stable iOS form factor reported once when the engine is constructed.

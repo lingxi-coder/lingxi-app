@@ -105,6 +105,32 @@ class ProjectStore private constructor(
             created
         } }
 
+    suspend fun createPersonalBot(name: String, profile: PersonalBotProfile): ProjectSnapshot =
+        withScopeChange { mutatePersonalBot { repository.createPersonalBot(name, profile) } }
+
+    internal suspend fun installPersonalBot(name: String, profile: PersonalBotProfile, files: ReviewedBotFiles): ProjectSnapshot =
+        withScopeChange { mutatePersonalBot { repository.installPersonalBot(name, profile, files) } }
+
+    suspend fun updatePersonalBot(expected: ProjectRecord, name: String, profile: PersonalBotProfile): ProjectSnapshot =
+        mutatePersonalBot { repository.updatePersonalBot(expected, name, profile) }
+
+    suspend fun removePersonalBot(expected: ProjectRecord) =
+        mutatePersonalBot { repository.removePersonalBot(expected) }
+
+    private suspend fun <T> mutatePersonalBot(change: () -> T): T = withRepository {
+        // Keep editor conflicts local to the form and refresh the list even when another save won.
+        val result = try {
+            Result.success(change())
+        } catch (conflict: PersonalBotConflictException) {
+            Result.failure(conflict)
+        }
+        val next = loadValidatedRepository()
+        synchronized(com.lingxi.code.conversation.SessionAdmissionGate.lock) {
+            publishRepositoryState(next.copy(activeProjectId = _state.value.activeProjectId), notice = next.errorMessage)
+        }
+        result
+    }.getOrThrow()
+
     suspend fun createAuthoringPlaceholder(name: String, mode: com.lingxi.code.model.SessionMode,
         projectId: String, authoringIntentId: String): ProjectSnapshot =
         withScopeChange { runSuspendingOperation(ProjectOperationKind.Create, message = appContext.getString(R.string.project_creating_message)) {
@@ -537,11 +563,11 @@ class ProjectStore private constructor(
         }
     }
 
-    private fun publishRepositoryState(next: ProjectStoreState) {
+    private fun publishRepositoryState(next: ProjectStoreState, notice: String? = null) {
         _state.value = next.copy(
             conflicts = _state.value.conflicts,
             operation = _state.value.operation,
-            errorMessage = _state.value.errorMessage,
+            errorMessage = _state.value.errorMessage ?: notice,
         )
     }
 

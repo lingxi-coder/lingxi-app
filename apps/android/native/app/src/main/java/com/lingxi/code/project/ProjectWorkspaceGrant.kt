@@ -163,6 +163,11 @@ internal data class AuthoringGrantReceipt(
     val appId: String?,
 )
 
+internal data class VerifiedProjectSource(
+    val identity: AuthoringSourceIdentity?,
+    val personalBotProjectId: String?,
+)
+
 /** The second read fences changes to the selected Project while the receipt lookup suspends. */
 internal suspend fun verifyProjectSource(
     roots: ProjectGrantRoots,
@@ -174,7 +179,7 @@ internal suspend fun verifyProjectSource(
     loadProject: suspend () -> ProjectSnapshot,
     ownerMatches: suspend (String, String, SessionMode) -> Boolean,
     lookupAuthoring: suspend (String, String, String) -> AuthoringGrantReceipt,
-): AuthoringSourceIdentity? {
+): VerifiedProjectSource {
     fun canonicalUuid(value: String): Boolean = runCatching { java.util.UUID.fromString(value).toString() == value }.getOrDefault(false)
     val projectId = workspaceKey.removePrefix("project.")
     require(workspaceKey == "project.$projectId" && canonicalUuid(projectId) && workspace.projectId == projectId)
@@ -206,5 +211,6 @@ internal suspend fun verifyProjectSource(
     } else null
     require(projectWorkspaceHasValidGrant(roots, project, workspace, identity))
     require(loadProject() == project)
-    return identity
+    // A recovery intent or a changed working directory cannot name a Bot.
+    return VerifiedProjectSource(identity, projectId.takeIf { project.record.personalBot != null })
 }

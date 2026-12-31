@@ -213,6 +213,48 @@ final class CronRepositoryTests: XCTestCase {
     }
 
     #if canImport(harness_runtimeFFI)
+    func testBotCronDefersOnlyTheRetainedSessionAndKeepsReceiptsReadable() async throws {
+        let gate = CronOwnerAdmissionGate()
+        let host = SessionHost()
+        gate.sessionHost = host
+        let project = UUID().uuidString.lowercased()
+        let id = UUID().uuidString.lowercased()
+        let source = MockConversationSource(sessionMode: .code)
+        source.model.activeSessionId = id
+        let path = "/catalog/bot.jsonl"
+        source.model.workspaceState = SessionWorkspaceState(sessionId: id, cwd: "/moved", projectRoot: "/project",
+            additionalDirectories: [], transcriptPath: path)
+        _ = try host.retain(source: source, scope: .project(project), mode: .code, sessionID: id, workspace: "/moved", draft: "")
+        let scope = CronScope(scopeID: project, projectID: project, projectName: "Bot", projectCwd: "/project",
+                              guestWorkspacePath: nil, personalBotProjectID: project)
+        func begin(_ sessionID: String, scope: CronScope) async -> Bool {
+            var automation = CronAutomation()
+            automation.runMode = .selectedSession
+            automation.targetSessionId = sessionID
+            automation.targetSessionTranscriptPath = path
+            automation.targetSessionMode = .code
+            automation.targetSessionScopeKey = ConversationScope.project(project).workspaceKey
+            let task = CronTaskRecord(id: "task", cron: "0 9 * * *", prompt: "Test", createdAtMs: 0,
+                lastFiredAtMs: nil, recurring: true, nextFireMs: nil, human: "Daily", automation: automation)
+            let callback = FfiCronOwnerAdmission(gate: gate, scope: scope, task: task, prepare: { _, _, _ in true },
+                confirm: { _, _, _ in }, blockAdmission: { _ in XCTFail("A busy reader must not block the catalog") })
+            defer { callback.finish() }
+            return await callback.beginOwner(candidate: CronOwnerCandidateDto(sessionId: sessionID,
+                sessionTranscriptPath: path, sessionMode: "code", sessionScopeKey: ConversationScope.project(project).workspaceKey))
+        }
+        let retained = await begin(id, scope: scope)
+        XCTAssertFalse(retained)
+        XCTAssertTrue(gate.allowsNewOwner(sessionID: id))
+        XCTAssertTrue(gate.allowsReservation(sessionID: id, owner: SessionOwnerEvidence(
+            scope: .project(project), mode: .code, transcriptPath: path), previouslyKnown: true))
+        let other = await begin(UUID().uuidString.lowercased(), scope: scope)
+        XCTAssertTrue(other)
+        var ordinary = scope
+        ordinary.personalBotProjectID = nil
+        let nonBot = await begin(id, scope: ordinary)
+        XCTAssertTrue(nonBot)
+    }
+
     func testNativeCronCallbackRetainsReservationWhileConfirmationSuspends() async throws {
         let gate = CronOwnerAdmissionGate()
         let scope = CronScope.global(appSandboxRoot: NSTemporaryDirectory())

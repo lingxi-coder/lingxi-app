@@ -64,6 +64,7 @@ enum NativeEngineFactory {
         var initialSessionId: String? = nil
         var initialSessionTranscriptPath: String? = nil
         var schedulerController: Bool = false
+        var personalBotProjectID: String? = nil
     }
 
     /// Configuration is captured on the main actor along with provider and
@@ -114,7 +115,8 @@ enum NativeEngineFactory {
                 },
                 hostEnvironment: makeIosHostEnvironment(launchMode: .interactive),
                 initialSessionId: config.initialSessionId,
-                initialSessionTranscriptPath: config.initialSessionTranscriptPath
+                initialSessionTranscriptPath: config.initialSessionTranscriptPath,
+                personalBotProjectID: config.personalBotProjectID
             )
             policy = .interactive(listener: listener, permissions: permissions)
 
@@ -146,7 +148,8 @@ enum NativeEngineFactory {
                 ),
                 mobileLinux: runtime.map { mobileLinuxConfiguration($0, appSandboxRoot: appSandboxRoot) },
                 hostEnvironment: makeIosHostEnvironment(launchMode: .scheduledHeadless),
-                schedulerController: true
+                schedulerController: true,
+                personalBotProjectID: scope.personalBotProjectID
             )
             policy = .scheduled
 
@@ -215,7 +218,8 @@ enum NativeEngineFactory {
                 providerConfig: settings.providerConfig,
                 mobileLinux: settings.mobileLinux,
                 physicalMemoryBytes: ProcessInfo.processInfo.physicalMemory,
-                hostEnvironment: settings.hostEnvironment
+                hostEnvironment: settings.hostEnvironment,
+                personalBotProjectId: settings.personalBotProjectID
             ),
             policy: policy
         )

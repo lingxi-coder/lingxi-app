@@ -7,8 +7,8 @@ import com.lingxi.code.bindings.runtime.CronTaskDto
 const val GLOBAL_CRON_SCOPE_ID = "global"
 
 /**
- * A validated Android execution scope. Only [workspacePath] is exposed to the
- * headless engine; Project metadata and SAF grants remain outside the workspace.
+ * A validated Android execution scope. A Bot's project ID lets the headless
+ * engine resolve its settings without passing a manifest or SAF grants.
  */
 data class CronScope(
     val scopeId: String,
@@ -16,6 +16,7 @@ data class CronScope(
     val projectName: String,
     val workspacePath: String,
     val guestPath: String,
+    val personalBotProjectId: String? = null,
 ) {
     companion object {
         fun global(context: Context): CronScope = CronScope(

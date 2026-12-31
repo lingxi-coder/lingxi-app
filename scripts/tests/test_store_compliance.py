@@ -3,12 +3,16 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 import xml.etree.ElementTree as ET
 
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts/lib"))
+from product_identity import ios_project_name
+
 SCRIPT_FILES = (
     "scripts/mobile-linux/check-store-compliance.sh",
     "scripts/mobile-linux/check-android-special-use.py",
@@ -24,6 +28,10 @@ POLICY_FILES = (
     "apps/android/native/app/src/voiceFixture/AndroidManifest.xml",
     "apps/ios/native/project.yml",
     "apps/ios/native/Info.plist",
+    f"apps/ios/native/Sources/App/{ios_project_name()}App.swift",
+    "apps/ios/native/Sources/Teams/MobileTeamBotBackground.swift",
+    "apps/ios/native/Sources/Teams/MobileTeamBotBackgroundEngine.swift",
+    "apps/ios/native/Sources/Teams/MobileTeamBotWindow.swift",
     "apps/ios/native/Sources/Cron/CronModels.swift",
     "apps/ios/native/Sources/Cron/CronSystemAdapters.swift",
     "apps/ios/native/Sources/App/AppNotificationDelegate.swift",

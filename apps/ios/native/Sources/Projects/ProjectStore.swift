@@ -437,14 +437,45 @@ final class ProjectStore {
 
     @discardableResult
     func createInternal(name: String, mode: SessionMode = .code) async throws -> ProjectSnapshot {
+        try await saveProject(.create, message: String(localized: "project_creating_message")) {
+            try $0.createInternal(name: name, mode: mode)
+        }
+    }
+
+    func createPersonalBot(name: String, profile: PersonalBotProfile,
+                           marketFiles: PersonalBotMarketFiles? = nil) async throws -> ProjectSnapshot {
+        try marketFiles?.authorization.check()
+        return try await withTaskCancellationHandler {
+            try await saveProject(.savePersonalBot, message: String(localized: "local_bot_saving")) {
+                try $0.createPersonalBot(name: name, profile: profile, marketFiles: marketFiles)
+            }
+        } onCancel: {
+            marketFiles?.authorization.revoke()
+        }
+    }
+
+    func updatePersonalBot(expected: ProjectRecord, name: String, profile: PersonalBotProfile) async throws -> ProjectSnapshot {
+        try await saveProject(.savePersonalBot, projectID: expected.id, message: String(localized: "local_bot_saving")) {
+            try $0.updatePersonalBot(expected: expected, name: name, profile: profile)
+        }
+    }
+
+    func removePersonalBot(expected: ProjectRecord) async throws {
+        _ = try await saveProject(.savePersonalBot, projectID: expected.id, message: String(localized: "local_bot_saving")) {
+            try $0.removePersonalBot(expected: expected)
+        }
+    }
+
+    private func saveProject(_ kind: ProjectOperationKind, projectID: String? = nil, message: String,
+                             change: @escaping @Sendable (ProjectRepository) throws -> ProjectSnapshot) async throws -> ProjectSnapshot {
         try await withOwnerScopeMutation {
-            try await self.runThrowingOperation(.create, message: String(localized: "project_creating_message")) {
-                _ = try self.requireConsistentOwners(projectId: nil)
+            try await self.runThrowingOperation(kind, projectId: projectID, message: message) {
+                _ = try self.requireConsistentOwners(projectId: projectID)
                 let repository = self.repository
                 let executionDomain = self.executionDomain
                 return try await executionDomain.async {
-                    let created = try repository.createInternal(name: name, mode: mode)
-                    return StoreCreateResult(project: created, state: repository.load())
+                    let project = try change(repository)
+                    return StoreCreateResult(project: project, state: repository.load())
                 }
             } onSuccess: { result in
                 self.publish(result.state)

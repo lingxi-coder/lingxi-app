@@ -36,13 +36,18 @@ uniffi = [
     "dep:uniffi",
     "dep:async-trait",
     "dep:client",
+    "dep:command-api",
     "dep:mobile-linux-ios",
     "dep:media-api",
     "dep:platform-posix-minimal",
     "dep:tokio",
     "dep:orchestrator",
+    "dep:memory",
+    "dep:local-app",
+    "dep:tokio-util",
     "dep:remote-control-client",
     "dep:serde_json",
+    "dep:serde",
     "dep:tracing",
     "harness-runtime/uniffi",
 ]
@@ -69,10 +74,15 @@ async-trait = { workspace = true, optional = true }
 # Opaque-blob serde for the iOS Keychain secure-storage bridge: `SecureStorageData`
 # is serialized to bytes the native side persists. Optional + pulled under `uniffi`.
 serde_json = { workspace = true, optional = true }
+serde = { workspace = true, optional = true }
 client = { workspace = true, optional = true }
+command-api = { workspace = true, optional = true }
 mobile-linux-ios = { workspace = true, optional = true }
 platform-posix-minimal = { workspace = true, optional = true }
 orchestrator = { workspace = true, optional = true }
+memory = { workspace = true, optional = true }
+local-app = { workspace = true, optional = true }
+tokio-util = { workspace = true, optional = true }
 # Remote Control viewer client (`lingxi-rc/1`), exposed to the app by `src/remote.rs`.
 remote-control-client = { path = "../../../packages/remote-control-client", optional = true, features = ["native-media"] }
 tokio = { workspace = true, optional = true, features = ["rt-multi-thread", "macros", "sync"] }

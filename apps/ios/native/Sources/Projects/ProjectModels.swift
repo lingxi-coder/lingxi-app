@@ -156,6 +156,144 @@ struct LocalAppAuthoringSelection: Codable, Equatable, Sendable {
     }
 }
 
+/// The catalog supplies resource *requirements*. Only text entered by the
+/// installer is a binding. It is never taken from a release or a proposal.
+struct PersonalBotMarketInfo: Codable, Equatable, Sendable {
+    struct Skill: Codable, Equatable, Sendable {
+        let name: String
+        let sha256: String
+        var command: String { "market:" + name }
+    }
+    struct Resource: Codable, Equatable, Sendable, Identifiable {
+        let id: String
+        let required: Bool
+        var text: String?
+    }
+
+    let listingId: String
+    let versionId: String
+    let releaseDigest: String
+    let version: String
+    let license: String
+    let skills: [Skill]
+    var resources: [Resource]
+    let examples: [String]
+
+    var unbound: Self {
+        var result = self
+        result.resources = resources.map { .init(id: $0.id, required: $0.required) }
+        return result
+    }
+
+    func validationError() -> String? {
+        func matches(_ value: String, _ pattern: String) -> Bool {
+            value.range(of: pattern, options: .regularExpression) != nil
+        }
+        func validID(_ value: String) -> Bool { matches(value, #"^[A-Za-z0-9_-]{1,128}\z"#) }
+        func validHash(_ value: String) -> Bool { matches(value, #"^[a-f0-9]{64}\z"#) }
+        guard validID(listingId), validID(versionId), validHash(releaseDigest),
+              version.utf8.count <= 128, matches(version, #"^[0-9]+\.[0-9]+\.[0-9]+(?:-[a-zA-Z0-9.-]+)?\z"#),
+              !license.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, license.utf8.count <= 128, !license.utf8.contains(0),
+              skills.count <= 100, Set(skills.map { $0.name.lowercased() }).count == skills.count,
+              skills.allSatisfy({ matches($0.name, #"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}\z"#)
+                  && !$0.name.contains("..") && validHash($0.sha256) }),
+              resources.count <= 100, Set(resources.map(\.id)).count == resources.count,
+              resources.allSatisfy({ validID($0.id) }), examples.count <= 20,
+              examples.allSatisfy({ $0.utf16.count <= 2000 && !$0.utf8.contains(0) }) else {
+            return String(localized: "local_bot_market_verify_failed")
+        }
+        var total = 0
+        for resource in resources {
+            guard let value = resource.text else { continue }
+            total += value.utf8.count
+            guard value.utf8.count <= 16384, total <= 65536, !value.utf8.contains(0),
+                  !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                return String(localized: "local_bot_market_invalid_resources")
+            }
+        }
+        return nil
+    }
+}
+
+/// A personal Bot owns a dedicated internal project. Its identity and display
+/// name are the project's, so one manifest commit publishes the entire edit.
+struct PersonalBotProfile: Codable, Equatable, Sendable {
+    var description = ""
+    var persona = ""
+    var memory = ""
+    var model = ""
+    var permissionMode = "default"
+    /// nil uses Code's catalog. An explicit empty list disables model-invoked skills.
+    var skillNames: [String]? = nil
+    var market: PersonalBotMarketInfo? = nil
+    var revision = 1
+
+    static let maxSkills = 128
+    static func validSkillName(_ name: String) -> Bool {
+        !name.isEmpty && name.utf16.count <= 256 && !name.unicodeScalars.contains {
+            $0.value < 32 || $0.value == 127 || $0.properties.isWhitespace
+        }
+    }
+
+    func validationError(name: String) -> String? {
+        func singleLine(_ text: String, limit: Int) -> Bool {
+            text.utf16.count <= limit && !text.utf8.contains { $0 < 32 || $0 == 127 }
+        }
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if name.isEmpty { return String(localized: "local_bot_name_required") }
+        if !singleLine(name, limit: 80) { return String(localized: "local_bot_invalid_name") }
+        if description.trimmingCharacters(in: .whitespacesAndNewlines).utf16.count > 500 || description.utf8.contains(0) {
+            return String(localized: "local_bot_invalid_description")
+        }
+        if persona.utf8.count > 64 * 1024 || persona.utf8.contains(0) { return String(localized: "local_bot_invalid_persona") }
+        if memory.utf8.count > 128 * 1024 || memory.utf8.contains(0) { return String(localized: "local_bot_invalid_memory") }
+        if !singleLine(model.trimmingCharacters(in: .whitespacesAndNewlines), limit: 256) {
+            return String(localized: "local_bot_invalid_model")
+        }
+        if !["default", "auto", "acceptEdits"].contains(permissionMode) {
+            return String(localized: "local_bot_invalid_permission")
+        }
+        if let skillNames,
+           skillNames.count > Self.maxSkills || !skillNames.allSatisfy(Self.validSkillName)
+            || Set(skillNames).count != skillNames.count {
+            return String(localized: "local_bot_invalid_skills")
+        }
+        if market?.skills.isEmpty == false && skillNames == nil {
+            return String(localized: "local_bot_invalid_skills")
+        }
+        if let skillNames, skillNames.contains(where: { name in
+            name.hasPrefix("market:") && market?.skills.contains(where: { $0.command == name }) != true
+        }) {
+            return String(localized: "local_bot_invalid_skills")
+        }
+        return market?.validationError()
+    }
+
+    func normalized(name: String, nextRevision: Int) throws -> Self {
+        guard validationError(name: name) == nil, nextRevision > 0 else { throw ProjectRepositoryError.invalidProjectData }
+        var result = self
+        result.description = description.trimmingCharacters(in: .whitespacesAndNewlines)
+        result.model = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        result.revision = nextRevision
+        return result
+    }
+}
+
+extension PersonalBotProfile {
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        description = try values.decode(String.self, forKey: .description)
+        persona = try values.decode(String.self, forKey: .persona)
+        memory = try values.decode(String.self, forKey: .memory)
+        model = try values.decode(String.self, forKey: .model)
+        permissionMode = try values.decode(String.self, forKey: .permissionMode)
+        // An explicit null must not turn a damaged restriction into unrestricted access.
+        if values.contains(.skillNames) { skillNames = try values.decode([String].self, forKey: .skillNames) }
+        if values.contains(.market) { market = try values.decode(PersonalBotMarketInfo.self, forKey: .market) }
+        revision = try values.decode(Int.self, forKey: .revision)
+    }
+}
+
 struct ProjectRecord: Identifiable, Codable, Equatable, Sendable {
     var id: String
     var name: String
@@ -171,6 +309,7 @@ struct ProjectRecord: Identifiable, Codable, Equatable, Sendable {
     var activeDirectory: String
     var additionalDirectories: [String]
     var modeMembership: Set<SessionMode>
+    var personalBot: PersonalBotProfile?
     var visibleModes: Set<SessionMode> { modeMembership }
 
     init(
@@ -372,6 +511,9 @@ struct ProjectSnapshot: Identifiable, Equatable, Sendable {
 
     var id: String { record.id }
 
+    /// A session's current working directory can change without changing its Bot.
+    var personalBotProjectID: String? { record.personalBot == nil ? nil : record.id }
+
     static func visible(_ projects: [ProjectSnapshot], in mode: SessionMode) -> [ProjectSnapshot] {
         projects.filter { $0.record.visibleModes.contains(mode) }
     }
@@ -379,6 +521,7 @@ struct ProjectSnapshot: Identifiable, Equatable, Sendable {
 
 enum ProjectOperationKind: String, Equatable, Sendable {
     case create
+    case savePersonalBot
     case `import`
     case `switch`
     case refreshSessions

@@ -2363,6 +2363,40 @@ final class EngineConversationSource: ConversationSource {
         return (parentID, parentEpoch, sideEpoch, outstanding)
     }
 
+    func runLocalBotTurn(model: String, role: String, prompt: String) async throws -> String {
+        struct Reply: Decodable { let text: String }
+        let route = sharingRoute(modelID: model)
+        guard !isSideChat, isAvailableForPrompts, let engine = handle,
+              await SafetyConsent.shared.request(route), handle === engine, SafetyConsent.shared.permits(route)
+        else { throw CancellationError() }
+        try Task.checkCancellation()
+        let raw = try await runHostedBotTurn(engine: engine, model: model, instructions: role,
+                                             prompt: prompt, offersJson: "[]")
+        try Task.checkCancellation()
+        guard handle === engine, !isRetiredForReconnect, SafetyConsent.shared.permits(route) else { throw CancellationError() }
+        return try JSONDecoder().decode(Reply.self, from: Data(raw.utf8)).text
+    }
+
+    func canRunHostedBot(model: String) -> Bool {
+        // A text-only background grant is scoped separately from interactive Chat.
+        let route = AISharingRoute(model: model, profiles: config.providerProfilesJson,
+                                   routing: config.providerRoutingJson, vision: false, apiBase: config.apiBase, scheduled: true)
+        return !isSideChat && isAvailableForPrompts && handle != nil &&
+            ProviderRepository.shared.pickerModels([model]).eligible.contains(model) &&
+            route == PersonalBotTeamBindings.route(model: model) && SafetyConsent.shared.permits(route)
+    }
+
+    func runHostedBot(model: String, instructions: String, prompt: String, offersJSON: String) async throws -> String {
+        try Task.checkCancellation()
+        guard canRunHostedBot(model: model), let engine = handle else { throw CancellationError() }
+        let result = try await MobileTeamBotBackgroundEngine.turn(
+            engine: engine, model: model, role: instructions, prompt: prompt, offers: offersJSON
+        )
+        try Task.checkCancellation()
+        guard handle === engine, canRunHostedBot(model: model) else { throw CancellationError() }
+        return result
+    }
+
     private func sharingRoute(modelID: String? = nil) -> AISharingRoute {
         AISharingRoute(model: modelID ?? (model.activeModelId.isEmpty ? config.model : model.activeModelId),
                        profiles: config.providerProfilesJson, routing: config.providerRoutingJson,

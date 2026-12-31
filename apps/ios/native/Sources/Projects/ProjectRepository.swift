@@ -185,18 +185,24 @@ final class ProjectRepository: @unchecked Sendable {
 
     func load() -> ProjectRepositoryState {
         try? FileManager.default.createDirectory(at: projectsRoot, withIntermediateDirectories: true)
-        let indexResult = Result { try readIndex() }
+        let fm = FileManager.default
+        let (indexResult, directoriesResult) = BotPackageTransaction.catalogLock.withLock {
+            let result = Result { try readIndex() }
+            let contents = Result {
+                let entries = try fm.contentsOfDirectory(at: projectsRoot, includingPropertiesForKeys: [.isDirectoryKey])
+                if let current = try? result.get(),
+                   try BotPackageTransaction.recover(in: projectsRoot, indexed: Set(current.projectIds), entries: entries) {
+                    return try fm.contentsOfDirectory(at: projectsRoot, includingPropertiesForKeys: [.isDirectoryKey])
+                }
+                return entries
+            }
+            return (result, contents)
+        }
         if case .success = indexResult,
-           FileManager.default.fileExists(atPath: projectsRoot.appendingPathComponent(projectIndexFileName).path) {
+           fm.fileExists(atPath: projectsRoot.appendingPathComponent(projectIndexFileName).path) {
             observedProjectIndex = true
         }
         let index = try? indexResult.get()
-        let fm = FileManager.default
-        let directoriesResult = Result { try fm.contentsOfDirectory(
-            at: projectsRoot,
-            includingPropertiesForKeys: [.isDirectoryKey],
-            options: [.skipsHiddenFiles]
-        ) }
         var projectDirectories: [URL] = []
         var directoryErrors: [String] = []
         for url in (try? directoriesResult.get()) ?? [] where isLowercaseUUID(url.lastPathComponent) {
@@ -267,6 +273,51 @@ final class ProjectRepository: @unchecked Sendable {
 
     func createInternal(name: String, mode: SessionMode = .code) throws -> ProjectSnapshot {
         try createProject(name: name, storageKind: .internal, sourceBookmark: nil, mode: mode)
+    }
+
+    func createPersonalBot(name: String, profile: PersonalBotProfile,
+                           marketFiles: PersonalBotMarketFiles? = nil) throws -> ProjectSnapshot {
+        try marketFiles?.authorization.check()
+        guard profile.market?.unbound == marketFiles?.info else { throw ProjectRepositoryError.invalidProjectData }
+        return try createProject(name: name, storageKind: .internal, sourceBookmark: nil, mode: .code,
+                                 personalBot: profile.normalized(name: name, nextRevision: 1), marketFiles: marketFiles)
+    }
+
+    func updatePersonalBot(expected: ProjectRecord, name: String, profile: PersonalBotProfile) throws -> ProjectSnapshot {
+        try changePersonalBot(expected: expected) { record, previous in
+            guard profile.market?.unbound == previous.market?.unbound, previous.revision < Int.max else {
+                throw ProjectRepositoryError.invalidProjectData
+            }
+            record.name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            record.personalBot = try profile.normalized(name: name, nextRevision: previous.revision + 1)
+        }
+    }
+
+    /// Removing the profile preserves the project, files and transcript owners.
+    func removePersonalBot(expected: ProjectRecord) throws -> ProjectSnapshot {
+        try changePersonalBot(expected: expected) { record, _ in record.personalBot = nil }
+    }
+
+    private func changePersonalBot(expected: ProjectRecord,
+                                   change: (inout ProjectRecord, PersonalBotProfile) throws -> Void) throws -> ProjectSnapshot {
+        try validateProjectID(expected.id)
+        let manifest = try ownerCatalogExpectation(projectDirectory(expected.id).appendingPathComponent(projectManifestFileName))
+        // A session may have changed the project's timestamp or modes while the
+        // editor was open. Apply only the Bot edit to the fresh project record.
+        guard var record = try healthyState().projects.first(where: { $0.id == expected.id })?.record,
+              let previous = record.personalBot, previous == expected.personalBot, record.name == expected.name else {
+            throw ProjectRepositoryError.personalBotChanged
+        }
+        try change(&record, previous)
+        record.updatedAt = now()
+        if previous.market != nil && record.personalBot == nil {
+            try BotPackageTransaction.remove(in: projectDirectory(record.id)) {
+                try writeProject(record, expected: manifest)
+            }
+        } else {
+            try writeProject(record, expected: manifest)
+        }
+        return try loadProject(id: record.id)
     }
 
     /// Persist before calling createAuthoring. The request is a recovery hint,
@@ -648,10 +699,12 @@ final class ProjectRepository: @unchecked Sendable {
     func updateProject(_ record: ProjectRecord) throws -> ProjectSnapshot {
         try validateProjectID(record.id)
         let expected = try ownerCatalogExpectation(projectDirectory(record.id).appendingPathComponent(projectManifestFileName))
-        _ = try healthyState()
-        try validateProjectID(record.id)
-        guard FileManager.default.fileExists(atPath: projectDirectory(record.id).path)
+        guard let current = try healthyState().projects.first(where: { $0.id == record.id })?.record
         else { throw ProjectRepositoryError.projectDoesNotExist(record.id) }
+        // An unrelated project edit cannot attach a Bot or resurrect an old profile.
+        guard record.personalBot == current.personalBot, current.personalBot == nil || current.name == record.name else {
+            throw ProjectRepositoryError.personalBotChanged
+        }
         var normalized = record
         normalized.updatedAt = now()
         try writeProject(normalized, expected: expected)
@@ -1121,7 +1174,9 @@ final class ProjectRepository: @unchecked Sendable {
                                      authority: authority, revision: revision, selectedOnly: false)
             if projectId == nil { observedGlobalIndex = true }
         }
-        if let snapshot, let manifestURL, let manifestBefore {
+        // A Bot session can switch folders, but the next session always
+        // starts in the Bot's own workspace without inheriting extra grants.
+        if let snapshot, snapshot.record.personalBot == nil, let manifestURL, let manifestBefore {
             var record = snapshot.record
             record.activeDirectory = state.cwd
             record.additionalDirectories = (record.additionalDirectories + state.additionalDirectories + [state.cwd])
@@ -1185,7 +1240,9 @@ final class ProjectRepository: @unchecked Sendable {
         name: String,
         storageKind: ProjectStorageKind,
         sourceBookmark: ProjectExternalBookmark?,
-        mode: SessionMode
+        mode: SessionMode,
+        personalBot: PersonalBotProfile? = nil,
+        marketFiles: PersonalBotMarketFiles? = nil
     ) throws -> ProjectSnapshot {
         let indexExpected = try ownerCatalogExpectation(projectsRoot.appendingPathComponent(projectIndexFileName))
         _ = try healthyState()
@@ -1199,9 +1256,8 @@ final class ProjectRepository: @unchecked Sendable {
         guard !FileManager.default.fileExists(atPath: directory.path) else {
             throw ProjectRepositoryError.projectAlreadyExists(id)
         }
-        let workspaceURL = directory.appendingPathComponent(projectWorkspaceDirectoryName, isDirectory: true)
         let timestamp = now()
-        let record = ProjectRecord(
+        var record = ProjectRecord(
             id: id,
             name: cleanName,
             storageKind: storageKind,
@@ -1210,17 +1266,32 @@ final class ProjectRepository: @unchecked Sendable {
             sourceBookmark: sourceBookmark,
             modeMembership: [mode]
         )
+        record.personalBot = personalBot
+        try marketFiles?.authorization.check()
+        let transaction = try marketFiles.map { _ in
+            try BotPackageTransaction.install(in: projectsRoot, projectID: id)
+        }
+        let destination = transaction?.staged ?? directory
         do {
-            try FileManager.default.createDirectory(at: workspaceURL, withIntermediateDirectories: true)
-            try writeProject(record, expected: .absent)
-            try writeSessions(projectId: id, sessions: [], expected: .absent)
-            try writeBaseline(projectId: id, baseline: ProjectSyncBaseline())
+            let workspace = destination.appendingPathComponent(projectWorkspaceDirectoryName, isDirectory: true)
+            try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
+            try marketFiles?.install(in: destination)
+            try writeProject(record, expected: .absent, authorization: marketFiles?.authorization, in: destination)
+            try writeSessionIndex([], to: destination.appendingPathComponent(projectSessionIndexFileName), expected: .absent)
+            try write(VersionedBaseline(files: []), to: destination.appendingPathComponent(projectSyncBaselineFileName),
+                      expected: .absent)
             try writeIndex(ProjectIndex(
                 activeProjectId: index.activeProjectId,
                 projectIds: (index.projectIds + [id]).uniqued()
-            ), expected: indexExpected)
+            ), expected: indexExpected, authorization: marketFiles?.authorization, transaction: transaction)
         } catch {
-            try? FileManager.default.removeItem(at: directory)
+            if let transaction {
+                // Once the index is visible the complete stage belongs to it.
+                // The next load retries an interrupted publication rename.
+                if !transaction.committed { transaction.discardStage() }
+            } else {
+                try? FileManager.default.removeItem(at: directory)
+            }
             throw error
         }
         return try loadProject(id: id)
@@ -1236,6 +1307,7 @@ final class ProjectRepository: @unchecked Sendable {
         }
         let record = try decode(ProjectRecord.self, from: directory.appendingPathComponent(projectManifestFileName))
         guard record.id == projectId else { throw ProjectRepositoryError.manifestMismatch }
+        try validatePersonalBot(record)
         let workspaceURL = directory.appendingPathComponent(projectWorkspaceDirectoryName, isDirectory: true)
         if (try? workspaceURL.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == true {
             throw ProjectRepositoryError.escapedWorkspace
@@ -1260,8 +1332,26 @@ final class ProjectRepository: @unchecked Sendable {
         guard isLowercaseUUID(projectId) else { throw ProjectRepositoryError.invalidProjectID }
     }
 
-    private func writeProject(_ record: ProjectRecord, expected: OwnerCatalogExpectation) throws {
-        try write(record, to: projectDirectory(record.id).appendingPathComponent(projectManifestFileName), expected: expected)
+    private func validatePersonalBot(_ record: ProjectRecord) throws {
+        guard let profile = record.personalBot else { return }
+        guard record.storageKind == .internal, record.sourceBookmark == nil, record.visibleModes.contains(.code),
+              record.directory == "\(LXISHGuestPaths.workspace("projects"))/\(record.id)/workspace",
+              record.activeDirectory == record.directory, record.additionalDirectories.isEmpty,
+              record.name == record.name.trimmingCharacters(in: .whitespacesAndNewlines),
+              try profile.normalized(name: record.name, nextRevision: profile.revision) == profile else {
+            throw ProjectRepositoryError.invalidProjectData
+        }
+    }
+
+    private func writeProject(_ record: ProjectRecord, expected: OwnerCatalogExpectation,
+                              authorization: PersonalBotMarketAuthorization? = nil, in directory: URL? = nil) throws {
+        try authorization?.check()
+        try validatePersonalBot(record)
+        if record.personalBot != nil, try encoder.encode(record).count > 2_097_152 {
+            throw ProjectRepositoryError.invalidProjectData
+        }
+        try write(record, to: (directory ?? projectDirectory(record.id)).appendingPathComponent(projectManifestFileName),
+                  expected: expected, authorization: authorization)
     }
 
     private func writeSessions(projectId: String, sessions: [ProjectSessionSummary], expected: OwnerCatalogExpectation) throws {
@@ -1310,15 +1400,27 @@ final class ProjectRepository: @unchecked Sendable {
         return decoded
     }
 
-    private func writeIndex(_ index: ProjectIndex, expected: OwnerCatalogExpectation) throws {
-        try write(index, to: projectsRoot.appendingPathComponent(projectIndexFileName), expected: expected)
+    private func writeIndex(_ index: ProjectIndex, expected: OwnerCatalogExpectation,
+                            authorization: PersonalBotMarketAuthorization? = nil, transaction: BotPackageTransaction? = nil) throws {
+        try authorization?.check()
+        try write(index, to: projectsRoot.appendingPathComponent(projectIndexFileName),
+                  expected: expected, authorization: authorization, transaction: transaction)
         observedProjectIndex = true
     }
 
-    private func write<T: Codable>(_ value: T, to url: URL, expected: OwnerCatalogExpectation? = nil) throws {
+    private func write<T: Codable>(_ value: T, to url: URL, expected: OwnerCatalogExpectation? = nil,
+                                   authorization: PersonalBotMarketAuthorization? = nil, transaction: BotPackageTransaction? = nil) throws {
         let expected = try expected ?? ownerCatalogExpectation(url)
         let data = try encoder.encode(value)
-        try writer.writeData(data, to: url, expected: expected, validate: { _ = try self.decoder.decode(T.self, from: $0) }, commit: { try $0() })
+        try writer.writeData(data, to: url, expected: expected, validate: { _ = try self.decoder.decode(T.self, from: $0) },
+                             commit: { replace in
+            if let authorization {
+                try authorization.commit {
+                    if let transaction { try transaction.publish(replace) }
+                    else { try replace() }
+                }
+            } else { try replace() }
+        })
     }
 
     private func decode<T: Decodable>(_ type: T.Type, from url: URL) throws -> T {
@@ -1575,6 +1677,7 @@ struct UniqueJSONKeyGuard {
 
 enum ProjectRepositoryError: LocalizedError {
     case invalidProjectID
+    case personalBotChanged
     case invalidSessionID
     case blankProjectName
     case projectNameTooLong
@@ -1597,6 +1700,7 @@ enum ProjectRepositoryError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .invalidProjectID: return "project id must be a lowercase UUID"
+        case .personalBotChanged: return String(localized: "local_bot_conflict")
         case .invalidSessionID: return "session id cannot be blank"
         case .blankProjectName: return "project name cannot be blank"
         case .projectNameTooLong: return "project name is too long"

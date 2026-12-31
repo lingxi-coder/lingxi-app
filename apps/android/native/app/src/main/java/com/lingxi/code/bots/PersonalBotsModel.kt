@@ -1,0 +1,235 @@
+package com.lingxi.code.bots
+
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.google.firebase.auth.FirebaseAuth
+import com.lingxi.code.R
+import com.lingxi.code.conversation.ConversationSlashCommand
+import com.lingxi.code.model.isNewConversationTitle
+import com.lingxi.code.project.ComposerDraftCatalog
+import com.lingxi.code.project.PersonalBotConflictException
+import com.lingxi.code.project.PersonalBotProblem
+import com.lingxi.code.project.PersonalBotProfile
+import com.lingxi.code.project.ProjectRecord
+import com.lingxi.code.project.ProjectSessionSummary
+import com.lingxi.code.project.ProjectSnapshot
+import com.lingxi.code.project.ProjectStore
+import com.lingxi.code.project.ReviewedBotFiles
+import com.lingxi.code.project.validPersonalBotSkill
+import com.lingxi.code.settings.ProviderAccountModelAvailability
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
+
+internal data class PersonalBotRow(
+    val record: ProjectRecord,
+    val profile: PersonalBotProfile,
+    val chats: List<ProjectSessionSummary>,
+    val running: String?,
+    val awaiting: String?,
+) {
+    val lastActivity: Long? get() = chats.firstOrNull()?.updatedAtEpochMillis
+
+    fun matches(query: String): Boolean = query.isBlank() || record.name.contains(query, ignoreCase = true) ||
+        profile.description.contains(query, ignoreCase = true) || chats.any { it.title.contains(query, ignoreCase = true) }
+}
+
+/** Project metadata is authoritative. Exclude empty session anchors and archived or non-resumable rows. */
+internal fun personalBotRows(
+    projects: List<ProjectSnapshot>,
+    drafts: ComposerDraftCatalog? = null,
+    running: String? = null,
+    awaiting: String? = null,
+): List<PersonalBotRow> = projects.mapNotNull { project ->
+    val profile = project.record.personalBot ?: return@mapNotNull null
+    val chats = (drafts?.project(project) ?: project).sessions.filter { session ->
+        !session.isArchived && session.transcriptPath?.startsWith('/') == true &&
+            (drafts != null || session.hasUserTitle || session.messageCount > 0 || !isNewConversationTitle(session.title))
+    }.sortedByDescending { it.updatedAtEpochMillis }
+    PersonalBotRow(project.record, profile, chats, running?.takeIf { id -> chats.any { it.sessionId == id } },
+        awaiting?.takeIf { id -> chats.any { it.sessionId == id } })
+}.sortedWith(compareByDescending<PersonalBotRow> { it.lastActivity ?: it.record.createdAtEpochMillis }
+    .thenBy(String.CASE_INSENSITIVE_ORDER) { it.record.name }.thenBy { it.record.id })
+
+internal fun personalBotModels(models: List<ProviderAccountModelAvailability>): List<String> =
+    models.filter { it.hasEligibleAccounts && it.executionBindingId.isNotBlank() && it.modelId.isNotBlank() }
+        .map { "${it.executionBindingId}/${it.modelId}" }.distinct()
+
+private val sharedSkillSources = setOf("user", "managed", "bundled", "plugin")
+
+/** The live command catalog belongs to another project. Never offer project-private names or aliases. */
+internal fun personalBotSkills(commands: List<ConversationSlashCommand>): List<String> =
+    commands.asSequence().filter { !it.hidden && it.source in sharedSkillSources }
+        .map { it.name }.filter { '\uFFFD' !in it && !it.startsWith("market:") && validPersonalBotSkill(it) }
+        .distinct().sorted().toList()
+
+internal data class PersonalBotDraft(
+    val expected: ProjectRecord?,
+    val name: String = expected?.name.orEmpty(),
+    val profile: PersonalBotProfile = expected?.personalBot ?: PersonalBotProfile(),
+    val install: ReviewedBotFiles? = null,
+) {
+    val dirty: Boolean get() = name != expected?.name.orEmpty() || profile != (expected?.personalBot ?: PersonalBotProfile())
+    val authorized: Boolean get() = install?.authorized?.invoke() ?: true
+}
+
+private fun observeMarketAccount(changed: () -> Unit): AutoCloseable {
+    val auth = FirebaseAuth.getInstance()
+    val listener = FirebaseAuth.AuthStateListener { changed() }
+    auth.addAuthStateListener(listener)
+    return AutoCloseable { auth.removeAuthStateListener(listener) }
+}
+
+/** Keep large, private persona and memory drafts out of the saved-instance-state Bundle.
+ * While the activity lives, the same draft survives resizing, tab changes and remote links. */
+internal class PersonalBotsModel(
+    private val watchAccount: (() -> Unit) -> AutoCloseable = ::observeMarketAccount,
+) : ViewModel() {
+    var query by mutableStateOf("")
+    var selectedId by mutableStateOf<String?>(null)
+    private var activeDraft by mutableStateOf<PersonalBotDraft?>(null)
+    // A render may precede delivery of Firebase's auth change notification.
+    val draft: PersonalBotDraft? get() = activeDraft?.takeIf { it.authorized }
+    var confirmingRemoval by mutableStateOf<ProjectRecord?>(null)
+        private set
+    var discarding by mutableStateOf(false)
+    var busy by mutableStateOf(false)
+        private set
+    var error by mutableStateOf<Int?>(null)
+        private set
+    private var pendingReview: PersonalBotDraft? = null
+    private var accountWatch: AutoCloseable? = null
+
+    // Keep listening while a package is queued, including when the Bots tab is off screen.
+    private fun updateAccountWatch() {
+        if (activeDraft?.install != null || pendingReview?.install != null) {
+            if (accountWatch == null) accountWatch = watchAccount(::discardUnauthorizedReviews)
+        } else {
+            accountWatch?.close()
+            accountWatch = null
+        }
+    }
+
+    override fun onCleared() {
+        accountWatch?.close()
+        accountWatch = null
+    }
+
+    fun discardUnauthorizedReviews() {
+        val expiredPending = pendingReview?.authorized == false
+        if (expiredPending) pendingReview = null
+        if (activeDraft?.authorized == false) {
+            discarding = false
+            advance()
+        } else if (expiredPending) updateAccountWatch()
+    }
+
+    /** A proposal opens only a new form. Let the owner finish any earlier draft first. */
+    fun review(proposal: PersonalBotDraft) {
+        discardUnauthorizedReviews()
+        if (!proposal.authorized) return
+        if (busy || draft?.dirty == true || confirmingRemoval != null) {
+            pendingReview = proposal
+            updateAccountWatch()
+        } else {
+            edit(proposal)
+        }
+    }
+
+    private fun advance() {
+        activeDraft = pendingReview?.takeIf { it.authorized }
+        pendingReview = null
+        error = null
+        updateAccountWatch()
+    }
+
+    fun edit(value: PersonalBotDraft) {
+        if (busy) return
+        if (!value.authorized) {
+            discardUnauthorizedReviews()
+            return
+        }
+        activeDraft = value
+        error = null
+        updateAccountWatch()
+    }
+
+    fun cancelEdit() {
+        if (busy) return
+        if (draft?.dirty == true) discarding = true else discard()
+    }
+
+    fun discard() {
+        discarding = false
+        advance()
+    }
+
+    fun confirmRemoval(record: ProjectRecord?) {
+        if (busy) return
+        confirmingRemoval = record
+        error = null
+        if (record == null) advance()
+    }
+
+    fun save(store: ProjectStore) {
+        val form = draft ?: return discardUnauthorizedReviews()
+        val problem = form.profile.validationError(form.name)
+        if (problem != null) {
+            error = when (problem) {
+                PersonalBotProblem.NameRequired -> R.string.local_bot_name_required
+                PersonalBotProblem.InvalidName -> R.string.local_bot_invalid_name
+                PersonalBotProblem.InvalidDescription -> R.string.local_bot_invalid_description
+                PersonalBotProblem.InvalidPersona -> R.string.local_bot_invalid_persona
+                PersonalBotProblem.InvalidMemory -> R.string.local_bot_invalid_memory
+                PersonalBotProblem.InvalidModel -> R.string.local_bot_invalid_model
+                PersonalBotProblem.InvalidPermissionMode -> R.string.local_bot_invalid_permission
+                PersonalBotProblem.InvalidSkills -> R.string.local_bot_invalid_skills
+                PersonalBotProblem.InvalidResources -> R.string.local_bot_market_invalid_resources
+            }
+            return
+        }
+        mutate {
+            val saved = when {
+                form.expected != null -> store.updatePersonalBot(form.expected, form.name, form.profile)
+                form.install != null -> store.installPersonalBot(form.name, form.profile, form.install)
+                else -> store.createPersonalBot(form.name, form.profile)
+            }
+            if (activeDraft === form) {
+                query = ""
+                selectedId = saved.record.id
+                advance()
+            }
+        }
+    }
+
+    fun remove(store: ProjectStore) {
+        val expected = confirmingRemoval ?: return
+        mutate {
+            store.removePersonalBot(expected)
+            selectedId = null
+            confirmingRemoval = null
+            advance()
+        }
+    }
+
+    private fun mutate(change: suspend () -> Unit) {
+        if (busy) return
+        busy = true
+        error = null
+        viewModelScope.launch {
+            try {
+                change()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: PersonalBotConflictException) {
+                error = R.string.local_bot_conflict
+            } catch (_: Exception) {
+                error = R.string.local_bot_save_error
+            } finally {
+                busy = false
+            }
+        }
+    }
+}

@@ -1035,6 +1035,22 @@ class EngineConversationSource internal constructor(
         runCatching { handle.destroy() }
     }
 
+    internal suspend fun runLocalBotTurn(model: String, role: String, prompt: String): String {
+        check(!closed.get() && providerLaunch != null && SharingConsent.admit(launch = providerLaunch))
+        val result = runHostedBot(model, role, prompt, "[]")
+        return org.json.JSONObject(result).getString("text")
+    }
+
+    // Borrow the provider transport only. No shared prompt enters the active conversation.
+    internal suspend fun runHostedBot(model: String, instructions: String, prompt: String, offersJson: String): String {
+        fun admitted() = !closed.get() && providerLaunch != null &&
+            SharingConsent.admit(prompt = false, launch = providerLaunch)
+        check(admitted())
+        val result = com.lingxi.code.bindings.android.runHostedBotTurn(handle, model, instructions, prompt, offersJson)
+        check(admitted())
+        return result
+    }
+
     fun activateAudioContext() { com.lingxi.code.voice.audio.AndroidAudioSessionContext.attach(handle) }
 
     internal fun bindAudioOwner(owner: com.lingxi.code.voice.audio.AudioOwnerKey) {
@@ -1295,6 +1311,7 @@ class EngineConversationSource internal constructor(
                 routingJson = providerLaunch.routingJson,
                 visionDelegationEnabled = providerLaunch.visionDelegationEnabled,
                 projectWorkspace = projectWorkspace,
+                personalBotProjectId = projectAdmission.personalBotProjectId,
                 sessionMode = sessionMode,
                 initialSessionId = expectedSessionId?.let(::canonicalSessionId),
                 initialSessionTranscriptPath = initialSessionTranscriptPath,

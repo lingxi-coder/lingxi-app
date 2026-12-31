@@ -220,6 +220,7 @@ struct MessageBubble: View, Equatable {
                     if let tag = message.tag { Pill(text: tag, color: t.accent) }
                     if !message.images.isEmpty { MessageImages(images: message.images, rowKey: message.transcriptUUID ?? message.id) }
                     assistantContent
+                        .environment(\.offersBotProposals, !isStreamingTail && message.hasResponseActions(detail: detail))
                         .fixedSize(horizontal: false, vertical: true)
                         .frame(
                             maxHeight: assistantIsCollapsed ? collapsedHeight : nil,
@@ -570,6 +571,7 @@ struct BubbleShape: Shape {
 enum MDBlock: Equatable {
     /// A fenced code block (``` … ```), `lang` is the optional info string.
     case code(String, lang: String?)
+    case botProposal(PersonalBotProposal, source: String)
     /// A complete Mermaid fence. Incomplete streaming fences remain code.
     case mermaid(String)
     /// A run of ordinary text lines (paragraphs + list items).
@@ -607,6 +609,7 @@ enum MDTableAlignment: Equatable {
 /// `Equatable` on its block value so a streaming message only pays for the
 /// block that changed — see `AIText.body`.
 private struct MDBlockView: View, Equatable {
+    @Environment(\.reviewPersonalBot) private var reviewPersonalBot
     @Environment(\.theme) private var t
     @Environment(\.messageBodySize) private var bodySize
     let block: MDBlock
@@ -620,6 +623,23 @@ private struct MDBlockView: View, Equatable {
         switch block {
         case let .code(code, language):
             codeBlock(code, language: language)
+        case let .botProposal(proposal, source):
+            if let reviewPersonalBot {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(proposal.name).font(.headline)
+                    if !proposal.description.isEmpty {
+                        Text(proposal.description).font(.subheadline).foregroundStyle(t.text3)
+                    }
+                    Button("local_bot_review") { reviewPersonalBot(proposal) }
+                        .frame(minHeight: 44)
+                        .accessibilityIdentifier("bots.local.review")
+                }
+                .padding(12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(t.surface, in: .rect(cornerRadius: 12))
+            } else {
+                codeBlock(source, language: "lingxi-bot")
+            }
         case let .mermaid(code):
             codeBlock(code, language: "mermaid", diagram: true)
         case let .text(lines):
@@ -903,6 +923,8 @@ private struct MDLineView: View, Equatable {
 }
 
 struct AIText: View, Equatable {
+    @Environment(\.offersBotProposals) private var offersBotProposals
+    @Environment(\.reviewPersonalBot) private var reviewPersonalBot
     @Environment(\.theme) private var t
     let markdown: String
     var compact: Bool = false
@@ -930,7 +952,8 @@ struct AIText: View, Equatable {
             // Splitting on `parseBlocks`' own boundaries is what makes this
             // safe: it closes a fenced code block only at its closing fence,
             // so no block is ever cut through the middle of a construct.
-            ForEach(Array(Self.parseBlocks(markdown).enumerated()), id: \.offset) { _, block in
+            let blocks = Self.parseBlocks(markdown, botProposals: offersBotProposals && reviewPersonalBot != nil)
+            ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
                 MDBlockView(block: block, compact: compact).equatable()
             }
         }
@@ -940,7 +963,7 @@ struct AIText: View, Equatable {
     // MARK: block parsing
 
     /// Split the source into fenced-code, GFM table, and text blocks.
-    static func parseBlocks(_ md: String) -> [MDBlock] {
+    static func parseBlocks(_ md: String, botProposals: Bool = false) -> [MDBlock] {
         var blocks: [MDBlock] = []
         let lines = md.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
         var i = 0
@@ -972,6 +995,8 @@ struct AIText: View, Equatable {
                 let source = code.joined(separator: "\n")
                 if closed && lang.lowercased() == "mermaid" {
                     blocks.append(.mermaid(source))
+                } else if closed && botProposals && lang == "lingxi-bot", let proposal = PersonalBotProposal.parse(source) {
+                    blocks.append(.botProposal(proposal, source: source))
                 } else {
                     blocks.append(.code(source, lang: lang.isEmpty ? nil : lang))
                 }

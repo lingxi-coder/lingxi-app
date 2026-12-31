@@ -33,6 +33,7 @@ class CronPageRouteTest {
             CronPageRoute.Task("global:abc"),
             CronPageRoute.Run("run-42"),
             CronPageRoute.New("every morning, summarise my mail"),
+            CronPageRoute.New("", projectId = "bot-project"),
         ).forEach { route -> assertEquals(route, roundTrip(route)) }
     }
 

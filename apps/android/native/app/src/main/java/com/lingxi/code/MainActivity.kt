@@ -622,6 +622,12 @@ class MainActivity : ComponentActivity() {
                         state = tabState,
                         account = account.user,
                         privateChatsBadge = inbox.badge,
+                        bots = { body ->
+                            com.lingxi.code.bots.BotsTab(
+                                tabState.botsRequest, tabState::onBotsRequestHandled, body, tabState,
+                                desktopProjectStore, settingsState.accountModelAvailability,
+                            )
+                        },
                         messages = { body ->
                             com.lingxi.code.friends.FriendsTab(tabState.friendsRequest, tabState::onFriendsRequestHandled, { root ->
                                 com.lingxi.code.inbox.AccountInboxViewState(uid = inboxAccount.uid, visible = root.visible) {
@@ -669,7 +675,7 @@ class MainActivity : ComponentActivity() {
                                     tabState.openSettings(SettingsRoutes.COMPUTER_USE, tabState.sessionTab)
                                 },
                                 onOpenTerminal = openTerminal,
-                                onOpenBotsTab = { tabState.select(AppTab.Bots) },
+                                onOpenBotsTab = tabState::openRemoteBots,
                                 onOpenScheduledSession = openScheduledSession,
                                 inbox = inbox,
                                 covered = terminalOpen || !prefs.setupDone || pendingImport != null || botMarketHandoff != null,
@@ -807,7 +813,15 @@ class MainActivity : ComponentActivity() {
                     botMarketHandoff?.let { handoff ->
                         androidx.activity.compose.BackHandler { botMarketHandoffRaw = null }
                         androidx.compose.material3.Surface(modifier = Modifier.fillMaxSize()) {
-                            com.lingxi.code.apps.BotMarketHandoffPage(handoff.route.split('/')[2], handoff.params["versionId"], handoff.params["intentId"], onBack = { botMarketHandoffRaw = null })
+                            com.lingxi.code.apps.BotMarketHandoffPage(
+                                handoff.route.split('/')[2], handoff.params["versionId"], handoff.params["intentId"],
+                                onBack = { botMarketHandoffRaw = null },
+                                onReview = {
+                                    botMarketHandoffRaw = null
+                                    tabState.openDeviceBots()
+                                    tabState.select(AppTab.Bots)
+                                },
+                            )
                         }
                     }
                     // The import preview of a lingxi://import link: above whichever tab is showing.

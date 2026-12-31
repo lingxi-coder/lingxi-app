@@ -56,6 +56,37 @@ class ProjectWorkspaceGrantTest {
         assertFalse(allowed("/home/user/alias"))
     }
 
+    @Test fun personalBotBelongsToTheConfirmedProjectEvenAfterChangingDirectories() = runBlocking {
+        val home = temporary.root.canonicalFile
+        val projectId = UUID.randomUUID().toString()
+        val sessionId = UUID.randomUUID().toString()
+        val root = File(home, ".brand-workspaces/projects/$projectId/workspace").apply { mkdirs() }
+        val moved = File(home, "moved").apply { mkdirs() }
+        val roots = ProjectGrantRoots(home, "/home/user", ".brand", "/home/user/.brand",
+            "/home/user/.brand-workspaces/chat", "/home/user/.brand-workspaces/code", "/home/user/.brand-workspaces/scheduled",
+            "/home/user/.brand-workspaces/apps", "/home/user/.brand-workspaces/projects")
+        val guest = "${roots.projectsGuestPath}/$projectId/workspace"
+        val workspace = ProjectWorkspace(projectId, root.canonicalPath, guest)
+        val record = ProjectRecord(projectId, "Bot", ProjectStorageKind.Internal, 0, 0,
+            directory = guest, visibleModes = setOf(SessionMode.Code), personalBot = PersonalBotProfile())
+        val row = ProjectSessionSummary(sessionId, "Task", 1, "", 0, SessionMode.Code)
+        val project = ProjectSnapshot(record, workspace, listOf(row))
+        val ordinary = project.copy(record = record.copy(personalBot = null))
+        val restored = ProjectWorkspace(projectId, moved.canonicalPath, "/home/user/moved")
+        suspend fun verify(first: ProjectSnapshot, last: ProjectSnapshot = first): VerifiedProjectSource {
+            val reads = listOf(first, last).iterator()
+            return verifyProjectSource(roots, "project.$projectId", restored, SessionMode.Code, sessionId, null,
+                loadProject = { reads.next() },
+                ownerMatches = { id, scope, mode ->
+                    id == sessionId && scope == "project.$projectId" && mode == SessionMode.Code
+                },
+                lookupAuthoring = { _, _, _ -> error("Not an app source") })
+        }
+        assertEquals(projectId, verify(project).personalBotProjectId)
+        assertNull(verify(ordinary).personalBotProjectId)
+        assertTrue(runCatching { verify(project, ordinary) }.isFailure)
+    }
+
     @Test fun preparedAuthoringGrantIsExactCurrentAndSingleUse() {
         val source = AuthoringSourceIdentity("app-a", UUID.randomUUID().toString(), "/home/source", "/guest/source")
         val grant = PreparedAuthoringGrant(source, 17)
@@ -121,7 +152,7 @@ class ProjectWorkspaceGrantTest {
                 result()
             })
 
-        assertEquals(AuthoringSourceIdentity(null, projectId, appHost, guest), verify())
+        assertEquals(VerifiedProjectSource(AuthoringSourceIdentity(null, projectId, appHost, guest), null), verify())
         assertTrue(runCatching { verify(owner = false) }.isFailure)
         assertTrue(runCatching { verify { receipt.copy(sessionId = UUID.randomUUID().toString()) } }.isFailure)
         assertTrue(runCatching { verify { receipt.copy(projectId = UUID.randomUUID().toString()) } }.isFailure)
@@ -147,7 +178,7 @@ class ProjectWorkspaceGrantTest {
             roots, "project.$projectId", workspace, SessionMode.Code, null, gate, { project },
             { _, _, _ -> error("no session owner before creation") }, { _, _, _ -> error("no receipt before creation") },
         )
-        assertEquals(identity, verify(pending))
+        assertEquals(VerifiedProjectSource(identity, null), verify(pending))
         assertTrue(runCatching { verify(null) }.isFailure)
         assertTrue(runCatching { verify(PendingAuthoringAdmission(identity.copy(projectId = UUID.randomUUID().toString()))) }.isFailure)
         assertFalse(pending.ready)

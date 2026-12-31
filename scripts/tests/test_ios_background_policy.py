@@ -14,6 +14,10 @@ POLICY = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(POLICY)
 
 SOURCE_FILES = (
+    f"App/{POLICY.ios_project_name()}App.swift",
+    "Teams/MobileTeamBotBackground.swift",
+    "Teams/MobileTeamBotBackgroundEngine.swift",
+    "Teams/MobileTeamBotWindow.swift",
     "Cron/CronModels.swift",
     "Cron/CronSystemAdapters.swift",
     "App/AppNotificationDelegate.swift",
@@ -29,6 +33,7 @@ class IOSBackgroundPolicyTests(unittest.TestCase):
         prefix = POLICY.ios_bundle_id()
         self.assertEqual(POLICY.reviewed_identifiers(), {
             prefix + ".cron.reconcile",
+            prefix + ".team-bots.process",
             prefix + ".conversation.continued.*",
             prefix + ".local-app.*",
             prefix + ".full.local-app.*",
@@ -37,6 +42,30 @@ class IOSBackgroundPolicyTests(unittest.TestCase):
 
     def test_checked_in_plist_and_source_contracts_pass(self):
         POLICY.validate_plist(ROOT / POLICY.INFO, ROOT)
+
+    def test_team_bot_requires_approval_and_finite_windows(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            repo = Path(temporary)
+            for relative in SOURCE_FILES:
+                destination = repo / POLICY.SOURCES / relative
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(ROOT / POLICY.SOURCES / relative, destination)
+            for name, anchor in (
+                ("MobileTeamBotBackground", "PersonalBotTeamBindings.needsWake(uid: uid)"),
+                ("MobileTeamBotWindow", "task.cancel()"),
+                ("MobileTeamBotWindow", "Task.sleep(for: duration)"),
+                ("MobileTeamBotBackground", "app.endBackgroundTask($0)"),
+                ("MobileTeamBotBackground", "wake.process(duration: .seconds(90)"),
+                ("MobileTeamBotBackgroundEngine", "token.cancel()"),
+            ):
+                path = repo / POLICY.SOURCES / "Teams" / (name + ".swift")
+                source = path.read_text()
+                with self.subTest(anchor=anchor):
+                    self.assertIn(anchor, source)
+                    path.write_text(source.replace(anchor, "/* " + anchor + " */"))
+                    with self.assertRaisesRegex(ValueError, "missing reviewed"):
+                        POLICY.validate_processing_sources(repo)
+                    path.write_text(source)
 
     def test_unreviewed_local_agent_submission_strategy_is_rejected(self):
         with tempfile.TemporaryDirectory() as temporary:

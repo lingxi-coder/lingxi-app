@@ -42,7 +42,7 @@ sealed interface CronPageRoute {
     data class Run(val runId: String) : CronPageRoute
 
     /** The new-task form with [prompt] already filled in. */
-    data class New(val prompt: String) : CronPageRoute
+    data class New(val prompt: String, val projectId: String? = null) : CronPageRoute
 
     companion object {
         /** A blank task key or prompt has nothing to open, so it falls back to the task list. */
@@ -57,7 +57,7 @@ sealed interface CronPageRoute {
                     Tasks -> listOf("tasks")
                     is Task -> listOf("task", route.taskKey)
                     is Run -> listOf("run", route.runId)
-                    is New -> listOf("new", route.prompt)
+                    is New -> listOfNotNull("new", route.prompt, route.projectId)
                 }
             },
             restore = { saved ->
@@ -66,7 +66,7 @@ sealed interface CronPageRoute {
                     "tasks" -> Tasks
                     "task" -> argument?.let(::Task)
                     "run" -> argument?.let(::Run)
-                    "new" -> argument?.let(::New)
+                    "new" -> argument?.let { New(it, saved.getOrNull(2)) }
                     else -> null
                 }
             },
@@ -131,6 +131,7 @@ fun CronPage(
                 initialTaskKey = (route as? CronPageRoute.Task)?.taskKey,
                 initialRunId = (route as? CronPageRoute.Run)?.runId,
                 initialPrompt = (route as? CronPageRoute.New)?.prompt,
+                initialProjectId = (route as? CronPageRoute.New)?.projectId,
                 engineSource = engineSource,
                 projectStore = projectStore,
                 onOpenSession = onOpenSession,

@@ -73,6 +73,9 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.lingxi.code.R
+import com.lingxi.code.bots.BotProposalCard
+import com.lingxi.code.bots.LocalBotProposalReview
+import com.lingxi.code.bots.parseBotProposal
 import coil3.compose.AsyncImage
 import com.lingxi.code.components.LXIcon
 import com.lingxi.code.components.LXIconName
@@ -400,6 +403,7 @@ fun AIText(
     onOpenLink: (String) -> Unit = {},
     compact: Boolean = false,
     streamId: String? = null,
+    allowBotProposals: Boolean = false,
 ) {
     val blocks = if (streamId != null) androidx.compose.runtime.key(streamId) {
         val latest by rememberUpdatedState(markdown)
@@ -416,7 +420,17 @@ fun AIText(
         modifier = modifier,
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        blocks.forEach { block -> MdBlockView(block, onOpenLink, compact) }
+        blocks.forEach { block ->
+            if (allowBotProposals && block is MdBlock.CodeBlock && block.closed && block.language == "lingxi-bot") {
+                val review = LocalBotProposalReview.current
+                val proposal = if (review != null) remember(block.code) { parseBotProposal(block.code) } else null
+                if (proposal != null && review != null) {
+                    BotProposalCard(proposal, review)
+                    return@forEach
+                }
+            }
+            MdBlockView(block, onOpenLink, compact)
+        }
     }
 }
 

@@ -1,6 +1,10 @@
 package com.lingxi.code.cron
 
 import com.lingxi.code.conversation.SessionAdmissionGate
+import com.lingxi.code.model.SessionMode
+import com.lingxi.code.project.PersonalBotProfile
+import com.lingxi.code.project.ProjectRecord
+import com.lingxi.code.project.ProjectStorageKind
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.test.runCurrent
@@ -15,6 +19,52 @@ class CronOwnerAdmissionAttemptTest {
     private val otherId = "29587a33-0725-48db-abca-8a2aed345f6b"
 
     private fun clearGate() = SessionAdmissionGate.completeOwnerScan(SessionAdmissionGate.scanEpoch())
+
+    @Test fun `Bot instructions cannot cross scheduled project ownership boundaries`() {
+        val project = "39587a33-0725-48db-abca-8a2aed345f6b"
+        val bot = CronScope(project, project, "Bot", "/host", "/guest", personalBotProjectId = project)
+        val owner = ProjectRecord(project, "Bot", ProjectStorageKind.Internal, 0, 0,
+            visibleModes = setOf(SessionMode.Code), personalBot = PersonalBotProfile())
+        assertTrue(bot.matchesBotOwner(owner))
+        assertFalse(bot.matchesBotOwner(owner.copy(id = otherId)))
+        assertFalse(bot.matchesBotOwner(owner.copy(personalBot = null)))
+        assertFalse(bot.matchesBotOwner(null))
+        val ordinary = CronScope(otherId, otherId, "Code", "/host2", "/guest2")
+        assertFalse(ordinary.matchesBotOwner(owner))
+        assertTrue(ordinary.matchesBotOwner(owner.copy(id = otherId, personalBot = null)))
+        assertTrue(ordinary.matchesBotOwner(null))
+    }
+
+    @Test fun `only the retained Bot reader defers a run and release permits a retry`() = runTest {
+        val project = "39587a33-0725-48db-abca-8a2aed345f6b"
+        val bot = CronScope(project, project, "Bot", "/host", "/guest", personalBotProjectId = project)
+        val owner = Any()
+        val target = identity.copy(scopeKey = "project.$project", mode = "code")
+        val proposed = CronOwnerCandidate(target.sessionId, target.transcriptPath, target.mode, target.scopeKey)
+        fun attempt() = CronOwnerAdmissionAttempt(
+            validateCandidate = { row, _ -> !bot.hasRetainedBotReader(row.sessionId) },
+            persist = { _, _ -> true },
+        )
+        val blocked = attempt()
+        val retry = attempt()
+        try {
+            SessionAdmissionGate.recordRuntimeOwner(target.sessionId, target.scopeKey,
+                SessionMode.Code, owner) { target.transcriptPath }
+            assertFalse(bot.hasRetainedBotReader(otherId))
+            assertFalse(bot.copy(personalBotProjectId = null).hasRetainedBotReader(target.sessionId))
+            assertFalse(blocked.begin(proposed))
+            assertTrue(SessionAdmissionGate.permitsNewOwner(target.sessionId))
+            assertFalse(SessionAdmissionGate.needsOwnerScan())
+            SessionAdmissionGate.removeRuntimeOwner(owner)
+            assertTrue(retry.begin(proposed))
+            assertTrue(retry.confirm(target))
+        } finally {
+            SessionAdmissionGate.removeRuntimeOwner(owner)
+            blocked.finishNative()
+            retry.finishNative()
+            clearGate()
+        }
+    }
 
     @Test fun `only the selected UUID is reserved until confirmation`() = runTest {
         var writes = 0

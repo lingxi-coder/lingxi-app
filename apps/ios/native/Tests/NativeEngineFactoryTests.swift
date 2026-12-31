@@ -50,6 +50,7 @@ final class NativeEngineFactoryTests: XCTestCase {
 
         XCTAssertFalse(launch.appAgentHost)
         XCTAssertFalse(launch.schedulerController)
+        XCTAssertNil(launch.personalBotProjectId)
         XCTAssertEqual(launch.sessionMode, .chat)
         XCTAssertEqual(launch.initialSessionId, config.initialSessionId)
         XCTAssertEqual(launch.initialSessionTranscriptPath, config.initialSessionTranscriptPath)
@@ -61,6 +62,31 @@ final class NativeEngineFactoryTests: XCTestCase {
         XCTAssertEqual(launch.hostEnvironment?.launchMode, .interactive)
         XCTAssertEqual(launch.providerConfig?.providerProfilesJson, "profiles")
         XCTAssertEqual(launch.providerConfig?.routingJson, "routing")
+    }
+
+    func testPersonalBotLaunchFollowsProjectIdentityAcrossDirectoryChangesAndScheduling() throws {
+        let id = UUID().uuidString.lowercased()
+        var record = ProjectRecord(id: id, name: "Bot", storageKind: .internal,
+                                   createdAt: Date(), updatedAt: Date())
+        record.personalBot = PersonalBotProfile()
+        let workspace = ProjectWorkspace(projectId: id, hostURL: URL(fileURLWithPath: "/project"))
+        var project = ProjectSnapshot(record: record, workspace: workspace, sessions: [])
+        let config = EngineConfig(apiBase: "https://example.invalid", model: "",
+            appSandboxRoot: "/sandbox", projectCwd: "/moved", sessionMode: .code,
+            visionDelegationEnabled: false, initialSessionId: UUID().uuidString,
+            initialSessionTranscriptPath: "/archive/transcript.jsonl", personalBotProjectID: project.personalBotProjectID)
+        let interactive = try NativeEngineFactory.prepare(.interactive(
+            config: config, listener: FactoryTestListener(), permissions: FactoryTestPermissions()
+        )).configuration
+        XCTAssertEqual(interactive.personalBotProjectId, id)
+        XCTAssertEqual(interactive.projectCwd, "/moved")
+        let scheduled = try NativeEngineFactory.prepare(.scheduled(appSandboxRoot: "/sandbox",
+            scope: .project(project), task: nil, snapshot: makeSnapshot(), runtime: nil)).configuration
+        XCTAssertTrue(scheduled.schedulerController)
+        XCTAssertEqual(scheduled.personalBotProjectId, id)
+        project.record.personalBot = nil
+        XCTAssertNil(project.personalBotProjectID)
+        XCTAssertNil(CronScope.project(project).personalBotProjectID)
     }
 
     func testScheduledConfigurationUsesHeadlessCredentialsAndSelectedWorkspace() throws {
@@ -81,6 +107,7 @@ final class NativeEngineFactoryTests: XCTestCase {
 
         XCTAssertFalse(launch.appAgentHost)
         XCTAssertTrue(launch.schedulerController)
+        XCTAssertNil(launch.personalBotProjectId)
         XCTAssertNil(launch.initialSessionId)
         XCTAssertEqual(launch.model, "task-model")
         XCTAssertEqual(launch.projectCwd, MobileUserStorage.directories().scheduledCwd)

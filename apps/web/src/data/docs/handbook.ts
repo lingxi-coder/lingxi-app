@@ -395,7 +395,7 @@ export const handbookReferencePages: DocPage[] = [
           [t('/memory', '/memory'), t('Show the loaded instruction files.', '显示已加载的说明文件。')],
           [t('/model', '/model'), t('Choose the model.', '选择模型。')],
           [t('/lingxi-api', '/lingxi-api'), t('Ask how to create a team, approve a table or change a record in a card.', '询问如何创建团队、审批建表或在卡片中修改记录。')],
-          [t('/create-bot', '/create-bot'), t('Draft a personal Bot for review on Desktop.', '起草个人 Bot，在桌面版审核并创建。')],
+          [t('/create-bot', '/create-bot'), t('Draft a personal Bot for review on Desktop, iPhone or Android.', '起草个人 Bot，在桌面版、iPhone 或 Android 上审核并创建。')],
           [t('/permissions', '/permissions'), t('Manage allow and deny rules.', '管理允许和拒绝规则。')],
           [t('/plan', '/plan'), t('Enter planning or view the current plan. Use /plan off to exit without changing permissions.', '进入规划或查看当前计划。输入 /plan off 退出，保留当前权限。')],
           [t('/doctor', '/doctor'), t('Check this setup from inside the session.', '在会话里检查当前环境。')],

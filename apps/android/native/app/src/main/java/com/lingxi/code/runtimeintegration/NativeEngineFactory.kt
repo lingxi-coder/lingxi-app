@@ -101,6 +101,7 @@ internal object NativeEngineFactory {
         initialSessionTranscriptPath: String? = null,
         linuxRuntimeMode: LinuxRuntimeMode = LinuxRuntimeMode.MobileLinux,
         computerUseOwnerKey: String? = null,
+        personalBotProjectId: String? = null,
     ): MobileEngineHandle? {
         val appContext = context.applicationContext
         val appMediaHost = mediaHost ?: AndroidNativeMediaHostProvider.get(appContext)
@@ -113,6 +114,8 @@ internal object NativeEngineFactory {
         val listener = policy.callbacks.eventListener()
         val permissions = policy.callbacks.permissionSink()
         return try {
+            require(personalBotProjectId == null ||
+                (!policy.appAgentHost && personalBotProjectId == projectWorkspace?.projectId))
             buildAndroidEngine(
                 config = AndroidEngineLaunchConfigFfi(
                     appVersion = BuildConfig.VERSION_NAME,
@@ -142,6 +145,7 @@ internal object NativeEngineFactory {
                         memoryInfo.totalMem.takeIf { it > 0L }?.toULong() ?: 0uL
                     }.getOrDefault(0uL),
                     hostEnvironment = androidHostEnvironment(appContext, policy.launchMode),
+                    personalBotProjectId = personalBotProjectId,
                 ),
                 listener = listener,
                 mediaHost = appMediaHost,

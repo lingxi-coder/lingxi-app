@@ -904,6 +904,7 @@ pub fn build_android_engine(
         mobile_linux,
         physical_memory_bytes,
         host_environment,
+        personal_bot_project_id,
     } = config;
     if app_agent_host && !super::local_apps::enabled() {
         return Err(MobileEngineError::Internal(
@@ -920,6 +921,7 @@ pub fn build_android_engine(
     let _ = (
         app_version,
         app_agent_host,
+        personal_bot_project_id,
         project_cwd,
         device_control,
         session_mode,
@@ -1169,6 +1171,7 @@ pub fn build_android_engine(
         // Local App Agent engines deliberately have no media capability. Every
         // interactive/headless engine receives one app-host-issued attachment,
         // and both its tool service and Conversation adapter use that same ID.
+        let bot = super::personal_bot::prepare(&mut cfg, personal_bot_project_id.as_deref())?;
         let media_scope = if app_agent_host {
             None
         } else {
@@ -1191,7 +1194,13 @@ pub fn build_android_engine(
             platform,
             listener,
             permission_sink,
-        ) {
+        )
+        .and_then(|engine| {
+            if let Some(bot) = bot {
+                bot.apply(&engine)?;
+            }
+            Ok(engine)
+        }) {
             Ok(engine) => engine,
             Err(error) => {
                 if let Some(binding) = media_binding {

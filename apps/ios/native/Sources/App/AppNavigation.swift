@@ -175,7 +175,7 @@ final class AppNavigationModel {
         if selectedTab.mode != nil, let project = path.lastIndex(where: \.isProject) {
             path = Array(path[...project]) + [.conversation]
         } else {
-            if selectedTab == .cron { conversationOrigin = .cron }
+            if selectedTab == .cron || selectedTab == .bots { conversationOrigin = selectedTab }
             tabs.select(AppTab(mode: mode))
             path = [.conversation]
         }

@@ -100,7 +100,7 @@ struct TabShell<Chat: View, Code: View, Cron: View, Settings: View>: View {
         case .chat: chat()
         case .code: code()
         case .cron: cron()
-        case .bots: CommunityTerms(onDecline: { navigation.userSelectedTab(.chat) }) { BotsTab() }
+        case .bots: BotsTab()
         case .messages, .friends:
             if navigation.tabs.friendsSection == tab {
                 CommunityTerms(onDecline: { navigation.userSelectedTab(.chat) }) {
@@ -308,7 +308,7 @@ extension AppTab {
         case .code: "session_mode_code"
         case .messages: "inbox_title"
         case .friends: "friends_title"
-        case .bots: "drawer_remote_controllers"
+        case .bots: "local_bot_title"
         case .cron: "settings_title_cron"
         case .notifications: "notifications_title"
         case .settings: "settings_title_main"
@@ -321,7 +321,7 @@ extension AppTab {
         case .code: "chevron.left.forwardslash.chevron.right"
         case .messages: "bubble.left.and.bubble.right"
         case .friends: "person.crop.circle"
-        case .bots: "desktopcomputer"
+        case .bots: "person.crop.square"
         case .cron: "clock"
         case .notifications: "bell"
         case .settings: "gearshape"

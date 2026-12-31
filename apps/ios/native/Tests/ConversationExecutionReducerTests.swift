@@ -1079,6 +1079,74 @@ import Combine
             }
         }
 
+        func testUsageDeltasSnapshotsAndCompactionBoundaries() {
+            let source = makeSource()
+            source.beginTurnForTesting(turnId: 3, sessionId: "session-a")
+            source.applyForTesting(.turnStarted(turnId: 3))
+            let seed = ClientEvent.usageUpdate(isSnapshot: nil, inputTokens: 100, outputTokens: 2, cacheReadTokens: 5, cacheCreationTokens: 4)
+            source.applyForTesting(seed)
+            source.applyForTesting(.usageUpdate(isSnapshot: false, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 0))
+            XCTAssertEqual(source.model.contextUsage?.inputTokens, 100)
+            source.applyForTesting(.usageUpdate(isSnapshot: nil, inputTokens: 0, outputTokens: 9, cacheReadTokens: 0, cacheCreationTokens: 0))
+            XCTAssertEqual(source.model.contextUsage, ConversationUsageSnapshot(inputTokens: 100, outputTokens: 9, cacheReadTokens: 5, cacheCreationTokens: 4))
+            let completed = ClientEvent.compactionCompleted(messagesBefore: 8, messagesAfter: 2, bytesSaved: 10, summary: " notes ".clientTextDto)
+            source.applyForTesting(completed)
+            XCTAssertNil(source.model.contextUsage)
+            source.applyForTesting(seed)
+            source.applyForTesting(.compactionStatus(phase: "restoring", error: nil))
+            source.applyForTesting(completed)
+            XCTAssertEqual(source.model.compactionStatus, .completed(messagesBefore: 8, messagesAfter: 2, bytesSaved: 10, summary: "notes"))
+            XCTAssertEqual(source.model.contextUsage?.inputTokens, 100)
+            XCTAssertEqual(ConversationRenderLayout.pinnedRun(source.model.items)?.compactions.count, 1)
+            source.applyForTesting(.usageUpdate(isSnapshot: true, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 0))
+            XCTAssertEqual(source.model.contextUsage?.inputTokens, 0)
+            source.applyForTesting(.sessionEnded)
+            XCTAssertNil(source.model.contextUsage)
+        }
+
+        func testColdReplayRestoresUsageRetryAndCost() async throws {
+            let root = try makeSandboxRoot()
+            let first = makeSource(appSandboxRoot: root)
+            try await first.beginDurableTurnForTesting(turnId: 810, sessionId: "session-a")
+            let source = makeSource(appSandboxRoot: root)
+            source.setCommandSubmitterForTesting { command in
+                guard case .attachTurn = command else { return }
+                let events = [
+                    #"{"type":"api_retry","attempt":-1,"max_retries":3,"message":"bad","delay_ms":1}"#,
+                    #"{"type":"usage_update","input_tokens":100,"output_tokens":2,"cache_read_tokens":5,"cache_creation_tokens":4}"#,
+                    #"{"type":"usage_update","input_tokens":0,"output_tokens":9,"cache_read_tokens":0,"cache_creation_tokens":0}"#,
+                    #"{"type":"cost_update","formatted":"$0.05","by_account":[{"attribution":{"provider_id":"provider","account_id":"a","auth_kind":"api_key","identity_generation":3},"model":"test","total_nano_usd":50000000,"input_tokens":100,"output_tokens":9,"cache_read_input_tokens":5,"cache_creation_input_tokens":4,"reasoning_tokens":2,"web_search_requests":0,"request_count":1}]}"#,
+                    #"{"type":"text_delta","text":"partial"}"#,
+                    #"{"type":"message_identity","message_id":"message-a"}"#,
+                    #"{"type":"message_complete","message":{"role":"assistant","blocks":[{"type":"text","text":"final answer"}]}}"#,
+                    #"{"type":"visualization_block","status":"pending"}"#,
+                    #"{"type":"visualization_block","status":"ready","reference":{"id":"chart","revision":2}}"#,
+                    #"{"type":"api_retry","attempt":2,"max_retries":3,"message":"busy","delay_ms":500}"#
+                ]
+                source.applyForTesting(.turnRecoveryState(snapshot: TurnRecoverySnapshotDto(
+                    sessionId: "session-a", turnId: 810, state: .pausedRecoverable,
+                    firstSequence: 1, lastSequence: UInt64(events.count), safeToResume: true, reason: nil)))
+                for (index, json) in events.enumerated() {
+                    source.applyForTesting(.turnEventReplay(sessionId: "session-a", turnId: 810,
+                        sequence: UInt64(index + 1), eventJson: json))
+                    if index == 0 { XCTAssertTrue(source.model.items.isEmpty) }
+                }
+                guard case let .run(run)? = source.model.items.first else { return XCTFail("Missing restored run") }
+                XCTAssertEqual(run.usage, ConversationUsageSnapshot(inputTokens: 100, outputTokens: 9, cacheReadTokens: 5, cacheCreationTokens: 4))
+                XCTAssertEqual(run.retry?.delayMs, 500)
+                XCTAssertEqual(run.costFormatted, "$0.05")
+                XCTAssertEqual(source.model.accountUsage.first?.tokens, 120)
+                XCTAssertEqual(source.model.accountUsage.first?.generation, 3)
+                XCTAssertEqual(source.model.messages.first?.text, "final answer")
+                XCTAssertEqual(source.model.messages.last?.visualization?.revision, 2)
+                XCTAssertFalse(source.model.requiresBackgroundExecution)
+            }
+            source.expectSessionResumeForTesting("session-a")
+            source.applyForTesting(.sessionResumed(sessionId: "session-a", mode: .code, messages: []))
+            await source.waitForDurableRecoveryForTesting()
+            XCTAssertEqual(source.model.contextUsage?.outputTokens, 9)
+        }
+
         func testTelemetryAndCoordinatorEventsAccumulateOnActiveRun() {
             let source = makeSource()
             source.beginTurnForTesting(turnId: 3, sessionId: "session-a")

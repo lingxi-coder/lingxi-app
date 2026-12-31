@@ -1058,23 +1058,16 @@ class ChatViewModel(
             }
             is ClientEvent.ModelChanged -> _state.update { if (it.creditsExhausted) it.copy(creditsExhausted = false) else it }
             is ClientEvent.SessionEnded -> _state.update {
-                it.copy(pendingQuestions = emptyList(), compaction = null, promptSuggestion = null, promptSuggestionUuid = null,
+                it.copy(pendingQuestions = emptyList(), contextUsage = null, accountUsage = emptyList(),
+                    compaction = null, promptSuggestion = null, promptSuggestionUuid = null,
                     storagePaused = false, creditsExhausted = false, confirmedSpeechPrefix = "", pluginStatuses = emptyMap(), pluginToast = null)
             }
             is ClientEvent.CompactionStatus -> _state.update {
-                it.copy(compaction = reduceCompactionStatus(it.compaction, event.phase, event.error))
+                it.withCompactionPhase(event.phase, event.error)
             }
             is ClientEvent.CompactionCompleted -> _state.update { state ->
-                val previous = state.compaction
-                state.copy(
-                    compaction = CompactionProgressUi(
-                        status = CompactionProgressStatus.Completed,
-                        startedAtMillis = previous?.startedAtMillis ?: compactionClockMillis(),
-                        messagesBefore = event.messagesBefore.toInt(),
-                        messagesAfter = event.messagesAfter.toInt(),
-                        bytesSaved = event.bytesSaved.toLong(),
-                    ),
-                )
+                state.withCompaction(event.messagesBefore.toInt(), event.messagesAfter.toInt(),
+                    event.bytesSaved.toLong(), event.summary.displayText().trim().ifEmpty { null })
             }
             is ClientEvent.Error -> {
                 val message = event.message.displayText()
@@ -4196,10 +4189,11 @@ class ChatViewModel(
             }
 
             is ReplyEvent.Usage -> _state.update {
+                val usage = event.resolve(it.contextUsage) ?: return@update it
                 it.copy(
-                    contextUsage = event.usage,
+                    contextUsage = usage,
                     agentRun = (it.agentRun ?: AgentRunState(turnId = token))
-                        .updateUsage(event.usage),
+                        .updateUsage(usage),
                 )
             }
 
@@ -4221,22 +4215,21 @@ class ChatViewModel(
                 )
             }
 
+            is ReplyEvent.CompactionPhase -> _state.update { it.withCompactionPhase(event.phase, event.error) }
+
             is ReplyEvent.Compaction -> _state.update {
-                val saved = formatByteCount(event.bytesSaved)
-                it.copy(
-                    agentRun = (it.agentRun ?: AgentRunState(turnId = token))
-                        .addNotice(
-                            AgentRunNotice(
-                                strings.resolve(
-                                    R.string.chat_compaction_status,
-                                    "上下文已压缩：%1\$d → %2\$d 条，释放 %3\$s",
-                                    event.messagesBefore,
-                                    event.messagesAfter,
-                                    saved,
-                                ),
-                            ),
-                        ),
+                val next = it.withCompaction(event.messagesBefore, event.messagesAfter, event.bytesSaved, event.summary)
+                val notice = AgentRunNotice(
+                    strings.resolve(
+                        R.string.chat_compaction_status,
+                        "上下文已压缩：%1\$d → %2\$d 条，释放 %3\$s",
+                        event.messagesBefore,
+                        event.messagesAfter,
+                        formatByteCount(event.bytesSaved),
+                    ),
                 )
+                val run = it.agentRun ?: AgentRunState(turnId = token)
+                if (next === it && run.notices.lastOrNull() == notice) it else next.copy(agentRun = run.addNotice(notice))
             }
 
             is ReplyEvent.Coordinator -> {

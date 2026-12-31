@@ -578,6 +578,18 @@ final class ProjectRepositoryTests: XCTestCase {
         XCTAssertEqual(Set(try repository.project(projectId: project.id).sessions.map(\.sessionId)), Set(["a", "b"]))
     }
 
+    func testMissingLinkedChildBelowSymlinkCannotEscapeWorkspace() throws {
+        let repository = ProjectRepository(projectsRoot: root)
+        let project = try repository.createInternal(name: "Symlink boundary")
+        let link = root.appendingPathComponent("redirect")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: root.deletingLastPathComponent())
+        let missing = LXISHGuestPaths.workspace("projects") + "/redirect/missing"
+        XCTAssertThrowsError(try recordWorkspace(repository, projectId: project.id, state: SessionWorkspaceState(
+            sessionId: "draft", cwd: project.record.directory, projectRoot: project.record.directory,
+            additionalDirectories: [missing], transcriptPath: "/catalog/draft.jsonl"), mode: .code, updateProjectDirectory: true))
+        XCTAssertTrue(try repository.project(projectId: project.id).record.additionalDirectories.isEmpty)
+    }
+
     func testMissingLinkedDirectoryDoesNotBlockLiveWorkspacePersistence() throws {
         let repository = ProjectRepository(projectsRoot: root)
         let project = try repository.createInternal(name: "Missing linked folder")

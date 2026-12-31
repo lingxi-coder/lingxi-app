@@ -1509,7 +1509,7 @@ private struct CompactionRuntimeFooter: View {
                     preparing: unknownPhase
                 )
             }
-        case let .completed(messagesBefore, messagesAfter, bytesSaved):
+        case let .completed(messagesBefore, messagesAfter, bytesSaved, summary):
             row(
                 title: String(localized: "chat_compacted_label"),
                 detail: Self.completedDetail(
@@ -1522,6 +1522,17 @@ private struct CompactionRuntimeFooter: View {
                 progress: nil,
                 completed: true
             )
+            if let summary {
+                DisclosureGroup("chat_error_view_details") {
+                    ScrollView {
+                        Text(verbatim: summary).textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .frame(maxHeight: 144)
+                }
+                .font(.footnote)
+                .id(summary)
+            }
         case .skipped:
             row(title: String(localized: "chat_compaction_skipped"), detail: nil, icon: .check, color: t.ok, progress: nil)
         case let .failed(detail):

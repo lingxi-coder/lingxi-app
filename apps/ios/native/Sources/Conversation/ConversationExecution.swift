@@ -821,7 +821,7 @@ enum ConversationCompactionStatus: Equatable {
 
     case queued
     case running(phase: String, startedAt: Date, phaseStartedAt: Date, unknownPhase: Bool = false)
-    case completed(messagesBefore: UInt32?, messagesAfter: UInt32?, bytesSaved: UInt64?)
+    case completed(messagesBefore: UInt32?, messagesAfter: UInt32?, bytesSaved: UInt64?, summary: String? = nil)
     case skipped
     case failed(detail: String)
 
@@ -835,6 +835,7 @@ enum ConversationCompactionStatus: Equatable {
     static func reducing(
         _ previous: Self?, phase: String, error: String?, now: Date = Date()
     ) -> Self? {
+        if let previous, !previous.isActive, phase != "preparing" { return previous }
         switch phase {
         case "preparing", "summarizing", "restoring":
             let phases = ["preparing", "summarizing", "restoring"]
@@ -846,8 +847,6 @@ enum ConversationCompactionStatus: Equatable {
             }
             return .running(phase: phase, startedAt: now, phaseStartedAt: now)
         case "complete":
-            if case .skipped = previous { return previous }
-            if case .completed = previous { return previous }
             return .completed(messagesBefore: nil, messagesAfter: nil, bytesSaved: nil)
         case "skipped":
             return .skipped

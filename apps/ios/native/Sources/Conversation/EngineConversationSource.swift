@@ -4878,6 +4878,7 @@ final class EngineConversationSource: ConversationSource {
                 if case .completed = model.compactionStatus {
                     // The authoritative CompactionCompleted metrics arrived first.
                 } else if !isError && displayText.hasPrefix("Compacted") {
+                    model.contextUsage = nil
                     model.compactionStatus = .completed(
                         messagesBefore: nil,
                         messagesAfter: nil,
@@ -5300,13 +5301,17 @@ final class EngineConversationSource: ConversationSource {
                 model.updateMainAgent(status: "working", latestActivity: model.statusLine)
             }
 
-        case let .usageUpdate(_, inputTokens, outputTokens, cacheReadTokens, cacheCreationTokens):
+        case let .usageUpdate(isSnapshot, inputTokens, outputTokens, cacheReadTokens, cacheCreationTokens):
             guard acceptTurnEvent(event) else { return }
+            // Request-start placeholders carry no measurement. Terminal deltas may only update output.
+            let outputOnly = isSnapshot != true && inputTokens == 0 && cacheReadTokens == 0 && cacheCreationTokens == 0
+            guard !outputOnly || outputTokens > 0 else { return }
+            let previous = outputOnly ? model.contextUsage : nil
             let usage = ConversationUsageSnapshot(
-                inputTokens: inputTokens,
+                inputTokens: previous?.inputTokens ?? inputTokens,
                 outputTokens: outputTokens,
-                cacheReadTokens: cacheReadTokens,
-                cacheCreationTokens: cacheCreationTokens
+                cacheReadTokens: previous?.cacheReadTokens ?? cacheReadTokens,
+                cacheCreationTokens: previous?.cacheCreationTokens ?? cacheCreationTokens
             )
             model.contextUsage = usage
             updateActiveRun { $0.usage = usage }
@@ -5327,22 +5332,30 @@ final class EngineConversationSource: ConversationSource {
             guard acceptTurnEvent(event) else { return }
             model.accountUsage = byAccount.compactMap { row in
                 guard let key = row.attribution, key.authKind == "api_key" else { return nil }
-                let input = row.inputTokens + row.cacheReadInputTokens + row.cacheCreationInputTokens
-                return ChatAccountUsage(provider: key.providerId, id: key.accountId, generation: key.identityGeneration,
-                                        tokens: input + row.outputTokens + row.reasoningTokens, nanoUSD: row.totalNanoUsd)
+                return Self.accountUsage(provider: key.providerId, id: key.accountId, generation: key.identityGeneration,
+                    counts: [row.inputTokens, row.cacheReadInputTokens, row.cacheCreationInputTokens,
+                             row.outputTokens, row.reasoningTokens], nanoUSD: row.totalNanoUsd)
             }
             updateActiveRun { $0.costFormatted = formatted }
 
         case let .compactionStatus(phase, error):
             guard acceptTurnEvent(event) else { return }
-            model.compactionStatus = .reducing(model.compactionStatus, phase: phase, error: error)
+            let next = ConversationCompactionStatus.reducing(model.compactionStatus, phase: phase, error: error)
+            if case .completed = next, model.compactionStatus != next { model.contextUsage = nil }
+            model.compactionStatus = next
 
-        case let .compactionCompleted(messagesBefore, messagesAfter, bytesSaved, _):
+        case let .compactionCompleted(messagesBefore, messagesAfter, bytesSaved, summary):
             guard acceptTurnEvent(event) else { return }
+            let content = summary.displayText.trimmingCharacters(in: .whitespacesAndNewlines)
+            if case let .completed(before, after, saved, previous) = model.compactionStatus,
+               before == messagesBefore, after == messagesAfter, saved == bytesSaved,
+               content.isEmpty || previous == content { return }
+            model.contextUsage = nil
             model.compactionStatus = .completed(
                 messagesBefore: messagesBefore,
                 messagesAfter: messagesAfter,
-                bytesSaved: bytesSaved
+                bytesSaved: bytesSaved,
+                summary: content.isEmpty ? nil : content
             )
             updateActiveRun {
                 $0.compactions.append(
@@ -6109,6 +6122,8 @@ final class EngineConversationSource: ConversationSource {
             prepareDurableSessionRecovery(sessionID: sessionId)
 
         case .sessionEnded:
+            model.contextUsage = nil
+            model.accountUsage = []
             model.storagePaused = false
             model.creditsExhausted = false
             failedAPITurn = nil
@@ -7841,6 +7856,30 @@ final class EngineConversationSource: ConversationSource {
         )
     }
 
+    private static func accountUsage(provider: String, id: String, generation: UInt64,
+                                     counts: [UInt64], nanoUSD: UInt64) -> ChatAccountUsage? {
+        var tokens: UInt64 = 0
+        for count in counts {
+            let (sum, overflow) = tokens.addingReportingOverflow(count)
+            guard !overflow else { return nil }
+            tokens = sum
+        }
+        return ChatAccountUsage(provider: provider, id: id, generation: generation, tokens: tokens, nanoUSD: nanoUSD)
+    }
+
+    private struct RetainedCost: Decodable {
+        struct Key: Decodable {
+            let providerId, accountId, authKind: String
+            let identityGeneration: UInt64
+        }
+        struct Row: Decodable {
+            let attribution: Key?
+            let totalNanoUsd, inputTokens, outputTokens, cacheReadInputTokens, cacheCreationInputTokens, reasoningTokens: UInt64
+        }
+        let formatted: String
+        let byAccount: [Row]
+    }
+
     private func applyRetainedTurnEvent(_ eventJSON: String, turnID: UInt64) {
         guard currentTurnId == turnID else { return }
         // Foundation rejects JSON strings containing isolated UTF-16 units.
@@ -7859,7 +7898,99 @@ final class EngineConversationSource: ConversationSource {
             let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
             let type = object["type"] as? String
         else { return }
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
         switch type {
+        case "usage_update":
+            struct Usage: Decodable {
+                let isSnapshot: Bool?
+                let inputTokens, outputTokens, cacheReadTokens, cacheCreationTokens: UInt64
+            }
+            guard let usage = try? decoder.decode(Usage.self, from: data),
+                  usage.isSnapshot == true || usage.inputTokens > 0 || usage.outputTokens > 0 ||
+                    usage.cacheReadTokens > 0 || usage.cacheCreationTokens > 0 else { return }
+            _ = ensureActiveRun(status: .restored)
+            apply(.usageUpdate(isSnapshot: usage.isSnapshot, inputTokens: usage.inputTokens,
+                               outputTokens: usage.outputTokens, cacheReadTokens: usage.cacheReadTokens,
+                               cacheCreationTokens: usage.cacheCreationTokens))
+        case "api_retry":
+            struct Retry: Decodable {
+                let message: String
+                let attempt, maxRetries: UInt32
+                let delayMs: UInt64
+            }
+            guard let retry = try? decoder.decode(Retry.self, from: data) else { return }
+            _ = ensureActiveRun(status: .restored)
+            apply(.apiRetry(message: retry.message, attempt: retry.attempt,
+                            maxRetries: retry.maxRetries, delayMs: retry.delayMs))
+        case "cost_update":
+            guard let cost = try? decoder.decode(RetainedCost.self, from: data) else { return }
+            _ = ensureActiveRun(status: .restored)
+            model.accountUsage = cost.byAccount.compactMap { row in
+                guard let key = row.attribution, key.authKind == "api_key" else { return nil }
+                return Self.accountUsage(provider: key.providerId, id: key.accountId, generation: key.identityGeneration,
+                    counts: [row.inputTokens, row.cacheReadInputTokens, row.cacheCreationInputTokens,
+                             row.outputTokens, row.reasoningTokens], nanoUSD: row.totalNanoUsd)
+            }
+            updateActiveRun { $0.costFormatted = cost.formatted }
+        case "compaction_status":
+            guard let phase = object["phase"] as? String, !phase.isEmpty else { return }
+            apply(.compactionStatus(phase: phase, error: object["error"] as? String))
+        case "compaction_completed":
+            struct Completed: Decodable {
+                let messagesBefore, messagesAfter: UInt32
+                let bytesSaved: UInt64
+                let summary: String
+            }
+            guard let result = try? decoder.decode(Completed.self, from: data) else { return }
+            _ = ensureActiveRun(status: .restored)
+            apply(.compactionCompleted(messagesBefore: result.messagesBefore, messagesAfter: result.messagesAfter,
+                                       bytesSaved: result.bytesSaved, summary: result.summary.clientTextDto))
+        case "coordinator_status":
+            struct Coordinator: Decodable {
+                let activeWorkers: UInt32
+                let team: String?
+            }
+            guard let status = try? decoder.decode(Coordinator.self, from: data) else { return }
+            _ = ensureActiveRun(status: .restored)
+            apply(.coordinatorStatus(activeWorkers: status.activeWorkers, team: status.team))
+        case "ui_log":
+            guard let plugin = object["plugin"] as? String, let text = object["text"] as? String else { return }
+            _ = ensureActiveRun(status: .restored)
+            apply(.uiLog(plugin: plugin, text: text.clientTextDto))
+        case "page_block":
+            guard let status = object["status"] as? String, status == "ready" || status == "unavailable" else { return }
+            _ = ensureActiveRun(status: .restored)
+            apply(.pageBlock(status: status == "ready" ? .ready : .unavailable, reference: nil))
+        case "visualization_block":
+            let status: VisualizationBlockStatusDto
+            switch object["status"] as? String {
+            case "pending": status = .pending
+            case "ready": status = .ready
+            case "unavailable": status = .unavailable
+            case "discarded": status = .discarded
+            default: return
+            }
+            let reference = Self.retainedReference(object["reference"])
+            guard status != .ready || reference != nil else { return }
+            apply(.visualizationBlock(status: status, reference: reference))
+        case "message_complete":
+            let message = retainedMessage(object["message"])
+            apply(.messageComplete(stopReason: object["stop_reason"] as? String, message: message))
+        case "message_identity", "message_retracted":
+            guard let id = object["message_id"] as? String, !id.isEmpty else { return }
+            apply(type == "message_identity" ? .messageIdentity(messageId: id) : .messageRetracted(messageId: id))
+        case "query_model_change":
+            guard let model = object["to_model"] as? String else { return }
+            apply(.queryModelChange(toModel: model))
+        case "terminal_api_error":
+            struct Failure: Decodable {
+                let apiErrorStatus: UInt16?
+                let terminalReason, stopReason: String
+            }
+            guard let failure = try? decoder.decode(Failure.self, from: data) else { return }
+            apply(.terminalApiError(apiErrorStatus: failure.apiErrorStatus, terminalReason: failure.terminalReason,
+                                    stopReason: failure.stopReason))
         case "tool_use_started":
             if let id = object["id"] as? String,
                let tool = object["tool"] as? String,
@@ -7953,6 +8084,59 @@ final class EngineConversationSource: ConversationSource {
         default:
             break
         }
+    }
+
+    private static func retainedReference(_ raw: Any?) -> VisualizationRefDto? {
+        guard let ref = raw as? [String: Any], let id = ref["id"] as? String,
+              let value = ref["revision"], let revision = retainedUInt32(value) else { return nil }
+        return VisualizationRefDto(id: id, revision: revision)
+    }
+
+    private func retainedMessage(_ raw: Any?) -> MessageDto? {
+        guard let object = raw as? [String: Any], let role = object["role"] as? String,
+              let blocks = object["blocks"] as? [[String: Any]] else { return nil }
+        var parsed: [MessageBlockDto] = []
+        for block in blocks {
+            switch block["type"] as? String {
+            case "text":
+                guard let text = block["text"] as? String else { return nil }
+                parsed.append(.text(text: text.clientTextDto))
+            case "thinking":
+                guard let thinking = block["thinking"] as? String else { return nil }
+                parsed.append(.thinking(thinking: thinking, signature: block["signature"] as? String))
+            case "redacted_thinking":
+                guard let data = block["data"] as? String else { return nil }
+                parsed.append(.redactedThinking(data: data))
+            case "compact_boundary":
+                guard let before = block["messages_before"].flatMap(Self.retainedUInt32),
+                      let after = block["messages_after"].flatMap(Self.retainedUInt32),
+                      let summary = block["summary"] as? String else { return nil }
+                parsed.append(.compactBoundary(messagesBefore: before, messagesAfter: after, summary: summary))
+            case "tool_use":
+                guard let id = block["id"] as? String, let tool = block["tool"] as? String,
+                      let input = block["input_json"] as? String,
+                      let header = retainedToolHeader(block["header"]) else { return nil }
+                parsed.append(.toolUse(id: id, tool: tool, inputJson: input, header: header))
+            case "tool_result":
+                guard let id = block["id"] as? String, let tool = block["tool"] as? String,
+                      let result = block["result_json"] as? String, let error = Self.retainedBool(block["is_error"]),
+                      let display = retainedToolResultDisplay(block["display"]) else { return nil }
+                parsed.append(.toolResult(id: id, tool: tool, resultJson: result, isError: error, display: display))
+            case "visualization":
+                parsed.append(.visualization(reference: Self.retainedReference(block["reference"])))
+            case "page":
+                let ref = Self.retainedReference(block["reference"])
+                parsed.append(.page(reference: ref.map { PageRefDto(id: $0.id, revision: $0.revision) }))
+            default: return nil
+            }
+        }
+        var images: [MessageImageDto] = []
+        for image in object["images"] as? [[String: Any]] ?? [] {
+            guard let type = image["media_type"] as? String, let url = image["url"] as? String else { return nil }
+            images.append(MessageImageDto(mediaType: type, url: url))
+        }
+        return MessageDto(transcriptUuid: object["transcript_uuid"] as? String, role: role, blocks: parsed,
+                          images: images, sentAtMs: object["sent_at_ms"] as? Int64, skillName: object["skill_name"] as? String)
     }
 
     /// Durable turn rows contain the original serialized `ClientEvent`, not a

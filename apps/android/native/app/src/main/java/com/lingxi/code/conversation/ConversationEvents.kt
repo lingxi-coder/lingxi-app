@@ -1,6 +1,8 @@
 package com.lingxi.code.conversation
 
 import com.lingxi.code.R
+import com.lingxi.code.bindings.client.AccountUsageAttributionDto
+import com.lingxi.code.bindings.client.AccountUsageRowDto
 import com.lingxi.code.bindings.client.ClientEvent
 import com.lingxi.code.bindings.client.ClientTextDto
 import com.lingxi.code.bindings.client.CodeSegmentDto
@@ -10,6 +12,7 @@ import com.lingxi.code.bindings.client.ErrorKindDto
 import com.lingxi.code.bindings.client.HeadlineKindDto
 import com.lingxi.code.bindings.client.MessageBlockDto
 import com.lingxi.code.bindings.client.MessageDto
+import com.lingxi.code.bindings.client.PageRefDto
 import com.lingxi.code.bindings.client.MessageImageDto
 import com.lingxi.code.bindings.client.StructuredDiffDto
 import com.lingxi.code.bindings.client.SyntaxClassDto
@@ -87,7 +90,15 @@ sealed interface ReplyEvent {
     ) : ReplyEvent
 
     /** Incremental token accounting for the latest API call. */
-    data class Usage(val usage: AgentRunUsage) : ReplyEvent
+    data class Usage(val usage: AgentRunUsage, val isSnapshot: Boolean = false) : ReplyEvent {
+        fun resolve(previous: AgentRunUsage?): AgentRunUsage? {
+            if (isSnapshot || usage.inputTokens != 0L || usage.cacheReadTokens != 0L ||
+                usage.cacheCreationTokens != 0L) return usage
+            // Ignore request-start placeholders. A terminal delta may carry output alone.
+            if (usage.outputTokens == 0L) return null
+            return previous?.copy(outputTokens = usage.outputTokens) ?: usage
+        }
+    }
 
     /** A provider retry/backoff that keeps the turn alive. */
     data class Retry(
@@ -98,13 +109,16 @@ sealed interface ReplyEvent {
     ) : ReplyEvent
 
     /** The engine's pre-formatted cumulative session cost. */
-    data class Cost(val formatted: String, val accounts: List<com.lingxi.code.bindings.client.AccountUsageRowDto> = emptyList()) : ReplyEvent
+    data class Cost(val formatted: String, val accounts: List<AccountUsageRowDto> = emptyList()) : ReplyEvent
+
+    data class CompactionPhase(val phase: String, val error: String?) : ReplyEvent
 
     /** A completed context compaction. */
     data class Compaction(
         val messagesBefore: Int,
         val messagesAfter: Int,
         val bytesSaved: Long,
+        val summary: String? = null,
     ) : ReplyEvent
 
     /** Current coordinator/team worker activity. */
@@ -379,6 +393,7 @@ fun clientEventToReply(
             cacheReadTokens = event.cacheReadTokens.toLong(),
             cacheCreationTokens = event.cacheCreationTokens.toLong(),
         ),
+        isSnapshot = event.isSnapshot == true,
     )
     is ClientEvent.ApiRetry -> ReplyEvent.Retry(
         message = event.message,
@@ -391,6 +406,7 @@ fun clientEventToReply(
         messagesBefore = event.messagesBefore.toInt(),
         messagesAfter = event.messagesAfter.toInt(),
         bytesSaved = event.bytesSaved.toLong(),
+        summary = event.summary.displayText().trim().ifEmpty { null },
     )
     is ClientEvent.CoordinatorStatus ->
         ReplyEvent.Coordinator(event.activeWorkers.toInt(), event.team)
@@ -435,17 +451,33 @@ internal fun retainedTurnEventToReply(
             }
             ReplyEvent.Visualization(status, reference)
         }
+        "ui_log" -> ReplyEvent.Notice("[${event.getString("plugin")}] ${event.getString("text")}", false)
+        "page_block" -> when (event.getString("status")) {
+            "ready", "unavailable" -> ReplyEvent.Notice(
+                strings.resolve(R.string.private_page_unavailable, "打不开这个本机页面。"), false,
+            )
+            else -> null
+        }
         "thinking_delta" -> ReplyEvent.ReasoningDelta(event.optString("thinking"))
-        "usage_update" -> ReplyEvent.Usage(AgentRunUsage(
-            inputTokens = event.optLong("input_tokens"), outputTokens = event.optLong("output_tokens"),
-            cacheReadTokens = event.optLong("cache_read_tokens"), cacheCreationTokens = event.optLong("cache_creation_tokens"),
-        ))
-        "api_retry" -> ReplyEvent.Retry(event.optString("message"), event.optInt("attempt"),
-            event.optInt("max_retries"), event.optLong("delay_ms"))
-        "cost_update" -> ReplyEvent.Cost(event.optString("formatted"))
-        "compaction_completed" -> ReplyEvent.Compaction(event.optInt("messages_before"),
-            event.optInt("messages_after"), event.optLong("bytes_saved"))
-        "coordinator_status" -> ReplyEvent.Coordinator(event.optInt("active_workers"), event.optionalString("team"))
+        "usage_update" -> ReplyEvent.Usage(
+            AgentRunUsage(
+                inputTokens = event.count("input_tokens"),
+                outputTokens = event.count("output_tokens"),
+                cacheReadTokens = event.count("cache_read_tokens"),
+                cacheCreationTokens = event.count("cache_creation_tokens"),
+            ),
+            isSnapshot = event.optBoolean("is_snapshot"),
+        )
+        "api_retry" -> ReplyEvent.Retry(event.getString("message"), event.countInt("attempt"),
+            event.countInt("max_retries"), event.count("delay_ms"))
+        "cost_update" -> {
+            val rows = event.getJSONArray("by_account")
+            ReplyEvent.Cost(event.getString("formatted"), List(rows.length()) { retainedAccountUsage(rows.getJSONObject(it)) })
+        }
+        "compaction_status" -> ReplyEvent.CompactionPhase(event.getString("phase"), event.optionalString("error"))
+        "compaction_completed" -> ReplyEvent.Compaction(event.countInt("messages_before"),
+            event.countInt("messages_after"), event.count("bytes_saved"), event.optionalString("summary")?.trim()?.ifEmpty { null })
+        "coordinator_status" -> ReplyEvent.Coordinator(event.countInt("active_workers"), event.optionalString("team"))
         "message_identity" -> event.optionalString("message_id")?.let(ReplyEvent::MessageIdentity)
         "message_retracted" -> event.optionalString("message_id")?.let(ReplyEvent::MessageRetracted)
         "message_complete" -> ReplyEvent.MessageComplete(event.optJSONObject("message")?.let {
@@ -527,6 +559,9 @@ private fun retainedMessageDto(value: JSONObject): MessageDto? {
                     block.requiredString("result_json") ?: return null, block.optBoolean("is_error"),
                     block.optJSONObject("display")?.let(::retainedToolResultDisplay) ?: return null,
                 )
+                "page" -> MessageBlockDto.Page(block.optJSONObject("reference")?.let { ref ->
+                    PageRefDto(ref.requiredString("id") ?: return null, ref.requiredUInt("revision") ?: return null)
+                })
                 "visualization" -> MessageBlockDto.Visualization(block.optJSONObject("reference")?.let { ref ->
                     VisualizationRefDto(ref.requiredString("id") ?: return null, ref.requiredUInt("revision") ?: return null)
                 })
@@ -665,6 +700,36 @@ private inline fun <reified T : Enum<T>> JSONObject.enumValue(key: String): T? {
 
 private inline fun <reified T : Enum<T>> JSONObject.optionalEnumValue(key: String): T? =
     if (!has(key) || isNull(key)) null else enumValue(key)
+
+private fun JSONObject.count(name: String): Long =
+    (get(name) as Number).toString().toLong().also { require(it >= 0) }
+
+private fun JSONObject.countInt(name: String): Int =
+    count(name).also { require(it <= Int.MAX_VALUE) }.toInt()
+
+private fun retainedAccountUsage(row: JSONObject): AccountUsageRowDto {
+    fun JSONObject.unsigned(name: String) = (get(name) as Number).toString().toULong()
+    val attribution = if (row.isNull("attribution")) null else row.getJSONObject("attribution").run {
+        AccountUsageAttributionDto(
+            providerId = getString("provider_id"),
+            accountId = getString("account_id"),
+            identityGeneration = unsigned("identity_generation"),
+            authKind = getString("auth_kind"),
+        )
+    }
+    return AccountUsageRowDto(
+        attribution = attribution,
+        model = row.getString("model"),
+        totalNanoUsd = row.unsigned("total_nano_usd"),
+        inputTokens = row.unsigned("input_tokens"),
+        outputTokens = row.unsigned("output_tokens"),
+        cacheReadInputTokens = row.unsigned("cache_read_input_tokens"),
+        cacheCreationInputTokens = row.unsigned("cache_creation_input_tokens"),
+        reasoningTokens = row.unsigned("reasoning_tokens"),
+        webSearchRequests = row.unsigned("web_search_requests"),
+        requestCount = row.unsigned("request_count"),
+    )
+}
 
 private fun JSONObject.optionalString(key: String): String? =
     if (!has(key) || isNull(key)) null else optString(key).takeIf { opt(key) is String }

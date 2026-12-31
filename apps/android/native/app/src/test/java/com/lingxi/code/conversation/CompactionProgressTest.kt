@@ -40,5 +40,6 @@ class CompactionProgressTest {
         assertEquals(CompactionProgressStatus.Failed, reduceCompactionStatus(status, "error", "API failed")?.status)
         val completed = CompactionProgressUi(CompactionProgressStatus.Completed, messagesBefore = 42, messagesAfter = 8, bytesSaved = 2048)
         assertEquals(completed, reduceCompactionStatus(completed, "complete", null))
+        assertEquals(completed, reduceCompactionStatus(completed, "restoring", null))
     }
 }

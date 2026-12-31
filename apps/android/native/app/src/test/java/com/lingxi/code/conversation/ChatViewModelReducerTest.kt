@@ -2296,6 +2296,41 @@ class ChatViewModelReducerTest {
     }
 
     @Test
+    fun usageMergesOutputOnlyUntilSnapshotOrSuccessfulCompaction() {
+        val vm = newVm()
+        val seed = AgentRunUsage(100, 2, 50, 4)
+        val zero = AgentRunUsage(0, 0, 0, 0)
+        vm.reduce(ReplyEvent.Usage(seed))
+        vm.reduce(ReplyEvent.Usage(zero))
+        assertEquals(seed, vm.state.value.contextUsage)
+        vm.reduce(retainedTurnEventToReply("""{"type":"usage_update","input_tokens":0,"output_tokens":9,"cache_read_tokens":0,"cache_creation_tokens":0}""")!!)
+        assertEquals(seed.copy(outputTokens = 9), vm.state.value.contextUsage)
+        vm.reduce(ReplyEvent.Compaction(10, 2, 100, "summary"))
+        assertEquals(null, vm.state.value.contextUsage)
+        assertEquals("summary", vm.state.value.compaction?.summary)
+        assertEquals(seed.copy(outputTokens = 9), vm.state.value.agentRun?.usage)
+        vm.reduce(ReplyEvent.Usage(seed))
+        vm.reduce(ReplyEvent.Compaction(10, 2, 100, "summary"))
+        assertEquals(seed, vm.state.value.contextUsage)
+        vm.reduce(retainedTurnEventToReply("""{"type":"usage_update","is_snapshot":true,"input_tokens":0,"output_tokens":0,"cache_read_tokens":0,"cache_creation_tokens":0}""")!!)
+        assertEquals(zero, vm.state.value.contextUsage)
+        assertEquals(1, vm.state.value.agentRun?.notices?.size)
+        vm.reduce(retainedTurnEventToReply("""{"type":"compaction_status","phase":"preparing"}""")!!)
+        vm.reduce(retainedTurnEventToReply("""{"type":"compaction_status","phase":"complete"}""")!!)
+        assertEquals(null, vm.state.value.contextUsage)
+    }
+
+    @Test
+    fun retainedCostPreservesAccountAttribution() {
+        val vm = newVm()
+        vm.reduce(retainedTurnEventToReply("""{"type":"cost_update","formatted":"$0.05","by_account":[{"attribution":{"provider_id":"provider","account_id":"a","auth_kind":"api_key","identity_generation":3},"model":"test","total_nano_usd":50000000,"input_tokens":100,"output_tokens":9,"cache_read_input_tokens":5,"cache_creation_input_tokens":4,"reasoning_tokens":2,"web_search_requests":0,"request_count":1}]}""")!!)
+        val row = vm.state.value.accountUsage.single()
+        assertEquals(3uL, row.attribution?.identityGeneration)
+        assertEquals(50000000uL, row.totalNanoUsd)
+        assertEquals(2uL, row.reasoningTokens)
+    }
+
+    @Test
     fun usageRetryAndCost_areVisibleInTimeline() {
         val vm = newVm()
         vm.reduce(ReplyEvent.Usage(AgentRunUsage(100, 20, 50, 0)))

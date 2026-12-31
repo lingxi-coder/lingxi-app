@@ -426,7 +426,9 @@ final class ProjectRepository: @unchecked Sendable {
         }
         guard intent.operation == .marketRemix, input.requestId == intent.requestId,
               (input.archivePath as NSString).isAbsolutePath,
-              URL(fileURLWithPath: input.archivePath).standardizedFileURL.path == input.archivePath,
+              // The archive may not exist yet. File-system standardization can
+              // rewrite /private/var differently before and after publication.
+              URL(fileURLWithPath: input.archivePath).standardized.path == input.archivePath,
               URL(fileURLWithPath: input.archivePath).lastPathComponent == "source.zip",
               URL(fileURLWithPath: input.archivePath).deletingLastPathComponent().lastPathComponent == "market-" + intent.requestId,
               URL(fileURLWithPath: input.archivePath).deletingLastPathComponent().deletingLastPathComponent().lastPathComponent == localAppImportsDirectoryName,
@@ -510,7 +512,9 @@ final class ProjectRepository: @unchecked Sendable {
 
     private func remixStagingDirectory(_ configHome: URL, requestID: String) throws -> URL {
         guard isLowercaseUUID(requestID) else { throw ProjectRepositoryError.invalidProjectData }
-        let root = configHome.standardizedFileURL
+        // Preserve the caller's sandbox spelling for the exact signed path.
+        // Each directory is still opened with O_NOFOLLOW below.
+        let root = configHome.standardized
         let descriptor = root.path.withCString { open($0, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC) }
         guard descriptor >= 0 else { throw ProjectRepositoryError.invalidProjectData }
         defer { close(descriptor) }
@@ -1156,8 +1160,19 @@ final class ProjectRepository: @unchecked Sendable {
             relative = String(guestPath.dropFirst(homeGuest.count)).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         }
         let canonicalRoot = try requireCanonicalDirectory(root)
-        let requested = root.appendingPathComponent(relative, isDirectory: true)
-        let directory = requireExisting ? try requireCanonicalDirectory(requested) : requested.resolvingSymlinksInPath().standardizedFileURL
+        // Resolve only existing directories. On device Foundation may return
+        // /var for an existing root and /private/var for its missing children.
+        // Never create a deleted linked directory while restoring a project.
+        var directory = canonicalRoot
+        for component in relative.split(separator: "/") {
+            directory.appendPathComponent(String(component), isDirectory: true)
+            var info = stat()
+            if lstat(directory.path, &info) == 0 {
+                guard info.st_mode & S_IFMT == S_IFDIR else { throw ProjectRepositoryError.escapedWorkspace }
+            } else if requireExisting || errno != ENOENT {
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            }
+        }
         guard directory == canonicalRoot || directory.path.hasPrefix(canonicalRoot.path + "/") else { throw ProjectRepositoryError.escapedWorkspace }
         return ProjectWorkspace(projectId: projectId, hostURL: directory, guestPath: guestPath)
     }

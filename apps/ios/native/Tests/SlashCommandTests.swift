@@ -683,7 +683,7 @@ import XCTest
             XCTAssertEqual(source.model.compactionStatus, .completed(
                 messagesBefore: 20,
                 messagesAfter: 7,
-                bytesSaved: 4096
+                bytesSaved: 4096, summary: "kept context"
             ))
             // The compaction event settles the PROGRESS, not the turn: the
             // engine still owes a slash result, so the background-execution
@@ -703,7 +703,7 @@ import XCTest
             XCTAssertEqual(source.model.compactionStatus, .completed(
                 messagesBefore: 20,
                 messagesAfter: 7,
-                bytesSaved: 4096
+                bytesSaved: 4096, summary: "kept context"
             ))
             // A CLI slash turn gets no TurnEnded, so `.slashCommandResult` is
             // the only place its run can be settled. Before the fix the run

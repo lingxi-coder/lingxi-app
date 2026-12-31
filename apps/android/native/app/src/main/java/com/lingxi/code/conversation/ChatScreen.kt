@@ -1186,6 +1186,20 @@ private fun CompactionProgressRow(progress: CompactionProgressUi) {
             if (detail.isNotEmpty()) {
                 Text(detail, color = t.text3, style = MaterialTheme.typography.labelSmall, maxLines = if (completed) Int.MAX_VALUE else 2, overflow = TextOverflow.Ellipsis)
             }
+            progress.summary?.let { summary ->
+                var expanded by remember(summary) { mutableStateOf(false) }
+                Text(
+                    stringResource(if (expanded) R.string.chat_run_collapse else R.string.chat_run_expand),
+                    modifier = Modifier.clickable(role = Role.Button) { expanded = !expanded },
+                    color = t.text, style = MaterialTheme.typography.labelMedium,
+                )
+                if (expanded) {
+                    androidx.compose.foundation.text.selection.SelectionContainer {
+                        Text(summary, Modifier.heightIn(max = 144.dp).verticalScroll(rememberScrollState()),
+                            color = t.text, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
             if (progress.status == CompactionProgressStatus.Running && percent != null) {
                 LinearProgressIndicator(
                     progress = { percent / 100f },

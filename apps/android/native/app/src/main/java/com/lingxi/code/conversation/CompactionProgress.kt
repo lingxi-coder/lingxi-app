@@ -21,6 +21,7 @@ data class CompactionProgressUi(
     val messagesAfter: Int? = null,
     val bytesSaved: Long? = null,
     val detail: String? = null,
+    val summary: String? = null,
 )
 
 /** Phase-bounded estimate; only the engine's success event can reach 100%. */
@@ -43,7 +44,8 @@ internal fun reduceCompactionStatus(
     phase: String,
     error: String?,
     nowMillis: Long = compactionClockMillis(),
-): CompactionProgressUi? = when (phase) {
+): CompactionProgressUi? = if (previous != null && previous.status != CompactionProgressStatus.Running &&
+    phase != "preparing") previous else when (phase) {
     "preparing", "summarizing", "restoring" -> {
         val active = previous?.takeIf { it.status == CompactionProgressStatus.Running }
         val phases = listOf("preparing", "summarizing", "restoring")
@@ -55,7 +57,7 @@ internal fun reduceCompactionStatus(
             phaseStartedAtMillis = nowMillis,
         )
     }
-    "complete" -> if (previous?.status == CompactionProgressStatus.Skipped) previous else (previous ?: CompactionProgressUi(status = CompactionProgressStatus.Completed))
+    "complete" -> (previous ?: CompactionProgressUi(status = CompactionProgressStatus.Completed))
         .copy(status = CompactionProgressStatus.Completed, detail = null)
     "error" -> (previous ?: CompactionProgressUi(status = CompactionProgressStatus.Failed))
         .copy(status = CompactionProgressStatus.Failed, detail = error)
@@ -87,3 +89,29 @@ internal fun isCompactTurnRejection(message: String): Boolean =
         "cannot compact the session while a turn is in flight",
         "Compact is disabled while a chat is in progress",
     )
+
+internal fun ChatState.withCompactionPhase(phase: String, error: String?): ChatState {
+    val next = reduceCompactionStatus(compaction, phase, error)
+    if (next == compaction) return this
+    return copy(
+        compaction = next,
+        contextUsage = if (next?.status == CompactionProgressStatus.Completed) null else contextUsage,
+    )
+}
+
+internal fun ChatState.withCompaction(before: Int, after: Int, saved: Long, summary: String?): ChatState {
+    if (compaction?.status == CompactionProgressStatus.Completed &&
+        compaction.messagesBefore == before && compaction.messagesAfter == after &&
+        compaction.bytesSaved == saved && (summary == null || compaction.summary == summary)) return this
+    return copy(
+        contextUsage = null,
+        compaction = CompactionProgressUi(
+            status = CompactionProgressStatus.Completed,
+            startedAtMillis = compaction?.startedAtMillis ?: compactionClockMillis(),
+            messagesBefore = before,
+            messagesAfter = after,
+            bytesSaved = saved,
+            summary = summary,
+        ),
+    )
+}

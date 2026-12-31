@@ -332,6 +332,15 @@ class ClientEventMapperTest {
     }
 
     @Test
+    fun retainedNoticesAndInvalidCounters() {
+        assertEquals(ReplyEvent.Notice("[plugin] hello", false),
+            retainedTurnEventToReply("""{"type":"ui_log","plugin":"plugin","text":"hello"}"""))
+        assertTrue(retainedTurnEventToReply("""{"type":"page_block","status":"ready"}""") is ReplyEvent.Notice)
+        assertNull(retainedTurnEventToReply("""{"type":"api_retry","message":"bad","attempt":-1,"max_retries":3,"delay_ms":10}"""))
+        assertNull(retainedTurnEventToReply("""{"type":"usage_update","is_snapshot":true}"""))
+    }
+
+    @Test
     fun usageUpdate_mapsToLiveUsage() {
         val r = clientEventToReply(
             ClientEvent.UsageUpdate(

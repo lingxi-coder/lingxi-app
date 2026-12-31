@@ -31,6 +31,8 @@ async function main() {
   try {
     await win.loadURL(process.argv.find(arg => arg.startsWith('http://')));
     await configureFixtureWindow(win);
+    // Allow the full renderer to cold-start before timing individual Bot interactions.
+    await waitForFixture(win.webContents, "Boolean(document.querySelector('.desktop-nav-rail'))", 20_000);
     await wait(`document.querySelector('.desktop-nav-rail [aria-label="Bots"]')`);
     await click('.desktop-nav-rail [aria-label="Bots"]');
     await clickText('.desktop-window-toolbar .bots-header button', 'New Bot');

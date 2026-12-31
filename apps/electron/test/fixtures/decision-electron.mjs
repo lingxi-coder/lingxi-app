@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { app, BrowserWindow } from 'electron';
 import { writeFileSync } from 'node:fs';
+import { waitForFixture } from './electron-test-environment.mjs';
 const url=process.argv.find(value=>value.startsWith('http://'));
 if(!url||!process.env.LINGXI_TEST_USER_DATA)throw new Error('isolated fixture required');
 app.setPath('userData',process.env.LINGXI_TEST_USER_DATA);
@@ -20,6 +21,8 @@ async function main(){
  const toggle=()=>run('document.querySelector("[role=switch]").click()');
  try{
   await win.loadURL(url);
+  // Give React its first commit before timing the provider snapshot and interactions.
+  await waitForFixture(win.webContents, "Boolean(document.querySelector('#root main'))", 20_000);
   await wait(`document.querySelector('select[name=globalModel]')?.value==='gemini-decision-2'`);
   assert.equal(await run(`document.querySelector('input[type=password], input[name=endpoint], input[name=serviceName]')`),null);
   assert.equal(await run(`document.querySelector('details').open`),false);

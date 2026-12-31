@@ -56,6 +56,8 @@ test('real Electron Local Apps: tool transport, library, independent windows, ba
     // itself can finish after the fixture has reported its assertions.
     child?.stdout?.destroy();
     child?.stderr?.destroy();
-    await vite.close(); await rm(temp, { recursive: true, force: true });
+    await vite.close();
+    // Chromium's network service can briefly retain the cookie journal on Windows.
+    await rm(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });

@@ -136,11 +136,24 @@ async function main() {
     await capturePicker('calendar-light');
     await run('window.scheduledCronFixture.setDark(true)');
     await capturePicker('calendar-dark');
-    window.setSize(500, 900);
-    await delay(100);
-    picker.narrowFits = await run('(() => { const rect = document.querySelector("dialog[open]").getBoundingClientRect(); return rect.left >= 0 && rect.right <= innerWidth && rect.top >= 0 && rect.bottom <= innerHeight; })()');
+    // Native resize, renderer resize and React's dialog reposition commit independently.
+    const narrowWindow = async () => {
+      window.setContentSize(500, 900);
+      await wait('Math.abs(innerWidth - 500) <= 1');
+    };
+    const restoreWindow = async () => {
+      window.setSize(1440, 1000);
+      await wait('innerWidth > 1000');
+    };
+    await narrowWindow();
+    const fits = `(() => {
+      const rect = document.querySelector('dialog[open]').getBoundingClientRect();
+      return rect.width > 0 && rect.height > 0 && rect.left >= 0 && rect.right <= innerWidth && rect.top >= 0 && rect.bottom <= innerHeight;
+    })()`;
+    await wait(fits);
+    picker.narrowFits = await run(fits);
     await capturePicker('calendar-narrow');
-    window.setSize(1440, 1000);
+    await restoreWindow();
     await run('window.scheduledCronFixture.setDark(false)');
     await click('Done');
     await clickLabel('At');
@@ -244,12 +257,11 @@ async function main() {
     await wait("document.querySelector('.scheduled-overview-status')?.textContent.includes('Completed')");
     await wait("document.querySelector('.scheduled-history')?.textContent.includes('Automatic result refreshed')");
     result.pollUpdated = true;
-    window.setSize(500, 900);
-    await delay(150);
+    await narrowWindow();
     result.narrow = await run("({listHidden:getComputedStyle(document.querySelector('.scheduled-master')).display === 'none', overflow:document.documentElement.scrollWidth > innerWidth})");
     if (process.env.LINGXI_SCHEDULED_SCREENSHOT) writeFileSync(process.env.LINGXI_SCHEDULED_SCREENSHOT.replace('.png','-narrow.png'), (await window.webContents.capturePage()).toPNG());
 
-    window.setSize(1440, 1000);
+    await restoreWindow();
     await run("document.querySelector('.scheduled-overview-header button').click()");
     await run("[...document.querySelectorAll('.scheduled-job')].at(-1).click()");
     await run("[...document.querySelectorAll('.scheduled-more')].at(-1).click()");

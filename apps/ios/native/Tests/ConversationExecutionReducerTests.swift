@@ -2375,6 +2375,37 @@ import Combine
             }
         }
 
+        func testSessionSwitchSharesStopWhileWaitingForTerminalReceipt() async {
+            let source = makeSource()
+            var submitted: [ClientCommand] = []
+            source.setCommandSubmitterForTesting { command in
+                await MainActor.run { submitted.append(command) }
+            }
+            enableResume(source, ids: ["session-b", "session-c"]) { command in
+                await MainActor.run { submitted.append(command) }
+            }
+            source.beginTurnForTesting(turnId: 19, sessionId: "session-a")
+            source.applyForTesting(.turnStarted(turnId: 19))
+            source.cancel()
+            await waitForSubmittedCommands(1, commands: submitted)
+            source.resumeSession("session-b")
+            source.resumeSession("session-c")
+            await flushTasks(8)
+            XCTAssertEqual(submitted.count, 1)
+            XCTAssertTrue(source.model.isCancelling)
+            source.applyForTesting(.turnRecoveryState(snapshot: TurnRecoverySnapshotDto(
+                sessionId: "session-a", turnId: 19, state: .cancelled,
+                firstSequence: 0, lastSequence: 0, safeToResume: false, reason: "user_cancelled"
+            )))
+            await waitForSubmittedCommands(2, commands: submitted)
+            XCTAssertEqual(submitted.count, 2)
+            guard case .cancel(19)? = submitted.first,
+                  case .resumeSession("session-c", _, _)? = submitted.last else {
+                return XCTFail("Expected a single cancellation followed by the latest requested session")
+            }
+            XCTAssertFalse(source.model.isCancelling)
+        }
+
         func testNewSessionSerializesCancelBeforeSessionTransition() async {
             let source = makeSource()
             var submittedCommands: [ClientCommand] = []

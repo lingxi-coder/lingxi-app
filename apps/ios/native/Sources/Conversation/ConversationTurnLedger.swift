@@ -72,6 +72,14 @@ actor DurableConversationTurnLedger {
 
     init(writer: any ProjectAtomicWriting = DefaultProjectAtomicWriter()) { self.writer = writer }
 
+    // On iOS, standardizing a file URL can change its /private/var spelling
+    // once the file exists. A newly published ledger must still find the
+    // pre-publication fence and clear receipts for this directory entry.
+    private func storeKey(_ url: URL) -> String {
+        url.deletingLastPathComponent().resolvingSymlinksInPath()
+            .appendingPathComponent(url.lastPathComponent, isDirectory: false).path
+    }
+
     private func witnessURL(for url: URL) -> URL {
         url.deletingLastPathComponent().appendingPathComponent("durable-conversation-turns.witness")
     }
@@ -79,7 +87,7 @@ actor DurableConversationTurnLedger {
     private func snapshot(_ url: URL, allowWitnessOnlyFor retryOwner: String? = nil) throws -> (OwnerCatalogExpectation, OwnerCatalogExpectation, DurableConversationTurnWitness, [DurableConversationTurnRecord]) {
         let witness = try ownerCatalogExpectation(witnessURL(for: url))
         let ledger = try ownerCatalogExpectation(url)
-        let key = url.standardizedFileURL.path
+        let key = storeKey(url)
         if case .present = witness { observedStores.insert(key) }
         if case .present = ledger { observedStores.insert(key) }
         switch (witness, ledger) {
@@ -186,7 +194,7 @@ actor DurableConversationTurnLedger {
     func begin(url: URL, sessionID: String, turnID: UInt64, scope: String) throws {
         let owner = canonicalSessionID(sessionID)
         guard !owner.isEmpty, !scope.isEmpty else { throw DurableConversationRecoveryError.invalidStore }
-        let key = url.standardizedFileURL.path
+        let key = storeKey(url)
         // A previous pre-publication failure can be retried only using the
         // retained proof. An uncertain or changed file remains fenced.
         try rollbackUnpublished(url: url, key: key)
@@ -321,7 +329,7 @@ actor DurableConversationTurnLedger {
     }
 
     func removeQueued(url: URL, sessionID: String, turnID: UInt64) throws {
-        let owner = canonicalSessionID(sessionID), key = url.standardizedFileURL.path
+        let owner = canonicalSessionID(sessionID), key = storeKey(url)
         guard !owner.isEmpty else { throw DurableConversationRecoveryError.invalidStore }
         // An explicitly proven terminal deletion may need only its witness
         // publication retried after the queued ID has already disappeared.
@@ -344,7 +352,7 @@ actor DurableConversationTurnLedger {
     }
 
     func clear(url: URL, sessionID: String, turnID: UInt64) throws {
-        let owner = canonicalSessionID(sessionID), key = url.standardizedFileURL.path
+        let owner = canonicalSessionID(sessionID), key = storeKey(url)
         guard !owner.isEmpty else { throw DurableConversationRecoveryError.invalidStore }
         let receipt = clearReceipts[key]?[owner]
         guard receipt == nil || receipt?.turnID == turnID else { throw DurableConversationRecoveryError.invalidStore }
@@ -383,7 +391,7 @@ actor DurableConversationTurnLedger {
     private func retire(url: URL, owner: String, turnID: UInt64, anchorTurnID: UInt64,
                         expected: OwnerCatalogExpectation, witnessExpected: OwnerCatalogExpectation,
                         witness: DurableConversationTurnWitness, records: [DurableConversationTurnRecord]) throws {
-        let key = url.standardizedFileURL.path
+        let key = storeKey(url)
         do {
             let receipt = clearReceipts[key]?[owner]
             guard receipt == nil || receipt?.turnID == turnID else { throw DurableConversationRecoveryError.invalidStore }

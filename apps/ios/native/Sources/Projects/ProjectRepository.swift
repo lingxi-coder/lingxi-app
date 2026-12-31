@@ -1337,6 +1337,20 @@ struct OwnerCatalogVersion: Equatable, Sendable {
     let modifiedNanoseconds: Int
     let changedSeconds: Int
     let changedNanoseconds: Int
+    private let mode: mode_t
+    private let owner: uid_t
+    private let group: gid_t
+    private let links: nlink_t
+    private let flags: UInt32
+
+    // On iOS, fsync can advance ctime on a newly renamed file. Keep full
+    // equality everywhere else, including the final path and byte check.
+    func matchesAcrossSync(_ other: Self) -> Bool {
+        device == other.device && inode == other.inode && size == other.size &&
+            modifiedSeconds == other.modifiedSeconds && modifiedNanoseconds == other.modifiedNanoseconds &&
+            mode == other.mode && owner == other.owner && group == other.group &&
+            links == other.links && flags == other.flags
+    }
 
     init(_ information: stat) throws {
         guard (information.st_mode & mode_t(S_IFMT)) == mode_t(S_IFREG) else {
@@ -1349,6 +1363,11 @@ struct OwnerCatalogVersion: Equatable, Sendable {
         modifiedNanoseconds = information.st_mtimespec.tv_nsec
         changedSeconds = information.st_ctimespec.tv_sec
         changedNanoseconds = information.st_ctimespec.tv_nsec
+        mode = information.st_mode
+        owner = information.st_uid
+        group = information.st_gid
+        links = information.st_nlink
+        flags = information.st_flags
     }
 }
 
@@ -1384,13 +1403,15 @@ func synchronizeOwnerCatalog(_ url: URL, expectedBytes: Data) throws {
     guard fstat(descriptor, &information) == 0,
           try OwnerCatalogVersion(information) == snapshot.version else { throw ProjectRepositoryError.invalidProjectData }
     guard fsync(descriptor) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
-    guard fstat(descriptor, &information) == 0,
-          try OwnerCatalogVersion(information) == snapshot.version else { throw ProjectRepositoryError.invalidProjectData }
+    guard fstat(descriptor, &information) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+    let synced = try OwnerCatalogVersion(information)
+    guard synced.matchesAcrossSync(snapshot.version) else { throw ProjectRepositoryError.invalidProjectData }
     let directory = url.deletingLastPathComponent().path.withCString { open($0, O_RDONLY | O_CLOEXEC) }
     guard directory >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
     defer { close(directory) }
     guard fsync(directory) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
-    guard try ownerCatalogExpectation(url) == expected else { throw ProjectRepositoryError.invalidProjectData }
+    let published = OwnerCatalogSnapshot(version: synced, bytes: expectedBytes)
+    guard try ownerCatalogExpectation(url) == .present(published) else { throw ProjectRepositoryError.invalidProjectData }
 }
 
 private func ownerCatalogExpectationMatchesVersion(_ url: URL, _ expected: OwnerCatalogExpectation) throws -> Bool {

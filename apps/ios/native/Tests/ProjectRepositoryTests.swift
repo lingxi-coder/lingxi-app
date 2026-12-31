@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import XCTest
 
@@ -599,6 +600,31 @@ final class ProjectRepositoryTests: XCTestCase {
             mode: .code, updateProjectDirectory: true)
         XCTAssertEqual(try repository.project(projectId: project.id).record.additionalDirectories, [missing])
         XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("deleted").path))
+    }
+
+    func testCatalogSyncAllowsOnlyMetadataClockDriftAndStillChecksBytes() throws {
+        let url = root.appendingPathComponent("catalog.json")
+        let bytes = Data("[]".utf8)
+        try bytes.write(to: url)
+        var info = stat()
+        XCTAssertEqual(lstat(url.path, &info), 0)
+        let original = try OwnerCatalogVersion(info)
+        info.st_ctimespec.tv_nsec ^= 1
+        let synced = try OwnerCatalogVersion(info)
+        XCTAssertNotEqual(original, synced)
+        XCTAssertTrue(synced.matchesAcrossSync(original))
+
+        var replaced = info
+        replaced.st_ino ^= 1
+        XCTAssertFalse(try OwnerCatalogVersion(replaced).matchesAcrossSync(original))
+        var modified = info
+        modified.st_mtimespec.tv_nsec ^= 1
+        XCTAssertFalse(try OwnerCatalogVersion(modified).matchesAcrossSync(original))
+        var permissions = info
+        permissions.st_mode ^= 0o100
+        XCTAssertFalse(try OwnerCatalogVersion(permissions).matchesAcrossSync(original))
+        try synchronizeOwnerCatalog(url, expectedBytes: bytes)
+        XCTAssertThrowsError(try synchronizeOwnerCatalog(url, expectedBytes: Data("{}".utf8)))
     }
 
     func testSyncStateUpdatesPreserveModeMembership() throws {

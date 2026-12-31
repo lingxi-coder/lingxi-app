@@ -181,12 +181,21 @@ final class ProjectSynchronizerTests: XCTestCase {
                 let id = project.record.id
                 let local = project.sourceWorkspace.hostURL.appendingPathComponent("notes.txt")
                 let external = externalRoot.appendingPathComponent("notes.txt")
-                if action != "create" {
+                // Establish the directory identities even for an empty first import.
+                // The second create case must not inherit the previous case's file.
+                if action == "create" {
+                    if FileManager.default.fileExists(atPath: external.path) {
+                        try FileManager.default.removeItem(at: external)
+                    }
+                } else {
                     try writeExternal("notes.txt", "base")
-                    _ = try makeSynchronizer(repository: repository, bookmarkResolver: resolver,
-                                             coordinator: PassthroughCoordinator()).importInitial(projectId: id)
                 }
+                _ = try makeSynchronizer(repository: repository, bookmarkResolver: resolver,
+                                         coordinator: PassthroughCoordinator()).importInitial(projectId: id)
                 let baseline = try repository.readBaseline(projectId: id)
+                XCTAssertNotNil(baseline.directoryIdentity)
+                XCTAssertNotNil(baseline.workspaceIdentity)
+                if action == "create" { XCTAssertTrue(baseline.files.isEmpty) }
                 if action == "delete" { try FileManager.default.removeItem(at: external) }
                 else { try writeExternal("notes.txt", "external") }
                 let edit: @Sendable () throws -> Void = { try Data("saved".utf8).write(to: local, options: .atomic) }
@@ -1367,7 +1376,12 @@ final class ProjectSynchronizerTests: XCTestCase {
                 hooks: .init(beforeInternalCommit: interrupt, beforePromoteTemp: interrupt))
             XCTAssertThrowsError(try exporting ? racing.export(projectId: project.id) : racing.reimport(projectId: project.id))
             XCTAssertEqual(try Data(contentsOf: target), first)
-            if exporting { XCTAssertTrue(FileManager.default.isExecutableFile(atPath: target.path)) }
+            if exporting {
+                // iOS may prohibit executing a file even when the exported mode is 0755.
+                let attributes = try FileManager.default.attributesOfItem(atPath: target.path)
+                let permissions = try XCTUnwrap(attributes[.posixPermissions] as? NSNumber)
+                XCTAssertEqual(permissions.intValue & 0o777, 0o755)
+            }
             try Data("base".utf8).write(to: target)
             try Data("v2".utf8).write(to: source.appendingPathComponent("a"))
             let result = try exporting ? stable.export(projectId: project.id) : stable.reimport(projectId: project.id)

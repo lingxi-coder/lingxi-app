@@ -846,12 +846,12 @@ final class EngineConversationSource: ConversationSource {
         let turnIdToCancel = inFlightTurnForSessionSwitch()
         model.sessionTransitionFailure = nil
         let transitionOperationID = beginSessionTransition(.new)
-        prepareSessionTransition(cancelling: turnIdToCancel, isNew: true)
+        let cancellation = prepareSessionTransition(cancelling: turnIdToCancel, isNew: true)
         // Tell the engine to begin a fresh session (no cwd/model override —
         // the engine keeps its configured defaults). The new id arrives back
         // out-of-band via `SessionStarted`.
         submitSessionTransition(
-            cancelling: turnIdToCancel,
+            cancellation: cancellation,
             submission: .command(.newSession(cwd: config.projectCwd ?? LXISHGuestPaths.conversationWorkspace(for: config.sessionMode), model: nil, mode: config.sessionMode.dto)),
             failurePrefix: String(localized: "chat_new_session_failed"),
             transitionOperationID: transitionOperationID,
@@ -868,18 +868,19 @@ final class EngineConversationSource: ConversationSource {
         return currentTurnId
     }
 
-    private func prepareSessionTransition(cancelling turnId: UInt64?, isNew: Bool) {
+    private func prepareSessionTransition(cancelling turnId: UInt64?, isNew: Bool) -> Task<Void, Error>? {
         guard let turnId else {
             resetTranscriptForSessionSwitch(isNew: isNew)
-            return
+            return nil
         }
-        _ = operationForCancelling(turnId: turnId)
+        let operation = operationForCancelling(turnId: turnId)
         model.isCancelling = true
         model.statusLine = String(localized: "chat_stopping")
+        return operation.task
     }
 
     private func submitSessionTransition(
-        cancelling turnId: UInt64?,
+        cancellation: Task<Void, Error>?,
         submission: SessionTransitionSubmission,
         failurePrefix: String,
         transitionOperationID: UInt64,
@@ -888,9 +889,9 @@ final class EngineConversationSource: ConversationSource {
     ) {
         Task { [weak self] in
             guard let self else { return }
-            if let turnId {
+            if let cancellation {
                 do {
-                    try await self.awaitCancellation(turnId)
+                    try await cancellation.value
                 } catch {
                     guard self.activeSessionTransitionOperationID == transitionOperationID else {
                         return
@@ -978,15 +979,11 @@ final class EngineConversationSource: ConversationSource {
     }
 
     private func submitSessionCancellation(_ turnId: UInt64?, isNew: Bool) {
-        guard let turnId else {
-            resetTranscriptForSessionSwitch(isNew: isNew)
-            return
-        }
-        prepareSessionTransition(cancelling: turnId, isNew: isNew)
+        guard let cancellation = prepareSessionTransition(cancelling: turnId, isNew: isNew) else { return }
         Task { [weak self] in
             guard let self else { return }
             do {
-                try await self.awaitCancellation(turnId)
+                try await cancellation.value
                 self.resetTranscriptForSessionSwitch(isNew: isNew)
             } catch {
                 if self.model.error == nil {
@@ -2466,9 +2463,25 @@ final class EngineConversationSource: ConversationSource {
         let operationID = nextCancellationOperationID
         nextCancellationOperationID &+= 1
         let epoch = activeTurnEpoch ?? sessionEpoch
+        // All callers share submission, acknowledgement and cleanup. If each
+        // waited independently, the first could consume the terminal event
+        // before the latest session switch observed it.
         let task = Task { @MainActor [weak self] in
-            guard let self else { return }
-            try await self.submitCommand(.cancel(turnId: turnId))
+            guard let self, let operation = self.cancellationOperation,
+                  operation.id == operationID else { throw CancellationError() }
+            do {
+                try await self.submitCommand(.cancel(turnId: turnId))
+                #if DEBUG
+                self.cancelSubmissionObserverForTesting?(turnId)
+                #endif
+                // Cancel submission alone does not prove release of the turn.
+                await self.listener?.waitUntilIdle()
+                let acknowledgement = try await self.waitForCancellationAcknowledgement(operation)
+                self.finishCancellation(operation, error: nil, acknowledgement: acknowledgement)
+            } catch {
+                self.finishCancellation(operation, error: error)
+                throw error
+            }
         }
         let operation = CancellationOperation(
             id: operationID,
@@ -2549,22 +2562,6 @@ final class EngineConversationSource: ConversationSource {
             "cancel returned turn=\(operation.turnId, privacy: .public)"
         )
         recoverQueuedTurnIfIdle(sessionID: operation.sessionID)
-    }
-
-    private func awaitCancellation(_ turnId: UInt64) async throws {
-        let operation = operationForCancelling(turnId: turnId)
-        do {
-            try await operation.task.value
-            // Command Ok is only submission acknowledgement. First drain
-            // the listener FIFO, then wait for the correlated terminal
-            // TurnRecoveryState before releasing any visible ownership.
-            await listener?.waitUntilIdle()
-            let acknowledgement = try await waitForCancellationAcknowledgement(operation)
-            finishCancellation(operation, error: nil, acknowledgement: acknowledgement)
-        } catch {
-            finishCancellation(operation, error: error)
-            throw error
-        }
     }
 
     /// Fence this owner before the first suspension; a failed clear keeps the
@@ -3358,22 +3355,7 @@ final class EngineConversationSource: ConversationSource {
         )
         model.isCancelling = true
         model.statusLine = String(localized: "chat_stopping")
-        do {
-            try await operation.task.value
-            #if DEBUG
-            cancelSubmissionObserverForTesting?(operation.turnId)
-            #endif
-            // Do not treat a successful Cancel command as terminal. The
-            // host may return Ok for a stale/missing turn; only the
-            // listener's matching terminal recovery snapshot proves that
-            // this source may clear its durable checkpoint and gates.
-            await listener?.waitUntilIdle()
-            let acknowledgement = try await waitForCancellationAcknowledgement(operation)
-            finishCancellation(operation, error: nil, acknowledgement: acknowledgement)
-        } catch {
-            finishCancellation(operation, error: error)
-            throw error
-        }
+        try await operation.task.value
     }
 
     func cancel() {
@@ -7688,9 +7670,9 @@ final class EngineConversationSource: ConversationSource {
         let turnIdToCancel = inFlightTurnForSessionSwitch()
         model.sessionTransitionFailure = nil
         let transitionOperationID = beginSessionTransition(.resume(uuid))
-        prepareSessionTransition(cancelling: turnIdToCancel, isNew: false)
+        let cancellation = prepareSessionTransition(cancelling: turnIdToCancel, isNew: false)
         submitSessionTransition(
-            cancelling: turnIdToCancel,
+            cancellation: cancellation,
             submission: .resumeSelected(sessionID: uuid, transcriptPath: path),
             failurePrefix: String(localized: "chat_resume_session_failed"),
             transitionOperationID: transitionOperationID,

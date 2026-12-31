@@ -65,7 +65,7 @@ fn engine(root: &std::path::Path, server: &TcpListener) -> Arc<MobileEngineHandl
     platform.storage = Some(Arc::new(FixtureStorage::default()));
     let config = MobileConfig {
         cwd: root.to_owned(),
-        lingxi_home: root.join(".lingxi"),
+        lingxi_home: root.join(branding::DOT_DIR),
         workspace_trusted: true,
         memory_provider: Some(orchestrator::prompt::real_provider()),
         api_base: format!("http://{}", server.local_addr().unwrap()),
@@ -162,7 +162,7 @@ fn hosted_bot_roundtrip_uses_only_published_instructions_and_structured_output()
     server.set_nonblocking(true).unwrap();
     let root = tempfile::tempdir().unwrap();
     std::fs::write(
-        root.path().join("LINGXI.md"),
+        root.path().join(branding::MEMORY_FILE),
         "SECRET_PERSONAL_INSTRUCTIONS",
     )
     .unwrap();

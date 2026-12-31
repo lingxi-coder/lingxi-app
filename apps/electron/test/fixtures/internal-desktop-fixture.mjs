@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import react from '@vitejs/plugin-react';
 import electronBinary from 'electron';
 import { createServer } from 'vite';
+import { freePort } from './local-app-source-host.mjs';
 import { runSettingsScreenProcess } from './settings-screen-process.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
@@ -23,7 +24,10 @@ export async function runInternalDesktopFixture(scenario, { args = [], fixtureEn
       root: fixtures, cacheDir: join(temp, 'vite'), configFile: false, logLevel: 'error',
       define: { __LINGXI_INTERNAL_BUILD__: 'true' },
       optimizeDeps: { entries: [entry] },
-      server: { host: '127.0.0.1', port: 0, hmr: false, fs: { allow: [join(root, '../..')] } }, plugins: [react()],
+      // Vite embeds the configured port in its WebSocket fallback even
+      // with HMR disabled. A renderer reload must reconnect to this fixture.
+      server: { host: '127.0.0.1', port: await freePort(), strictPort: true, hmr: false,
+        fs: { allow: [join(root, '../..')] } }, plugins: [react()],
       resolve: { alias: { '@renderer': join(root, 'src/renderer') }, dedupe: ['react', 'react-dom', 'qrcode-generator'] },
     });
     await vite.listen();

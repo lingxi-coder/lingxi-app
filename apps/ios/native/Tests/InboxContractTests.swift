@@ -36,6 +36,65 @@ final class InboxContractTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: directory.appending(path: InboxFiles.accountKey("alice") + "/state.json").path))
     }
 
+    func testPrivateChatDraftPreviewOmitsTaskAnswersAndKeepsUnicodeIntact() {
+        var draft = TeamComposerDraft(text: "  hello\n  everyone  ")
+        XCTAssertEqual(draft.inboxPreview, "hello everyone")
+        draft.text = " \n "
+        XCTAssertNil(draft.inboxPreview)
+        draft.text = String(repeating: "a", count: 159) + "🐦"
+        XCTAssertEqual(draft.inboxPreview, String(repeating: "a", count: 159))
+        draft.answer = TeamAnswerBinding(uid: "me", teamId: ref.sourceId, generation: ref.generation,
+                                        conversationId: ref.conversationId, channelGeneration: nil,
+                                        taskId: "task", questionId: "question", waitId: "wait")
+        XCTAssertNil(draft.inboxPreview)
+    }
+
+    func testPrivateChatSummaryPutsDraftBeforeRecallAndAvoidsRepeatedSources() {
+        var row = friendRow()
+        row.sourceLabel = "  Pair  "
+        row.preview = "Old message"
+        row.previewRecalled = true
+        row.notificationMode = .none
+        let draft = "Great idea"
+        let summary = InboxConversationSummary(row, draft: draft)
+        XCTAssertEqual(summary.preview.byline, "Pair")
+        XCTAssertEqual(summary.preview.text, String(localized: "inbox_draft \(draft)"))
+        XCTAssertEqual(summary.context, String(localized: "inbox_muted"))
+        XCTAssertFalse(summary.attention)
+
+        row.sourceLabel = "Friend"
+        let recalled = InboxConversationSummary(row, draft: nil)
+        XCTAssertNil(recalled.preview.byline)
+        XCTAssertEqual(recalled.preview.text, String(localized: "teams_message_recalled"))
+        row.previewRecalled = false
+        row.preview = ""
+        row.title = ""
+        row.sourceLabel = "Pair"
+        let empty = InboxConversationSummary(row, draft: nil)
+        XCTAssertEqual(empty.title, String(localized: "friends_title"))
+        XCTAssertNil(empty.preview.byline)
+        XCTAssertEqual(empty.preview.text, "Pair")
+    }
+
+    func testPrivateChatSummaryStatusPrecedenceAndEmphasis() {
+        var row = friendRow()
+        row.preview = "Reviewed"
+        row.state = "running"
+        let running = InboxConversationSummary(row, draft: nil)
+        XCTAssertEqual(running.preview.text, String(localized: "chat_agent_group_running") + " · Reviewed")
+        XCTAssertFalse(running.attention)
+        row.offline = true
+        let offline = InboxConversationSummary(row, draft: nil)
+        XCTAssertEqual(offline.preview.text, String(localized: "remote_offline") + " · Reviewed")
+        XCTAssertTrue(offline.attention)
+        row.state = "failed"
+        XCTAssertEqual(InboxConversationSummary(row, draft: nil).preview.text, String(localized: "inbox_failure") + " · Reviewed")
+        row.attentionKind = "input"
+        XCTAssertEqual(InboxConversationSummary(row, draft: nil).preview.text, String(localized: "inbox_input") + " · Reviewed")
+        row.state = "waiting_for_approval"
+        XCTAssertEqual(InboxConversationSummary(row, draft: nil).preview.text, String(localized: "inbox_approval") + " · Reviewed")
+    }
+
     func testPrivateChatsRequireTheHumanFriendConversation() {
         var row = friendRow()
         XCTAssertTrue(row.isPrivateChat)
@@ -492,6 +551,9 @@ final class InboxContractTests: XCTestCase {
     }
 
     func testIndexedTitleSearchUsesGlobalQueryAndReplaysServerCursor() throws {
+        XCTAssertEqual(InboxTitleSearch.limited("  ＦＩｌｅ  "), "  ＦＩｌｅ  ")
+        let longInput = String(repeating: "X", count: 119)
+        XCTAssertEqual(InboxTitleSearch.limited(longInput + "🐦"), longInput)
         let prefix = InboxTitleSearch.prefix("  ＦＩｌｅ  ")
         XCTAssertEqual(prefix, "file")
         XCTAssertNil(InboxTitleSearch.prefix("  "))

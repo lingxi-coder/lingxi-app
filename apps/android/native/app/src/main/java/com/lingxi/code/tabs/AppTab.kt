@@ -20,7 +20,7 @@ enum class AppTab(val key: String, @StringRes val titleRes: Int) {
     Notifications("notifications", R.string.notifications_title),
     Bots("bots", R.string.drawer_remote_controllers),
     Teams("teams", R.string.teams_title),
-    Messages("messages", R.string.session_details_messages),
+    Messages("messages", R.string.inbox_title),
     Friends("friends", R.string.friends_title),
     Settings("settings", R.string.settings_title_main);
 

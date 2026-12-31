@@ -715,7 +715,9 @@ internal class InboxController private constructor(
     }
 
     fun movePin(row: InboxItem, direction: Int) {
-        val pinned = state.value.rows.filter { !it.archived && it.pinOrder != null }.sortedWith(InboxItem.ordering)
+        if (cloudQuery.category != "messages") return
+        val listed = cloudQuery.listed(state.value.rows)
+        val pinned = listed.subList(0, cloudQuery.pinnedCount(listed))
         val from = pinned.indexOfFirst { it.ref == row.ref }
         if (from < 0) return
         val to = from + direction

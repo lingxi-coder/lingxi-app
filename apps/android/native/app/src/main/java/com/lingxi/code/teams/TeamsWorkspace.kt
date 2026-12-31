@@ -1,6 +1,9 @@
 package com.lingxi.code.teams
 
 import android.content.Context
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
+import androidx.compose.runtime.produceState
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
@@ -26,6 +29,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.io.File
 import com.lingxi.code.inbox.InboxController
+import com.lingxi.code.inbox.InboxRef
 import org.json.JSONObject
 
 private val Context.teamsDataStore: DataStore<Preferences> by preferencesDataStore(name = "teams")
@@ -262,7 +266,7 @@ internal class TeamsWorkspace(
     }
 
     /** What a conversation's unsent state is kept under: the account, the team, its generation and the conversation. */
-    fun draftKey(conversationId: String) = "${currentUid}:${startedTeam?.id}:${startedTeam?.generation ?: 0}:$conversationId"
+    fun draftKey(conversationId: String) = teamDraftName(currentUid, startedTeam?.id, startedTeam?.generation ?: 0, conversationId)
     fun draft(conversationId: String): ComposerDraft = drafts[draftKey(conversationId)] ?: ComposerDraft()
     fun setDraft(conversationId: String, draft: ComposerDraft) {
         val owner = currentUid ?: return
@@ -507,6 +511,17 @@ internal class TeamsWorkspace(
                     inbox.store.setValue(key.owner, "draft:${key.name}", value)
                 } },
             ).also { persistence = it }
+
+        @Composable
+        fun inboxDraftPreview(controller: InboxController, uid: String, ref: InboxRef): String? = key(controller, uid, ref) {
+            produceState<String?>(null) {
+                if (controller.state.value.uid == uid) {
+                    sharedDraftStorage(controller).observeInboxPreview(uid, ref) { preview ->
+                        value = preview.takeIf { controller.state.value.uid == uid }
+                    }
+                }
+            }.value
+        }
 
         /** Under the cache directory; the app's file provider shares it (`res/xml/file_paths.xml`). */
         const val TEAM_FILES_DIRECTORY = "team-files"

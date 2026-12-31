@@ -306,7 +306,7 @@ extension AppTab {
         switch self {
         case .chat: "session_mode_chat"
         case .code: "session_mode_code"
-        case .messages: "session_details_messages"
+        case .messages: "inbox_title"
         case .friends: "friends_title"
         case .bots: "drawer_remote_controllers"
         case .cron: "settings_title_cron"

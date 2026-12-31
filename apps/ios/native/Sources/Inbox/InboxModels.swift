@@ -171,10 +171,17 @@ enum InboxTitleSearch {
         title.precomposedStringWithCompatibilityMapping.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     }
 
-    static func prefix(_ input: String) -> String? {
-        var units = normalize(input).utf16.prefix(120)
+    /// Keep the original casing and spacing in the field while applying the same limit as search.
+    static func limited(_ input: String) -> String {
+        guard input.utf16.count > 120 else { return input }
+        var units = input.utf16.prefix(120)
         if let last = units.last, (0xD800...0xDBFF).contains(last) { units = units.dropLast() }
-        return units.isEmpty ? nil : String(decoding: units, as: UTF16.self)
+        return String(decoding: units, as: UTF16.self)
+    }
+
+    static func prefix(_ input: String) -> String? {
+        let prefix = limited(normalize(input))
+        return prefix.isEmpty ? nil : prefix
     }
 }
 

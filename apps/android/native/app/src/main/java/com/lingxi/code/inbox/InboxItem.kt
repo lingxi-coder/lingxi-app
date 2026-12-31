@@ -27,14 +27,23 @@ internal enum class InboxFilter(val wire: String) { All("all"), Unread("unread")
 internal fun inboxTitleSort(text: String): String =
     Normalizer.normalize(text.trim(), Normalizer.Form.NFKC).lowercase(Locale.ROOT)
 
+internal fun inboxSearchText(input: String) = input.take(120).let {
+    if (it.lastOrNull()?.isHighSurrogate() == true) it.dropLast(1) else it
+}
+
 internal data class InboxQuery(
     val filter: InboxFilter = InboxFilter.All, val category: String? = null, val search: String = "",
     val archivedOnly: Boolean = false,
 ) {
-    val searchPrefix = inboxTitleSort(search).take(120).let { prefix ->
-        if (prefix.lastOrNull()?.isHighSurrogate() == true) prefix.dropLast(1) else prefix
-    }
+    val searchPrefix = inboxSearchText(inboxTitleSort(search))
     val archived get() = archivedOnly || filter == InboxFilter.Archived
+
+    /** Only the normal, rank-ordered list has a movable pinned section. */
+    fun pinnedCount(listed: List<InboxItem>): Int {
+        if (searchPrefix.isNotEmpty()) return 0
+        val firstRecent = listed.indexOfFirst { it.pinOrder == null }
+        return if (firstRecent == -1) listed.size else firstRecent
+    }
 
     fun listed(rows: List<InboxItem>): List<InboxItem> {
         val matching = rows.filter { it.matches(this) }

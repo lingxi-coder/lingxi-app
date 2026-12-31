@@ -249,7 +249,13 @@ internal fun FriendsTab(
                 val visible = wide || top.isEmpty()
                 if (conversations != null) {
                     val requests by FriendsBadge.count.collectAsStateWithLifecycle()
-                    conversations(FriendsRootActions(visible, requests, scrollTop, onContacts = { openPage("contacts") }, onAdd = { openPage("add") }))
+                    val activeRef = if (wide && top.startsWith("chat:")) {
+                        state.friendCard(top.removePrefix("chat:"))?.pair?.let { pair ->
+                            com.lingxi.code.inbox.InboxRef("team", pair.teamId, FriendsLogic.CHAT_CONVERSATION_ID, pair.generation)
+                        }
+                    } else null
+                    conversations(FriendsRootActions(visible, requests, scrollTop, onContacts = { openPage("contacts") },
+                        onAdd = { openPage("add") }, activeRef = activeRef))
                 } else if (visible) {
                     contacts(Modifier.fillMaxSize())
                 }
@@ -282,6 +288,7 @@ internal fun FriendsTab(
 /** What the list of private chats needs from the Friends section. */
 internal class FriendsRootActions(
     val visible: Boolean, val requests: Int, val scrollTop: Int, val onContacts: () -> Unit, val onAdd: () -> Unit,
+    val activeRef: com.lingxi.code.inbox.InboxRef?,
 )
 
 /** How often the shown tab reads the device clock again (D28), on top of the expiry timer: it keeps "in 5 hours" right on a screen left open. */

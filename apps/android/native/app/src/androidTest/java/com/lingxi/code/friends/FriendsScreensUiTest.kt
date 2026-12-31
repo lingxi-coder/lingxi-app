@@ -1173,7 +1173,7 @@ class FriendsScreensUiTest {
         assumeTrue("A user is signed in on this device", FirebaseAuth.getInstance().currentUser == null)
         val host = RecordingHost()
         showTab(host, null, messages = true)
-        rule.onNodeWithText(text(R.string.session_details_messages)).assertIsDisplayed()
+        rule.onNodeWithText(text(R.string.inbox_title)).assertIsDisplayed()
         rule.onNodeWithText(text(R.string.remote_sign_in)).performClick()
         assertTrue(host.calls.toString(), "settings:${SettingsRoutes.ACCOUNT}:messages" in host.calls)
     }

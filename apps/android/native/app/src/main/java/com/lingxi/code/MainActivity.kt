@@ -625,7 +625,8 @@ class MainActivity : ComponentActivity() {
                         messages = { body ->
                             com.lingxi.code.friends.FriendsTab(tabState.friendsRequest, tabState::onFriendsRequestHandled, { root ->
                                 com.lingxi.code.inbox.AccountInboxViewState(uid = inboxAccount.uid, visible = root.visible) {
-                                    InboxScreen(inbox, openInboxRow, root.requests, root.scrollTop, root.onContacts, root.onAdd)
+                                    InboxScreen(inbox, openInboxRow, root.requests, root.scrollTop, root.onContacts, root.onAdd,
+                                        activeRef = root.activeRef)
                                 }
                             }, body)
                         },

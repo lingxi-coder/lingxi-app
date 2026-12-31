@@ -45642,6 +45642,40 @@
         }
       }
     },
+    "inbox_approval": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "待批准"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "待核准"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Approval needed"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "承認待ち"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "승인 필요"
+          }
+        }
+      }
+    },
     "inbox_archive": {
       "localizations": {
         "zh-Hans": {
@@ -45749,19 +45783,19 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "需关注"
+            "value": "待处理"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "需關注"
+            "value": "待處理"
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Needs attention"
+            "value": "Attention"
           }
         },
         "ja": {
@@ -45783,31 +45817,31 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "返回消息"
+            "value": "返回私聊"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "返回訊息"
+            "value": "返回私聊"
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Back to messages"
+            "value": "Back to private chats"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "メッセージに戻る"
+            "value": "個人チャットに戻る"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "메시지로 돌아가기"
+            "value": "개인 채팅으로 돌아가기"
           }
         }
       }
@@ -45842,6 +45876,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "접근 권한이 변경되어 일부 변경 사항을 동기화할 수 없습니다."
+          }
+        }
+      }
+    },
+    "inbox_close_search": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "关闭搜索"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "關閉搜尋"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Close search"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "検索を閉じる"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "검색 닫기"
           }
         }
       }
@@ -45982,36 +46050,138 @@
         }
       }
     },
-    "inbox_empty": {
+    "inbox_draft %@": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "没有找到对话"
+            "value": "草稿 %@"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "找不到對話"
+            "value": "草稿：%@"
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "No conversations found"
+            "value": "Draft: %@"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "会話が見つかりません"
+            "value": "下書き：%@"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "임시 저장: %@"
+          }
+        }
+      }
+    },
+    "inbox_draft_fmt": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "草稿 %1$s"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "草稿：%1$s"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Draft: %1$s"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "下書き：%1$s"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "임시 저장: %1$s"
+          }
+        }
+      }
+    },
+    "inbox_empty": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有会话"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "沒有對話"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No conversations"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "会話はありません"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
             "value": "대화가 없습니다"
+          }
+        }
+      }
+    },
+    "inbox_empty_archived": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有已归档的会话"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "沒有已封存的對話"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No archived conversations"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "アーカイブした会話はありません"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "보관된 대화가 없습니다"
           }
         }
       }
@@ -46080,6 +46250,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "받은편지함 필터"
+          }
+        }
+      }
+    },
+    "inbox_input": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "待输入"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "待輸入"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Input needed"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "入力待ち"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "입력 필요"
           }
         }
       }
@@ -46327,19 +46531,19 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "标记当前结果为已读"
+            "value": "将已列出的会话标为已读"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "標記目前結果為已讀"
+            "value": "將列出的對話標為已讀"
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Mark shown as read"
+            "value": "Mark listed conversations read"
           }
         },
         "ja": {
@@ -46386,6 +46590,74 @@
           "stringUnit": {
             "state": "translated",
             "value": "읽지 않음으로 표시"
+          }
+        }
+      }
+    },
+    "inbox_mentions %lld": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "提及 %lld"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "提及 %lld 次"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mentions %lld"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "メンション %lld 件"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "멘션 %lld개"
+          }
+        }
+      }
+    },
+    "inbox_mentions_fmt": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "提及 %1$d"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "提及 %1$d 次"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mentions %1$d"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "メンション %1$d 件"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "멘션 %1$d개"
           }
         }
       }
@@ -46488,6 +46760,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "알림 꺼짐"
+          }
+        }
+      }
+    },
+    "inbox_no_matches": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有匹配的会话"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "沒有符合的對話"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No matching conversations"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "一致する会話はありません"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "일치하는 대화가 없습니다"
           }
         }
       }
@@ -46939,31 +47245,31 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "收件箱选项"
+            "value": "筛选和会话操作"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "收件匣選項"
+            "value": "篩選與對話操作"
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Inbox options"
+            "value": "Filters and conversation actions"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "受信トレイのオプション"
+            "value": "絞り込みと会話の操作"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "받은편지함 옵션"
+            "value": "필터 및 대화 작업"
           }
         }
       }
@@ -46998,6 +47304,74 @@
           "stringUnit": {
             "state": "translated",
             "value": "받은편지함 변경 사항이 동기화를 기다리고 있습니다. 동기화 후 다시 시도하세요."
+          }
+        }
+      }
+    },
+    "inbox_pending %lld": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "待处理 %lld"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "待處理 %lld"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pending actions %lld"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "要対応 %lld 件"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "확인 필요 %lld개"
+          }
+        }
+      }
+    },
+    "inbox_pending_fmt": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "待处理 %1$d"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "待處理 %1$d"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pending actions %1$d"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "要対応 %1$d 件"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "확인 필요 %1$d개"
           }
         }
       }
@@ -47109,13 +47483,13 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "已置顶"
+            "value": "置顶"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "已置頂"
+            "value": "置頂"
           }
         },
         "en": {
@@ -47127,13 +47501,13 @@
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "ピン留め済み"
+            "value": "ピン留め"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "고정됨"
+            "value": "고정"
           }
         }
       }
@@ -47512,12 +47886,46 @@
         }
       }
     },
+    "inbox_recent": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "最近"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "最近對話"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Recent"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "最近の会話"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "최근"
+          }
+        }
+      }
+    },
     "inbox_search": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "搜索对话"
+            "value": "搜索会话"
           }
         },
         "zh-Hant": {
@@ -47542,6 +47950,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "대화 검색"
+          }
+        }
+      }
+    },
+    "inbox_search_more": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在更多会话中搜索"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "搜尋更多對話"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Search more conversations"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "他の会話も検索"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "더 많은 대화 검색"
           }
         }
       }
@@ -47721,31 +48163,31 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "收件箱设置"
+            "value": "会话与隐私设置"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "收件匣設定"
+            "value": "對話與隱私設定"
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Inbox settings"
+            "value": "Conversation settings"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "受信トレイの設定"
+            "value": "会話の設定"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "받은편지함 설정"
+            "value": "대화 설정"
           }
         }
       }

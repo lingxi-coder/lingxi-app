@@ -3710,7 +3710,17 @@
     <string name="inbox_unread">읽지 않음</string>
     <string name="inbox_attention">확인 필요</string>
     <string name="inbox_archived">보관됨</string>
-    <string name="inbox_options">받은편지함 옵션</string>
+    <string name="inbox_options">필터 및 대화 작업</string>
+    <string name="inbox_close_search">검색 닫기</string>
+    <string name="inbox_recent">최근</string>
+    <string name="inbox_no_matches">일치하는 대화가 없습니다</string>
+    <string name="inbox_empty_archived">보관된 대화가 없습니다</string>
+    <string name="inbox_search_more">더 많은 대화 검색</string>
+    <string name="inbox_approval">승인 필요</string>
+    <string name="inbox_input">입력 필요</string>
+    <string name="inbox_draft_fmt">임시 저장: %1$s</string>
+    <string name="inbox_mentions_fmt">멘션 %1$d개</string>
+    <string name="inbox_pending_fmt">확인 필요 %1$d개</string>
     <string name="inbox_conversation_options">대화 옵션</string>
     <string name="inbox_search">대화 검색</string>
     <string name="inbox_mark_shown_read">표시된 대화를 읽음으로 표시</string>
@@ -3737,7 +3747,7 @@
     <string name="inbox_completed">완료됨</string>
     <string name="inbox_muted">알림 꺼짐</string>
     <string name="inbox_source_unavailable">이 대화를 원래 기기에서 열거나 Bot에서 해당 기기를 페어링하세요.</string>
-    <string name="inbox_back">메시지로 돌아가기</string>
+    <string name="inbox_back">개인 채팅으로 돌아가기</string>
     <string name="inbox_jump_latest">최신으로 이동하고 읽음으로 표시</string>
     <string name="inbox_read_receipt">읽음</string>
     <string name="inbox_notification_title">灵犀 대화</string>
@@ -3762,7 +3772,7 @@
     <string name="inbox_select_done">선택 완료</string>
     <string name="inbox_show_inbox">받은편지함 보기</string>
     <string name="inbox_show_archived">보관함 보기</string>
-    <string name="inbox_settings">받은편지함 설정</string>
+    <string name="inbox_settings">대화 설정</string>
     <string name="inbox_mark_all_read_confirm">모든 대화를 읽음으로 표시할까요?</string>
     <string name="inbox_mark_all_read_message">아직 불러오지 않은 대화를 포함해 받은편지함의 읽지 않은 대화를 모두 읽음으로 표시합니다. 대기 중인 요청은 그대로 유지됩니다.</string>
     <string name="inbox_filter">받은편지함 필터</string>
@@ -3770,7 +3780,7 @@
     <string name="inbox_selected_actions_fmt">선택한 %1$d개 항목 작업</string>
     <string name="inbox_summary_keep_local">이 기기에만 요약 보관</string>
     <string name="inbox_summary_allow_sync">요약 동기화 허용</string>
-    <string name="inbox_pinned">고정됨</string>
+    <string name="inbox_pinned">고정</string>
     <string name="inbox_sync_assistant_footer">활동과 읽음 상태를 이 계정으로 동기화합니다. 대화를 열려면 여전히 원래 기기에 접근할 수 있어야 합니다.</string>
     <string name="inbox_receipts_footer">읽음 확인은 두 사람 모두 켠 경우에만 표시됩니다.</string>
     <string name="inbox_notice">대화 업데이트</string>

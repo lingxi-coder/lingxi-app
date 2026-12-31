@@ -64,7 +64,16 @@ final class InboxStore {
     private(set) var activeRow: InboxRow?
     private(set) var signalRevisions: [String: Int]?
     private var teamRows: [InboxRef: InboxRow] = [:]
-    var filter: InboxFilter = .all { didSet { if filter != oldValue { resetQuery() } } }
+    private var selectedFilter: InboxFilter = .all
+    private var archivedOnly = false
+    var filter: InboxFilter {
+        get { selectedFilter }
+        set {
+            guard newValue != selectedFilter else { return }
+            selectedFilter = newValue
+            resetQuery()
+        }
+    }
     private var searchText = ""
     var search: String {
         get { searchText }
@@ -74,7 +83,14 @@ final class InboxStore {
             if InboxTitleSearch.prefix(newValue) != old { resetQuery() }
         }
     }
-    var showArchived = false { didSet { if showArchived != oldValue { resetQuery() } } }
+    var showArchived: Bool {
+        get { archivedOnly }
+        set {
+            guard newValue != archivedOnly else { return }
+            archivedOnly = newValue
+            resetQuery()
+        }
+    }
 
     enum Issue { case storage, backpressure, sync, unavailable, readBatchUnavailable, preferenceConflict }
 
@@ -158,7 +174,9 @@ final class InboxStore {
         drafts.select(account)
         drafts.failed = { [weak self] in self?.issue = .storage }
         uid = account
-        // Never issue the previous member's search against the next account.
+        // Clear the previous account's view without starting a query until the new cache is ready.
+        selectedFilter = .all
+        archivedOnly = false
         searchText = ""
         next = nil
         limit = Self.pageSize
@@ -211,10 +229,15 @@ final class InboxStore {
             ]
             cache = rows.map { source, conversation, category, kind, title in
                 let ref = InboxRef(kind: .team, sourceId: source, conversationId: conversation, generation: 1)
-                return InboxCachedRow(
-                    row: InboxRow(key: ref.key, ref: ref, category: category, title: title, conversationKind: kind, lastActivityAt: now),
-                    verifiedAt: now
-                )
+                var row = InboxRow(key: ref.key, ref: ref, category: category, title: title, conversationKind: kind, lastActivityAt: now)
+                if source == "qa-alpha" {
+                    row.pinOrder = 1
+                    row.sourceCursor = 3
+                    row.unreadCount = 3
+                    row.mentionCount = 2
+                    row.pendingActionCount = 1
+                }
+                return InboxCachedRow(row: row, verifiedAt: now)
             }
             if ProcessInfo.processInfo.environment["LINGXI_UI_TEST_INBOX_ONLINE"] == "1" {
                 offline = false
@@ -506,6 +529,13 @@ final class InboxStore {
         limit = Self.pageSize
         loadedCloudPages = 0
         next = nil
+        #if DEBUG && targetEnvironment(simulator)
+        if Self.showsFixtureRows {
+            // The isolated list has no server to repopulate the online page.
+            rebuild()
+            return
+        }
+        #endif
         remote = []
         rebuild()
         // Cover the debounce interval too, so changing filters doesn't flash the empty state.
@@ -1439,6 +1469,7 @@ final class InboxStore {
     }
 
     private func adjacentPin(_ row: InboxRow, by offset: Int) -> InboxRow? {
+        guard searchPrefix == nil else { return nil }
         let pinned = visible.filter { $0.pinOrder != nil }.sorted(by: InboxRow.ordered)
         guard let current = pinned.firstIndex(where: { $0.ref == row.ref }),
               pinned.indices.contains(current + offset) else { return nil }
@@ -1509,6 +1540,15 @@ final class InboxStore {
             state.queue.markPersisted()
             return true
         } catch { issue = .storage; return false }
+    }
+
+    func draftPreview(_ row: InboxRow) -> String? {
+        guard let uid, row.isPrivateChat else { return nil }
+        let key = TeamComposerDraft.key(uid: uid, teamID: row.ref.sourceId, generation: row.ref.generation,
+                                        conversationID: row.ref.conversationId)
+        guard let data = draft(for: key, uid: uid),
+              let draft = try? JSONDecoder().decode(TeamComposerDraft.self, from: data) else { return nil }
+        return draft.inboxPreview
     }
 
     func draft(for key: String, uid expected: String?) -> Data? {

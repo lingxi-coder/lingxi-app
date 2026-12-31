@@ -16,6 +16,24 @@ class InboxContractTest {
     private val team = InboxRef("team", "pair_42", "chat", 4)
     private val assistant = InboxRef("assistant", "host", "session", 0)
 
+    @Test fun privateChatPinsFollowTheDisplayedFilterAndDisappearDuringTitleSearch() {
+        val first = InboxItem(InboxRef("team", "alice", "friend_chat", 1), "friend", "Alice", pinOrder = 1)
+        val second = first.copy(ref = first.ref.copy(sourceId = "amy"), title = "Amy", pinOrder = 3, unreadCount = 1)
+        val hidden = InboxItem(assistant, "assistant", "Assistant", pinOrder = 2)
+        val recent = first.copy(ref = first.ref.copy(sourceId = "ada"), title = "Ada", pinOrder = null)
+        val rows = listOf(first, hidden, second, recent)
+        val query = InboxQuery(category = "messages")
+        val unread = query.copy(filter = InboxFilter.Unread)
+        val search = query.copy(search = "Ａ")
+        assertEquals(listOf(first, second, recent), query.listed(rows))
+        assertEquals(2, query.pinnedCount(query.listed(rows)))
+        assertEquals(1, unread.pinnedCount(unread.listed(rows)))
+        assertEquals(listOf(recent, first, second), search.listed(rows))
+        assertEquals(0, search.pinnedCount(search.listed(rows)))
+        assertEquals(0, query.pinnedCount(emptyList()))
+        assertEquals("x".repeat(119), inboxSearchText("x".repeat(119) + "🐦"))
+    }
+
     @Test fun privateChatSearchCombinesArchiveAndUnreadAndDoesNotSplitEmoji() {
         val row = InboxItem(InboxRef("team", "f_pair", "friend_chat", 1), "friend", "Alpha", unreadCount = 1, archived = true)
         val query = InboxQuery(InboxFilter.Unread, category = "messages", search = "  ＡＬ ", archivedOnly = true)

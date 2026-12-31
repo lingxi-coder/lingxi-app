@@ -55,6 +55,14 @@ struct TeamComposerDraft: Codable, Equatable, Sendable {
     var mentionEntities: [TeamMentionEntity]? = nil
     var formats: [TeamMessageFormat]? = nil
     var isEmpty: Bool { text.isEmpty && replyToID == nil && answer == nil && targets.isEmpty }
+    var inboxPreview: String? {
+        guard answer == nil else { return nil }
+        let flat = JSText.trim(JSText.collapseSpaces(text))
+        guard !flat.isEmpty else { return nil }
+        var units = flat.utf16.prefix(160)
+        if let last = units.last, (0xD800...0xDBFF).contains(last) { units = units.dropLast() }
+        return String(decoding: units, as: UTF16.self)
+    }
     mutating func cancelReply() {
         if answer != nil { self = TeamComposerDraft() }
         else { replyToID = nil }

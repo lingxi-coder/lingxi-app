@@ -127,7 +127,7 @@ function Fixture() {
         // (clock and copy button) — the layout guard is about the row's box, and
         // a missing clock would make it a different box.
         { type: 'narration', id: 'delivery-message', role: 'user', text: long ? 'A long follow-up message that wraps across several lines. '.repeat(10) : 'merge dev to main', delivery, sentAt: new Date(2026, 7, 26, 23, 35).getTime() },
-        { type: 'narration', id: 'after-delivery', role: 'assistant', text: 'The following message must not move.', sentAt: new Date(2026, 7, 26, 21, 19).getTime() },
+        { type: 'narration', id: 'after-delivery', role: 'assistant', transcriptUuid: '00000000-0000-4000-8000-000000000002', text: 'The following message must not move.', sentAt: new Date(2026, 7, 26, 21, 19).getTime() },
       ]));
     },
     insert() {
@@ -169,7 +169,8 @@ function Fixture() {
     <div id="scroll-ancestor" style={{ height: ancestorHeight, overflowY: 'auto' }}>
       <div style={{ display: 'flex' }}>
         <div style={{ flex: viewport.width ? 'none' : 1, minWidth: 0, width: viewport.width || undefined, height: viewport.height, display: 'flex', flexDirection: 'column' }}>
-          <Stage history={history} onLoadMoreHistory={loadHistory} modUiSessionId="scroll-fixture" pendingActivity={thinkingVisible ? undefined : 'Working'} liveItems={thinkingVisible ? items : items.filter(item => item.type !== 'thinking')} running={items[0]?.id !== 'delivery-message'} sessionKey={sessionKey} foldedItemIds={foldedItems} />
+          <Stage history={history} onLoadMoreHistory={loadHistory} modUiSessionId="scroll-fixture" pendingActivity={thinkingVisible ? undefined : 'Working'} liveItems={thinkingVisible ? items : items.filter(item => item.type !== 'thinking')} running={items[0]?.id !== 'delivery-message'} sessionKey={sessionKey} foldedItemIds={foldedItems}
+            onBranch={uuid => { Object.assign(window, { branchUuid: uuid }); }} />
         </div>
         {inspector && <aside className="runtime-inspector" style={{ width: 390 }}>Inspector</aside>}
       </div>

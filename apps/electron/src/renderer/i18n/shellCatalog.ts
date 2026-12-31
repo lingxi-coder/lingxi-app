@@ -1609,6 +1609,13 @@ export const shellCatalog: Record<string, Record<string, string>> = {
     "ja": "メッセージをコピー",
     "ko": "메시지 복사"
   },
+  "chat_response_branch": {
+    "zh-Hans": "在新对话中创建分支",
+    "zh-Hant": "在新對話中建立分支",
+    "en": "Branch in new chat",
+    "ja": "新しいチャットに分岐",
+    "ko": "새 채팅으로 분기"
+  },
   "desktop_stage_copy_failed": {
     "zh-Hans": "复制失败",
     "zh-Hant": "複製失敗",

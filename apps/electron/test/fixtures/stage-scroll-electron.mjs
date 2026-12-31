@@ -122,6 +122,52 @@ async function main() {
         }
       }
     }
+    // Reply controls follow the user copy style and keep their layout through
+    // hover, keyboard focus and focus moving into a portaled menu.
+    await run('window.stageScrollFixture.delivery()');
+    const replyState = `(() => {
+      const bar = document.querySelector('.assistant-actions');
+      const style = getComputedStyle(bar);
+      return [style.opacity, style.pointerEvents, bar.parentElement.getBoundingClientRect().height];
+    })()`;
+    window.focus();
+    window.webContents.sendInputEvent({ type: 'mouseMove', x: 6, y: 6 });
+    await settle();
+    const hiddenReply = await run(replyState);
+    assert.deepEqual(hiddenReply.slice(0, 2), ['0', 'none']);
+    const replyPoint = await run(`(() => {
+      const rect = document.getElementById('narration-content-after-delivery').getBoundingClientRect();
+      return { x: Math.round(rect.left + 24), y: Math.round(rect.top + rect.height / 2) };
+    })()`);
+    const replyBounds = { x: replyPoint.x - 44, y: replyPoint.y - 26, width: 320, height: 116 };
+    window.webContents.sendInputEvent({ type: 'mouseMove', ...replyPoint });
+    await settle();
+    const visibleReply = ['1', 'auto', hiddenReply[2]];
+    assert.deepEqual(await run(replyState), visibleReply);
+    assert.equal(await run(`(() => {
+      const copy = document.querySelector('.user-message-copy svg');
+      const icons = [...document.querySelectorAll('.assistant-actions > button > svg')];
+      return icons.length === 4 && icons[0].innerHTML === copy.innerHTML && icons.every(icon =>
+        ['width', 'height', 'stroke-width'].every(attr => icon.getAttribute(attr) === copy.getAttribute(attr))
+        && getComputedStyle(icon).color === getComputedStyle(copy).color);
+    })()`), true);
+    if (process.env.LINGXI_DELIVERY_SCREENSHOTS) {
+      await writeFile(process.env.LINGXI_DELIVERY_SCREENSHOTS + '/assistant-hover.png', (await window.webContents.capturePage(replyBounds)).toPNG());
+    }
+    window.webContents.sendInputEvent({ type: 'mouseMove', x: 6, y: 6 });
+    await settle();
+    assert.deepEqual(await run(replyState), hiddenReply);
+    await run(`document.querySelector('.assistant-actions [aria-label="More"]').focus()`);
+    assert.deepEqual(await run(replyState), visibleReply);
+    await key('Enter', 'Enter', 13, '\r');
+    await waitForFixture(window.webContents, `document.activeElement.matches('.assistant-action-menu > button')`);
+    assert.deepEqual(await run(replyState), visibleReply);
+    assert.equal(await run('document.activeElement.textContent'), 'Branch in new chat');
+    if (process.env.LINGXI_DELIVERY_SCREENSHOTS) {
+      await writeFile(process.env.LINGXI_DELIVERY_SCREENSHOTS + '/assistant-more.png', (await window.webContents.capturePage(replyBounds)).toPNG());
+    }
+    await key('Enter', 'Enter', 13, '\r');
+    assert.equal(await run('window.branchUuid'), '00000000-0000-4000-8000-000000000002');
     // The real Stage forwards only the anonymous choice to the preload boundary.
     await run(`window.feedback = []; window.lingxi.recordAssistantFeedback = async value => { window.feedback.push(value); }; void 0`);
     for (const [revision, choice] of [[1, 0], [2, 1], [3, 1]]) {

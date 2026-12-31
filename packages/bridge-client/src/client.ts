@@ -25,6 +25,7 @@
 
 import { EventEmitter } from 'node:events';
 import { randomUUID } from 'node:crypto';
+import { isAbsolute } from 'node:path';
 import { parseTurnFileState, validTurnFileKeys, type TurnFileKey, type TurnFileState } from './turnFiles.js';
 import WebSocket from 'ws';
 
@@ -56,6 +57,7 @@ import {
   type PermissionRequest,
   type PermissionResponseDto,
   type ServerHello,
+  type SessionModeDto,
   type PrivatePageServeDto,
   type VisualizationMountDto,
   type VisualizationRefDto,
@@ -648,6 +650,26 @@ export class BridgeClient extends EventEmitter {
     const value = await this.request('session_usage_context', revision);
     if (!isSessionUsageContext(value)) throw new Error('Invalid session context report');
     return value;
+  }
+
+  /** A branch is a durable write. Do not replay it on reconnect or on a local timer. */
+  async branchSession(sessionId: string, messageUuid: string, mode: SessionModeDto) {
+    const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
+    if (!uuid.test(sessionId) || !uuid.test(messageUuid) || (mode !== 'chat' && mode !== 'code')) {
+      throw new Error('Invalid branch source.');
+    }
+    const socket = this.ws;
+    const source = { session_id: sessionId.toLowerCase(), message_uuid: messageUuid.toLowerCase(), mode };
+    const value = await this.request('session_branch', source, null);
+    const result = value as Record<string, unknown> | null;
+    if (!socket || socket !== this.ws || socket.readyState !== WebSocket.OPEN
+      || !result || result.source_session_id !== source.session_id || result.message_uuid !== source.message_uuid
+      || result.mode !== mode || typeof result.session_id !== 'string' || !uuid.test(result.session_id)
+      || result.session_id.toLowerCase() === source.session_id || typeof result.transcript_path !== 'string'
+      || !isAbsolute(result.transcript_path) || result.transcript_path.includes('\0')) {
+      throw new Error('Invalid session branch response.');
+    }
+    return { sessionId: result.session_id.toLowerCase(), transcriptPath: result.transcript_path };
   }
 
   /** Bind metadata work to this socket, never to a later reconnection. */

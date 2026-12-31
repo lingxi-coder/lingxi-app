@@ -7,6 +7,7 @@ import { AssistantActions, ResponseReactionScope } from '../../../packages/chat-
 import { isResponseReaction, type ResponseReaction } from '../../../packages/chat-ui/responseReaction';
 import { responseTime, submitResponseReaction } from '../src/chat/responseFeedback';
 import { TranscriptView } from '../src/remote/Transcript';
+import { finalAssistantIds, type RunItem } from '../src/remote/reuse';
 import { TranscriptBuilder } from '../src/remote/sessionModel';
 import { Mounted } from './support/render';
 
@@ -101,6 +102,52 @@ test('remote timeline omits controls on user, synthetic and in-progress messages
     assert.equal(responseTime(NaN, 'zh'), undefined);
     assert.equal(responseTime(new Date(2026, 11, 1, 21, 19).getTime(), 'en'), '9:19 PM');
   } finally { await view.unmount(); }
+});
+
+test('remote actions wait for the turn to end while earlier replies remain actionable', async () => {
+  const builder = new TranscriptBuilder([
+    { role: 'user', blocks: [{ type: 'text', text: 'First question' }] },
+    { role: 'assistant', blocks: [{ type: 'text', text: 'Checking' }] },
+    { role: 'assistant', sent_at_ms: new Date(2026, 7, 26, 21, 19).getTime(), blocks: [{ type: 'text', text: 'First answer' }] },
+    { role: 'user', blocks: [{ type: 'text', text: 'Next question' }] },
+  ]);
+  const render = (running: boolean) => createElement(TranscriptView, {
+    locale: 'en', transcript: builder.snapshot(), running, deviceName: 'Test', fetchImage: async () => '',
+  });
+  builder.apply({ type: 'event', event: { type: 'text_delta', text: 'Working' } });
+  builder.apply({ type: 'event', event: { type: 'message_complete' } });
+  const view = await Mounted.create(render(true));
+  try {
+    assert.deepEqual(view.texts('.assistant-actions'), ['9:19 PM']);
+    builder.apply({ type: 'event', event: { type: 'thinking_delta', thinking: 'internal' } });
+    await view.update(render(false));
+    assert.deepEqual(view.texts('.assistant-actions'), ['9:19 PM'], 'hidden reasoning cannot promote progress text');
+    builder.apply({ type: 'event', event: { type: 'text_delta', text: 'Second answer' } });
+    await view.update(render(true));
+    assert.deepEqual(view.texts('.assistant-actions'), ['9:19 PM']);
+    await view.update(render(false));
+    assert.equal(view.texts('.assistant-actions').length, 2);
+  } finally { await view.unmount(); }
+});
+
+test('injected instructions and trailing tools never turn progress into a reply', () => {
+  const answer = (id: string) => ({ type: 'narration', id, text: id, role: 'assistant' } as const);
+  const items: RunItem[] = [
+    answer('progress'),
+    { type: 'narration', id: 'skill', role: 'user', text: 'instructions', skillName: 'review' },
+    answer('first'),
+    { ...answer('wakeup'), loopWakeupStreak: 0 },
+    answer('pre-tool'),
+    { type: 'tool', id: 'tool', tool: 'Read', status: 'done', view: { verb: 'generic', title: 'Read', label: 'Read' } },
+    { type: 'meta', id: 'end', dur: '', tokens: '' },
+    answer('second'),
+    { ...answer('notice'), notice: true },
+    { type: 'meta', id: 'footer', dur: '', tokens: '' },
+    answer('live'),
+  ];
+  assert.equal(finalAssistantIds(items.slice(0, 2), false).size, 0);
+  assert.deepEqual([...finalAssistantIds(items, true)], ['first', 'second']);
+  assert.deepEqual([...finalAssistantIds(items, false)], ['first', 'second', 'live']);
 });
 
 test('snapshot replay never labels a historical reply with the current time', () => {

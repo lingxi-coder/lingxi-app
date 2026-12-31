@@ -113,6 +113,7 @@ test('resumed Next text hides only the complete human injection envelope and pre
     { role: 'user', blocks: [{ type: 'text', text: first + words }] },
   ]);
   assert.deepEqual(restored.items.map(row => row.type === 'narration' && row.text), [words, whole, first + words]);
+  assert.deepEqual(restored.items.map(row => row.type === 'narration' && !!row.midTurn), [true, false, false]);
 });
 
 test('empty conversation is not running and has no items', () => {

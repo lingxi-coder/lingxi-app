@@ -2781,6 +2781,7 @@
   "desktop_stage_review_result": "結果を確認",
   "desktop_stage_sent_goal": "目標として送信済み",
   "desktop_stage_copy_message": "メッセージをコピー",
+  "chat_response_branch": "新しいチャットに分岐",
   "desktop_stage_copy_failed": "コピーできませんでした",
   "desktop_stage_images": "添付画像",
   "desktop_stage_image": "添付画像 %1$d",

@@ -1,6 +1,6 @@
 .assistant-actions, .assistant-action-menu {
   --reply-ink: #1b1e21;
-  --reply-muted: #909193;
+  --reply-muted: #636366;
   --reply-hover: #f1f2f2;
   --reply-panel: white;
   --reply-border: rgb(0 0 0 / 8%);
@@ -21,16 +21,27 @@
 }
 
 .assistant-actions {
-  --reply-target: 32px;
+  --reply-target: 24px;
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 2px;
-  margin-block-start: 6px;
+  gap: 0;
+  margin-block-start: 2px;
   margin-inline-start: -6px;
-  color: var(--reply-muted);
-  font-size: 14px;
+  color: var(--user-message-action, var(--reply-muted));
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
   line-height: 1.35;
+  /* Keep the row measurable and reachable by Tab without an invisible click target. */
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 120ms ease;
+}
+/* A portaled menu takes focus outside its message. */
+:is(:hover, :focus-within) > .assistant-actions,
+.assistant-actions:has(> button[aria-expanded="true"]) {
+  opacity: 1;
+  pointer-events: auto;
 }
 .assistant-actions > button, .assistant-action-menu > button {
   appearance: none;
@@ -52,10 +63,13 @@
   height: var(--reply-target);
   justify-content: center;
   border-radius: 50%;
+  transition: color 120ms ease, scale 120ms ease;
 }
 .assistant-actions > button:disabled, .assistant-action-menu > button:disabled { opacity: .5; cursor: default; }
-.assistant-actions > button[data-rated="true"] { color: var(--reply-ink); }
-.assistant-actions > time { white-space: nowrap; margin-inline-start: 8px; }
+.assistant-actions > button[data-rated="true"],
+.assistant-actions > button:enabled:hover { color: var(--user-message-action-hover, var(--reply-ink)); }
+.assistant-actions > button:enabled:active { scale: .94; }
+.assistant-actions > time { white-space: nowrap; margin-inline-start: 4px; letter-spacing: .01em; }
 .assistant-actions > [aria-live] { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 
 .assistant-action-menu {
@@ -64,26 +78,26 @@
   display: flex;
   flex-direction: column;
   width: max-content;
-  min-width: 166px;
+  min-width: 150px;
   max-width: min(320px, calc(100vw - 16px));
   max-height: calc(100dvh - 16px);
   overflow: auto;
   box-sizing: border-box;
   background: var(--reply-panel);
   border: 1px solid var(--reply-border);
-  border-radius: 19px;
-  box-shadow: 0 8px 18px var(--reply-shadow);
-  padding: 8px;
+  border-radius: 14px;
+  box-shadow: 0 6px 14px var(--reply-shadow);
+  padding: 4px;
   color: var(--reply-ink);
-  font-size: 15px;
+  font-size: 12px;
   line-height: 1.35;
 }
 .assistant-action-menu > button {
   text-align: start;
-  min-height: 34px;
-  padding: 5px 10px;
-  gap: 9px;
-  border-radius: 11px;
+  min-height: 28px;
+  padding: 5px 8px;
+  gap: 6px;
+  border-radius: 9px;
   overflow-wrap: anywhere;
 }
 .assistant-action-menu svg { flex: none; }
@@ -103,7 +117,12 @@
   background: var(--reply-hover);
 }
 @media (hover: hover) {
-  :is(.assistant-actions, .assistant-action-menu) > button:enabled:hover { background: var(--reply-hover); }
+  .assistant-actions > button[aria-haspopup]:enabled:hover,
+  .assistant-action-menu > button:enabled:hover { background: var(--reply-hover); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .assistant-actions, .assistant-actions > button { transition: none; }
+  .assistant-actions > button:enabled:active { scale: none; }
 }
 @media (pointer: coarse) {
   .assistant-actions { --reply-target: 42px; margin-inline-start: -10px; }

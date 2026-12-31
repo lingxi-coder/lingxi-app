@@ -92,7 +92,7 @@ import { CH_PROJECT_APPS_DEFAULT, CH_PROJECT_CREATE, CH_PROJECT_FOLDER_PICK, MAX
 import { CH_SESSION_WORKSPACE, sessionCatalogScope, type SessionCatalogRow, type SessionCatalogScope, type SessionOpenSelection, type SessionMetadataSelection, type SessionWorkspaceOperation } from '../shared/sessionWorkspace.js';
 import type { ComposerDraftContent } from '../shared/composerDraft.js';
 import { ComposerDraftStore } from './composerDraftStore.js';
-import { CH_COMPOSER_DRAFT_READ, CH_COMPOSER_DRAFT_SAVE, CH_CONVERSATION_SHOWN, CH_CONVERSATION_SPACE, CH_PROJECT_OPEN, CH_SESSION_HANDOFF, CH_SESSION_HANDOFF_CANCEL, HANDOFF_PROJECT_UNAVAILABLE, HANDOFF_RETRY_EXPIRED, type ConversationSpace, type ConversationSpacesSnapshot, type OwnedConversation } from '../shared/conversationSpaces.js';
+import { CH_COMPOSER_DRAFT_READ, CH_COMPOSER_DRAFT_SAVE, CH_CONVERSATION_SHOWN, CH_CONVERSATION_SPACE, CH_PROJECT_OPEN, CH_SESSION_BRANCH, CH_SESSION_HANDOFF, CH_SESSION_HANDOFF_CANCEL, HANDOFF_PROJECT_UNAVAILABLE, HANDOFF_RETRY_EXPIRED, type ConversationSpace, type ConversationSpacesSnapshot, type OwnedConversation } from '../shared/conversationSpaces.js';
 import { isInside } from './bots/files.js';
 import { WorkspaceFileSearch } from './file-search.js';
 import { ProjectSessionCatalog, type ProjectSessionCatalogRow } from './session-catalog.js';
@@ -1598,6 +1598,11 @@ export class HostController {
       const unsent = this.bridge.hasOwnedDraft(owner);
       store.save(owner, content, unsent);
       if (unsent && this.draftSelections.get(owner.mode)?.sessionId === owner.sessionId) store.select(owner.mode, owner.sessionId);
+    });
+    this.ipc.handle(CH_SESSION_BRANCH, async (event: IpcMainInvokeEvent, sourceId: unknown, messageUuid: unknown) => {
+      this.assertSender(event);
+      if (!isSessionId(sourceId) || !isSessionId(messageUuid)) throw new Error('Invalid branch request.');
+      return this.branchSession(sourceId, messageUuid);
     });
     this.ipc.handle(CH_SESSION_HANDOFF, async (event: IpcMainInvokeEvent, sourceId: unknown, target: unknown, requestId: unknown, retry: unknown, projectId: unknown = null) => {
       this.assertSender(event);
@@ -3243,7 +3248,7 @@ export class HostController {
       const store = new ComposerDraftStore(this.composerRoot.userData, key);
       this.composer.store = store;
       for (const { owner: saved, unsent } of store.list()) {
-        const owner = this.composerOwner(saved.sessionId);
+        const owner = this.ordinaryConversationOwner(saved.sessionId);
         if (!owner || !unsent || !this.matchesComposerOwner(saved, owner)) continue;
         // Registration alone is not proof of an empty transcript. A first prompt may
         // have reached the writer immediately before the process stopped.
@@ -3273,7 +3278,7 @@ export class HostController {
     if (this.draftSelections.get(owner.mode)?.sessionId === owner.sessionId) this.draftSelections.delete(owner.mode);
   }
 
-  private composerOwner(id: string): OwnedConversation | undefined {
+  private ordinaryConversationOwner(id: string): OwnedConversation | undefined {
     const spaces = this.settings.conversationSpaces;
     const owner = spaces.findBySessionId(id);
     // Registered global owners and current project members are the managed
@@ -3292,7 +3297,7 @@ export class HostController {
   }
 
   private composerAccess(scope: unknown, id: unknown) {
-    const owner = isSessionId(id) && this.composerOwner(id);
+    const owner = isSessionId(id) && this.ordinaryConversationOwner(id);
     if (!owner || this.parkedDrafts.has(owner.sessionId) || !this.composer?.store || scope !== this.composer.scope) throw new Error('Composer draft unavailable.');
     return { owner, store: this.composer.store };
   }
@@ -3324,7 +3329,7 @@ export class HostController {
     if (this.parkedDrafts.size) snapshot.sessions = snapshot.sessions.filter(row => !this.parkedDrafts.has(row.sessionId));
     if (this.composer) {
       const entries = this.composer.store?.list().flatMap(({ owner: saved, preview }) => {
-        const owner = this.composerOwner(saved.sessionId);
+        const owner = this.ordinaryConversationOwner(saved.sessionId);
         return owner && this.matchesComposerOwner(saved, owner) ? [{ sessionId: owner.sessionId, preview }] : [];
       }) ?? [];
       snapshot.composer = { scope: this.composer.scope, entries };
@@ -3337,6 +3342,49 @@ export class HostController {
       snapshot.navigation[space] = { projectId: session.projectId, session: { ...session } };
     }
     return snapshot;
+  }
+
+  private async branchSession(sourceId: string, messageUuid: string): Promise<BootstrapState | null> {
+    const source = this.ordinaryConversationOwner(sourceId);
+    const runtime = this.bridge.get(sourceId);
+    const spaces = this.settings.conversationSpaces;
+    const account = this.account;
+    const epoch = account?.sessionEpoch();
+    if (!source || !runtime || this.modeNavigation || this.sessionOpenings.has(sourceId)) {
+      throw new Error('The source conversation is unavailable.');
+    }
+    const selected = () => {
+      const active = this.settings.getPublic().activeSession;
+      const identity = this.account?.snapshot();
+      return this.account === account && account?.sessionEpoch() === epoch && !identity?.storageLocked && !identity?.sessionExpired
+        && active?.sessionId === sourceId && active.projectPath === source.projectPath && spaces.activeMode === source.mode
+        && this.ordinaryConversationOwner(sourceId)?.projectPath === source.projectPath && !this.isProjectClosing(source.projectPath)
+        && this.bridge.foregroundRuntime === runtime && runtime.projectPath === source.projectPath && runtime.sessionMode === source.mode
+        && runtime.remoteActionReady && !runtime.turnActive;
+    };
+    if (!selected()) throw new Error('The source conversation is no longer selected or is still running.');
+    const generation = ++this.navigationGeneration;
+    return this.enqueueSessionOpen(sourceId, async sourceAvailable => {
+      const current = () => generation === this.navigationGeneration && sourceAvailable() && selected();
+      if (!current()) return null;
+      const { sessionId, transcriptPath } = await runtime.branchSession(messageUuid);
+      if (!current()) return null;
+      if (!isSessionId(sessionId) || spaces.findBySessionId(sessionId) || !isAbsolute(transcriptPath)
+        || basename(transcriptPath) !== `${sessionId}.jsonl`) throw new Error('Invalid branch target.');
+      // The active writer publishes a new transcript. Inherit only the logical
+      // owner and reopen the exact file using normal catalog validation.
+      const { projectId, projectPath, mode } = source;
+      const target = { sessionId, projectId, projectPath, mode };
+      await spaces.register(target);
+      this.sessionCatalog.invalidate(projectPath);
+      await this.loadProjectSessions(projectPath);
+      if (!current()) return null;
+      return this.enqueueSessionOpen(sessionId, async targetAvailable => {
+        const snapshot = await this.openSessionAndActivateInternal(target, { scope: 'current', transcriptPath },
+          generation, mode, undefined, () => current() && targetAvailable());
+        return snapshot.activeSession?.sessionId === sessionId ? snapshot : null;
+      });
+    });
   }
 
   private discardHandoff(requestId: string): void {
@@ -4969,7 +5017,7 @@ export class HostController {
       CH_DECISION, CH_APPLICATION_ICON, CH_IMAGE_SAVE,
       CH_GIT_REQUEST, CH_TERMINAL_REQUEST, CH_BOOTSTRAP, CH_SETTINGS_GET, CH_SETTINGS_UPDATE, CH_SETTINGS_FILE_OPEN, CH_WORKSPACE_PICK, CH_WORKSPACE_SET,
       CH_PROJECT_FOLDER_PICK, CH_PROJECT_APPS_DEFAULT, CH_PROJECT_CREATE,
-      CH_PROJECT_REMOVE, CH_SESSION_PIN_SET, CH_CONVERSATION_SPACE, CH_COMPOSER_DRAFT_READ, CH_COMPOSER_DRAFT_SAVE, CH_SESSION_HANDOFF, CH_SESSION_HANDOFF_CANCEL, CH_SESSION_HISTORY, CH_SESSION_HISTORY_CANCEL, CH_SESSION_IMAGE, CH_SESSION_IMAGE_CANCEL,
+      CH_PROJECT_REMOVE, CH_SESSION_PIN_SET, CH_CONVERSATION_SPACE, CH_COMPOSER_DRAFT_READ, CH_COMPOSER_DRAFT_SAVE, CH_SESSION_BRANCH, CH_SESSION_HANDOFF, CH_SESSION_HANDOFF_CANCEL, CH_SESSION_HISTORY, CH_SESSION_HISTORY_CANCEL, CH_SESSION_IMAGE, CH_SESSION_IMAGE_CANCEL,
       CH_PROJECT_OPEN, CH_PROJECT_SESSIONS_LIST, CH_SESSION_NEW, CH_SESSION_OPEN, CH_SESSION_CLEAR, CH_SESSION_ARCHIVE, CH_SESSION_ARCHIVE_PREFLIGHT,
       CH_SESSION_METADATA_CAPTURE, CH_SESSION_METADATA_RELEASE, CH_SESSION_TOUCH, CH_SESSION_RENAME,
       CH_SESSION_WORKSPACE, CH_NATIVE_AUDIO_FLOW_LEASE,

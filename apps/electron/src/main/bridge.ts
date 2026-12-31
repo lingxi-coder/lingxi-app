@@ -4916,6 +4916,17 @@ export class SessionRuntime {
     }
   }
 
+  async branchSession(messageUuid: string): Promise<{ sessionId: string; transcriptPath: string }> {
+    const client = this.requireClient();
+    const mode = this.sessionMode, generation = this.generation;
+    if (!mode || !this.remoteActionReady || this.turnActive) throw new Error('Wait for the conversation to finish before branching.');
+    const result = await client.branchSession(this.sessionId, messageUuid, mode);
+    if (this.client !== client || this.generation !== generation || this.disposed || this.sessionMode !== mode) {
+      throw new Error('The branch source changed.');
+    }
+    return result;
+  }
+
   /** Capture one read-only summary from this runtime without interrupting its turn. */
   prepareSessionHandoff(requestId: string, targetMode: RuntimeSessionMode, signal: AbortSignal, retry = false): Promise<Extract<ClientEvent, { type: 'session_handoff_prepared' }>> {
     const client = this.requireClient();

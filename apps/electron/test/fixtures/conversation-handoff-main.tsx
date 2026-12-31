@@ -1,4 +1,5 @@
 import { createRoot } from 'react-dom/client';
+import type { ClientEvent } from '@lingxi/bridge-client';
 import { App } from '../../src/renderer/App';
 import { LANGUAGE_STORAGE_KEY } from '../../src/renderer/i18n/locale';
 import type { ConversationSpace, OwnedConversation } from '../../src/shared/conversationSpaces';
@@ -17,6 +18,16 @@ const originals: Record<ConversationSpace, OwnedConversation> = {
 };
 const selected = { ...originals };
 const sessions = Object.values(originals);
+const messages = ['First question', 'Checking…', 'First answer', 'Next question', 'Next answer'].map((text, i) => ({
+  role: i === 0 || i === 3 ? 'user' as const : 'assistant' as const,
+  transcript_uuid: crypto.randomUUID(), blocks: [{ type: 'text' as const, text }],
+}));
+type Envelope = { sessionId: string; sequence: number; event: ClientEvent };
+const listeners = new Set<(event: Envelope) => void>();
+function resumed(owner: OwnedConversation, history: typeof messages): Envelope {
+  return { sessionId: owner.sessionId, sequence: 1,
+    event: { type: 'session_resumed', mode: owner.mode, session_id: owner.sessionId, messages: history } };
+}
 let active = originals.chat;
 let revision = 1;
 const result = { handoffs: [] as { source: ConversationSpace; target: ConversationSpace; projectId: string | null }[], sent: 0, errors: [] as string[] };
@@ -60,12 +71,24 @@ function select(owner: OwnedConversation) {
 
 (window as any)[DESKTOP_BRIDGE_GLOBAL] = {
   platform: 'darwin', isElectron: true,
-  onEvent: () => () => {}, onConnectionStateChanged: () => () => {},
+  onEvent: (listener: (event: Envelope) => void) => {
+    listeners.add(listener);
+    listener(resumed(originals.chat, messages));
+    return () => listeners.delete(listener);
+  },
+  onConnectionStateChanged: () => () => {},
   onPermission: () => () => {}, onComputerAccess: () => () => {},
   bootstrap: async () => snapshot(), settings: async () => snapshot().settings,
   command: async () => {}, sendPrompt: async () => { result.sent++; },
   listProjectSessions: async (projectPath: string) => ({ projectPath, ...catalog(projectPath) }),
   switchConversationSpace: async (mode: ConversationSpace) => select(selected[mode]),
+  branchSession: async (sourceId: string, uuid: string) => {
+    if (sourceId !== originals.chat.sessionId || uuid !== messages[2]!.transcript_uuid) throw new Error('Wrong branch point');
+    const branch = { ...originals.chat, sessionId: crypto.randomUUID() };
+    sessions.push(branch);
+    for (const listener of listeners) listener(resumed(branch, messages.slice(0, 3)));
+    return select(branch);
+  },
   openSession: async (path: string, id: string, _selection?: unknown, linkedMode?: ConversationSpace) => {
     const owner = sessions.find(s => s.sessionId === id && s.projectPath === path && s.mode === (linkedMode ?? active.mode));
     if (!owner) throw new Error('Unknown conversation');

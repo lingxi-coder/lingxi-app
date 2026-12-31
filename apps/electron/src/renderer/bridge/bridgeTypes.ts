@@ -367,6 +367,7 @@ export interface UseBridge {
   newSession(projectPath?: string, purpose?: import('../../shared/settings').NewSessionPurpose): Promise<import("../../shared/settings").SessionRef | undefined>;
   resumeSession(sessionId: string): Promise<void>;
   switchConversationSpace(mode: 'chat' | 'code'): Promise<boolean>;
+  branchSession(sourceId: string, messageUuid: string): Promise<void>;
   readonly handoffPending: boolean;
   readonly handoffRetryAvailable: boolean;
   /** Pass null for a new global handoff. Omit the argument only to retry. */

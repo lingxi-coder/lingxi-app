@@ -9,7 +9,7 @@ import { SessionRuntimeManager } from '../src/main/sessionRuntimeManager.js';
 import { SettingsStore } from '../src/main/settings.js';
 import { CH_SESSION_NEW, CH_SESSION_OPEN, HostController } from '../src/main/host.js';
 import { CH_SCHEDULED } from '../src/shared/scheduled.js';
-import { CH_CONVERSATION_SPACE, CH_PROJECT_OPEN, CH_SESSION_HANDOFF, CH_SESSION_HANDOFF_CANCEL, HANDOFF_PROJECT_UNAVAILABLE, HANDOFF_RETRY_EXPIRED, type ConversationSpace } from '../src/shared/conversationSpaces.js';
+import { CH_CONVERSATION_SPACE, CH_PROJECT_OPEN, CH_SESSION_BRANCH, CH_SESSION_HANDOFF, CH_SESSION_HANDOFF_CANCEL, HANDOFF_PROJECT_UNAVAILABLE, HANDOFF_RETRY_EXPIRED, type ConversationSpace } from '../src/shared/conversationSpaces.js';
 import { CH_NATIVE_AUDIO_CANCEL, CH_NATIVE_AUDIO_FINISH_LISTEN, CH_NATIVE_AUDIO_FLOW_LEASE, CH_NATIVE_AUDIO_OPERATION } from '../src/shared/nativeAudio.js';
 import { DiagnosticBuffer } from '../src/main/host-utils.js';
 import { validateClientCommand } from '../src/main/validation.js';
@@ -319,7 +319,8 @@ async function handoffHost(t: import('node:test').TestContext, mode: Conversatio
     activateSession: (ref: { sessionId: string }) => { activated.push(ref.sessionId); },
   };
   const handlers = new Map<string, (...args: any[]) => any>();
-  const host = new HostController(settings, bridge as any, new DiagnosticBuffer(), {} as any,
+  const catalog = {};
+  const host = new HostController(settings, bridge as any, new DiagnosticBuffer(), catalog as any,
     { handle: (name: string, handler: any) => handlers.set(name, handler), removeHandler() {} } as any);
   (host as any).bootstrap = () => ({ activeSession: settings.getPublic().activeSession, conversationSpaces: (host as any).conversationSpacesSnapshot() });
   const frame = { url: 'http://127.0.0.1:4242' };
@@ -328,8 +329,103 @@ async function handoffHost(t: import('node:test').TestContext, mode: Conversatio
   const event = { sender, senderFrame: frame };
   const handoff = (id: unknown = project, retry = false) => handlers.get(CH_SESSION_HANDOFF)!(event, sessionId, target, 'test-op', retry, id);
   const cancel = () => handlers.get(CH_SESSION_HANDOFF_CANCEL)!(event, 'test-op');
-  return { root, settings, spaces, source, target, project, host, runtime, bridge, prepared, activated, closed, leases, handoff, cancel, handlers, event };
+  return { root, settings, spaces, source, target, project, host, runtime, bridge, catalog, prepared, activated, closed, leases, handoff, cancel, handlers, event };
 }
+
+const branchPoint = '33333333-4444-4555-8666-777777777777';
+async function branchHost(t: import('node:test').TestContext, mode: ConversationSpace = 'chat') {
+  const f = await handoffHost(t, mode);
+  const source = mode === 'chat' ? f.source : {
+    mode, projectId: f.project, projectPath: f.project, sessionId: '44444444-5555-4666-8777-888888888888',
+  };
+  if (source.projectId) {
+    await f.spaces.addProject(f.project, mode);
+    await f.spaces.register(source);
+    await f.spaces.setNavigation(mode, f.project, source);
+    f.settings.setActiveSession(source);
+  }
+  const target = { ...source, sessionId: targetId };
+  const path = join(f.root, `${targetId}.jsonl`);
+  const row = { uuid: targetId, mode, path, workspace_path: source.projectPath, message_count: 2 };
+  const runtime = Object.assign(f.runtime, {
+    sessionMode: mode, projectPath: source.projectPath, sessionId: source.sessionId, remoteActionReady: true, turnActive: false,
+    branchSession: async (uuid: string) => {
+      assert.equal(uuid, branchPoint);
+      return { sessionId: targetId, transcriptPath: path };
+    },
+  });
+  Object.assign(f.catalog, {
+    invalidate() {}, list: async () => ({ sessions: [row] }),
+    select: async (project: string, id: string, exact: unknown) => {
+      assert.equal(project, source.projectPath);
+      assert.equal(id, targetId);
+      assert.deepEqual(exact, { scope: 'current', transcriptPath: path });
+      return row;
+    },
+  });
+  const opened: unknown[][] = [];
+  Object.assign(f.bridge, {
+    foregroundRuntime: runtime, get: (id: string) => id === source.sessionId ? runtime : undefined,
+    openSession: async (...args: unknown[]) => { opened.push(args); },
+  });
+  const branch = (uuid = branchPoint) => f.handlers.get(CH_SESSION_BRANCH)!(f.event, source.sessionId, uuid);
+  return { ...f, branch, source, target, runtime, path, opened };
+}
+
+for (const mode of ['chat', 'code'] as const) {
+  test(`branching a ${mode} answer opens its exact independent transcript under the same logical owner`, async t => {
+    const f = await branchHost(t, mode);
+    const snapshot = await f.branch();
+    assert.deepEqual(f.opened, [[f.target, false, undefined, false, f.path]]);
+    assert.deepEqual(snapshot.activeSession, f.target);
+    assert.deepEqual(f.spaces.activeSession, f.target);
+    assert.deepEqual(f.spaces.find(f.source), f.source);
+    assert.equal(f.settings.getSessionTranscriptSelection(f.target)?.transcriptPath, f.path);
+    assert.deepEqual(f.activated, [targetId]);
+    assert.deepEqual(f.closed, []);
+    assert.equal(f.leases.size, 0);
+  });
+}
+
+test('branch requests reject malformed or in-flight sources and discard stale account or navigation results', async t => {
+  for (const change of ['account', 'navigation']) {
+    const f = await branchHost(t);
+    let epoch = 1;
+    (f.host as any).account = { snapshot: () => ({}), sessionEpoch: () => epoch };
+    await assert.rejects(f.branch('i1'), /Invalid branch/);
+    f.runtime.turnActive = true;
+    await assert.rejects(f.branch(), /still running/);
+    f.runtime.turnActive = false;
+    const entered = deferred<void>(), release = deferred<void>();
+    const fork = f.runtime.branchSession;
+    f.runtime.branchSession = async uuid => { entered.resolve(); await release.promise; return fork(uuid); };
+    const pending = f.branch();
+    await entered.promise;
+    if (change === 'account') epoch++;
+    else f.settings.setActiveSession(undefined);
+    release.resolve();
+    assert.equal(await pending, null);
+    assert.equal(f.spaces.findBySessionId(targetId), undefined);
+    assert.deepEqual(f.opened, []);
+    assert.deepEqual(f.activated, []);
+  }
+});
+
+test('a branch opening in the background cannot replace a newer selection', async t => {
+  const f = await branchHost(t);
+  const entered = deferred<void>(), release = deferred<void>();
+  Object.assign(f.bridge, { openSession: async () => { entered.resolve(); await release.promise; } });
+  const pending = f.branch();
+  await entered.promise;
+  assert.deepEqual(f.settings.getPublic().activeSession, f.source);
+  f.settings.setActiveSession(undefined);
+  release.resolve();
+  assert.equal(await pending, null);
+  assert.equal(f.settings.getPublic().activeSession, undefined);
+  assert.deepEqual(f.activated, []);
+  assert.deepEqual(f.closed, [targetId]);
+  assert.equal(f.leases.size, 0);
+});
 
 test('a queued space switch admits only the latest sidebar action under its confirmed mode', async t => {
   for (const action of ['new', 'project', 'session', 'switch'] as const) {

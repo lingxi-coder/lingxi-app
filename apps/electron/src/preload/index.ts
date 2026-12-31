@@ -138,7 +138,7 @@ import type { MicrophonePermissionStatus } from '../shared/microphoneAccess.js';
 import type { AudioConfigurationV4 } from '../shared/generatedAudioConfiguration.js';
 import { CH_SESSION_WORKSPACE, type SessionCatalogRow, type SessionCatalogScope, type SessionOpenSelection, type SessionMetadataSelection, type SessionWorkspaceOperation } from '../shared/sessionWorkspace.js';
 import type { ComposerDraftContent } from '../shared/composerDraft.js';
-import { CH_COMPOSER_DRAFT_READ, CH_COMPOSER_DRAFT_SAVE, CH_CONVERSATION_SHOWN, CH_CONVERSATION_SPACE, CH_PROJECT_OPEN, CH_SESSION_HANDOFF, CH_SESSION_HANDOFF_CANCEL, type ConversationSpace, type ConversationSpacesSnapshot } from '../shared/conversationSpaces.js';
+import { CH_COMPOSER_DRAFT_READ, CH_COMPOSER_DRAFT_SAVE, CH_CONVERSATION_SHOWN, CH_CONVERSATION_SPACE, CH_PROJECT_OPEN, CH_SESSION_BRANCH, CH_SESSION_HANDOFF, CH_SESSION_HANDOFF_CANCEL, type ConversationSpace, type ConversationSpacesSnapshot } from '../shared/conversationSpaces.js';
 import type { PluginSecretCleanupResult, PluginSecretMetadata, WorkspaceFilePreview } from '../main/host.js';
 
 export type { AllowedClientCommand } from '../shared/clientCommands.js';
@@ -381,6 +381,7 @@ export interface LingxiApi {
   switchConversationSpace(mode: ConversationSpace): Promise<BootstrapState>;
   readComposerDraft(scope: string, sessionId: string): Promise<ComposerDraftContent | null>;
   saveComposerDraft(scope: string, sessionId: string, content: ComposerDraftContent | null): Promise<void>;
+  branchSession(sourceId: string, messageUuid: string): Promise<BootstrapState | null>;
   prepareSessionHandoff(sourceId: string, target: ConversationSpace, requestId: string, retry?: boolean, targetProjectId?: string | null): Promise<{ snapshot: BootstrapState; summary: string; requestId: string } | null>;
   cancelSessionHandoff(requestId: string): Promise<void>;
   onConversationShown(callback: (snapshot: BootstrapState) => void): Unsubscribe;
@@ -852,6 +853,7 @@ const api: LingxiApi = {
   switchConversationSpace: (mode) => ipcRenderer.invoke(CH_CONVERSATION_SPACE, mode) as Promise<BootstrapState>,
   readComposerDraft: (scope, sessionId) => ipcRenderer.invoke(CH_COMPOSER_DRAFT_READ, scope, sessionId) as Promise<ComposerDraftContent | null>,
   saveComposerDraft: (scope, sessionId, content) => ipcRenderer.invoke(CH_COMPOSER_DRAFT_SAVE, scope, sessionId, content) as Promise<void>,
+  branchSession: (sourceId, messageUuid) => ipcRenderer.invoke(CH_SESSION_BRANCH, sourceId, messageUuid) as Promise<BootstrapState | null>,
   prepareSessionHandoff: (sourceId, target, requestId, retry, targetProjectId) => ipcRenderer.invoke(CH_SESSION_HANDOFF, sourceId, target, requestId, retry, targetProjectId) as Promise<{ snapshot: BootstrapState; summary: string; requestId: string } | null>,
   cancelSessionHandoff: (requestId) => ipcRenderer.invoke(CH_SESSION_HANDOFF_CANCEL, requestId) as Promise<void>,
   onConversationShown: (callback) => subscribe(CH_CONVERSATION_SHOWN, callback),

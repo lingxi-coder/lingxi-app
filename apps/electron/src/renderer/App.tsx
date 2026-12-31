@@ -1058,6 +1058,10 @@ export function App() {
   const hasChatTopbar = page === 'teams' || page === 'friends' || page === 'bots';
 
   const displayedTranscript = bridge.sessionLoading ? bridge.sessionResumePreview?.conversation : bridge.conversation;
+  const branchSource = !bridge.sessionLoading && !botChat && !appChat && !bridge.handoffPending
+    && !sessionNavigationBlocked() && bridge.connection.status === 'connected'
+    && settledSession && settledSession.projectPath !== bridge.bootstrap?.scheduledWorkspace
+    && displayedTranscript?.sessionKey === settledSession.sessionId ? settledSession.sessionId : undefined;
   const emptyMessage = bridge.sessionLoading
     ? tr('desktop_shell_loading_session')
     : !workspace?.path
@@ -1256,6 +1260,10 @@ export function App() {
                   submittedPlans={bridge.sessionLoading ? [] : planCalls}
                   onOpenPlan={bridge.sessionLoading ? undefined : (id) => bridge.openRuntimeItem({ kind: 'plan-document', id })}
                   liveItems={displayedTranscript?.items}
+                  onBranch={branchSource ? uuid => {
+                    cancelLocalAppNavigation();
+                    void bridge.branchSession(branchSource, uuid);
+                  } : undefined}
                   running={!bridge.sessionLoading && bridge.running}
                   apiRetry={bridge.sessionLoading ? null : bridge.desktop.apiRetry}
                   agents={stageAgents}

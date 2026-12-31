@@ -2,6 +2,7 @@
 import type { ReactNode } from 'react';
 
 const glyphs = new Map<string, ReactNode>([
+  ['copy', <><rect x="8" y="8" width="12" height="12" rx="2" /><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2" /></>],
   ['search', <><circle cx="11" cy="11" r="7" /><path d="m21 21-4.3-4.3" /></>],
   ['check', <><path d="M20 6 9 17l-5-5" /></>],
   ['chevron', <><path d="m6 9 6 6 6-6" /></>],

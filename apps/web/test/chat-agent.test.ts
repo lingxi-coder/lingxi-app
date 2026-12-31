@@ -164,6 +164,46 @@ test('agent pane: a sent prompt becomes a chat, streams its answer and is kept i
   assert.ok(lists.some(list => Array.isArray(list) && list.some((chat: any) => chat.id === id)), 'the sidebar learns of the chat');
 });
 
+test('branching at a final answer keeps the prefix, leaves the original intact and sends nothing', async () => {
+  const { client, calls } = fakeClient([deepseek]);
+  const history = memoryHistory();
+  const messages: AgentMessage[] = [
+    { id: 'q1', at: 1, role: 'user', content: 'First question' },
+    { id: 'progress', at: 2, role: 'assistant', content: 'Checking…' },
+    { id: 'a1', at: 3, role: 'assistant', content: 'First answer' },
+    { id: 'q2', at: 4, role: 'user', content: 'Later question' },
+    { id: 'a2', at: 5, role: 'assistant', content: 'Later answer' },
+  ];
+  const original = { id: 'source', title: 'First question', uid: 'alice', createdAt: 1, updatedAt: 5,
+    providerId: 'deepseek', model: 'deepseek-flash', messages, historyVersion: 'source-version' };
+  await history.put(original);
+  const { root, opened, rerender } = mount(client, { kind: 'agent', id: original.id }, history);
+  await flush();
+  const menus = root.root.findAllByProps({ 'aria-label': 'More' });
+  assert.equal(menus.length, 2, 'no feedback or more menu on progress updates');
+  act(() => menus[0].props.onClick());
+  act(() => button(root, 'Branch in new chat').props.onClick());
+  const [target, replace] = opened[0]!;
+  assert.equal(target.kind, 'agent');
+  assert.notEqual(target.id, original.id);
+  assert.ok(!replace);
+  rerender(target);
+  await flush();
+  const branch = await history.get('alice', target.id);
+  assert.deepEqual(branch?.messages, messages.slice(0, 3));
+  assert.equal(branch?.providerId, original.providerId);
+  assert.equal(branch?.model, original.model);
+  assert.notEqual(branch?.historyVersion, original.historyVersion);
+  assert.doesNotMatch(textOf(root.toJSON()), /Later/u);
+  assert.equal(calls.turns.length, 0);
+  type(root, 'Continue here');
+  act(() => button(root, 'Send').props.onClick());
+  await flush();
+  assert.deepEqual(calls.turns[0]?.messages.map(m => m.content), ['First question', 'Checking…\n\nFirst answer', 'Continue here']);
+  assert.deepEqual(await history.get('alice', original.id), original);
+  act(() => root.unmount());
+});
+
 test('agent pane preserves a Dataset proposal across reload and applies it only after approval', async () => {
   const { client, calls } = fakeClient([deepseek]);
   const history = memoryHistory();
@@ -226,6 +266,7 @@ test('agent pane: Stop ends the answer and keeps what arrived', async () => {
   const text = textOf(root.toJSON());
   assert.match(text, /Partial/u);
   assert.match(text, /Stopped/u);
+  assert.equal(root.root.findAllByProps({ className: 'assistant-actions' }).length, 0);
   const saved = await history.get('alice', (opened[0]![0] as { id: string }).id);
   assert.equal(saved?.messages.at(-1)?.stopped, true);
 });

@@ -1,6 +1,7 @@
 /** @jsxRuntime automatic */
 import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
+import { composerMenuGlyph } from './ComposerMenuIcon';
 import { markdownPlainText } from './markdownPlainText';
 import { ResponseReactions, type ResponseReaction } from './responseReaction';
 
@@ -12,7 +13,7 @@ export function ResponseReactionScope({ children }: { children: ReactNode }) {
 
 type MenuItem = {
   label: string;
-  icon: 'retry' | 'report' | 'copy' | 'good' | 'bad';
+  icon: 'branch' | 'retry' | 'report' | 'copy' | 'good' | 'bad';
   disabled?: boolean;
   checked?: boolean;
   onSelect(): void;
@@ -32,10 +33,11 @@ interface Props {
   onFeedback?: (reaction: ResponseReaction) => void;
 }
 
-// The same outline paths as the native response assets, in their original view boxes.
+// Native response paths keep their original coordinate systems.
 const thumb = 'M6,8.2L9.6,4.6L10.55,1.7C11,0.3 14.05,1.15 13.5,4.5L12.85,8.15H16.55Q19.4,8.15 18.65,11L17.38,16.5Q16.94,18.65 14.67,18.65H9.15L6,17.82H3.32Q1.4,17.82 1.4,15.9V10.12Q1.4,8.2 3.32,8.2H6V17.82';
 const glyphs = {
-  copy: <path d="M5.2,5.15V3.8Q5.2,1.15 7.85,1.15H12.15Q14.8,1.15 14.8,3.8V8.1Q14.8,10.75 12.15,10.75H10.85 M3.85,5.15H8.2Q10.85,5.15 10.85,7.8V12.2Q10.85,14.85 8.2,14.85H3.85Q1.2,14.85 1.2,12.2V7.8Q1.2,5.15 3.85,5.15Z" />,
+  copy: composerMenuGlyph('copy'),
+  branch: <path d="M1.5 8h5a2 2 0 0 0 1.4-.6L13.5 2M10 2h3.5v3.5M8.5 10l5 4M10 14h3.5v-3.5" />,
   feedback: <path d="M3.2,5.05L4.95,2.8L5.45,1.15C5.76,0.2 7.56,0.85 7.27,2.85L6.94,5H8.9Q10.63,5 10.1,6.85L9.34,9.75Q9.05,11.1 7.63,11.1H4.75L3.2,10.62H2Q0.9,10.62 0.9,9.5V6.15Q0.9,5.05 2,5.05H3.2V10.62 M14.8,12.95L13.05,15.2L12.55,16.85C12.24,17.8 10.44,17.15 10.73,15.15L11.06,13H9.1 M12.48,6.9H13.25L14.8,7.38H16Q17.1,7.38 17.1,8.5V11.85Q17.1,12.95 16,12.95H14.8V7.38" />,
   good: <path d={thumb} />,
   bad: <path d={thumb} transform="rotate(180 10 10)" />,
@@ -48,16 +50,18 @@ const glyphs = {
   error: <path d="m3 3 10 10M3 13 13 3" />,
 };
 
-function Glyph({ name }: { name: keyof typeof glyphs }) {
-  const isThumb = name === 'good' || name === 'bad';
-  const size = name === 'feedback' ? 18 : 16;
-  const box = isThumb ? 20 : size;
-  return <svg aria-hidden="true" width={size} height={size} viewBox={`0 0 ${box} ${box}`} fill="none"
-    stroke="currentColor" strokeWidth={isThumb ? 1.5 : 1.25} strokeLinecap="round" strokeLinejoin="round">{glyphs[name]}</svg>;
+function Glyph({ name, menu = false }: { name: keyof typeof glyphs; menu?: boolean }) {
+  const box = name === 'copy' ? 24 : name === 'good' || name === 'bad' ? 20 : name === 'feedback' ? 18 : 16;
+  // Center the entire toolbar in the same 24-unit grid as the user's Copy icon.
+  const inset = menu ? 0 : (box - 24) / 2;
+  const size = menu ? 16 : 13;
+  const side = menu ? box : 24;
+  return <svg aria-hidden="true" width={size} height={size} viewBox={`${inset} ${inset} ${side} ${side}`} fill="none"
+    stroke="currentColor" strokeWidth={menu ? box * .075 : 1.7} strokeLinecap="round" strokeLinejoin="round">{glyphs[name]}</svg>;
 }
 
 function ActionMenu({ label, icon, items, dark, model }: {
-  label: string; icon: keyof typeof glyphs; items: MenuItem[]; dark?: boolean; model?: string;
+  label: string; icon: keyof typeof glyphs; items: readonly MenuItem[]; dark?: boolean; model?: string;
 }) {
   const [open, setOpen] = useState(false);
   const button = useRef<HTMLButtonElement>(null);
@@ -115,7 +119,7 @@ function ActionMenu({ label, icon, items, dark, model }: {
     }}>
     {items.map(item => <button type="button" key={item.icon} role={item.checked === undefined ? 'menuitem' : 'menuitemcheckbox'}
       aria-checked={item.checked} disabled={item.disabled} tabIndex={-1} onClick={() => { close(); item.onSelect(); }}>
-      <Glyph name={item.icon} />{item.label}{item.checked && <Glyph name="check" />}
+      <Glyph name={item.icon} menu />{item.label}{item.checked && <Glyph name="check" menu />}
     </button>)}
     {model && <small title={model}>{model}</small>}
   </div>;
@@ -163,6 +167,11 @@ function MessageActions({ locale, tr, dark, messageKey, text, time, model, copy,
   const good = t('chat_response_good', 'Good response', '回答得好');
   const bad = t('chat_response_bad', 'Bad response', '回答得不好');
   const feedback = t('chat_response_feedback', 'Rate response', '评价回答');
+  const moreActions = [...(more ?? [])];
+  if (!moreActions.some(item => item.icon === 'branch' && !item.disabled)) {
+    moreActions.push({ label: t('chat_response_copy_plain', 'Copy as plain text', '复制为纯文本'), icon: 'copy',
+      onSelect: () => void copyText(markdownPlainText(text, true)) });
+  }
   return <div className="assistant-actions" data-dark={dark}>
     <button type="button" aria-label={copyLabel} title={status || copyLabel} onClick={() => void copyText(text)}>
       <Glyph name={result ?? 'copy'} />
@@ -175,10 +184,7 @@ function MessageActions({ locale, tr, dark, messageKey, text, time, model, copy,
     <button type="button" aria-label={read} title={speech?.title || read} disabled={!speech || speech.disabled} onClick={speech?.toggle}>
       <Glyph name={speech?.playing ? 'stop' : 'read'} />
     </button>
-    <ActionMenu dark={dark} label={t('composer_more', 'More', '更多')} icon="more" model={model} items={[
-      ...(more ?? []),
-      { label: t('chat_response_copy_plain', 'Copy as plain text', '复制为纯文本'), icon: 'copy', onSelect: () => void copyText(markdownPlainText(text, true)) },
-    ]} />
+    <ActionMenu dark={dark} label={t('composer_more', 'More', '更多')} icon="more" model={model} items={moreActions} />
     {time && <time>{time}</time>}
     <span aria-live="polite">{status}</span>
   </div>;

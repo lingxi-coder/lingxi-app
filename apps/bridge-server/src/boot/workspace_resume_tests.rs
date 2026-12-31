@@ -398,6 +398,142 @@ async fn fork_source_real_runtime_publishes_and_mounts_exact_target() {
 }
 
 #[tokio::test]
+async fn fork_source_session_branch_keeps_the_selected_reply_and_leaves_the_source_active() {
+    let _serial = crate::driver::LOOP_KA_TEST_SERIAL
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    let root = tempfile::tempdir().unwrap();
+    let cwd = root.path().canonicalize().unwrap();
+    let home = cwd.join("config");
+    let id = uuid::Uuid::new_v4();
+    let mut cfg = isolated_config(&cwd, &home);
+    cfg.session_id_override = Some(id.to_string());
+    cfg.initial_conversation_mode = Some(ConversationMode::Chat);
+    let bound = Box::pin(assemble(cfg)).await.unwrap();
+    let runtime = bound.runtime.clone();
+    runtime
+        .orchestrator
+        .initialize_conversation_mode()
+        .await
+        .unwrap();
+    let writer = runtime.orchestrator.session_transcript_writer().unwrap();
+    let ids = [(); 5].map(|_| uuid::Uuid::new_v4());
+    let reply = uuid::Uuid::new_v4();
+    for (index, (role, text)) in [
+        ("user", "first question"),
+        ("assistant", "first part"),
+        ("assistant", "second part"),
+        ("user", "subsequent question"),
+        ("assistant", "subsequent answer"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut message = serde_json::json!({"role":role,"content":[{"type":"text","text":text}]});
+        if matches!(index, 1 | 2) {
+            message["id"] = reply.to_string().into();
+        }
+        let row: session::JsonlMessage = serde_json::from_value(serde_json::json!({
+            "type":role, "uuid":ids[index], "parentUuid":index.checked_sub(1).map(|i| ids[i]),
+            "sessionId":id, "cwd":cwd, "message":message
+        }))
+        .unwrap();
+        writer.append(&row).await.unwrap();
+        if index == 0 {
+            writer
+                .append_cli_tools(&id.to_string(), &["prior-tool".into()])
+                .await
+                .unwrap();
+        }
+    }
+    writer
+        .append_cli_tools(&id.to_string(), &["subsequent-tool".into()])
+        .await
+        .unwrap();
+    writer
+        .append_json_once_durable(
+            "later-replacement",
+            projection(serde_json::json!({
+                "type":"content-replacement","uuid":uuid::Uuid::new_v4(),"sessionId":id,
+                "replacements":[{"path":"later.txt","text":"subsequent private replacement"}]
+            })),
+        )
+        .await
+        .unwrap();
+    let source = writer.active_transcript_authority().unwrap().path();
+    let before = std::fs::read(&source).unwrap();
+    assert!(String::from_utf8_lossy(&before).contains("subsequent private replacement"));
+    let lifecycle = bound.session_lifecycle();
+    let (endpoint, mut socket) = connect(bound.connection).await;
+    for (request, session_id, message_uuid, mode) in [
+        (2, uuid::Uuid::new_v4(), reply, "chat"),
+        (3, id, reply, "code"),
+        (4, id, ids[0], "chat"),
+        (5, id, uuid::Uuid::new_v4(), "chat"),
+    ] {
+        let (_, response) = call(&mut socket, request, "session_branch", projection(
+            serde_json::json!({"session_id":session_id,"message_uuid":message_uuid,"mode":mode})
+        )).await;
+        assert!(response.error.is_some(), "{response:?}");
+    }
+
+    // The live row and its replayed message both select the same history.
+    for (request, selected) in [(6, ids[2]), (7, reply)] {
+        let (events, response) = call(
+            &mut socket,
+            request,
+            "session_branch",
+            projection(serde_json::json!({"session_id":id,"message_uuid":selected,"mode":"chat"})),
+        )
+        .await;
+        assert!(response.error.is_none(), "{response:?}");
+        assert!(!events.iter().any(|event| matches!(
+            event,
+            ClientEvent::SessionResumed { .. } | ClientEvent::SessionForked { .. }
+        )));
+        let receipt = response.result.unwrap();
+        let target = receipt.string_at("/session_id").unwrap();
+        let target_id = uuid::Uuid::parse_str(target).unwrap();
+        assert_ne!(target_id, id);
+        assert_eq!(receipt.string_at("/mode"), Some("chat"));
+        assert_eq!(
+            receipt.string_at("/source_session_id"),
+            Some(id.to_string().as_str())
+        );
+        assert_eq!(
+            receipt.string_at("/message_uuid"),
+            Some(selected.to_string().as_str())
+        );
+        let path = session::jsonl::session_path(&home, &cwd.to_string_lossy(), target);
+        assert_eq!(receipt.string_at("/transcript_path"), path.to_str());
+        let text = std::fs::read_to_string(&path).unwrap();
+        let loaded =
+            session::jsonl::loader::route_captured_session_source(&path, target_id, &text).unwrap();
+        let replay =
+            orchestrator::resume::replay_prepared_session(path, &text, &loaded, target_id).unwrap();
+        assert_eq!(replay.messages.len(), 3);
+        assert_eq!(replay.last_message_uuid, Some(ids[2]));
+        assert!(text.contains("prior-tool"));
+        assert!(
+            text.contains("first question")
+                && text.contains("first part")
+                && text.contains("second part")
+        );
+        assert!(!text.contains("subsequent"));
+        assert_eq!(
+            runtime.orchestrator.current_session_id().await.as_uuid(),
+            id
+        );
+        assert_eq!(writer.active_transcript_authority().unwrap().path(), source);
+        assert_eq!(std::fs::read(&source).unwrap(), before);
+    }
+    socket.close(None).await.unwrap();
+    endpoint.shutdown().await;
+    let report = lifecycle.shutdown_and_drain().await;
+    assert!(report.complete, "{:?}", report.errors);
+}
+
+#[tokio::test]
 async fn private_resume_owns_foreground_adapter_approval_without_a_chat_turn() {
     use client::protocol::commands::ClientCommand;
     use client::protocol::permission::PermissionResponseDto;

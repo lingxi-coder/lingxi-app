@@ -5943,7 +5943,10 @@ impl FramePump for BridgeConnection {
         };
         // Restore receipts must stay FIFO with the original write. Avoid
         // materializing a large ID batch as a generic command before validation.
-        if matches!(request.method.as_str(), "hello" | "desktop_turn_files") {
+        if matches!(
+            request.method.as_str(),
+            "hello" | "desktop_turn_files" | "session_branch"
+        ) {
             return false;
         }
         if request.method == "desktop_assistance" {
@@ -6273,6 +6276,7 @@ impl FramePump for BridgeConnection {
                     method.as_str(),
                     "set_cwd"
                         | "add_directory"
+                        | "session_branch"
                         | "resume_selected_session"
                         | "restore_workspace_controls"
                 ) {
@@ -6293,6 +6297,9 @@ impl FramePump for BridgeConnection {
                         let _handoff = handoff.expect("the successful admission remains owned");
                         let _transition = TransitionScope::begin(&self.transition_active);
                         match &self.router {
+                            Some(router) if method == "session_branch" => {
+                                router.session_branch(params).await
+                            }
                             Some(router) if method == "set_cwd" => {
                                 router
                                     .set_working_directory(params, self.unscoped_event_sink())
@@ -11020,6 +11027,14 @@ mod workspace_control_tests {
         };
         assert_eq!(response.result.unwrap().string_at("/status"), Some("ok"));
         assert_eq!(router.0.load(Ordering::SeqCst), 4);
+        let branch = request(11, "session_branch");
+        assert!(!connection.is_priority_frame(&branch));
+        connection.turn_running.store(true, Ordering::SeqCst);
+        connection.on_frame(branch, sink.clone()).await;
+        let Frame::Response(response) = next_frame(&mut socket).await else {
+            panic!("expected branch refusal while busy")
+        };
+        assert!(response.error.unwrap().message.display().contains("idle"));
         connection.close_connection(None).await;
         endpoint.shutdown().await;
     }

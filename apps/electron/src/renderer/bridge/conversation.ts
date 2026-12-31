@@ -108,6 +108,8 @@ export interface ConversationState {
   /** True while a turn is in flight (between `turn_started` and `turn_ended`). */
   readonly running: boolean;
   readonly turnStartedAt?: number;
+  /** Survives message_complete until the turn outcome is known. */
+  readonly lastTurnTextId?: string;
   /** Most recent error message surfaced by an `error` event, else `null`. */
   readonly lastError: string | null;
   readonly creditsExhausted?: boolean;
@@ -371,6 +373,7 @@ export function appendUserPrompt(state: ConversationState, text: string, images:
     sentAt: now,
     ...(transcriptRowToken ? { transcriptRowToken } : {}),
     ...(delivery ? { delivery } : {}),
+    ...(state.running && delivery === 'pending' ? { midTurn: true } : {}),
     ...(images.length ? { images: images.map(messageImageFromRef) } : {}),
   });
   extendComposerGoalState(state.items, items);
@@ -568,7 +571,8 @@ function settlePendingPrompts(items: readonly RunItem[], startedTurnId?: number)
   const token = startedTurnId === undefined ? undefined : `client-turn:${startedTurnId}`;
   return items.map((item) => item.type === 'narration' && item.delivery === 'pending'
     && (item.transcriptRowToken === undefined || item.transcriptRowToken === token)
-    ? { ...item, delivery: undefined } : item);
+    // A queued follow-up that starts its own turn is a real boundary after all.
+    ? { ...item, delivery: undefined, ...(token && item.midTurn ? { midTurn: false } : {}) } : item);
 }
 
 /**
@@ -729,6 +733,7 @@ function reduceConversationEvent(state: ConversationState, event: ClientEvent, n
           running: true,
           creditsExhausted: false,
           turnStartedAt: now,
+          lastTurnTextId: undefined,
           promptSuggestion: undefined,
           suggestionTurn: (state.suggestionTurn ?? 0) + 1,
           pendingSlashName: null,
@@ -753,6 +758,11 @@ function reduceConversationEvent(state: ConversationState, event: ClientEvent, n
 
     case 'turn_ended': {
       const items = settlePendingPrompts(state.items);
+      if (event.outcome.type === 'cancelled' && state.lastTurnTextId) {
+        const index = items.findIndex(item => item.id === state.lastTurnTextId);
+        const partial = items[index];
+        if (partial?.type === 'narration') items[index] = { ...partial, interrupted: true };
+      }
       // Seal any reasoning block still open when the turn closes.
       closeThinking(items, state.openThinkingIndex);
       // …and any tool card still running. A call that never reported a result
@@ -777,6 +787,7 @@ function reduceConversationEvent(state: ConversationState, event: ClientEvent, n
         items,
         running: false,
         turnStartedAt: undefined,
+        lastTurnTextId: undefined,
         turnToolIds: [],
         openAssistantIndex: -1,
         openThinkingIndex: -1,
@@ -818,6 +829,7 @@ function reduceConversationEvent(state: ConversationState, event: ClientEvent, n
         items[idx] = { ...prev, text: prev.text + event.text };
       }
       return { ...state, items, assistantBlockItemIds, openAssistantIndex: idx, openThinkingIndex: -1, nextId,
+        lastTurnTextId: items[idx]!.id,
         pendingAssistantItems: [...new Set([...(state.pendingAssistantItems ?? []), items[idx]!.id])],
       };
     }
@@ -1474,10 +1486,12 @@ export function conversationFromMessages(
         case 'text':
           {
             if (!hasVisibleText(block.text)) break;
+            const text = message.role === 'user' ? restoredUserText(block.text) : block.text;
             items.push({
               type: 'narration',
               id: itemId(nextId++),
-              text: message.role === 'user' ? restoredUserText(block.text) : block.text,
+              text,
+              ...(text !== block.text ? { midTurn: true } : {}),
               skillName: message.role === 'user' ? message.skill_name ?? undefined : undefined,
               strong: message.role === 'user',
               role: message.role === 'user' ? 'user' : 'assistant',

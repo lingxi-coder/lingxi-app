@@ -78,6 +78,17 @@ async function main() {
     assert.equal(await js('document.querySelector(".desktop-rail-projects").textContent.trim()'), 'AI');
     await write('Original chat');
     await switchTo('chat', 'Original chat');
+    await wait('document.querySelectorAll(".assistant-actions").length === 2');
+    await click('.assistant-actions [aria-label="More"]');
+    await wait('document.querySelector(".assistant-action-menu button")?.textContent === "Branch in new chat"');
+    await click('.assistant-action-menu button');
+    await wait(`${fixture}.active().sessionId !== ${fixture}.originals.chat.sessionId`);
+    await expectDraft('chat', '');
+    await wait('document.querySelector(".desktop-stage")?.textContent.includes("First answer")');
+    assert.equal(await js('document.querySelector(".desktop-stage").textContent.includes("Next answer")'), false);
+    await click(`[data-session-id="${await js(`${fixture}.originals.chat.sessionId`)}"]`);
+    await expectDraft('chat', 'Original chat');
+    await wait('document.querySelector(".desktop-stage")?.textContent.includes("Next answer")');
     await click('.desktop-space-continue');
     await wait('document.activeElement.matches("[data-handoff-project]")');
     web.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' });

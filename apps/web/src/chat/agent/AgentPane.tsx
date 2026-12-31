@@ -108,6 +108,11 @@ const AnswerText = memo(function AnswerText({ text }: { text: string }) { return
 
 const HISTORY_BATCH = 60;
 
+function isFinalAnswer(message: AgentMessage, next?: AgentMessage) {
+  return next?.role !== 'assistant' && !message.error && !message.stopped
+    && !message.datasetTurn?.pending && !!message.content.trim();
+}
+
 // Only the live answer subscribes. Completed rows and composer state remain untouched
 // until the answer settles, even if a new chunk arrives in every frame.
 function createLiveAnswer(answer: AgentMessage) {
@@ -450,6 +455,21 @@ function AgentPane({ uid, name, locale, target, client, datasetApi, history, ope
 
   const last = chat.messages.at(-1);
   const visibleCount = historyWindow?.id === chat.id ? historyWindow.count : HISTORY_BATCH;
+  const branchDisabled = deletingChat || !!streaming || !!pendingData || chat.uid !== uid;
+  const branch = (message: AgentMessage) => {
+    const index = chat.messages.indexOf(message);
+    if (branchDisabled || index < 0) return;
+    const now = Date.now();
+    const next: AgentChat = {
+      uid, id: newId(), title: titleOf(t('Branch · ', '分支 · ') + chat.title),
+      providerId: chat.providerId, model: chat.model, createdAt: now, updatedAt: now,
+      messages: chat.messages.slice(0, index + 1),
+    };
+    // Opening the new chat reads through the same per-chat write queue, including failed saves.
+    void persist(next);
+    open({ kind: 'agent', id: next.id });
+  };
+  const retryAction = { label: t('Retry', '重新回答'), icon: 'retry' as const, onSelect: retry, disabled: !selected || deletingChat };
   return <div className="agent-pane">
     <header className="agent-head">
       <h2>{chat.title || t('New chat', '新对话')}</h2>
@@ -473,14 +493,14 @@ function AgentPane({ uid, name, locale, target, client, datasetApi, history, ope
       {chat.messages.length > visibleCount && <button type="button" className="chat-button chat-button-quiet"
         onClick={showEarlier}>{t('Show earlier messages', '加载更早的消息')}</button>}
       <ResponseReactionScope key={JSON.stringify([uid, chat.id])}><ol className="agent-transcript" aria-live="polite">
-        {chat.messages.slice(-visibleCount).map(message => message.id === liveAnswer?.id
+        {chat.messages.slice(-visibleCount).map((message, index, visible) => message.id === liveAnswer?.id
           ? <LiveAnswer key={message.id} source={liveAnswer} zh={zh} />
           : message.role === 'user'
           ? <li key={message.id} className="agent-user"><div className="agent-bubble">
             {message.content}
             {message.datasetAttachment && <div><small>{t('Dataset ', '数据集 ')}{message.datasetAttachment.dataset}</small></div>}
           </div></li>
-          : <li key={message.id} className="agent-answer">
+          : <li key={message.id} className="agent-answer" tabIndex={-1}>
             {message.reasoning ? <details className="agent-reasoning" open={!!streaming && message === last && !message.content}>
               <summary>{streaming && message === last && !message.content ? t('Thinking…', '思考中…') : t('Thought process', '思考过程')}</summary>
               <p>{message.reasoning}</p>
@@ -488,17 +508,18 @@ function AgentPane({ uid, name, locale, target, client, datasetApi, history, ope
             {message.content ? <AnswerText text={message.content} /> : streaming && message === last && !message.reasoning ? <span className="agent-typing" aria-label={t('Answering', '正在回答')}><i /><i /><i /></span> : null}
             {message.error ? <p className="agent-status agent-status-error" role="alert">{errorText(message.error, zh)}</p> : null}
             {message.stopped ? <p className="agent-stopped">{t('Stopped', '已停止')}</p> : null}
-            {!(streaming && message === last) && (message.content.trim() ? (
+            {!(streaming && message === last) && (isFinalAnswer(message, visible[index + 1]) ? (
               <AssistantActions messageKey={message.id} text={message.content} locale={locale}
                 time={responseTime(message.at, locale)} model={message.model}
                 onFeedback={reaction => void recordResponseFeedback(uid, reaction)}
                 speech={voice.readAction(message.id, message.content)}
-                more={message === last && !pendingData ? [
-                  { label: t('Retry', '重新回答'), icon: 'retry', onSelect: retry, disabled: !selected || deletingChat },
-                ] : undefined} />
+                more={[
+                  { label: t('Branch in new chat', '在新对话中创建分支'), icon: 'branch', onSelect: () => branch(message), disabled: branchDisabled },
+                  ...(message === last && !pendingData ? [retryAction] : []),
+                ]} />
             ) : message === last && !pendingData ? (
-              <button type="button" className="chat-icon-button" aria-label={t('Retry', '重新回答')} onClick={retry}
-                disabled={!selected || deletingChat}><IconRefresh width={15} height={15} /></button>
+              <button type="button" className="chat-icon-button" aria-label={retryAction.label} onClick={retryAction.onSelect}
+                disabled={retryAction.disabled}><IconRefresh width={15} height={15} /></button>
             ) : null)}
           </li>)}
       </ol></ResponseReactionScope>

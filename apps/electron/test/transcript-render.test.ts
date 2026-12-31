@@ -55,7 +55,7 @@ import { MarkdownContent } from '../src/renderer/components/MarkdownContent';
 import { RuntimeCenterInspector } from '../src/renderer/components/RuntimeCenter';
 import { SideChatPanel } from '../src/renderer/components/SideChatPanel';
 import { Stage } from '../src/renderer/components/Stage';
-import { emptyConversation, reduceEvent } from '../src/renderer/bridge/conversation';
+import { appendPendingUserPrompt, emptyConversation, reduceEvent } from '../src/renderer/bridge/conversation';
 import { parseSlashCommandMessage } from '../src/renderer/components/slashCommandMessage';
 import { ToolCall, toolIconName } from '../src/renderer/components/ToolCall';
 import { agentAvatarIndex } from '../src/renderer/components/AgentAvatar';
@@ -67,6 +67,7 @@ import {
   type CommandRunItem,
   type CompactionRunItem,
   type NarrationRunItem,
+  type RunItem,
   type ToolRunItem,
 } from '../src/renderer/model/runItem';
 
@@ -330,6 +331,51 @@ test('completed replies put copy, feedback, playback, more and the recorded cloc
   const restored = render(React.createElement(Stage, { liveItems: notices.items }));
   assert.match(restored, /Runtime notice/);
   assert.doesNotMatch(restored, /class="assistant-actions"/);
+});
+
+test('only the final answer of each settled turn offers actions, including on replay', () => {
+  const question = { type: 'narration', id: 'q1', role: 'user', text: 'Question' } as const;
+  const reply = { type: 'narration', id: 'a1', role: 'assistant', text: 'First answer' } as const;
+  const thought = { type: 'thinking', id: 'r2', done: true, text: 'Working' } as const;
+  const items: RunItem[] = [
+    question, reply, { ...question, id: 'q2' },
+    { ...reply, id: 'p2', text: 'Checking' }, thought, { ...reply, id: 'a2', text: 'Second answer' },
+    { type: 'meta', id: 'm2', dur: '1s', tokens: '' },
+    { ...reply, id: 'p3', text: 'More work' },
+  ];
+  const markup = (running: boolean) => render(React.createElement(Stage, { liveItems: items, running }));
+  const count = (html: string) => html.match(/class="assistant-actions"/g)?.length ?? 0;
+  const active = markup(true);
+  assert.equal(count(active), 2);
+  assert.match(active, /First answer[\s\S]*?assistant-actions[\s\S]*?Checking[\s\S]*?Second answer[\s\S]*?assistant-actions[\s\S]*?More work/);
+  assert.equal(count(markup(false)), 3);
+  items.push({ ...thought, id: 'r3' });
+  assert.equal(count(markup(false)), 2, 'a turn ending in reasoning has no final answer');
+});
+
+test('cancelling after message completion never promotes partial text or preceding progress', () => {
+  let state = reduceEvent(emptyConversation(), { type: 'turn_started', turn_id: 1 });
+  for (const text of ['Checking…', 'Partial']) {
+    state = reduceEvent(state, { type: 'text_delta', text });
+    state = reduceEvent(state, { type: 'message_complete' });
+  }
+  state = reduceEvent(state, { type: 'turn_ended', outcome: { type: 'cancelled' } });
+  const html = render(React.createElement(Stage, { liveItems: state.items, running: state.running }));
+  assert.match(html, /Partial/);
+  assert.doesNotMatch(html, /class="assistant-actions"/);
+});
+
+test('queuing a follow-up does not turn progress text into a completed reply', () => {
+  let state = reduceEvent(emptyConversation(), { type: 'turn_started', turn_id: 1 });
+  state = reduceEvent(state, { type: 'text_delta', text: 'Checking…' });
+  state = appendPendingUserPrompt(state, 'One more thing', [], 1, 'client-turn:2');
+  const markup = () => render(React.createElement(Stage, { liveItems: state.items, running: state.running }));
+  assert.doesNotMatch(markup(), /class="assistant-actions"/);
+  state = reduceEvent(state, { type: 'text_delta', text: 'Done.' });
+  state = reduceEvent(state, { type: 'turn_ended', outcome: { type: 'end_turn' } });
+  const reply = markup();
+  assert.equal(reply.match(/class="assistant-actions"/g)?.length, 1);
+  assert.match(reply, /Done\.[\s\S]*class="assistant-actions"/);
 });
 
 test('the actions row keeps its box without a clock and never joins an assistant row', () => {

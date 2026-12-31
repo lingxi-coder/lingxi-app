@@ -1,7 +1,7 @@
 import { AssistantActions, ResponseReactionScope } from '../../../../packages/chat-ui/AssistantActions';
 import { recordResponseFeedback, responseTime } from '../chat/responseFeedback';
 import { useWebAudio } from '../chat/agent/WebAudio';
-import { fileTypeIcon, transcriptRowUuids } from './reuse';
+import { fileTypeIcon, finalAssistantIds, transcriptRowUuids } from './reuse';
 import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type RefObject } from 'react';
 import { useRemoteWindow } from './useRemoteWindow';
 import { createPortal } from 'react-dom';
@@ -93,15 +93,16 @@ export const TranscriptView = memo(function TranscriptView({ uid, viewport, foll
   }, [rows, transcript.truncatedTools]);
   const live = transcript.stream && transcript.conversation.items[transcript.stream.index];
   const { feed, start, end, before, after } = useRemoteWindow(rows, viewport, following);
-  const streaming = running ? transcript.conversation.items[transcript.conversation.openAssistantIndex]?.id : undefined;
+  const replies = useMemo(() => finalAssistantIds(transcript.conversation.items, running), [structure, running]);
   return <ResponseReactionScope key={uid}><Choices.Provider value={choices.current}>
     <div className="rc-transcript" ref={feed} style={{ paddingBlockStart: before, paddingBlockEnd: after }}>
       {rows.slice(start, end).map((base, index) => {
         const row = live?.id === base.id && (live.type === 'narration' || live.type === 'thinking') ? live : base;
-        return <div key={row.id} data-remote-row={row.id} style={{ paddingTop: start + index === 0 ? 0 : row.type === 'narration' && row.role === 'user' ? 24 : 12 }}>
+        return <div key={row.id} data-remote-row={row.id} tabIndex={replies.has(row.id) ? -1 : undefined}
+          style={{ paddingTop: start + index === 0 ? 0 : row.type === 'narration' && row.role === 'user' ? 24 : 12 }}>
           <Row locale={locale} row={row} meta={transcript.promptMeta.get(row.id)}
             trimmed={trimmedByGroup.get(row.id)} deviceName={deviceName} fetchImage={fetchImage} />
-          {row.type === 'narration' && row.role === 'assistant' && row.id !== streaming &&
+          {row.type === 'narration' && replies.has(row.id) &&
             <RemoteActions locale={locale} uid={uid} row={row} readAction={voice.readAction} />}
         </div>;
       })}
@@ -114,7 +115,7 @@ const RemoteActions = memo(function RemoteActions({ uid, locale, row, readAction
   uid?: string; locale: Locale; row: Extract<RunItem, { type: 'narration' }>;
   readAction: ReturnType<typeof useWebAudio>['readAction'];
 }) {
-  if (row.tone || row.notice || row.loopWakeupStreak !== undefined || !row.text.trim() || isProviderDiagnostic(row.text)) return null;
+  if (!row.text.trim() || isProviderDiagnostic(row.text)) return null;
   return <AssistantActions locale={locale} messageKey={JSON.stringify([row.id, row.streamed ? row.sentAt : row.transcriptUuid ?? row.sentAt])}
     text={row.text} time={responseTime(row.sentAt, locale)} speech={readAction(row.id, row.text)}
     onFeedback={uid ? reaction => void recordResponseFeedback(uid, reaction) : undefined} />;

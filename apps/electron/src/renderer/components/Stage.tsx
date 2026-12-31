@@ -36,7 +36,7 @@ import { isCodeReviewReceipt, placeTranscriptAgents } from './transcriptAgentPla
 import { historyProjection, type HistoryProjection } from './historyProjection';
 import { liveStageRow, promptFollowsTail, stageStructure } from './stageTranscript';
 import type { ApiRetryStatus } from './ApiRetryNotice';
-import { transcriptRows, type TranscriptToolGroup } from './transcriptRows';
+import { finalAssistantIds, transcriptRows, type TranscriptToolGroup } from './transcriptRows';
 import { ToolGroup } from './ToolGroup';
 import { TranscriptActivity } from './TranscriptActivity';
 import { isTranscriptActivity, sameTranscriptActivity, toolGroupSourceIds, transcriptActivities } from './transcriptActivities';
@@ -298,12 +298,7 @@ const UserMessageActions = memo(function UserMessageActions({ text, sentAt }: { 
   // there is one; the empty region says nothing when the state resets.
   const status = state === 'copied' ? tr('chat_message_copied') : state === 'error' ? tr('desktop_stage_copy_failed') : '';
   return (
-    // The resting and hover tones reach the stylesheet as custom properties: an
-    // inline `color` would out-rank `:hover` and freeze the icon at one shade.
-    <div
-      className="user-message-actions"
-      style={{ '--user-message-action': t.text3, '--user-message-action-hover': t.text } as CSSProperties}
-    >
+    <div className="user-message-actions">
       {clock !== '' && <span className="user-message-clock">{clock}</span>}
       <button
         type="button"
@@ -339,6 +334,7 @@ interface StageProps {
   activityView?: boolean;
   turnFileScope?: import('../../shared/git').GitScope;
   onReviewFiles?(id: string, files: readonly TurnFileChange[], path?: string): void;
+  onBranch?(messageUuid: string): void;
   submittedPlans?: readonly SubmittedPlan[];
   onOpenPlan?: (id: string) => void;
   /** The real conversation accumulated from the bridge. */
@@ -398,7 +394,7 @@ const EMPTY_SUBMITTED_PLANS: readonly SubmittedPlan[] = [];
 const EMPTY_RUN_ITEMS: RunItem[] = [];
 const EMPTY_FOLDED_ITEM_IDS: readonly string[] = [];
 
-export function Stage({ replyAudio, history = EMPTY_TRANSCRIPT_HISTORY, onLoadMoreHistory, onPrepareHistory, onReopenHistory, messageTarget: requestedTarget, onMessageLocated: notifyLocated, onReadingPosition, readingPreview, readingOwner, activityView = false, turnFileScope, onReviewFiles, submittedPlans = EMPTY_SUBMITTED_PLANS, onOpenPlan, liveItems = EMPTY_RUN_ITEMS, running = false, pendingActivity, apiRetry, emptyMessage = 'Start a new conversation when the engine is ready.', sessionKey = '', modUiSessionId = '', historyImageSessionId = modUiSessionId, welcomeProject, agents, onOpenAgent, activeAgentId, foldedItemIds = EMPTY_FOLDED_ITEM_IDS, visualizationSessionId, onVisualizationFollowup }: StageProps) {
+export function Stage({ replyAudio, history = EMPTY_TRANSCRIPT_HISTORY, onLoadMoreHistory, onPrepareHistory, onReopenHistory, messageTarget: requestedTarget, onMessageLocated: notifyLocated, onReadingPosition, readingPreview, readingOwner, activityView = false, turnFileScope, onReviewFiles, onBranch, submittedPlans = EMPTY_SUBMITTED_PLANS, onOpenPlan, liveItems = EMPTY_RUN_ITEMS, running = false, pendingActivity, apiRetry, emptyMessage = 'Start a new conversation when the engine is ready.', sessionKey = '', modUiSessionId = '', historyImageSessionId = modUiSessionId, welcomeProject, agents, onOpenAgent, activeAgentId, foldedItemIds = EMPTY_FOLDED_ITEM_IDS, visualizationSessionId, onVisualizationFollowup }: StageProps) {
   const t = useT();
   const speech = useTranscriptSpeech(replyAudio, sessionKey);
   const [report, setReport] = useState<{ sessionKey: string; excerpt: string }>();
@@ -487,6 +483,7 @@ export function Stage({ replyAudio, history = EMPTY_TRANSCRIPT_HISTORY, onLoadMo
     [previousStructure, sessionKey, liveItems, agents, submittedPlans]);
   if (structure !== previousStructure) setStructure(structure);
   const { items: layoutItems, anchors, planIds } = structure;
+  const replyIds = useMemo(() => finalAssistantIds(layoutItems, running), [layoutItems, running]);
   const layoutTail = layoutItems.at(-1);
   // A completed turn can evict older snapshots even if React coalesces
   // turn_started and turn_ended into a single render.
@@ -677,7 +674,12 @@ export function Stage({ replyAudio, history = EMPTY_TRANSCRIPT_HISTORY, onLoadMo
       held.text = undefined;
       held.offset = held.rowOffset;
     }
-    if (held.text && !held.node.contains(held.text.startContainer)) { held.text = undefined; held.offset = held.rowOffset; }
+    // Replacing rendered prose can collapse a live Range into the parent.
+    // It still passes contains(), but no longer identifies a visible character.
+    if (held.text && (held.text.collapsed || !held.node.contains(held.text.startContainer))) {
+      held.text = undefined;
+      held.offset = held.rowOffset;
+    }
     const target = held.text ?? held.node;
     const offset = target.getBoundingClientRect().top - node.getBoundingClientRect().top;
     // Compare content coordinates. A native wheel can move scrollTop before its
@@ -958,10 +960,11 @@ export function Stage({ replyAudio, history = EMPTY_TRANSCRIPT_HISTORY, onLoadMo
         data-windowed={windowing.enabled || undefined}
         role={windowing.enabled ? 'list' : undefined}
         style={{
+          '--user-message-action': t.text3, '--user-message-action-hover': t.text,
           width: '100%', maxWidth: 'var(--conversation-width, 860px)', margin: '0 auto',
           padding: history.before || history.loading ? '8px 0 20px' : '36px 0 20px',
           display: 'flex', flexDirection: 'column', gap: 0,
-        }}
+        } as CSSProperties}
       >
         {(history.before || history.loading) && <div className="transcript-history-loader" style={{ color: t.text3 }}>
           {history.loading ? <span role="status" aria-live="polite">
@@ -1051,7 +1054,12 @@ export function Stage({ replyAudio, history = EMPTY_TRANSCRIPT_HISTORY, onLoadMo
               />
               : <NarrationLine item={displayItem} open={narrationOpen} onSetOpen={setOpen} sessionId={historyImageSessionId} />;
             const answer = item.role === 'assistant' && !item.tone && !item.notice && item.loopWakeupStreak === undefined;
-            const showActions = answer && !(running && item.streamed && item.id === liveTail?.id) && !!item.text.trim();
+            const showActions = replyIds.has(item.id) && !!item.text.trim();
+            const messageUuid = item.transcriptUuid;
+            const branchAction = showActions && onBranch && messageUuid && {
+              icon: 'branch' as const, label: tr('chat_response_branch'), disabled: running,
+              onSelect: () => onBranch(messageUuid),
+            };
             const reportAction = showActions && assistantReportAction(() => setReport({ sessionKey, excerpt: item.text }));
             return (
               <div
@@ -1078,7 +1086,7 @@ export function Stage({ replyAudio, history = EMPTY_TRANSCRIPT_HISTORY, onLoadMo
                   text={item.text} time={formatClockTime(item.sentAt) || undefined}
                   copy={typeof window !== 'undefined' ? window.lingxi?.copyText : undefined}
                   speech={speech?.(item.id, item.text)}
-                  more={reportAction ? [reportAction] : undefined}
+                  more={[...(branchAction ? [branchAction] : []), ...(reportAction ? [reportAction] : [])]}
                   onFeedback={reaction => { void window.lingxi?.recordAssistantFeedback?.(reaction).catch(() => {}); }}
                 />}
                 {!answer && item.role === 'assistant' && item.text && <ReportButton key={sessionKey} compact kind="ai" excerpt={item.text} />}

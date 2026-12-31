@@ -263,6 +263,7 @@ export interface LingxiApi {
   switchConversationSpace(mode: ConversationSpace): Promise<BootstrapState>;
   readComposerDraft(scope: string, sessionId: string): Promise<ComposerDraftContent | null>;
   saveComposerDraft(scope: string, sessionId: string, content: ComposerDraftContent | null): Promise<void>;
+  branchSession(sourceId: string, messageUuid: string): Promise<BootstrapState | null>;
   prepareSessionHandoff(sourceId: string, target: ConversationSpace, requestId: string, retry?: boolean, targetProjectId?: string | null): Promise<{ snapshot: BootstrapState; summary: string; requestId: string } | null>;
   cancelSessionHandoff(requestId: string): Promise<void>;
   onConversationShown?(callback: (snapshot: BootstrapState) => void): Unsubscribe;

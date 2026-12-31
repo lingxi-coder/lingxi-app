@@ -2814,6 +2814,7 @@
   "desktop_stage_review_result": "Review the result",
   "desktop_stage_sent_goal": "Sent as goal",
   "desktop_stage_copy_message": "Copy message",
+  "chat_response_branch": "Branch in new chat",
   "desktop_stage_copy_failed": "Copy failed",
   "desktop_stage_images": "Attached images",
   "desktop_stage_image": "Attached image %1$d",

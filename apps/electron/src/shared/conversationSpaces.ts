@@ -44,6 +44,7 @@ export interface ConversationSpacesSnapshot {
 export const CH_CONVERSATION_SPACE = 'lingxi:conversation-space';
 export const CH_CONVERSATION_SHOWN = 'lingxi:conversation-space:shown';
 
+export const CH_SESSION_BRANCH = 'lingxi:session:branch';
 export const CH_SESSION_HANDOFF = 'lingxi:session:handoff';
 export const CH_SESSION_HANDOFF_CANCEL = 'lingxi:session:handoff:cancel';
 export const CH_COMPOSER_DRAFT_READ = 'lingxi:composer-draft:read';

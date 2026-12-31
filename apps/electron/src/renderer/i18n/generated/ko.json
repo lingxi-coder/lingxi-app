@@ -2781,6 +2781,7 @@
   "desktop_stage_review_result": "결과 검토",
   "desktop_stage_sent_goal": "목표로 전송됨",
   "desktop_stage_copy_message": "메시지 복사",
+  "chat_response_branch": "새 채팅으로 분기",
   "desktop_stage_copy_failed": "복사 실패",
   "desktop_stage_images": "첨부 이미지",
   "desktop_stage_image": "첨부 이미지 %1$d",

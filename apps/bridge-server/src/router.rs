@@ -521,6 +521,14 @@ pub trait CommandRouter: Send + Sync + 'static {
         Err("session metadata is unavailable".into())
     }
 
+    /// Publish a sibling through a selected assistant reply without remounting this runtime.
+    async fn session_branch(
+        &self,
+        _request: Utf16JsonProjection,
+    ) -> Result<Utf16JsonProjection, String> {
+        Err("session_branch is unavailable".into())
+    }
+
     async fn restore_workspace_controls(
         &self,
         _request: Utf16JsonProjection,
@@ -758,6 +766,93 @@ fn provider_model_catalog_from_listings(
         .iter()
         .map(lower_provider_model_catalog_entry)
         .collect()
+}
+
+// Live replies identify their persisted block. Replay coalesces consecutive
+// assistant blocks sharing message.id and uses the first row's UUID if that
+// inner ID is not a UUID. Resolve either identity against the captured chain.
+fn branch_reply_end(
+    messages: &[session::jsonl::JsonlMessage],
+    source: uuid::Uuid,
+    reply: uuid::Uuid,
+) -> Result<usize, String> {
+    use crate::boot::history_page::{assistant_group, owns_row};
+    let id = reply.to_string();
+    let mut matches = messages.iter().enumerate().filter(|(_, row)| {
+        row.uuid == id
+            || (row.message_type == "assistant" && row.message.string_at("/id") == Some(&id))
+    });
+    let (mut end, row) = matches
+        .next()
+        .ok_or("fork: selected reply is unavailable")?;
+    if row.message_type != "assistant" || row.is_sidechain || !owns_row(row, source) {
+        return Err("fork: expected an assistant reply in the active session".into());
+    }
+    // An explicit outer UUID remains a precise cut when replay would have
+    // identified this group by a different (valid) inner UUID.
+    if let Some(group) = assistant_group(row)
+        .filter(|(_, inner, _)| inner == &id || uuid::Uuid::parse_str(inner).is_err())
+    {
+        while let Some(next) = messages.get(end + 1) {
+            if next.is_sidechain || assistant_group(next).as_ref() != Some(&group) {
+                break;
+            }
+            end += 1;
+        }
+    }
+    if matches.any(|(index, _)| index > end) {
+        return Err("fork: selected reply is ambiguous".into());
+    }
+    Ok(end)
+}
+
+// The branch renderer also inherits sidecars directly from its source bytes.
+// Bound those at the selected reply, preserving only selected ancestors that
+// were physically written after their child. Never re-encode transcript rows.
+fn branch_reply_source<'a>(
+    content: &'a str,
+    selected: &[session::jsonl::JsonlMessage],
+) -> Result<std::borrow::Cow<'a, str>, String> {
+    let tip = selected.last().ok_or("fork: missing reply")?;
+    let ids: std::collections::HashSet<_> = selected.iter().map(|row| row.uuid.as_str()).collect();
+    let mut late_ancestors = Vec::new();
+    let mut end = content.len();
+    for line in content.split_inclusive('\n').rev() {
+        let boundary = end;
+        end -= line.len();
+        if !session::jsonl::reader::may_contain_record_kind(line, &["uuid"]) {
+            continue;
+        }
+        let row =
+            Utf16JsonProjection::parse(line).map_err(|_| "fork: invalid transcript record")?;
+        if !row
+            .string_at("/type")
+            .is_some_and(session::jsonl::is_transcript_message_type)
+            || row
+                .get_property("isSidechain")
+                .and_then(|value| value.as_bool())
+                == Some(true)
+        {
+            continue;
+        }
+        let Some(uuid) = row.string_at("/uuid").filter(|id| ids.contains(id)) else {
+            continue;
+        };
+        if uuid == tip.uuid {
+            if row.string_at("/type") != Some("assistant")
+                || row.string_at("/sessionId") != Some(&tip.session_id)
+            {
+                return Err("fork: selected reply does not match the captured source".into());
+            }
+            let mut bounded = std::borrow::Cow::Borrowed(&content[..boundary]);
+            for ancestor in late_ancestors.into_iter().rev() {
+                bounded.to_mut().push_str(ancestor);
+            }
+            return Ok(bounded);
+        }
+        late_ancestors.push(line);
+    }
+    Err("fork: selected reply is missing from the captured source".into())
 }
 
 /// The production [`CommandRouter`]: wraps the real engine handles and lowers
@@ -1219,20 +1314,48 @@ impl EngineCommandRouter {
         after_capture: impl FnOnce() + Send,
         after_snapshot: impl FnOnce() + Send,
     ) -> Result<uuid::Uuid, String> {
+        self.publish_session_branch(source_id, target_mode, None, after_capture, after_snapshot)
+            .await
+            .map(|(id, _)| id)
+    }
+
+    async fn publish_session_branch(
+        &self,
+        source_id: uuid::Uuid,
+        target_mode: ConversationMode,
+        through_reply: Option<uuid::Uuid>,
+        after_capture: impl FnOnce() + Send,
+        after_snapshot: impl FnOnce() + Send,
+    ) -> Result<(uuid::Uuid, PathBuf), String> {
         if self.is_turn_active() {
             return Err("cannot fork a session while a turn is in flight".into());
         }
-        let slot = self
-            .pending_fork_capacity
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| "fork: too many pending fork targets")?;
+        // Desktop opens the published path on a separate connection. Only a
+        // whole-session ForkSession needs an in-process first-resume receipt.
+        let slot = if through_reply.is_some() {
+            None
+        } else {
+            Some(
+                self.pending_fork_capacity
+                    .clone()
+                    .try_acquire_owned()
+                    .map_err(|_| "fork: too many pending fork targets")?,
+            )
+        };
         let store = self
             .session_store
             .as_ref()
             .ok_or("fork: persisted session store is unavailable")?;
         let cwd = store.current_cwd();
         let current = self.handle.current_session_id().await.as_uuid();
+        if through_reply.is_some() {
+            if source_id != current {
+                return Err("session_branch requires the active session".into());
+            }
+            if self.handle.conversation_mode().await.mode != target_mode {
+                return Err("session_mode_mismatch: expected mode differs from the runtime".into());
+            }
+        }
         let active_writer = if source_id == current {
             Some(
                 store
@@ -1352,8 +1475,15 @@ impl EngineCommandRouter {
             .claim_session_id(&target_id.to_string(), std::process::id())
             .map_err(|error| format!("fork: target writer claim failed: {error}"))?
             .into_shared();
-        let (messages, _) =
+        let (mut messages, _) =
             session::jsonl::build_conversation_chain(&loaded, &source_id.to_string());
+        let branch_content = if let Some(reply) = through_reply {
+            let end = branch_reply_end(&messages, source_id, reply)?;
+            messages.truncate(end + 1);
+            branch_reply_source(&content, &messages)?
+        } else {
+            std::borrow::Cow::Borrowed(content.as_str())
+        };
         let recovery = harness_runtime::desktop::session_state::capture_branch_recovery(
             &store.lingxi_home,
             source_id,
@@ -1377,7 +1507,7 @@ impl EngineCommandRouter {
                 target_cwd: &cwd,
                 source_session_id: source_id,
                 target_session_id: target_id,
-                source_content: &content,
+                source_content: &branch_content,
                 messages: &messages,
                 custom_title: None,
                 mode: Some(target_mode),
@@ -1387,6 +1517,10 @@ impl EngineCommandRouter {
         .await
         .map_err(|error| format!("fork: {error}"))?;
         let target_id = result.result.new_session_id;
+        let path = result.authority.path();
+        let Some(slot) = slot else {
+            return Ok((target_id, path));
+        };
         let target_source = Arc::new(PendingForkSource {
             identity: result.authority.pinned_resume_source(String::new()),
             content_len: result.content.len(),
@@ -1407,7 +1541,7 @@ impl EngineCommandRouter {
                 ));
             }
         }
-        Ok(target_id)
+        Ok((target_id, path))
     }
 
     async fn emit_resumed_session(
@@ -2135,6 +2269,44 @@ impl CommandRouter for EngineCommandRouter {
             return;
         }
         self.route(command, sink).await;
+    }
+
+    async fn session_branch(
+        &self,
+        request: Utf16JsonProjection,
+    ) -> Result<Utf16JsonProjection, String> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Branch {
+            session_id: uuid::Uuid,
+            message_uuid: uuid::Uuid,
+            mode: ConversationMode,
+        }
+        let json = request
+            .to_json_string()
+            .map_err(|_| "invalid session_branch request")?;
+        let branch: Branch =
+            serde_json::from_str(&json).map_err(|_| "invalid session_branch request")?;
+        let (target, path) = self
+            .publish_session_branch(
+                branch.session_id,
+                branch.mode,
+                Some(branch.message_uuid),
+                || {},
+                || {},
+            )
+            .await?;
+        let path = path
+            .to_str()
+            .ok_or("session_branch requires a UTF-8 transcript path")?;
+        Utf16JsonProjection::from_serde_value(&serde_json::json!({
+            "session_id": target,
+            "source_session_id": branch.session_id,
+            "message_uuid": branch.message_uuid,
+            "mode": branch.mode,
+            "transcript_path": path,
+        }))
+        .map_err(|_| "invalid session_branch response".into())
     }
 
     async fn resume_selected_session(

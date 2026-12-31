@@ -34,7 +34,7 @@ export type {
 } from '@lingxi/electron/renderer/model/runItem';
 
 export { toolImages, isImageInspectionTool, toolGroupSummary } from '@lingxi/electron/renderer/model/toolGrouping';
-export { transcriptRows } from '@lingxi/electron/renderer/components/transcriptRows';
+export { finalAssistantIds, transcriptRows } from '@lingxi/electron/renderer/components/transcriptRows';
 export type { TranscriptRow, TranscriptToolGroup } from '@lingxi/electron/renderer/components/transcriptRows';
 
 export {

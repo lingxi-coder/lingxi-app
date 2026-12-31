@@ -318,6 +318,7 @@ export function useBridge(): UseBridge {
   const runtimeStatesRef = useRef(runtimeStates);
   runtimeStatesRef.current = runtimeStates;
   const [handoffPending, setHandoffPending] = useState(false);
+  const branchOperation = useRef<number>();
   const handoffRef = useRef<{ requestId: string; sourceId: string; target: ConversationSpace; projectId: string | null; failed: boolean } | null>(null);
   const [handoffRetrySource, setHandoffRetrySource] = useState<string | null>(null);
   const [linkDraft, setLinkDraft] = useState<{ sessionId: string; text: string; requestId: string } | null>(null);
@@ -2867,6 +2868,22 @@ export function useBridge(): UseBridge {
     }
     return false;
   }, [applyBootstrap, beginNavigationOperation, bootstrap, capture, host, isCurrentNavigationOperation, patchBootstrap]);
+  const branchSession = useCallback(async (sourceId: string, messageUuid: string) => {
+    if (!host || activeSessionIdRef.current !== sourceId || sessionLoadingRef.current || handoffPending
+      || branchOperation.current === navigationOperationRef.current || turnActiveRefs.current.get(sourceId)) return;
+    const operation = beginNavigationOperation();
+    branchOperation.current = operation;
+    setError(null);
+    try {
+      const snapshot = await host.branchSession(sourceId, messageUuid);
+      if (snapshot && isCurrentNavigationOperation(operation)) applyBootstrap(snapshot);
+    } catch (cause) {
+      if (isCurrentNavigationOperation(operation) && activeSessionIdRef.current === sourceId) capture(cause);
+    } finally {
+      if (branchOperation.current === operation) branchOperation.current = undefined;
+    }
+  }, [applyBootstrap, beginNavigationOperation, capture, handoffPending, host, isCurrentNavigationOperation]);
+
   const prepareSessionHandoff = useCallback(async (targetProjectId?: string | null) => {
     const sourceId = activeSessionIdRef.current;
     const snapshot = bootstrapRef.current;
@@ -3551,6 +3568,7 @@ export function useBridge(): UseBridge {
     newSession,
     resumeSession,
     switchConversationSpace,
+    branchSession,
     handoffPending, handoffRetryAvailable: handoffRetrySource !== null && handoffRetrySource === activeSessionId, prepareSessionHandoff, cancelSessionHandoff, openHandoffSource,
     setModel,
     setReasoningSelection,

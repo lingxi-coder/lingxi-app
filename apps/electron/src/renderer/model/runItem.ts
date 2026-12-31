@@ -98,6 +98,9 @@ export interface NarrationRunItem {
   readonly sentAt?: number;
   /** Local prompt awaiting a turn boundary; absent on restored history. */
   readonly delivery?: 'pending' | 'failed';
+  /** A user follow-up incorporated into the current turn, not a new reply boundary. */
+  readonly midTurn?: boolean;
+  readonly interrupted?: boolean;
   /**
    * True when this assistant message was streamed in the current renderer.
    * Stable across `message_complete`, so a reply does not collapse and move the

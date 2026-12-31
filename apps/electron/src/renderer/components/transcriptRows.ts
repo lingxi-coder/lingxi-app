@@ -17,6 +17,29 @@ export interface TranscriptSkillInstructions extends Omit<NarrationRunItem, 'typ
 
 export type TranscriptRow = Exclude<RunItem, ToolRunItem> | TranscriptToolGroup | TranscriptSkillInstructions;
 
+/** Resolve replies before windowing or grouping hides turn footers and completed thoughts.
+ * A message can finish before the turn does, with more tools or reasoning still to come. */
+export function finalAssistantIds(items: readonly RunItem[], running: boolean): ReadonlySet<string> {
+  const replies = new Set<string>();
+  let candidate: string | undefined;
+  const finish = () => {
+    if (candidate !== undefined) replies.add(candidate);
+    candidate = undefined;
+  };
+  for (const item of items) {
+    if (item.type === 'tool' || item.type === 'thinking'
+      || (item.type === 'narration' && (item.skillName || item.midTurn || item.interrupted))) {
+      candidate = undefined;
+    } else if (item.type === 'meta' || (item.type === 'narration' && (item.role === 'user' || item.loopWakeupStreak !== undefined))) {
+      finish();
+    } else if (item.type === 'narration' && item.role === 'assistant' && !item.tone && !item.notice) {
+      candidate = item.id;
+    }
+  }
+  if (!running) finish();
+  return replies;
+}
+
 /** Adjacent, related tools share a group; prose and deliverables retain their place. */
 export function transcriptRows(items: readonly RunItem[], running: boolean, hasPendingActivity = false, includeThinking = false): TranscriptRow[] {
   const rows: TranscriptRow[] = [];

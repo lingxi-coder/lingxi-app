@@ -128,6 +128,55 @@ fn transcript_count(path: &Path) -> usize {
         .sum()
 }
 
+#[test]
+fn fork_source_reply_bounds_sidecars_but_retains_late_ancestors_verbatim() {
+    let source = uuid::Uuid::new_v4();
+    let user = uuid::Uuid::new_v4();
+    let reply = uuid::Uuid::new_v4();
+    let parent = serde_json::json!({"type":"user","uuid":user,"parentUuid":null,
+        "sessionId":source,"message":{"role":"user","content":"first"}});
+    let tip = serde_json::json!({"type":"assistant","uuid":reply,"parentUuid":user,
+        "sessionId":source,"message":{"role":"assistant","content":"selected"}});
+    let chain = [
+        serde_json::from_value(parent.clone()).unwrap(),
+        serde_json::from_value(tip.clone()).unwrap(),
+    ];
+    let late = serde_json::json!({"type":"memory-mode","sessionId":source,"mode":"later"});
+    let raw = format!("{tip}\n{late}\n{parent}\n");
+    assert_eq!(
+        super::branch_reply_source(&raw, &chain).unwrap(),
+        format!("{tip}\n{parent}\n")
+    );
+    assert!(super::branch_reply_source(&format!("{parent}\n"), &chain).is_err());
+}
+
+#[test]
+fn fork_source_reply_cut_matches_replayed_blocks_without_crossing_turns_or_owners() {
+    let source = uuid::Uuid::new_v4();
+    let row = |id: uuid::Uuid, group: &str| -> session::JsonlMessage {
+        serde_json::from_value(serde_json::json!({
+            "type":"assistant","uuid":id,"sessionId":source,"parentUuid":null,
+            "message":{"role":"assistant","id":group,"content":"part"}
+        }))
+        .unwrap()
+    };
+    let first = uuid::Uuid::new_v4();
+    let second = uuid::Uuid::new_v4();
+    let reply = uuid::Uuid::new_v4();
+    let group = reply.to_string();
+    let mut rows = vec![row(first, &group), row(second, &group)];
+    assert_eq!(super::branch_reply_end(&rows, source, first), Ok(0));
+    assert_eq!(super::branch_reply_end(&rows, source, reply), Ok(1));
+    assert!(super::branch_reply_end(&rows, uuid::Uuid::new_v4(), first).is_err());
+    rows.push(row(uuid::Uuid::new_v4(), "another-response"));
+    rows.push(row(uuid::Uuid::new_v4(), &group));
+    assert!(super::branch_reply_end(&rows, source, reply).is_err());
+    let mut rows = [row(first, "provider-id"), row(second, "provider-id")];
+    assert_eq!(super::branch_reply_end(&rows, source, first), Ok(1));
+    rows[0].is_sidechain = true;
+    assert!(super::branch_reply_end(&rows, source, first).is_err());
+}
+
 #[tokio::test]
 async fn fork_source_rejects_ambiguous_uuid_in_public_command() {
     let fixture = Fixture::new(ConversationMode::Code);

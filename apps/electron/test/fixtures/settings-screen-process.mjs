@@ -17,10 +17,10 @@ export async function runSettingsFixture(app, main) {
   }
 }
 
-// On macOS the native process can stay alive long after Electron emits quit.
+// On macOS and Windows, native teardown can outlast Electron's quit event.
 // A helper can also outlive the main process and hold the stdout pipe open.
 export async function runSettingsScreenProcess(executable, args, {
-  cwd, env, scenario, timeoutMs = 60_000, shutdownMs = process.platform === 'darwin' ? 8000 : 1500,
+  cwd, env, scenario, timeoutMs = 60_000, shutdownMs = ['darwin', 'win32'].includes(process.platform) ? 8000 : 1500,
 }) {
   const group = process.platform !== 'win32';
   const child = spawn(executable, args, { cwd, env, detached: group, stdio: ['ignore', 'pipe', 'pipe'] });

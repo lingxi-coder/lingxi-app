@@ -124,15 +124,16 @@ async function main() {
     const focusRestored = await run(`!document.querySelector('.image-viewer') && document.activeElement.matches('#portrait .image-preview-trigger')`);
     const backgroundScrollRestored = await run(`document.body.style.overflow !== 'hidden'`);
     // A hidden window can take several frames to publish a native resize.
-    // Remember the real desktop width in case the host display clamps it.
-    const desktopWidth = await run('window.innerWidth');
     window.setContentSize(375, 812);
     await waitForFixture(wc, 'Math.abs(window.innerWidth - 375) <= 1');
     await open('portrait'); const narrow = await inspect(); await screenshot('portrait-narrow');
     await run(`document.querySelector('.image-viewer-control[aria-label="Close preview (Esc)"]').click()`);
     const buttonClosed = await run(`!document.querySelector('.image-viewer')`);
     window.setContentSize(1440, 960);
-    await waitForFixture(wc, `window.innerWidth === ${desktopWidth}`);
+    // Xvfb can clamp the initial window differently from a later resize.
+    // Measure the restored desktop, which must be wider than the next target.
+    await waitForFixture(wc, 'window.innerWidth > 768');
+    const desktopWidth = await run('window.innerWidth');
     await open('landscape'); const landscape = await inspect(); await screenshot('landscape-desktop');
     await key('1');
     await waitForFixture(wc, `document.querySelector('.image-viewer-percentage').textContent === '100%'`);

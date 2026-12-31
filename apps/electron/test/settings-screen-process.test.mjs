@@ -57,8 +57,8 @@ test('reads the complete UTF-8 result across pipe writes before a clean exit', a
   assert.deepEqual(result, { title: '设置', details: 'x'.repeat(100000) });
 });
 
-test('macOS allows native exit to take longer than the inherited pipe grace period', {
-  skip: process.platform !== 'darwin',
+test('macOS and Windows allow native exit to take longer than the inherited pipe grace period', {
+  skip: !['darwin', 'win32'].includes(process.platform),
 }, async () => {
   const { pid } = await run(`${success} setTimeout(() => {}, 1800);`);
   assert.ok(pid > 0);

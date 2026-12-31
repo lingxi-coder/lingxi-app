@@ -448,7 +448,7 @@ export function SessionRow({ projectPath, session, active, pinned, opening, stat
         tabIndex={roving ? (roving.tabStop ? 0 : -1) : undefined}
         aria-current={active ? 'page' : undefined}
         title={pinnedSection ? `${title}\n${projectPath}` : title}
-        aria-label={`${title}, ${sessionMetadata}${needsInput ? `, ${tr('desktop_chat_needs_input')}` : ''}`}
+        aria-label={`${title}, ${sessionMetadata}${needsInput ? `, ${tr('desktop_ui_needs_input')}` : ''}`}
         data-session-project-path={projectPath}
         style={{
           width: '100%', minHeight: 34, display: 'flex', alignItems: 'center', gap: pinnedSection ? 5 : 10,
@@ -460,16 +460,16 @@ export function SessionRow({ projectPath, session, active, pinned, opening, stat
         }}
       >
         {pinnedSection && <Icon name="chat" size={15} stroke={1.7} />}
-        <span style={{ display: 'flex', alignItems: 'center', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+        <span style={{ display: 'flex', flex: 1, alignItems: 'center', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
           <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{title}</span>
-          {needsInput && <NeedsInputBadge />}
-          {opening
+          {opening && !needsInput
             ? <SidebarSessionProgress label={tr('desktop_chat_opening_session')} />
             // A session ERROR shows as a ringed mark at this row's trailing edge
             // instead (below), so it is not repeated inline here.
             : attention?.kind === 'running' ? <SidebarSessionProgress label={tr('desktop_apps_running')} />
             : !needsInput && attention && (pinnedSection || attention.kind !== 'error') ? <span aria-label={attention.label} title={attention.label} style={{ flexShrink: 0, width: 6, height: 6, marginLeft: 7, borderRadius: 99, background: attention.color }} /> : null}
         </span>
+        {needsInput && <NeedsInputBadge />}
         <span className="sidebar-session-metadata" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: active ? t.text3OnActive : t.text4, fontSize: 'var(--ui-caption-size)', fontWeight: 400 }}>
           {sessionMetadata}
         </span>
@@ -890,14 +890,16 @@ export function BetaSidebar({ bridge, onOpenSettings, scheduled = false, onOpenS
     const unread = projectReads.rows.get(key);
     return { unread, toggle: () => { void projectReads.toggle(key, unread); } };
   };
+  const needsInput = (sessionId: string) => sessionNeedsInput(bridge.sessionRuntimeStatus(sessionId));
+  const collapsedRows = (rows: SidebarSession[]) => rows.filter(({ session }, index) =>
+    index < COLLAPSED_SESSION_COUNT || !!unreadRow(session) || needsInput(session.uuid));
   const visibleRows = (group: string) => {
     const rows = sessionGroups.get(group) ?? [];
     if (normalizedSearch) {
       if (group !== globalGroup && matchesSearch(basename(group))) return rows;
       return rows.filter(({ session }) => matchesSearch(session.title || tr('remote_untitled')));
     }
-    return showAllSessions[group] ? rows : rows.filter(({ session }, index) =>
-      index < COLLAPSED_SESSION_COUNT || !!unreadRow(session));
+    return showAllSessions[group] ? rows : collapsedRows(rows);
   };
   const visibleProjects = normalizedSearch
     ? projects.filter(path => matchesSearch(basename(path)) || visibleRows(path).length > 0)
@@ -922,9 +924,11 @@ export function BetaSidebar({ bridge, onOpenSettings, scheduled = false, onOpenS
     }
   };
   const renderSessions = (group: string) => {
-    const count = sessionGroups.get(group)?.length ?? 0;
+    const rows = sessionGroups.get(group) ?? [];
+    const visible = visibleRows(group);
+    const hiddenCount = rows.length - (showAllSessions[group] ? collapsedRows(rows) : visible).length;
     return <>
-      {visibleRows(group).map(({ projectPath, session }, sortableIndex) => {
+      {visible.map(({ projectPath, session }, sortableIndex) => {
         const key = `${projectPath}\0${session.uuid}`;
         const pinned = pinnedKeys.has(key);
         const title = session.title || tr('desktop_chat_untitled_chat');
@@ -943,10 +947,10 @@ export function BetaSidebar({ bridge, onOpenSettings, scheduled = false, onOpenS
             sortGroup={group} sortableIndex={sortableIndex} />
         );
       })}
-      {!normalizedSearch && count > COLLAPSED_SESSION_COUNT && (
+      {!normalizedSearch && hiddenCount > 0 && (
         <button type="button" onClick={() => setShowAllSessions(current => ({ ...current, [group]: !current[group] }))}
           style={{ minHeight: 32, marginLeft: 30, padding: '5px 8px', border: 0, borderRadius: 7, background: 'transparent', color: t.text4, cursor: 'pointer', fontSize: 11.5 }}>
-          {showAllSessions[group] ? tr('chat_tool_show_less') : tr('desktop_chat_show_more', count - COLLAPSED_SESSION_COUNT)}
+          {showAllSessions[group] ? tr('chat_tool_show_less') : tr('desktop_chat_show_more', hiddenCount)}
         </button>
       )}
     </>;
@@ -1210,6 +1214,7 @@ export function BetaSidebar({ bridge, onOpenSettings, scheduled = false, onOpenS
                   >
                     <DesktopIcon name="folder" size={16} color={active ? t.text2 : t.text3} />
                     <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: 13, fontWeight: active ? 600 : 500 }}>{basename(projectPath)}</span>
+                    {!open && allSessions.some(({ session }) => needsInput(session.uuid)) && <NeedsInputBadge />}
                   </button>
                   <button
                     type="button"

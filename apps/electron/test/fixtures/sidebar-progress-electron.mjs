@@ -27,10 +27,24 @@ async function main() {
           centerOffset: rect.y + rect.height / 2 - row.y - row.height / 2,
           animation: getComputedStyle(bar.firstElementChild).animationName };
       }),
+      badge: (() => {
+        const badge = document.querySelector('.sidebar-session-row .session-needs-input');
+        const row = badge.closest('button');
+        const title = badge.previousElementSibling.firstElementChild;
+        return {
+          rightGap: row.getBoundingClientRect().right - badge.getBoundingClientRect().right,
+          truncated: title.scrollWidth > title.clientWidth,
+          accessible: row.getAttribute('aria-label').includes('Needs input'),
+        };
+      })(),
       pendingCount: [...document.querySelectorAll('[role="status"]')]
         .filter(status => status.textContent?.trim() === 'Needs input').length,
       errorCount: document.querySelectorAll('[aria-label="Session error"]').length,
     })`);
+    await run(`document.querySelector('.sidebar-project-row > button').click()`);
+    await wait(`!!document.querySelector('.sidebar-project-row .session-needs-input') && !document.querySelector('.sidebar-session-row .session-needs-input')`);
+    await run(`document.querySelector('.sidebar-project-row > button').click()`);
+    await wait(`!!document.querySelector('.sidebar-session-row .session-needs-input')`);
     writeFileSync(join(process.env.LINGXI_TEST_USER_DATA, 'sidebar-progress.png'), (await window.webContents.capturePage()).toPNG());
     await run(`document.querySelector('button[aria-label="Search chats"]').click()`);
     await wait(`Boolean(document.querySelector('input[aria-label="Search chats and projects"]'))`);
@@ -58,6 +72,8 @@ async function main() {
     await run('window.sidebarProgressFixture.finishOpen()');
     await wait(`!document.querySelector('[role=progressbar][aria-label="Opening session"]')`);
     result.settled = true;
+    await run('window.sidebarProgressFixture.respond()');
+    await wait(`!document.querySelector('.session-needs-input') && !!document.querySelector('button[title^="Waiting for input"] .sidebar-session-progress')`);
     process.stdout.write(`${JSON.stringify(result)}\n`);
   } finally { window.destroy(); app.quit(); }
 }

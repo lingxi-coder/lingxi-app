@@ -14,13 +14,15 @@ const sessions = [
   { uuid: 'pinned', title: 'Pinned agent' },
   { uuid: 'short', title: 'Short' },
   { uuid: 'long', title: 'A very long running session title that must truncate before its progress bar' },
-  { uuid: 'pending', title: 'Waiting for input' },
   { uuid: 'error', title: 'Session error' },
+  { uuid: 'ordinary', title: 'Ordinary session' },
+  { uuid: 'pending', title: 'Waiting for input with a title that must truncate before the badge' },
   { uuid: 'idle', title: 'Idle session' },
 ].map((session) => ({ ...session, mode: 'code' as const, path: `/fixture/${session.uuid}.jsonl` }));
 let finishOpen: (() => void) | undefined;
-Object.assign(window, { sidebarProgressFixture: { finishOpen: () => finishOpen?.() } });
+let pending = true;
 const bridge = {
+  activeSession: { projectId: '/fixture', projectPath: '/fixture', sessionId: 'short' },
   bootstrap: {
     settings: { projects: ['/fixture'], pinnedSessions: [{ projectPath: '/fixture', sessionId: 'pinned', title: 'Pinned agent' }], activeProject: '/fixture' },
     conversationSpaces: fixtureConversationSpaces({
@@ -31,10 +33,17 @@ const bridge = {
   },
   sessionRuntimeStatus: (id: string) => ({
     connection: { status: id === 'error' ? 'error' : 'connected' },
-    turnActive: id === 'short', backgroundAgentsRunning: id === 'long' || id === 'pinned',
-    pendingInteractions: id === 'pending' ? 1 : 0,
+    turnActive: id === 'short' || id === 'pending', backgroundAgentsRunning: id === 'long' || id === 'pinned',
+    pendingInteractions: pending && id === 'pending' ? 1 : 0,
   }),
   openSession: () => new Promise<void>(resolve => { finishOpen = resolve; }),
   listProjectSessions: async () => ({ sessions: [] }),
 } as unknown as UseBridge;
-createRoot(document.getElementById('root')!).render(<Theme.Provider value={tokens(false)}><div className="desktop-shell" style={{ display: 'flex', height: '100vh' }}><BetaSidebar bridge={bridge} onOpenSettings={() => {}} /><main style={{ padding: 32 }}>Isolated sidebar progress fixture</main></div></Theme.Provider>);
+const root = createRoot(document.getElementById('root')!);
+const render = () => root.render(<Theme.Provider value={tokens(false)}><div className="desktop-shell" style={{ display: 'flex', height: '100vh' }}><BetaSidebar bridge={bridge} onOpenSettings={() => {}} /><main style={{ padding: 32 }}>Isolated sidebar progress fixture</main></div></Theme.Provider>);
+
+Object.assign(window, { sidebarProgressFixture: {
+  finishOpen: () => finishOpen?.(),
+  respond: () => { pending = false; render(); },
+} });
+render();

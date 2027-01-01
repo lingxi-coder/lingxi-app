@@ -972,7 +972,7 @@ scenario('the Bots action opens the friendship\'s Bots over the chat: Teams card
   assert.equal(opener().props['aria-expanded'], true);
   const text = textOf(panel());
   for (const expected of ['Shared Bots', 'Bob Helper', 'Answers about trips', 'Maintainer: Bob', 'Ready', 'Message Bot',
-    'A Bot runs on its maintainer’s Desktop. The maintainer can read every conversation with it.', 'To share one of your Bots with this friend, open LingXi Desktop.']) assert.ok(text.includes(expected), expected);
+    'The Bot runs on its maintainer’s device. The maintainer can read all conversations with it.', 'To share a Bot, select it in the mobile or desktop app, enter a shared role and confirm access.']) assert.ok(text.includes(expected), expected);
   for (const absent of ['Daily requests', 'All current and future members', 'Find Bots in the market', 'Team Bots', 'Publish a Desktop Bot', 'Stop sharing', 'Pause']) assert.ok(!text.includes(absent), absent);
   assert.equal(teams.commands.filter(command => command.action === 'listSharedBots').length, 1, 'the cards came from the chat\'s own workspace');
   await page.click(page.byLabel('Close').find(node => node.type === 'button')!);
@@ -983,7 +983,7 @@ scenario('with no Bots the panel says so, and a Bot list that could not be read 
   const { page, pair, teams } = await botsChat(context);
   await until(() => pair().getSnapshot().botsLoaded, 'the Bot cards');
   await page.click(page.oneByLabel('Shared Bots'));
-  assert.ok(page.text().includes('No Bots are shared in this chat yet.')); assert.ok(page.text().includes('A Bot runs on its maintainer’s Desktop.'), 'the note is always there');
+  assert.ok(page.text().includes('No Bots are shared in this chat yet.')); assert.ok(page.text().includes('The Bot runs on its maintainer’s device.'), 'the note is always there');
   await page.click(page.byLabel('Close').find(node => node.type === 'button')!);
   teams.messages = async () => { throw new Error('SERVICE_UNAVAILABLE'); };
   await page.during(() => pair().refreshBots());

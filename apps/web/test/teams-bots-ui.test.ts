@@ -340,14 +340,14 @@ scenario('A friendship\'s Bots are shared with the friend alone: no audience cho
   const { fake, workspace } = await open(context, { localBots: async () => [{ instanceId: 'local-fixture', name: 'Travel', description: '', model: 'Configured model' }], selectSharedFiles: async () => [], publishLocalBot: async input => { published.push(input); return { sharedBotId: input.sharedBotId, revision: input.expectedRevision + 1 }; } });
   fake.bots = [botCard({ maintainer: { uid: 'alice', generation: 1 }, state: 'paused', revision: 2 })]; await workspace.refreshBots(); await until(() => workspace.getSnapshot().bots[0]?.state === 'paused', 'the stopped Bot');
   const page = await mount(workspace, friendDirectory(workspace)); context.after(() => page.unmount());
-  assert.match(page.text(), /Share a Bot with Bob/); assert.match(page.text(), /A Bot runs on its maintainer’s Desktop\. The maintainer can read every conversation with it\./); assert.match(page.text(), /Sharing stopped/); assert.doesNotMatch(page.text(), /Paused/);
+  assert.match(page.text(), /Share a Bot with Bob/); assert.match(page.text(), /The Bot runs on its maintainer’s device\. The maintainer can read all conversations with it\./); assert.match(page.text(), /Sharing stopped/); assert.doesNotMatch(page.text(), /Paused/);
   assert.doesNotMatch(page.text(), /Daily requests|All current and future members|Find Bots|Team Bots|Pause\b/);
   await page.click(page.button('Load local Bots'));
   assert.equal(page.find(n => n.type === 'select').length, 1, 'only the choice of the local Bot: the audience is the friend');
   await page.type(page.find(n => n.type === 'select')[0], 'local-fixture'); await page.type(page.find(n => n.type === 'textarea')[0], 'Help with trips.');
   assert.deepEqual(page.find(n => n.type === 'input' && n.props.type === 'checkbox').map(n => textOf(n.parent)), ['Give this Bot a shared list'], 'no member checkboxes');
   await page.submit();
-  assert.match(page.text(), /Audience: Bob\./); assert.match(page.text(), /The maintainer can read every conversation with it\./); assert.doesNotMatch(page.text(), /every current and future team member/);
+  assert.match(page.text(), /Audience: Bob\./); assert.match(page.text(), /The maintainer can read all conversations with it\./); assert.doesNotMatch(page.text(), /every current and future team member/);
   await page.check(page.find(n => n.type === 'input' && n.props.type === 'checkbox').at(-1)); await page.click(page.button('Publish Bot'));
   assert.equal(published.length, 1); const value = published[0] as Record<string, unknown>;
   assert.deepEqual(value.usePolicy, { mode: 'all' }); assert.deepEqual(value.quotas, { team: 100, member: 20, bot: 100 });

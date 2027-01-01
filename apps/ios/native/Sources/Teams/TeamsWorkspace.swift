@@ -155,6 +155,15 @@ final class TeamsWorkspace {
     private(set) var messagingTeam: TeamSummary?
     /// The friendship this workspace is pinned to; `nil` for the Teams tab's workspace.
     private(set) var pair: PairTeam?
+    /// Pair memberships are deliberately absent from the normal team list.
+    /// The app workspace and the pinned chat share one verified card listener.
+    @ObservationIgnored weak var botFriends: FriendsWorkspace?
+    @ObservationIgnored private var backgroundBotPairs: [String: PersonalBotFriend] = [:]
+    var botFriendPairs: [String: PersonalBotFriend] {
+        guard started, let uid else { return [:] }
+        guard let botFriends else { return backgroundBotPairs }
+        return botFriends.uid == uid ? botFriends.botPairs : [:]
+    }
     /// Collapsed list sections of the selected team.
     private(set) var collapsed: Set<TeamsSection> = []
     /// The platform notice (`teams_disclosure`) is shown once per run, under the first conversation that loads.
@@ -1082,6 +1091,25 @@ final class TeamsWorkspace {
         }
         workspace.teams = list.teams
         workspace.listed = true
+        // Read only the explicitly enabled pairs, without opening a chat,
+        // draining an outbox or treating cached cards as host authority.
+        let pairs = Array(try PersonalBotTeamBindings.backgroundPairIDs(uid: uid))
+        for start in stride(from: 0, to: pairs.count, by: 30) {
+            try Task.checkCancellation()
+            guard FirebaseAccount.shared.connectOwner == owner, SafetyConsent.shared.termsAccepted else {
+                throw CancellationError()
+            }
+            let ids = Array(pairs[start..<min(start + 30, pairs.count)])
+            let query = workspace.db.collection("users").document(uid).collection("friends").whereField("teamId", in: ids)
+            guard let snapshot = try? await query.getDocuments(source: .server),
+                  !snapshot.metadata.isFromCache, !snapshot.metadata.hasPendingWrites else { continue }
+            let cards = snapshot.documents.compactMap {
+                FriendCard.parse(uid: $0.documentID, data: $0.data(), millis: TeamMessagingModel.milliseconds)
+            }
+            workspace.backgroundBotPairs.merge(FriendsLogic.botPairs(for: cards, owner: uid)) { first, _ in first }
+        }
+        try Task.checkCancellation()
+        guard FirebaseAccount.shared.connectOwner == owner, SafetyConsent.shared.termsAccepted else { throw CancellationError() }
         return workspace
     }
 
@@ -1090,6 +1118,7 @@ final class TeamsWorkspace {
     func personalBotCommand<T: Decodable>(uid: String, teamID: String, generation: Int, action: String,
                                            payload: [String: Any], commandID: String = UUID().uuidString,
                                            beforeSend: () throws -> Void = {}) async throws -> T {
+        if teamID.hasPrefix("f_"), action == "deleteSharedBot" { throw TeamMessageFailure(code: "PAIR_TEAM") }
         let life = lifecycle
         var body: [String: Any] = ["teamId": teamID, "generation": generation, "action": action]
         if action == "history" {
@@ -1114,13 +1143,32 @@ final class TeamsWorkspace {
         guard detail.team.id == team.id, detail.team.generation == team.generation else {
             throw TeamMessageFailure(code: "STALE_MEMBERSHIP")
         }
+        if team.id.hasPrefix("f_") {
+            let roster = Set(detail.members.map { TeamMemberRef(uid: $0.uid, generation: $0.generation) })
+            guard detail.team.kind == "pair", detail.team.memberCount == 2, detail.members.count == 2,
+                  botFriendPairs[team.id]?.matches(owner: uid, roster: roster) == true else {
+                throw TeamMessageFailure(code: "STALE_MEMBERSHIP")
+            }
+        }
         return detail.members
+    }
+
+    func hasBotMembership(uid: String, teamID: String, generation: Int) -> Bool {
+        guard started, self.uid == uid else { return false }
+        if teamID.hasPrefix("f_") {
+            guard let friend = botFriendPairs[teamID], friend.generation == generation else { return false }
+            if let pair {
+                return pair.team.id == teamID && pair.team.generation == generation && pair.friendUID == friend.uid &&
+                    messaging?.revoked != true && !FriendsLogic.chatEnded(actionError)
+            }
+            return true
+        }
+        return pair == nil && teams.contains { $0.id == teamID && $0.generation == generation }
     }
 
     private func requireBotMembership(uid: String, teamID: String, generation: Int, life: Int) throws {
         try Task.checkCancellation()
-        guard started, pair == nil, life == lifecycle, self.uid == uid,
-              teams.contains(where: { $0.id == teamID && $0.generation == generation }) else {
+        guard life == lifecycle, hasBotMembership(uid: uid, teamID: teamID, generation: generation) else {
             throw TeamMessageFailure(code: "STALE_MEMBERSHIP")
         }
     }

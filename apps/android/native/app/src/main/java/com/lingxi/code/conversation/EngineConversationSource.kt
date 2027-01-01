@@ -17,6 +17,7 @@ import com.lingxi.code.bindings.runtime.VisualizationHost
 import com.lingxi.code.bindings.android.AndroidNativeMediaHost
 import com.lingxi.code.bindings.client.PermissionResponseDto
 import com.lingxi.code.bindings.client.TurnRecoveryStateDto
+import com.lingxi.code.bots.BotMcpChanges
 import com.lingxi.code.model.EngineModelState
 import com.lingxi.code.model.EngineSessionState
 import com.lingxi.code.model.MCPServer
@@ -163,6 +164,7 @@ class EngineConversationSource internal constructor(
     private val pendingPriority: () -> String = { "later" },
     private val refreshAccountMedia: suspend () -> Unit = {},
     private val snapshotCapture: java.util.concurrent.atomic.AtomicReference<HeadlessSnapshotCapture?> = java.util.concurrent.atomic.AtomicReference(null),
+    private val admittedBotId: String? = null,
 ) : ConversationSource, SlashCommandConversationSource, BackgroundRetainableConversationSource, DurableTranscriptSource, NativePromptReceiptSource {
     private val closed = java.util.concurrent.atomic.AtomicBoolean(false)
     private val coldAuthoringRecovery = MutableStateFlow(ColdAuthoringRecoveryState.NotNeeded)
@@ -170,7 +172,8 @@ class EngineConversationSource internal constructor(
     private val authoringSelectionFence = AuthoringSelectionFence()
     private var coldAuthoringIntent: Pair<Context, com.lingxi.code.apps.AuthoringIntent>? = null
     override val coldAuthoringRecoveryState: StateFlow<ColdAuthoringRecoveryState> = coldAuthoringRecovery.asStateFlow()
-    override val turnAdmissionReady: Boolean get() = authoringSelectionFence.ready && pendingAuthoringAdmission?.ready != false &&
+    override val turnAdmissionReady: Boolean get() = !BotMcpChanges.blocksNewTurns(admittedBotId) &&
+        authoringSelectionFence.ready && pendingAuthoringAdmission?.ready != false &&
         (authoringSessionBoundary?.permits(activeSession.value?.sessionId) != false)
 
     private fun ownsTurnFiles(sessionId: String): Boolean = !closed.get() && turnAdmissionReady &&
@@ -1523,6 +1526,7 @@ class EngineConversationSource internal constructor(
                 queuedTurns = queuedTurns,
                 pendingPriority = { com.lingxi.code.settings.PendingMessages.read(appContext) },
                 snapshotCapture = snapshotCapture,
+                admittedBotId = projectAdmission.personalBotProjectId,
             )
             sourceReady.complete(source)
             projectAdmission.recovery?.let { source.recoverAuthoringAfterNativeResume(context.applicationContext, it) }

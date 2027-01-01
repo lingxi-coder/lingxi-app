@@ -123,14 +123,21 @@ internal fun teamRunner(
         binding = binding,
         authorized = ::current,
         send = { action, payload, id ->
-            api.command(binding.teamId, binding.generation, action, payload, id) {
-                // Refreshing the Firebase token can outlive the foreground or this grant.
-                val closing = action == "heartbeatDeployment" && !payload.optBoolean("ready") ||
-                    action == "completeTask" && payload.optString("outcome") == "failed"
-                if (!closing) check(current())
-                if ((action == "startTask" || action == "continueTask") && !polling()) {
-                    throw TeamMessageFailure("HOST_ADMISSION_CLOSED", 409)
+            try {
+                api.command(binding.teamId, binding.generation, action, payload, id) {
+                    // Refreshing the Firebase token can outlive the foreground or this grant.
+                    val closing = action == "heartbeatDeployment" && !payload.optBoolean("ready") ||
+                        action == "completeTask" && payload.optString("outcome") == "failed"
+                    if (!closing) check(current())
+                    if ((action == "startTask" || action == "continueTask") && !polling()) {
+                        throw TeamMessageFailure("HOST_ADMISSION_CLOSED", 409)
+                    }
                 }
+            } catch (failure: TeamMessageFailure) {
+                if (binding.friendUid != null && action == "heartbeatDeployment") {
+                    PersonalTeamBindings.get(app).friendHostDenied(binding, failure.code)
+                }
+                throw failure
             }
         },
         history = { conversation, before -> api.history(binding.teamId, binding.generation, conversation, before) },

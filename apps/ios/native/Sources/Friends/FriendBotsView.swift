@@ -2,9 +2,8 @@ import SwiftUI
 
 /// The Bots of a friendship (docs/FRIENDS-CLIENTS.md D21 to D23): the Teams Bot cards of the pair team, read by the friend chat's
 /// own pair-pinned `TeamsWorkspace` (`messaging.bots`), without the audience line, since a friendship has no audience to choose.
-/// Message opens the Bot DM; Stop sharing pauses the viewer's own Bot (`TeamMessagingModel.pause`). iOS cannot publish a Bot, so
-/// under the list there is only the note about who can read a Bot's chats and the hint where a Bot is shared from. The end of the
-/// friendship replaces the screen by `friends_chat_unavailable` and Back (D25).
+/// A local Bot can be shared only into the currently verified friendship.
+/// Ending it also dismisses the publication the viewer was reviewing.
 struct FriendBotsView: View {
     @Environment(FriendsWorkspace.self) private var friends
     @Environment(\.isWideLayout) private var wide
@@ -18,6 +17,7 @@ struct FriendBotsView: View {
 
     /// The Bot whose Stop sharing is waiting for its confirmation.
     @State private var stopping: TeamBotCard?
+    @State private var sharing: TeamSummary?
     @State private var listOf: TeamBotCard?
     /// The Bot whose auto-reply log is open, and the Bots the service said this person does not maintain after all: their entry is not offered again.
     @State private var triageOf: TeamBotCard?
@@ -37,8 +37,17 @@ struct FriendBotsView: View {
             }
 
             // An account change, or the end of the friendship, drops what the person was about to confirm.
-            .onChange(of: friends.authority) { _, _ in stopping = nil; listOf = nil; triageOf = nil; triageDenied = [] }
+            .onChange(of: friends.authority) { _, _ in clearSelection() }
+            .onChange(of: friends.chat(for: uid)?.teamID) { _, _ in clearSelection() }
             .accessibilityIdentifier("friends.bots")
+    }
+
+    private func clearSelection() {
+        sharing = nil
+        stopping = nil
+        listOf = nil
+        triageOf = nil
+        triageDenied = []
     }
 
     /// The panel, the wait for the chat's workspace, or the end of the friendship.
@@ -68,6 +77,16 @@ struct FriendBotsView: View {
         let offline = model?.offline ?? true
         let empty = bots.isEmpty && status == nil
         return List {
+            if let owner = workspace.uid, let pair = workspace.pair, pair.friendUID == uid {
+                Section {
+                    Button { sharing = pair.team } label: {
+                        Label("local_bot_friend_share", systemImage: "person.badge.plus")
+                    }
+                    .accessibilityIdentifier("friends.bots.share")
+                    .disabled(offline || workspace.messageBusy ||
+                        !workspace.hasBotMembership(uid: owner, teamID: chat.teamID, generation: chat.generation))
+                }
+            }
             Section {
                 if let status { TeamsNote(text: status, systemImage: "exclamationmark.triangle") }
                 ForEach(bots) { bot in
@@ -82,7 +101,10 @@ struct FriendBotsView: View {
                         onList: TeamSharedListRules.canOpen(bot, viewer: TeamMemberRef(uid: workspace.uid ?? "", generation: chat.generation)) && !offline ? { listOf = bot } : nil,
                         onTriageLog: TeamTriageRules.maintains(bot, viewer: TeamMemberRef(uid: workspace.uid ?? "", generation: chat.generation)) && bot.autoReply != nil && !triageDenied.contains(bot.sharedBotId) && !offline ? { triageOf = bot } : nil,
                         heldModel: TeamTriageRules.maintains(bot, viewer: TeamMemberRef(uid: workspace.uid ?? "", generation: chat.generation)) && !offline ? model : nil,
-                        onHeldChat: { onOpenBot($0) })
+                        onHeldChat: { onOpenBot($0) },
+                        onExample: { text in
+                            Task { if let id = await workspace.openBotDM(bot, example: text) { onOpenBot(id) } }
+                        })
                 }
                 if empty {
                     // What is empty, and what to do about it (U9): the hint is the body here, so it is not repeated below.
@@ -91,10 +113,9 @@ struct FriendBotsView: View {
                         .accessibilityIdentifier("friends.bots.none")
                 }
             }
-            // Under the list, always: a Bot runs on its owner's Desktop and its owner can read every chat with it (D21).
             Section {
                 TeamsNote(text: "friends_bots_note", systemImage: "eye")
-                if !empty { TeamsNote(text: "friends_bots_share_hint", systemImage: "desktopcomputer") }
+                if !empty { TeamsNote(text: "friends_bots_share_hint", systemImage: "person.2") }
             }
         }
         .listStyle(.insetGrouped)
@@ -114,6 +135,14 @@ struct FriendBotsView: View {
             if !workspace.actionError.isEmpty, workspace.actionError != model?.error {
                 TeamsBanner(kind: .error, title: LocalizedStringKey(TeamsErrors.key(workspace.actionError)), actionTitle: "common_close") { workspace.clearActionError() }
                     .accessibilityIdentifier("friends.bots.banner")
+            }
+        }
+        .sheet(item: $sharing, onDismiss: { workspace.messaging?.refreshBots() }) { team in
+            if let owner = workspace.uid, team.id == chat.teamID, team.generation == chat.generation,
+               owner == friends.uid, workspace.pair?.friendUID == uid {
+                CommunityTerms(onDecline: { sharing = nil }) {
+                    FriendBotPicker(team: team, uid: owner).environment(workspace)
+                }
             }
         }
         .sheet(item: $listOf) { bot in
@@ -145,7 +174,49 @@ struct FriendBotsView: View {
 
     /// D23 Stop sharing: the Teams `pauseSharedBot`, queued like any Bot command; the Bot cards refresh afterwards.
     private func stop(_ bot: TeamBotCard, in workspace: TeamsWorkspace) {
-        Task { await workspace.run { try await workspace.messaging?.pause(bot) } }
+        Task {
+            await workspace.run {
+                guard let owner = workspace.uid, let pair = workspace.pair, let model = workspace.messaging,
+                      pair.friendUID == uid else { throw TeamMessageFailure(code: "STALE_MEMBERSHIP") }
+                try await model.pause(bot)
+                try PersonalBotTeamBindings.stopFriendHost(uid: owner, team: pair.team, card: bot)
+            }
+        }
+    }
+}
+
+/// The picker needs the public name and project identity only, never chat history.
+private struct FriendBotPicker: View {
+    let team: TeamSummary
+    let uid: String
+    @Environment(ProjectStore.self) private var projects
+    @Environment(\.dismiss) private var dismiss
+
+    private var bots: [PersonalBotRow] {
+        projects.projects.compactMap { project -> PersonalBotRow? in
+            guard project.record.storageKind == .internal, let profile = project.record.personalBot else { return nil }
+            return PersonalBotRow(project: project, profile: profile, chats: [], statuses: [:], status: .idle)
+        }.sorted { $0.project.record.name.localizedStandardCompare($1.project.record.name) == .orderedAscending }
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                let choices = bots
+                if choices.isEmpty { Text("local_bot_empty_body") }
+                ForEach(choices) { bot in
+                    NavigationLink {
+                        PersonalBotTeamEditor(bot: bot, team: team, uid: uid)
+                            .id("\(team.id).\(uid).\(bot.id).\(bot.profile.revision)")
+                    } label: {
+                        Text(verbatim: bot.project.record.name)
+                    }
+                    .accessibilityIdentifier("friends.bots.share." + bot.id)
+                }
+            }
+            .navigationTitle("local_bot_friend_select")
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("common_close") { dismiss() } } }
+        }
     }
 }
 

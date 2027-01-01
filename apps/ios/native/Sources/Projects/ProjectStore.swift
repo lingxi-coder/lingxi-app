@@ -460,6 +460,19 @@ final class ProjectStore {
         }
     }
 
+    func upgradePersonalBot(expected: ProjectRecord, profile: PersonalBotProfile,
+                            marketFiles: PersonalBotMarketFiles) async throws -> ProjectSnapshot {
+        try Task.checkCancellation()
+        try marketFiles.authorization.check()
+        return try await withTaskCancellationHandler {
+            try await saveProject(.savePersonalBot, projectID: expected.id, message: String(localized: "local_bot_saving")) {
+                try $0.upgradePersonalBot(expected: expected, profile: profile, marketFiles: marketFiles)
+            }
+        } onCancel: {
+            marketFiles.authorization.revoke()
+        }
+    }
+
     func removePersonalBot(expected: ProjectRecord) async throws {
         _ = try await saveProject(.savePersonalBot, projectID: expected.id, message: String(localized: "local_bot_saving")) {
             try $0.removePersonalBot(expected: expected)

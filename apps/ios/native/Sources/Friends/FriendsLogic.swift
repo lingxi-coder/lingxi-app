@@ -323,6 +323,20 @@ enum FriendsLogic {
             members: members, friendUID: card.uid, handle: card.handle)
     }
 
+    /// Names, presence and last-message pointers do not participate in a Bot grant.
+    static func botPairs(for cards: [FriendCard], owner: String) -> [String: PersonalBotFriend] {
+        var pairs: [String: PersonalBotFriend] = [:]
+        var duplicates = Set<String>()
+        for card in cards where card.state == .friends && card.uid != owner && !card.uid.isEmpty {
+            guard let team = card.teamId, team.hasPrefix("f_"), let generation = card.generation, generation > 0 else { continue }
+            if pairs.updateValue(PersonalBotFriend(uid: card.uid, generation: generation), forKey: team) != nil {
+                duplicates.insert(team)
+            }
+        }
+        for id in duplicates { pairs.removeValue(forKey: id) }
+        return pairs
+    }
+
     // MARK: Team invitations (D26 to D30)
 
     private static let hourMs: Int64 = 3_600_000

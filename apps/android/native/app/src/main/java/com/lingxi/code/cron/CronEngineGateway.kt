@@ -134,8 +134,10 @@ internal class MobileCronEngineGateway(context: Context) : CronEngineGateway {
         scope: CronScope,
         taskId: String,
         scheduledAtMs: Long,
-    ): Boolean = withEngine(scope) {
-        it.acknowledgeCronOccurrence(taskId, scheduledAtMs.toULong())
+    ): Boolean = withEngine(scope) { handle ->
+        read {
+            handle.acknowledgeCronOccurrence(taskId, scheduledAtMs.toULong())
+        }
     }
 
     private suspend fun <T> withStore(
@@ -156,48 +158,31 @@ internal class MobileCronEngineGateway(context: Context) : CronEngineGateway {
 
     private suspend fun <T> withEngine(
         scope: CronScope,
-        block: suspend (MobileEngineHandle) -> T,
-    ): T {
-        val handle = HeadlessEngineFactory.build(appContext, scope)
-            ?: throw CronPermanentExecutionException(
-                com.lingxi.code.theme.LocaleWrapper.getString(appContext, R.string.cron_engine_unavailable),
-            )
-        return try {
-            block(handle)
-        } finally {
-            runCatching { handle.destroy() }
-        }
+        block: suspend CronEngineLifetime.(MobileEngineHandle) -> T,
+    ): T = HeadlessEngineFactory.withEngine(appContext, scope) { handle ->
+        block(handle ?: throw CronPermanentExecutionException(
+            com.lingxi.code.theme.LocaleWrapper.getString(appContext, R.string.cron_engine_unavailable),
+        ))
     }
 
-    private suspend fun <T> withOwnerAdmission(scope: CronScope, block: suspend (MobileCronAdmission) -> T): T {
+    private suspend fun <T> CronEngineLifetime.withOwnerAdmission(scope: CronScope, block: suspend (MobileCronAdmission) -> T): T {
         val adapter = AndroidCronOwnerAdmission(appContext, scope)
         adapter.prepare()
         val attempt = CronOwnerAdmissionAttempt(adapter::validateCandidate, adapter::persist)
-        var admission: MobileCronAdmission? = null
-        var barrierProven = false
-        return try {
-            val created = MobileCronAdmission(object : MobileCronOwnerAdmission {
-                override suspend fun beginOwner(candidate: CronOwnerCandidateDto): Boolean = attempt.begin(
-                    CronOwnerCandidate(candidate.sessionId, candidate.sessionTranscriptPath,
-                        candidate.sessionMode, candidate.sessionScopeKey),
-                )
-                override suspend fun confirmOwner(reservation: CronOwnerReservationDto): Boolean = attempt.confirm(
-                    CronOwnerIdentity(reservation.sessionId, reservation.sessionTranscriptPath,
-                        reservation.sessionMode, reservation.sessionScopeKey),
-                )
-            })
-            admission = created
-            block(created)
-        } finally {
-            kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
-                try {
-                    attempt.settleAfterCaller { admission?.cancelAndWait() }
-                    barrierProven = true
-                } finally {
-                    if (barrierProven) runCatching { admission?.destroy() }
-                }
-            }
-        }
+        val admission = MobileCronAdmission(object : MobileCronOwnerAdmission {
+            override suspend fun beginOwner(candidate: CronOwnerCandidateDto): Boolean = attempt.begin(
+                CronOwnerCandidate(candidate.sessionId, candidate.sessionTranscriptPath,
+                    candidate.sessionMode, candidate.sessionScopeKey),
+            )
+            override suspend fun confirmOwner(reservation: CronOwnerReservationDto): Boolean = attempt.confirm(
+                CronOwnerIdentity(reservation.sessionId, reservation.sessionTranscriptPath,
+                    reservation.sessionMode, reservation.sessionScopeKey),
+            )
+        })
+        return runAdmitted(
+            cancelAndWait = { attempt.settleAfterCaller { admission.cancelAndWait() } },
+            destroyAdmission = { admission.destroy() },
+        ) { block(admission) }
     }
 }
 

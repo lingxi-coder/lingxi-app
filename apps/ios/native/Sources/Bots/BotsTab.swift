@@ -6,7 +6,8 @@ struct PersonalBotActions {
     let newChat: @MainActor (ProjectSnapshot) -> Void
     let openChat: @MainActor (ProjectSnapshot, ProjectSessionSummary) -> Void
     let openProject: @MainActor (ProjectSnapshot) -> Void
-    var openSchedule: (@MainActor (ProjectSnapshot) -> Void)? = nil
+    var openSchedule: (@MainActor (ProjectSnapshot, String?) -> Void)? = nil
+    var loadSchedules: (@MainActor (String) async throws -> [CronTaskRecord])? = nil
     var localBotTurn: (@MainActor (String, String, String) async throws -> String)? = nil
     let presentation: SessionListPresentation
 }
@@ -284,10 +285,15 @@ private struct PersonalBotDetail: View {
                     }
                     .accessibilityIdentifier("bots.local.project")
                     if let openSchedule = actions.openSchedule {
-                        Button { openSchedule(bot.project) } label: {
+                        Button { openSchedule(bot.project, nil) } label: {
                             Label("local_bot_schedule", systemImage: "clock")
                         }
                         .accessibilityIdentifier("bots.local.schedule")
+                        if let loadSchedules = actions.loadSchedules {
+                            PersonalBotSchedules(projectID: bot.id, load: loadSchedules) {
+                                openSchedule(bot.project, $0)
+                            }
+                        }
                     }
                 }
             }
@@ -298,6 +304,11 @@ private struct PersonalBotDetail: View {
             }
             if let market = bot.profile.market {
                 PersonalBotMarketDetails(info: market)
+                if let api = LocalApps.market.botAPIURL {
+                    Section {
+                        BotMarketCopyAction(listing: market.listingId, version: nil, apiRoot: api, installed: bot.project.record)
+                    }
+                }
             }
             Section("local_bot_chats") {
                 if bot.chats.isEmpty { Text("remote_bot_no_chats").foregroundStyle(.secondary) }

@@ -55,6 +55,11 @@ final class FriendsWorkspace {
     private(set) var uid: String?
     /// The cards as the listener delivered them (names are the cards' own; `list` applies what D10 learned).
     private(set) var cards: [FriendCard] = []
+    /// Only server-confirmed, active friendships authorize a model turn.
+    /// The visible Friends list can still show its cached rows offline.
+    private(set) var botPairs: [String: PersonalBotFriend] = [:]
+    @ObservationIgnored private var botSnapshotVerified = false
+    @ObservationIgnored private var cardsWatchID = UUID()
     /// The first snapshot of the cards listener has arrived (D3). With metadata changes on, the SDK raises a saved copy only
     /// when it has documents or the device is offline, so an empty first snapshot is an answer too.
     private(set) var cardsLoaded = false
@@ -220,6 +225,7 @@ final class FriendsWorkspace {
         chat?.workspace.stop()
         chat = nil; chatUID = nil; readingUID = nil; chatDrafts = [:]; expecting = []
         cards = []; cardsLoaded = false; cardsFailed = false
+        botPairs = [:]; botSnapshotVerified = false
         blocks = []; blocksLoaded = false; blocksFailed = false
         offers = []; focusedOffer = nil; offersLoaded = false; offersFailed = false; offerBusy = []; offerFailures = [:]; offerAttempts = [:]
         profile = nil; profileLoading = false; profileError = ""
@@ -249,11 +255,20 @@ final class FriendsWorkspace {
         guard started, let uid else { return }
         let life = lifecycle
         if cardsListener == nil {
+            let watch = UUID()
+            cardsWatchID = watch
+            botPairs = [:]; botSnapshotVerified = false
             cardsListener = db.collection("users").document(uid).collection("friends")
                 .addSnapshotListener(includeMetadataChanges: true) { [weak self] snapshot, error in
                     let parsed = snapshot.map { Self.cards(in: $0) }
                     let failed = error != nil
-                    Task { @MainActor in self?.cardsChanged(life: life, cards: parsed, failed: failed) }
+                    let verified = snapshot.map { !$0.metadata.isFromCache && !$0.metadata.hasPendingWrites } == true
+                    let complete = parsed?.count == snapshot?.documents.count
+                    Task { @MainActor in
+                        guard let self, self.cardsWatchID == watch, self.started, life == self.lifecycle, self.uid == uid else { return }
+                        self.updateBotPairs(cards: parsed, uid: uid, verified: !failed && verified, complete: complete)
+                        self.cardsChanged(life: life, cards: parsed, failed: failed)
+                    }
                 }
         }
         if blocksListener == nil {
@@ -286,6 +301,22 @@ final class FriendsWorkspace {
 
     private nonisolated static func cards(in snapshot: QuerySnapshot) -> [FriendCard] {
         snapshot.documents.compactMap { FriendCard.parse(uid: $0.documentID, data: $0.data(), millis: TeamMessagingModel.milliseconds) }
+    }
+
+    private func updateBotPairs(cards: [FriendCard]?, uid: String, verified: Bool, complete: Bool) {
+        guard verified, let cards else {
+            botPairs = [:]; botSnapshotVerified = false
+            return
+        }
+        let next = FriendsLogic.botPairs(for: cards, owner: uid)
+        guard !botSnapshotVerified || next != botPairs else { return }
+        botPairs = next
+        botSnapshotVerified = false
+        guard complete else { return }
+        do {
+            try PersonalBotTeamBindings.reconcileFriends(uid: uid, friends: next)
+            botSnapshotVerified = true
+        } catch { /* A locked local directory must not authorize an absent pair. Retry on the next snapshot. */ }
     }
 
     private nonisolated static func blocks(in snapshot: QuerySnapshot) -> [FriendBlock] {
@@ -613,6 +644,7 @@ final class FriendsWorkspace {
         }
         retireChat()
         let workspace = TeamsWorkspace(pair: pair, auth: authOverride, db: dbOverride)
+        workspace.botFriends = self
         workspace.start()
         if let draft = chatDrafts[pair.team.id] { workspace.setDraft(draft, for: FriendsLogic.chatConversationID) }
         chat = Chat(uid: chatUID, teamID: pair.team.id, generation: pair.team.generation, workspace: workspace)

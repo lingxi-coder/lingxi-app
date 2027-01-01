@@ -8,9 +8,13 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.lingxi.code.R
+import com.lingxi.code.bots.BotMcpChanges
+import com.lingxi.code.bots.PersonalBotBusyException
+import com.lingxi.code.conversation.SessionHost
 import com.lingxi.code.model.SessionRow
 import com.lingxi.code.model.canonicalSessionId
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -113,6 +117,30 @@ class ProjectStore private constructor(
 
     suspend fun updatePersonalBot(expected: ProjectRecord, name: String, profile: PersonalBotProfile): ProjectSnapshot =
         mutatePersonalBot { repository.updatePersonalBot(expected, name, profile) }
+
+    internal suspend fun upgradePersonalBot(
+        expected: ProjectRecord, profile: PersonalBotProfile, files: ReviewedBotFiles,
+    ): ProjectSnapshot = withContext(Dispatchers.Main.immediate) {
+        if (SessionHost.botRemovalBlocked(expected.id)) throw PersonalBotBusyException()
+        BotMcpChanges.withMutation(expected.id) {
+            val context = kotlin.coroutines.coroutineContext
+            withScopeChange {
+                if (SessionHost.botRemovalBlocked(expected.id)) {
+                    return@withScopeChange Result.failure<ProjectSnapshot>(PersonalBotBusyException())
+                }
+                // Return a rejected swap only after the catalog has been revalidated.
+                // A busy Bot or stale review must not leave new sessions waiting for a scan.
+                BotMcpChanges.beginRemoval(expected.id)
+                try {
+                    mutatePersonalBot {
+                        runCatching {
+                            repository.upgradePersonalBot(expected, profile, files) { context.ensureActive() }
+                        }
+                    }
+                } finally { BotMcpChanges.finishRemoval(expected.id) }
+            }.getOrThrow()
+        }
+    }
 
     suspend fun removePersonalBot(expected: ProjectRecord) =
         mutatePersonalBot { repository.removePersonalBot(expected) }

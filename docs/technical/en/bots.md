@@ -12,7 +12,7 @@ You can also enter /create-bot in Chat or Code and describe the assistant you wa
 
 To control which skills the Bot can invoke automatically, allow all available skills or select specific ones. Leave the selection empty to disable automatic calls. You can still use slash commands yourself.
 
-Each Bot on this device has its own Code project. Open the Bot to start a conversation, resume one or schedule a task. Changes take effect when the engine starts again. Deleting the Bot removes its profile and saved instructions. The project, files and past conversations stay in Code. Check Scheduled Tasks separately for any tasks you want to stop.
+Each Bot on this device has its own Code project. Open the Bot to start or resume a conversation. Choose Scheduled Tasks to review and edit this Bot’s tasks, or create a new one. Changes take effect when the engine starts again. Deleting the Bot removes its profile and saved instructions. The project, files and past conversations stay in Code. Check Scheduled Tasks separately for any tasks you want to stop.
 
 Local Bots stay on this device and use your configured model providers. To use a Bot hosted on a paired computer, switch to Bots → Remote Controllers.
 
@@ -46,12 +46,14 @@ Review each included skill before allowing automatic use. No package skill is en
 
 A resource requirement names data you can provide. Enter read-only text in the Bot editor to let this local Bot and its scheduled tasks use it with your model provider. Leave it blank to withhold access, or clear it and save to revoke access at the next engine start. Prior messages are preserved. Each item accepts up to 16 KiB, with 64 KiB in total.
 
+To update an installed Bot, choose Check for updates on its details page. Review the skills, license and resource changes. If the roles differ, choose which one to keep. Confirm the permissions before applying the update. New and changed skills need approval for automatic use. Your project, chats, memory and model settings stay in place.
+
 <a id="audience"></a>
 
 ## Choose who uses the Bot
 
 - Your own second device: enable remote access for the personal Bot on the Mac and open it from a paired device.
-- To share with one friend, use Shared Bots in the friend chat on Desktop. The Bot runs on the maintainer’s Mac.
+- Open Shared Bots in a friend chat on mobile or Desktop. On your phone, choose a local Bot, enter a separate role, add up to three examples and confirm the daily limits. Your device handles the requests. Pause sharing to stop access. Removing the friendship ends the share.
 - For people using a hosted service, set its audience in Bot services. For someone who wants their own copy and model, share the Bot Market listing.
 
 - [View shared team Bots](teams.md#share-bot)
@@ -61,7 +63,7 @@ A resource requirement names data you can provide. Enter read-only text in the B
 
 ## Let Bots ask each other
 
-On a phone, open a local Bot and choose Delegate to another Bot. Select a second local Bot and review the task and both models. The receiving Bot answers first and the requesting Bot summarizes the result. You can cancel either step. The two calls use only their respective roles and the task text and response.
+On a phone, open a local Bot and choose Delegate to another Bot. Select a second local Bot and review the task and both models. The receiving Bot answers first and the requesting Bot summarizes the result. You can cancel either step. If the summary fails, retry just that step. Confirm each follow-up to include earlier questions and replies from this task. Summaries stay private. Closing the panel clears this temporary history.
 
 For team delegation, put both Bots in the same conversation. Publish the outgoing list and daily limit on the requesting Bot and allow that Bot on the receiving side. The requester must have access to both. A phone host can ask for a direct reply in the conversation or wait for a result before answering. Republish older hosts to enable waiting.
 

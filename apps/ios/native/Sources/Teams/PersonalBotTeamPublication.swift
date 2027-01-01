@@ -1,6 +1,18 @@
 import CryptoKit
 import Foundation
 
+/// A fresh friendship receives a new, server-reserved team ID. Neither the
+/// two names nor the users' IDs alone are sufficient to resume a publication.
+struct PersonalBotFriend: Equatable, Sendable {
+    let uid: String
+    let generation: Int
+
+    func matches(owner: String, roster: Set<TeamMemberRef>) -> Bool {
+        !uid.isEmpty && uid != owner && generation > 0 &&
+            roster == [TeamMemberRef(uid: owner, generation: generation), TeamMemberRef(uid: uid, generation: generation)]
+    }
+}
+
 /// A Team publication has a separate, explicitly authored role. No private
 /// instructions, skill documents, file references or provider settings cross
 /// the publication boundary.
@@ -31,6 +43,21 @@ struct PersonalBotTeamBinding: Equatable, Codable, Sendable {
     // hosting. Neither capability is granted by decoding an older record.
     var durableWait: Bool? = nil
     var backgroundEnabled: Bool? = nil
+    var friendUID: String? = nil
+
+    func membership(teamGeneration: Int?, friends: [String: PersonalBotFriend]) -> Int? {
+        guard teamID.hasPrefix("f_") else { return friendUID == nil ? teamGeneration : nil }
+        guard let friendUID, !friendUID.isEmpty, friendUID != uid,
+              friends[teamID] == PersonalBotFriend(uid: friendUID, generation: generation),
+              delegateTo.isEmpty, durableWait != true else { return nil }
+        return generation
+    }
+
+    func allowsRequest(_ requester: TeamMemberRef, conversation: String?, delegated: Bool) -> Bool {
+        guard let friendUID else { return !teamID.hasPrefix("f_") }
+        return teamID.hasPrefix("f_") && conversation == "bot_dm" && !delegated &&
+            requester.generation == generation && (requester.uid == uid || requester.uid == friendUID)
+    }
 
     var hostsInBackground: Bool { enabled && !pending && backgroundEnabled == true }
 
@@ -85,10 +112,18 @@ struct PersonalBotTeamDraft: Equatable {
     var teamDaily = "100"
     var memberDaily = "20"
     var botDaily = "100"
+    var examples = ["", "", ""]
+    var publicExamples: [String] { examples.map { JSText.trim($0) }.filter { !$0.isEmpty } }
 
-    init(card: TeamBotCard? = nil, role: String = "") {
+    init(card: TeamBotCard? = nil, role: String = "", friend: Bool = false) {
         self.role = role
+        everyone = friend
         guard let card else { return }
+        for (index, example) in (card.examples ?? []).prefix(3).enumerated() { examples[index] = example }
+        teamDaily = String(card.quotas.team)
+        memberDaily = String(card.quotas.member)
+        botDaily = String(card.quotas.bot)
+        guard !friend else { return }
         everyone = card.usePolicy.mode == "all"
         members = card.usePolicy.members ?? []
         selectedMembers = Set(members)
@@ -96,9 +131,6 @@ struct PersonalBotTeamDraft: Equatable {
         acceptFrom = Set(card.acceptFrom ?? [])
         delegateTo = Set(card.delegateTo ?? [])
         delegationDaily = String(card.delegation?.daily ?? 10)
-        teamDaily = String(card.quotas.team)
-        memberDaily = String(card.quotas.member)
-        botDaily = String(card.quotas.bot)
     }
 
     static func validModel(_ model: String) -> Bool {
@@ -122,6 +154,7 @@ struct PersonalBotTeamDraft: Equatable {
 
     func valid(roster: Set<TeamMemberRef>, peers: Set<String>) -> Bool {
         guard !JSText.isBlank(role), !role.utf8.contains(0), role.utf16.count <= 12000,
+              examples.count <= 3, publicExamples.allSatisfy({ !$0.utf8.contains(0) && $0.utf8.count <= 2000 }),
               everyone || (!members.isEmpty && members.count <= Self.maxMembers &&
                   Set(members.map(\.uid)).count == members.count && selectedMembers.isSubset(of: roster)),
               ["none", "listed", "team_bots"].contains(acceptDelegation),
@@ -153,10 +186,18 @@ struct PersonalBotTeamPublication {
     init(uid: String, teamID: String, generation: Int, projectID: String, name: String, description: String,
          model: String, profileRevision: Int, hostID: String, hostSession: String, sharedBotID: String,
          expectedRevision: Int, prior: TeamBotCard?, previousEpoch: Int = 0, draft: PersonalBotTeamDraft, roster: Set<TeamMemberRef>,
-         peers: Set<String>, consentDigest: String, consentEpoch: String, market: PersonalBotMarketInfo?) throws {
+         peers: Set<String>, consentDigest: String, consentEpoch: String, market: PersonalBotMarketInfo?,
+         friendUID: String? = nil) throws {
         // Mobile can publish a role only. Local resource grants are never
         // substitutes for independently reviewed team grants.
         guard Self.missingTeamResources(market).isEmpty else { throw TeamMessageFailure(code: "RESOURCE_BINDING_REQUIRED") }
+        let pair = teamID.hasPrefix("f_")
+        guard pair == (friendUID != nil) else { throw TeamMessageFailure(code: "STALE_MEMBERSHIP") }
+        if let friendUID {
+            guard PersonalBotFriend(uid: friendUID, generation: generation).matches(owner: uid, roster: roster),
+                  draft.everyone, draft.members.isEmpty, draft.acceptDelegation == "none",
+                  draft.acceptFrom.isEmpty, draft.delegateTo.isEmpty else { throw TeamMessageFailure(code: "INVALID_INPUT") }
+        }
         guard expectedRevision == (prior?.revision ?? 0), expectedRevision >= 0, expectedRevision < 9_007_199_254_740_991,
               generation > 0, profileRevision > 0, (0..<9_007_199_254_740_990).contains(previousEpoch),
               PersonalBotTeamDraft.validModel(model),
@@ -184,8 +225,8 @@ struct PersonalBotTeamPublication {
             role: draft.role, model: model, definitionDigest: definition,
             resourceID: resourceID, roleDigest: roleDigest, documentRevision: documentRevision, grantIDs: [grantID],
             delegateTo: draft.delegateTo.sorted(), consentDigest: consentDigest, consentEpoch: consentEpoch,
-            durableWait: true)
-        let capabilities = ["durableWait": true, "writeOperations": false, "delegation": true]
+            durableWait: !pair, friendUID: friendUID)
+        let capabilities = ["durableWait": !pair, "writeOperations": false, "delegation": !pair]
         let deployment: [String: Any] = [
             "deploymentId": deploymentID, "sharedBotId": sharedBotID, "revision": revision, "hostId": hostID,
             "owner": ["uid": uid, "generation": generation], "instanceId": projectID, "definitionDigest": definition,
@@ -205,7 +246,7 @@ struct PersonalBotTeamPublication {
             "sharedBotId": sharedBotID, "expectedRevision": expectedRevision, "name": name, "description": description,
             "deployment": deployment, "hostSession": hostSession, "inputs": [input], "usePolicy": audience,
             "quotas": ["team": teamQuota, "member": memberQuota, "bot": botQuota],
-            "acceptDelegation": draft.acceptDelegation
+            "examples": draft.publicExamples, "acceptDelegation": draft.acceptDelegation
         ]
         if draft.acceptDelegation == "listed" { body["acceptFrom"] = draft.acceptFrom.sorted() }
         if !draft.delegateTo.isEmpty, let daily = Int(draft.delegationDaily) {
@@ -240,6 +281,7 @@ struct PersonalBotTeamMutation: Equatable, Codable {
     }
 
     init(stopping binding: PersonalBotTeamBinding, revision: Int, revoke: Bool) throws {
+        guard !revoke || !binding.teamID.hasPrefix("f_") else { throw TeamMessageFailure(code: "PAIR_TEAM") }
         id = UUID().uuidString
         action = revoke ? .revoke : .pause
         self.binding = binding
@@ -330,6 +372,19 @@ struct PersonalBotTeamDirectory: Codable {
 
     func backgroundHosts(uid: String, projectID: String) -> [PersonalBotTeamBinding] {
         entries.filter { $0.uid == uid && $0.projectID == projectID && $0.hostID == hostID && $0.hostsInBackground }
+    }
+
+    /// Called only for a complete server snapshot, never cached/offline cards.
+    /// Also remove pending writes so a late receipt cannot revive a lost pair.
+    mutating func removeEndedFriendships(uid: String, friends: [String: PersonalBotFriend]) -> [PersonalBotTeamBinding] {
+        func ended(_ binding: PersonalBotTeamBinding) -> Bool {
+            binding.uid == uid && binding.teamID.hasPrefix("f_") &&
+                binding.membership(teamGeneration: nil, friends: friends) == nil
+        }
+        let removed = entries.filter(ended)
+        entries.removeAll(where: ended)
+        pending?.removeAll { ended($0.binding) }
+        return removed
     }
 
     mutating func disableBackground(uid: String, projectID: String) -> [PersonalBotTeamBinding] {

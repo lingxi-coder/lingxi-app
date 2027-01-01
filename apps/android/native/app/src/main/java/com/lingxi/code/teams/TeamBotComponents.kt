@@ -367,14 +367,19 @@ internal fun TeamBotMemberInfo(bot: TeamBotCard, enabled: Boolean, bots: List<Te
         // With a Chat, what that Chat leaves of what the Bot's maintainer shared; without one, all of it.
         ReportButton(ReportKind.BOT, bot.sharedBotId)
         TeamBotScopeSummary(bot, conversation)
-        if (onExample != null && bot.examples.isNotEmpty()) {
-            // What a tap on an example does, in the words Desktop and Web use: it fills the draft and never sends.
-            Text(stringResource(R.string.teams_bot_examples_hint), style = MaterialTheme.typography.bodySmall)
-            bot.examples.forEachIndexed { index, example ->
-                TextButton(enabled = enabled && bot.selectable, onClick = { onExample(example) }, modifier = Modifier.testTag("teams.bot.example.${bot.sharedBotId}.$index")) {
-                    Text(example, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-                }
-            }
+        if (onExample != null) TeamBotExamples(bot, enabled, onExample)
+    }
+}
+
+/** Teams and friendships open an editable draft. Only the composer can send it. */
+@Composable
+internal fun TeamBotExamples(bot: TeamBotCard, enabled: Boolean, onExample: (String) -> Unit) {
+    if (bot.examples.isEmpty()) return
+    Text(stringResource(R.string.teams_bot_examples_hint), style = MaterialTheme.typography.bodySmall)
+    bot.examples.forEachIndexed { index, example ->
+        TextButton(enabled = enabled && bot.selectable, onClick = { onExample(example) },
+            modifier = Modifier.testTag("teams.bot.example.${bot.sharedBotId}.$index")) {
+            Text(example, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
         }
     }
 }

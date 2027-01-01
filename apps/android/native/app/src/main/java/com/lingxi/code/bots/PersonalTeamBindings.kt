@@ -110,6 +110,26 @@ internal class PersonalTeamBindings internal constructor(private val file: File)
         save(changed)
     }
 
+    /** An old heartbeat must not retire a replacement or a new friendship. Only a
+     * definitive membership loss removes the role. A paused deployment can resume. */
+    suspend fun friendHostDenied(binding: PersonalTeamBinding, code: String) {
+        if (binding.friendUid == null) return
+        val ended = code == "MEMBERSHIP_REQUIRED" || code == "STALE_MEMBERSHIP"
+        if (!ended && code != "DEPLOYMENT_REQUIRED") return
+        locked { rows ->
+            val changed = rows.mapNotNull { row ->
+                val other = row.binding
+                when {
+                    ended && other.uid == binding.uid && other.teamId == binding.teamId &&
+                        other.generation == binding.generation && other.friendUid == binding.friendUid -> null
+                    other == binding && row.state == "published" -> row.withState("paused")
+                    else -> row
+                }
+            }
+            if (changed != rows) save(changed)
+        }
+    }
+
     private fun PersonalTeamPublication.sameIdentity(other: PersonalTeamBinding) =
         binding.uid == other.uid && binding.teamId == other.teamId && binding.generation == other.generation &&
             binding.projectId == other.projectId && binding.sharedBotId == other.sharedBotId
@@ -135,25 +155,34 @@ internal data class TeamPublicationDirectory(
     val current: TeamBotCard?,
     val previous: PersonalTeamPublication?,
     val sharedBotId: String,
+    val friendUid: String? = null,
 ) {
     val roster = members.map { TeamMemberRef(it.uid, it.generation) }.toSet()
     val peerIds = peers.map { it.sharedBotId }.toSet()
     val editable get() = current == null || previous != null
 
     fun initialDraft(): PersonalTeamDraft {
-        val old = previous?.draft() ?: return PersonalTeamDraft()
-        return old.copy(members = old.members.intersect(roster), from = old.from.intersect(peerIds), to = old.to.intersect(peerIds))
+        val old = previous?.draft() ?: PersonalTeamDraft(allMembers = team.friendship)
+        return old.copy(members = old.members.intersect(roster), from = old.from.intersect(peerIds),
+            to = old.to.intersect(peerIds), examples = current?.examples ?: old.examples)
     }
 
     companion object {
         fun from(uid: String, team: TeamSummary, members: List<TeamMember>,
-                 projectId: String, cards: List<TeamBotCard>, local: List<PersonalTeamPublication>): TeamPublicationDirectory {
+                 projectId: String, cards: List<TeamBotCard>, local: List<PersonalTeamPublication>,
+                 friendUid: String? = null): TeamPublicationDirectory {
+            require(team.friendship == (friendUid != null))
+            if (friendUid != null) {
+                require(friendUid.isNotBlank() && friendUid != uid && team.memberCount == 2 && team.generation > 0)
+                require(members.map { it.uid }.toSet() == setOf(uid, friendUid) &&
+                    members.all { it.role == "member" && it.generation == team.generation })
+            }
             require(members.mapTo(hashSetOf()) { it.uid }.size == members.size)
             require(cards.mapTo(hashSetOf()) { it.sharedBotId }.size == cards.size)
             val owned = cards.filter { it.ownedBy(uid, team.generation, projectId) }
             check(owned.size <= 1)
             val current = owned.singleOrNull()
-            val ours = local.filter { it.binding.matches(team, uid, projectId) }
+            val ours = local.filter { it.binding.matches(team, uid, projectId) && it.binding.friendUid == friendUid }
             val previous = current?.let { card ->
                 ours.singleOrNull { row ->
                     row.binding.sharedBotId == card.sharedBotId &&
@@ -164,8 +193,8 @@ internal data class TeamPublicationDirectory(
             // prevents a retry from creating a second Bot even if the directory is still stale.
             val id = current?.sharedBotId ?: ours.singleOrNull { it.state == "pending" && it.binding.revision == 1L }
                 ?.binding?.sharedBotId ?: UUID.randomUUID().toString()
-            return TeamPublicationDirectory(team, members, cards.filter { it.sharedBotId != id && it.state == "published" },
-                current, previous, id)
+            val peers = if (team.friendship) emptyList() else cards.filter { it.sharedBotId != id && it.state == "published" }
+            return TeamPublicationDirectory(team, members, peers, current, previous, id, friendUid)
         }
     }
 }

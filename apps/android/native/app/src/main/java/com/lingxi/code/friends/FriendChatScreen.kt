@@ -42,11 +42,13 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.lingxi.code.R
+import com.lingxi.code.bots.PersonalFriendBotShare
 import com.lingxi.code.components.LXIconName
 import com.lingxi.code.components.materialIcon
 import com.lingxi.code.teams.FriendChatHeader
 import com.lingxi.code.teams.PairTeam
 import com.lingxi.code.teams.TeamBotCard
+import com.lingxi.code.teams.TeamBotEntryLease
 import com.lingxi.code.teams.TeamConversationScreen
 import com.lingxi.code.teams.TeamDetail
 import com.lingxi.code.teams.TeamSharedListDialog
@@ -152,14 +154,30 @@ private fun FriendChat(
         return
     }
     when {
-        view == "bots" -> FriendBotsScreen(
-            messaging = messaging, members = teams.detail?.members.orEmpty(), uid = uid, generation = pair.generation, showBack = showBack, onBack = { view = "" },
-            onMessage = { sharedBotId -> messageBot(chat, messaging, uid, sharedBotId) { view = "dm:$it" } },
-            onStop = { bot -> chat.messagingModel.pause(bot) }, onReconnect = chat::reconnect, modifier = modifier, onList = { listOf = it },
-            onTriageLog = { triageOf = it }, triageDenied = triageDenied,
-            // Only a Bot's chat has a reply that waits: the chat the person is taken to is a Bot DM of this friendship.
-            heldModel = chat.messagingModel, onHeldChat = { id -> view = "dm:$id" },
-        )
+        view == "bots" -> androidx.compose.runtime.key(uid, friendUid, pair) {
+            var sharing by remember { mutableStateOf(false) }
+            val lease = remember { TeamBotEntryLease() }
+            DisposableEffect(lease) { onDispose { lease.active = false } }
+            fun current(): Boolean {
+                val latest = workspace.state.value
+                return lease.active && view == "bots" && latest.uid == uid &&
+                    latest.friendCard(friendUid)?.pair == pair && !chat.messaging.value.revoked
+            }
+            fun openBot(id: String, example: String?) {
+                if (current() && !sharing) messageBot(chat, messaging, uid, id, example, { current() && !sharing }) { view = "dm:$it" }
+            }
+            FriendBotsScreen(
+                messaging = messaging, members = teams.detail?.members.orEmpty(), uid = uid, generation = pair.generation,
+                showBack = showBack, onBack = { view = "" },
+                onMessage = { openBot(it, null) }, onExample = ::openBot,
+                onStop = { bot -> chat.messagingModel.pause(bot) }, onReconnect = chat::reconnect,
+                modifier = modifier, onList = { listOf = it }, onTriageLog = { triageOf = it }, triageDenied = triageDenied,
+                heldModel = chat.messagingModel, onHeldChat = { id -> view = "dm:$id" },
+                onShare = { sharing = true },
+            )
+            if (sharing) PersonalFriendBotShare(summary, uid, friendUid, current = ::current,
+                changed = { chat.messagingModel.refreshBots() }, dismiss = { sharing = false })
+        }
         view.startsWith("dm:") -> TeamConversationScreen(
             workspace = chat, uid = uid, team = summary, teams = teams, messaging = messaging,
             conversationId = view.removePrefix("dm:"), showBack = true, onBack = { if (initialConversation != null) onBack() else view = "" }, modifier = modifier,

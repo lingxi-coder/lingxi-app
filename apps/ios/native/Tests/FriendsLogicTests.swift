@@ -288,6 +288,18 @@ final class FriendsLogicTests: XCTestCase {
 
     // MARK: D9
 
+    func testBotMembershipRequiresOneActiveFriendCardPerPair() {
+        func card(_ id: String, _ team: String, _ state: FriendState = .friends) -> FriendCard {
+            FriendCard(uid: id, state: state, displayName: id, handle: nil, note: nil, sinceMs: 0,
+                       teamId: team, generation: 1, lastSeq: 0, lastReadSeq: 0, lastMessage: nil)
+        }
+        let cards = [card("me", "f_self"), card("one", "team"), card("two", "f_pending", .incoming),
+                     card("three", "f_dup"), card("four", "f_dup"), card("five", "f_active")]
+        XCTAssertEqual(FriendsLogic.botPairs(for: cards, owner: "me"),
+                       ["f_active": PersonalBotFriend(uid: "five", generation: 1)])
+        XCTAssertEqual(FriendsLogic.botPairs(for: [], owner: "me"), [:])
+    }
+
     func testAFriendCardBecomesItsPairTeam() throws {
         let card = FriendCard(
             uid: "u2", state: .friends, displayName: "Ann", handle: "ann", note: nil, sinceMs: 1, teamId: "f_abc", generation: 1, lastSeq: 0, lastReadSeq: 0,

@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Button
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -25,6 +26,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.lingxi.code.R
 import com.lingxi.code.teams.TeamBotCard
+import com.lingxi.code.teams.TeamBotExamples
 import com.lingxi.code.teams.TeamMemberRef
 import com.lingxi.code.teams.TeamSharedListRules
 import com.lingxi.code.teams.TeamTriageRules
@@ -40,9 +42,9 @@ import com.lingxi.code.theme.BotAvatar
 
 /**
  * The Bots of a friendship (docs/FRIENDS-CLIENTS.md D21, D23): the Bot cards the pinned pair workspace's `listSharedBots` returned, which are
- * the friend's Bots the person may use and the person's own, then what a Bot runs on and the hint that sharing starts on Desktop. Nothing is
+ * the friend's Bots the person may use and the person's own. The pinned chat supplies the action for publishing a local Bot. Nothing is
  * filtered here: the server decided. Message opens the Bot DM through [onMessage]; Stop sharing, on the person's own published Bot only, asks
- * first and then runs [onStop] (the Teams `pauseSharedBot`). It offers no other Bot management, and an Android phone cannot publish a Bot.
+ * first and then runs [onStop] (the Teams `pauseSharedBot`).
  *
  * [onTriageLog] opens the auto-reply log of one of the person's own Bots that answers on its own; [triageDenied] holds the Bots the service said the person does not
  * maintain after all, whose entry is not offered again. [heldModel] reads the replies of the person's own Bots that wait for them to let them go ("Replies waiting"), and
@@ -68,6 +70,8 @@ internal fun FriendBotsScreen(
     triageDenied: Set<String> = emptySet(),
     heldModel: TeamMessagingModel? = null,
     onHeldChat: (String) -> Unit = {},
+    onShare: (() -> Unit)? = null,
+    onExample: ((String, String) -> Unit)? = null,
 ) {
     val online = !messaging.offline
     // The read has not settled: it failed, or it is still out. A settled empty list is the empty state.
@@ -81,6 +85,12 @@ internal fun FriendBotsScreen(
             )
         }
         LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (onShare != null) item(key = "share") {
+                Button(
+                    onClick = onShare, enabled = online && !unsettled && !messaging.revoked,
+                    modifier = Modifier.fillMaxWidth().testTag("friends.bots.share"),
+                ) { Text(stringResource(R.string.local_bot_friend_share)) }
+            }
             if (messaging.bots.isEmpty()) item(key = "status") {
                 if (unsettled) {
                     Text(
@@ -94,6 +104,8 @@ internal fun FriendBotsScreen(
             }
             items(messaging.bots, key = { "bot-${it.sharedBotId}" }) { bot ->
                 FriendBotRow(bot, ownerName(bot, members, uid), uid, generation, online, onMessage = { onMessage(bot.sharedBotId) }, onStop = { onStop(bot) },
+                    onExample = onExample?.let { open -> { text -> open(bot.sharedBotId, text) } },
+                    canOpen = !unsettled && !messaging.submitting && !messaging.revoked && messaging.cache?.creation == null,
                     onList = if (TeamSharedListRules.canOpen(bot, uid, generation)) ({ onList(bot) }) else null,
                     onTriageLog = if (TeamTriageRules.maintains(bot, TeamMemberRef(uid, generation)) && bot.autoReply != null && bot.sharedBotId !in triageDenied) ({ onTriageLog(bot) }) else null,
                     heldModel = heldModel.takeIf { TeamTriageRules.maintains(bot, TeamMemberRef(uid, generation)) }, heldSignals = messaging.botSignals, onHeldChat = onHeldChat)
@@ -127,6 +139,7 @@ private fun ownerName(bot: TeamBotCard, members: List<TeamMember>, uid: String):
 private fun FriendBotRow(
     bot: TeamBotCard, owner: String, uid: String, generation: Long, online: Boolean, onMessage: () -> Unit, onStop: () -> Unit, onList: (() -> Unit)? = null, onTriageLog: (() -> Unit)? = null,
     heldModel: TeamMessagingModel? = null, heldSignals: Long = 0, onHeldChat: (String) -> Unit = {},
+    onExample: ((String) -> Unit)? = null, canOpen: Boolean,
 ) {
     var confirm by remember(bot.sharedBotId, bot.revision, bot.state) { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth().padding(vertical = 4.dp).testTag(FriendsTags.bot(bot.sharedBotId)), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -136,8 +149,9 @@ private fun FriendBotRow(
             if (bot.description.isNotBlank()) Text(bot.description, style = MaterialTheme.typography.bodyMedium)
             Text("${botAvailabilityText(bot)} · ${stringResource(R.string.teams_bot_owner_fmt, owner)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (!bot.permitted) Text(stringResource(R.string.teams_bot_not_permitted), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (onExample != null) TeamBotExamples(bot, online && canOpen, onExample)
             FlowRow {
-                TextButton(enabled = online && bot.selectable, onClick = onMessage, modifier = Modifier.testTag(FriendsTags.botMessage(bot.sharedBotId))) { Text(stringResource(R.string.teams_bot_message)) }
+                TextButton(enabled = online && canOpen && bot.selectable, onClick = onMessage, modifier = Modifier.testTag(FriendsTags.botMessage(bot.sharedBotId))) { Text(stringResource(R.string.teams_bot_message)) }
                 if (onList != null) TextButton(enabled = online, onClick = onList, modifier = Modifier.testTag("teams.bot.list.${bot.sharedBotId}")) { Text(stringResource(R.string.teams_list_open)) }
                 if (onTriageLog != null) TextButton(enabled = online, onClick = onTriageLog, modifier = Modifier.testTag("teams.bot.triage.${bot.sharedBotId}")) { Text(stringResource(R.string.teams_triage_title)) }
                 if (heldModel != null) TeamHeldEntry(bot, heldModel, heldSignals, online, onHeldChat)

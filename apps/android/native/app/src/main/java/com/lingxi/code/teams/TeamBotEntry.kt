@@ -80,6 +80,15 @@ internal object TeamBotEntry {
 
     fun canOpen(origin: TeamBotEntryContext, current: TeamBotEntryContext?, active: Boolean): Boolean = active && origin == current
 
+    /** A pinned friend workspace deliberately has no selected team in TeamsViewModel. */
+    fun friendContext(pair: PairTeam, uid: String, team: TeamSummary, state: TeamMessagingState, epoch: Long): TeamBotEntryContext? {
+        val cache = state.cache ?: return null
+        if (state.revoked || uid != pair.uid || uid != cache.uid || !team.id.startsWith("f_") ||
+            team.id != pair.summary.id || team.id != cache.teamId ||
+            team.generation != pair.summary.generation || team.generation != cache.generation) return null
+        return TeamBotEntryContext(uid, team.id, team.generation, epoch)
+    }
+
     /**
      * Explicit host availability blocks new Bot requests; device network state is a separate existing queue concern. [waitsForHost]: in a group or channel a Bot whose
      * Desktop is off is no refusal, the message is sent and its task waits for the Desktop (rule 6); a Bot DM says no at once.
@@ -101,6 +110,15 @@ internal object TeamBotEntry {
 
     fun canSeed(draft: ComposerDraft, hasFiles: Boolean, example: String): Boolean =
         draft == ComposerDraft() && !hasFiles && TeamsComposeLogic.canSendText(example)
+
+    /** A tap on a card precedes opening the DM, so the persisted draft may not have loaded yet. */
+    suspend fun exampleDraft(
+        example: String, read: suspend () -> Result<ComposerDraft?>, stillEmpty: () -> Boolean,
+    ): ComposerDraft? {
+        if (!stillEmpty()) return null
+        val saved = read().getOrElse { return null }
+        return if ((saved == null || saved == ComposerDraft()) && stillEmpty()) ComposerDraft(text = example) else null
+    }
 
     /**
      * The member text is the catalog's: the `teams_bot_*` strings Desktop and Web read too (`packages/teams/BotMemberDetails.tsx`), so every client says the

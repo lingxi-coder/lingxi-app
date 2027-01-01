@@ -8,6 +8,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
@@ -22,12 +23,16 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.google.firebase.auth.FirebaseAuth
+import com.lingxi.code.BuildConfig
 import com.lingxi.code.R
 import com.lingxi.code.account.LingxiAccountSection
 import com.lingxi.code.components.ModelSelectionSheet
 import com.lingxi.code.project.BotMarketGrantDraft
 import com.lingxi.code.project.PersonalBotMarketSource
+import com.lingxi.code.project.PersonalBotProfile
+import com.lingxi.code.project.ProjectStore
 import com.lingxi.code.safety.SharingConsent
+import com.lingxi.code.safety.TermsGate
 import com.lingxi.code.settings.SettingsRow
 import com.lingxi.code.theme.lingxiOutlinedColors
 import kotlinx.coroutines.CancellationException
@@ -35,12 +40,17 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** A local installation never claims or completes a Desktop install intent. */
+/** An update is requested only from the installed Bot. Opening a link always creates a separate draft. */
 @Composable
-internal fun BotMarketCopyAction(listing: String, version: String?, enabled: Boolean, onReview: () -> Unit) {
-    var showing by remember(listing, version) { mutableStateOf(false) }
-    Button(onClick = { showing = true }, enabled = enabled, modifier = Modifier.testTag("bots.market.copy")) {
-        Text(stringResource(R.string.local_bot_market_install))
+internal fun BotMarketCopyAction(
+    listing: String, version: String?, enabled: Boolean, installed: PersonalBotRow? = null, onReview: () -> Unit,
+) {
+    var showing by remember(listing, version, installed?.record?.id) { mutableStateOf(false) }
+    val title = stringResource(if (installed == null) R.string.local_bot_market_install else R.string.local_bot_upgrade_check)
+    if (installed == null) {
+        Button(onClick = { showing = true }, enabled = enabled, modifier = Modifier.testTag("bots.market.copy")) { Text(title) }
+    } else {
+        SettingsRow(title, Modifier.testTag("bots.market.upgrade"), onTap = { showing = true })
     }
     if (!showing) return
     val auth = remember { FirebaseAuth.getInstance() }
@@ -50,51 +60,78 @@ internal fun BotMarketCopyAction(listing: String, version: String?, enabled: Boo
         auth.addAuthStateListener(observer)
         onDispose { auth.removeAuthStateListener(observer) }
     }
-    val editor: PersonalBotsModel = viewModel()
     val user = account
-    key(user, listing, version) {
+    if (user != null && !TermsGate(user.uid) { showing = false }) return
+    val editor: PersonalBotsModel = viewModel()
+    val store: ProjectStore = viewModel(key = "projects", factory = ProjectStore.factory(LocalContext.current))
+    val consent by SharingConsent.revision.collectAsState()
+    key(user, listing, version, consent, installed?.profile?.revision) {
         var verified by remember { mutableStateOf<VerifiedBotRelease?>(null) }
-        var failed by remember { mutableStateOf(false) }
+        var upgrade by remember { mutableStateOf<BotMarketUpgrade?>(null) }
+        var readyDraft by remember { mutableStateOf<PersonalBotDraft?>(null) }
+        var current by remember { mutableStateOf(false) }
+        var error by remember { mutableStateOf<Int?>(null) }
         var attempt by remember { mutableIntStateOf(0) }
         var busy by remember { mutableStateOf(false) }
         val scope = rememberCoroutineScope()
         LaunchedEffect(attempt) {
             if (user == null) return@LaunchedEffect
+            val revision = consent
             try {
-                verified = loadBotRelease(user, listing, version)
+                val result = loadBotRelease(user, listing, version, installed?.profile?.market?.versionId)
+                if (result == null) {
+                    current = true
+                    return@LaunchedEffect
+                }
+                val form = withContext(Dispatchers.IO) {
+                    val installer = botMarketHash((BuildConfig.BOT_MARKET_API_ROOT + "\n" + user.uid).toByteArray())
+                    val draft = result.draft {
+                        auth.currentUser === user && SharingConsent.revision.value == revision && SharingConsent.acceptedTerms()
+                    }
+                    draft.copy(install = checkNotNull(draft.install).withInstaller(installer))
+                }
+                check(form.authorized)
+                upgrade = installed?.let { BotMarketUpgrade(it.profile, form.profile, result.release.capabilities) }
+                readyDraft = form
+                verified = result
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
-                failed = true
+                error = R.string.local_bot_market_verify_failed
             }
         }
-        ModelSelectionSheet(stringResource(R.string.local_bot_market_install), onDismiss = { showing = false }) {
+        ModelSelectionSheet(title, onDismiss = { if (!busy) showing = false }) {
             val result = verified
+            val form = readyDraft
+            val failure = error
             when {
                 user == null -> Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp)) { LingxiAccountSection() }
-                failed -> Column(Modifier.padding(16.dp)) {
-                    Text(stringResource(R.string.local_bot_market_verify_failed), color = MaterialTheme.colorScheme.error)
-                    TextButton(onClick = { verified = null; failed = false; attempt++ }) {
+                current -> Text(stringResource(R.string.local_bot_upgrade_current), Modifier.padding(16.dp))
+                failure != null -> Column(Modifier.padding(16.dp)) {
+                    Text(stringResource(failure), color = MaterialTheme.colorScheme.error)
+                    TextButton(onClick = { verified = null; readyDraft = null; upgrade = null; error = null; attempt++ }) {
                         Text(stringResource(R.string.common_retry))
                     }
                 }
-                result == null -> CircularProgressIndicator(Modifier.padding(16.dp))
-                else -> BotReleaseReview(result, busy) {
+                result == null || form == null -> CircularProgressIndicator(Modifier.padding(16.dp))
+                else -> BotReleaseReview(result, busy, upgrade) { replacement ->
                     if (!busy) {
                         busy = true
                         scope.launch {
                             try {
-                                val form = withContext(Dispatchers.IO) {
-                                    result.draft { auth.currentUser === user && SharingConsent.acceptedTerms() }
+                                check(form.authorized)
+                                if (installed == null) {
+                                    editor.review(form)
+                                    showing = false
+                                    onReview()
+                                } else {
+                                    store.upgradePersonalBot(installed.record, checkNotNull(replacement), checkNotNull(form.install))
+                                    showing = false
                                 }
-                                check(form.install!!.authorized())
-                                editor.review(form)
-                                showing = false
-                                onReview()
                             } catch (cancelled: CancellationException) {
                                 throw cancelled
                             } catch (_: Exception) {
-                                failed = true
+                                error = R.string.local_bot_upgrade_failed
                             } finally {
                                 busy = false
                             }
@@ -107,9 +144,41 @@ internal fun BotMarketCopyAction(listing: String, version: String?, enabled: Boo
 }
 
 @Composable
-internal fun BotReleaseReview(verified: VerifiedBotRelease, busy: Boolean, onReview: () -> Unit) {
+private fun ReviewToggle(label: Int, checked: Boolean, enabled: Boolean, tag: String, set: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag(tag)
+        .toggleable(checked, enabled = enabled, role = Role.Checkbox, onValueChange = set),
+        verticalAlignment = Alignment.CenterVertically) {
+        Checkbox(checked, null, enabled = enabled)
+        Text(stringResource(label), Modifier.padding(start = 8.dp))
+    }
+}
+
+@Composable
+private fun UpgradeChanges(plan: BotMarketUpgrade) {
+    Text(plan.old.version + " → " + plan.next.version, style = MaterialTheme.typography.titleMedium)
+    Text(stringResource(R.string.local_bot_upgrade_hint))
+    if (plan.old.license != plan.next.license) Text(plan.old.license + " → " + plan.next.license)
+    fun paths(names: List<String>) = names.joinToString(", ")
+    for ((label, values) in listOf(
+        R.string.local_bot_upgrade_added to plan.added,
+        R.string.local_bot_upgrade_changed to plan.changed,
+        R.string.local_bot_upgrade_removed to plan.removed,
+        R.string.local_bot_upgrade_resources to plan.addedResources,
+        R.string.local_bot_upgrade_required to plan.required,
+        R.string.local_bot_upgrade_unbound to plan.removedResources,
+        R.string.local_bot_upgrade_retained to plan.retainedGrants,
+    )) if (values.isNotEmpty()) Text(stringResource(label) + " · " + paths(values))
+}
+
+@Composable
+internal fun BotReleaseReview(
+    verified: VerifiedBotRelease, busy: Boolean, upgrade: BotMarketUpgrade? = null,
+    onReview: (PersonalBotProfile?) -> Unit,
+) {
     val release = verified.release
     var approved by remember(verified) { mutableStateOf(false) }
+    var access by remember(verified) { mutableStateOf(false) }
+    var useReleaseRole by remember(verified) { mutableStateOf<Boolean?>(null) }
     var reading by remember(verified) { mutableStateOf<String?>(null) }
     val source = release.source
     LazyColumn(Modifier.fillMaxWidth().testTag("bots.market.package"), contentPadding = PaddingValues(16.dp),
@@ -117,7 +186,25 @@ internal fun BotReleaseReview(verified: VerifiedBotRelease, busy: Boolean, onRev
         item {
             Text(release.name + " · " + source.version, style = MaterialTheme.typography.titleMedium)
             Text(release.summary)
-            Text(stringResource(R.string.local_bot_market_install_hint), Modifier.padding(top = 12.dp))
+            if (upgrade == null) Text(stringResource(R.string.local_bot_market_install_hint), Modifier.padding(top = 12.dp))
+            else UpgradeChanges(upgrade)
+        }
+        if (upgrade?.chooseRole == true) item {
+            Text(stringResource(R.string.local_bot_upgrade_role), style = MaterialTheme.typography.titleSmall)
+            for (incoming in listOf(false, true)) {
+                val label = stringResource(if (incoming) R.string.local_bot_upgrade_theirs else R.string.local_bot_upgrade_mine)
+                Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("bots.market.role.$incoming")
+                    .selectable(useReleaseRole == incoming, enabled = !busy, role = Role.RadioButton) {
+                        useReleaseRole = incoming
+                        approved = false
+                    }, verticalAlignment = Alignment.CenterVertically) {
+                    RadioButton(useReleaseRole == incoming, null)
+                    Text(label, Modifier.weight(1f).padding(start = 8.dp))
+                    TextButton(onClick = { reading = if (incoming) release.personaPath else "" }) {
+                        Text(stringResource(R.string.local_bot_market_preview))
+                    }
+                }
+            }
         }
         item { MarketInfo(source) }
         if (release.capabilities.isNotEmpty()) item {
@@ -131,21 +218,19 @@ internal fun BotReleaseReview(verified: VerifiedBotRelease, busy: Boolean, onRev
         }
         item { Text("SHA-256 · " + release.hash, style = MaterialTheme.typography.bodySmall) }
         item {
-            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("bots.market.approve")
-                .toggleable(approved, enabled = !busy, role = Role.Checkbox) { approved = it },
-                verticalAlignment = Alignment.CenterVertically) {
-                Checkbox(approved, null, enabled = !busy)
-                Text(stringResource(R.string.local_bot_market_approve), Modifier.padding(start = 8.dp))
-            }
-            Button(onClick = onReview, enabled = approved && !busy,
+            if (upgrade?.needsAccessReview == true)
+                ReviewToggle(R.string.local_bot_upgrade_access, access, !busy, "bots.market.access") { access = it }
+            ReviewToggle(R.string.local_bot_market_approve, approved, !busy, "bots.market.approve") { approved = it }
+            Button(onClick = { onReview(upgrade?.merge(useReleaseRole, access)) },
+                enabled = approved && !busy && (upgrade == null || upgrade.ready(useReleaseRole, access)),
                 modifier = Modifier.fillMaxWidth().testTag("bots.market.review")) {
-                Text(stringResource(R.string.local_bot_review))
+                Text(stringResource(if (upgrade == null) R.string.local_bot_review else R.string.local_bot_upgrade_apply))
             }
         }
     }
     reading?.let { path ->
-        ModelSelectionSheet(path, onDismiss = { reading = null }) {
-            key(verified, path) { MarketFileText { verified.text(path) } }
+        ModelSelectionSheet(path.ifEmpty { stringResource(R.string.local_bot_upgrade_mine) }, onDismiss = { reading = null }) {
+            key(verified, path) { MarketFileText { if (path.isEmpty()) checkNotNull(upgrade).localRole else verified.text(path) } }
         }
     }
 }

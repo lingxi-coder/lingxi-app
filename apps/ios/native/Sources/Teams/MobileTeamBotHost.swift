@@ -342,7 +342,7 @@ final class MobileTeamBotHost {
         defer { if phase == current { stop() } }
         while !Task.isCancelled, current == phase, owner == FirebaseAccount.shared.connectOwner {
             let entries = teams.uid == uid ? PersonalBotTeamBindings.active(
-                uid: uid, projects: projects.projects, teams: teams.teams
+                uid: uid, projects: projects.projects, teams: teams.teams, friends: teams.botFriendPairs
             ).filter { !backgroundOnly || $0.hostsInBackground } : []
             let active = MobileTeamBotWork.uniqueIndex(entries, by: \.deploymentID)
             for (id, worker) in workers where !worker.isRunning || active[id] != worker.binding {
@@ -371,7 +371,8 @@ final class MobileTeamBotHost {
     func runOnce(projects: ProjectStore, teams: TeamsWorkspace, owner: ConnectOwner,
                  engine: MobileTeamBotBackgroundEngine) async throws {
         guard let uid = owner.uid, !uid.isEmpty, workers.isEmpty, teams.uid == uid else { throw CancellationError() }
-        let bindings = PersonalBotTeamBindings.active(uid: uid, projects: projects.projects, teams: teams.teams)
+        let bindings = PersonalBotTeamBindings.active(uid: uid, projects: projects.projects, teams: teams.teams,
+                                                     friends: teams.botFriendPairs)
             .filter(\.hostsInBackground)
         guard !bindings.isEmpty else { return }
         let session = try PersonalBotTeamBindings.hostSession(uid: uid)
@@ -381,7 +382,8 @@ final class MobileTeamBotHost {
         for binding in bindings {
             try Task.checkCancellation()
             guard current == phase, owner == FirebaseAccount.shared.connectOwner else { throw CancellationError() }
-            guard PersonalBotTeamBindings.authorized(binding, projects: projects.projects, teams: teams.teams) else { continue }
+            guard PersonalBotTeamBindings.authorized(binding, projects: projects.projects, teams: teams.teams,
+                                                     friends: teams.botFriendPairs) else { continue }
             do {
                 try await engine.prepare(model: binding.model)
                 try Task.checkCancellation()
@@ -450,7 +452,8 @@ private final class MobileTeamBotWorker {
     private func check() throws {
         try Task.checkCancellation()
         guard current(), teams.uid == binding.uid,
-              PersonalBotTeamBindings.authorized(binding, projects: projects.projects, teams: teams.teams)
+              PersonalBotTeamBindings.authorized(binding, projects: projects.projects, teams: teams.teams,
+                                                  friends: teams.botFriendPairs)
         else { throw CancellationError() }
     }
 
@@ -506,7 +509,8 @@ private final class MobileTeamBotWorker {
     private func preserveInterruption() {
         guard let record = activeDispatch else { return }
         activeDispatch = nil
-        guard PersonalBotTeamBindings.authorized(binding, projects: projects.projects, teams: teams.teams),
+        guard PersonalBotTeamBindings.authorized(binding, projects: projects.projects, teams: teams.teams,
+                                                friends: teams.botFriendPairs),
               let failed = try? record.completed(nil, at: now, fallback: String(localized: "local_bot_host_failed"))
         else { return }
         // A failed write leaves the original .dispatched marker. Recovery
@@ -597,7 +601,8 @@ private final class MobileTeamBotWorker {
     private func verify(_ context: Work.Context, _ request: Work.Request, running: Bool, partition: String? = nil,
                         epoch: Int? = nil) throws {
         try check()
-        guard binding.grantIDs.count == 1, let id = binding.grantIDs.first else { throw Work.Failure.invalidTask }
+        guard binding.allowsRequest(request.requester, conversation: context.conversationKind, delegated: request.delegation != nil),
+              binding.grantIDs.count == 1, let id = binding.grantIDs.first else { throw Work.Failure.invalidTask }
         try context.verify(request, expected: .init(
             deploymentId: binding.deploymentID, hostId: binding.hostID, hostSession: session,
             sharedBotId: binding.sharedBotID, instanceId: binding.projectID, definitionDigest: binding.definitionDigest,

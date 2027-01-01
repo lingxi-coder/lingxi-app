@@ -136,22 +136,45 @@ internal fun marketFileDigest(bytes: ByteArray) =
 internal class ReviewedBotSkills(resource: AutoCloseable, val read: (BotMarketSkill) -> String) : AutoCloseable by resource
 
 /** One in-memory, account-bound authorization, never serialized into an ordinary draft. */
-internal class ReviewedBotFiles(
+internal class ReviewedBotFiles private constructor(
     val source: PersonalBotMarketSource,
     val licenseText: String,
     val openSkills: () -> ReviewedBotSkills,
     val authorized: () -> Boolean,
+    internal val installer: String?,
 ) {
-    fun install(project: File) {
+    constructor(source: PersonalBotMarketSource, licenseText: String, openSkills: () -> ReviewedBotSkills,
+                authorized: () -> Boolean) : this(source, licenseText, openSkills, authorized, null)
+
+    /** The caller hashes the authenticated account and market together. Never persist either in clear text. */
+    fun withInstaller(sha256: String): ReviewedBotFiles {
+        require(botMarketDigest.matches(sha256) && (installer == null || installer == sha256))
+        return ReviewedBotFiles(source, licenseText, openSkills, authorized, sha256)
+    }
+
+    internal val installation = installer?.let {
+        JSONObject().put("installer", it).put("listingId", source.listingId).put("versionId", source.versionId)
+            .put("releaseDigest", source.releaseDigest).put("licenseSha256", marketFileDigest(licenseText.toByteArray()))
+            .toString()
+    }
+
+    fun install(project: File, onCreated: (File) -> Unit = {}) {
         check(authorized())
         val directory = Files.createDirectory(File(project, MARKET_PACKAGE_DIR).toPath())
+        onCreated(directory.toFile())
         fun write(path: java.nio.file.Path, text: String, expectedHash: String? = null) {
             require(text.fits(1024 * 1024))
             val bytes = text.toByteArray()
             if (expectedHash != null) require(marketFileDigest(bytes) == expectedHash)
-            Files.write(path, bytes, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS)
+            Files.write(path, bytes, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE, StandardOpenOption.SYNC,
+                LinkOption.NOFOLLOW_LINKS)
         }
         write(directory.resolve("LICENSE"), licenseText)
+        installation?.let {
+            val marker = directory.resolve(MARKET_INSTALLATION_FILE)
+            write(marker, it)
+            check(marker.toFile().setReadOnly())
+        }
         if (source.skills.isNotEmpty()) {
             val root = Files.createDirectory(directory.resolve("skills"))
             openSkills().use { reader ->

@@ -421,6 +421,10 @@ class CronExecutionWorker internal constructor(
                 }
             }
             applyBatch(scope, existing, batch.firedJobs)
+        } catch (_: CronBotBusyException) {
+            // The Bot changed before the engine could start. Re-scan the scope on retry.
+            val message = com.lingxi.code.theme.LocaleWrapper.getString(applicationContext, R.string.local_bot_mcp_busy)
+            parkBusy(existing, "busy: $message")
         } catch (timeout: TimeoutCancellationException) {
             terminalFailure(
                 existing,
@@ -459,6 +463,20 @@ class CronExecutionWorker internal constructor(
                 }
             }
         }
+    }
+
+    private suspend fun parkBusy(record: CronRunRecord, message: String): Result = try {
+        withContext(NonCancellable) {
+            parkBusyCronRun(history, record.runId, maxOf(record.attempt, runAttemptCount) + 1, message) {
+                CronWorkScheduler.enqueueBusyRetry(applicationContext, it)
+            }
+        }
+        // Only release the chain after the independent wake commits.
+        Result.success()
+    } catch (cancel: CancellationException) {
+        throw cancel
+    } catch (_: Exception) {
+        Result.retry()
     }
 
     private suspend fun applyBatch(
@@ -501,20 +519,7 @@ class CronExecutionWorker internal constructor(
                 }
                 is CronFireStatusDto.Failed -> {
                     if (status.message.startsWith("busy:")) {
-                        val result = try {
-                            withContext(NonCancellable) {
-                                parkBusyCronRun(history, queued.runId, maxOf(queued.attempt, runAttemptCount) + 1, status.message) {
-                                    CronWorkScheduler.enqueueBusyRetry(applicationContext, it)
-                                }
-                            }
-                            // Only release the chain after the independent wake
-                            // commits. A failed handoff retains this worker retry.
-                            Result.success()
-                        } catch (cancel: CancellationException) {
-                            throw cancel
-                        } catch (_: Exception) {
-                            Result.retry()
-                        }
+                        val result = parkBusy(queued, status.message)
                         if (queued.runId == requested.runId) requestedResult = result
                     } else if (fired.retryable && runAttemptCount + 1 < MAX_EXECUTION_ATTEMPTS) {
                         history.markRetry(queued.runId, runAttemptCount + 1, status.message)

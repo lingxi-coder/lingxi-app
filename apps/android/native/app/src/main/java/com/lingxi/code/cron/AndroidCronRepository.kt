@@ -385,16 +385,16 @@ class AndroidCronRepository private constructor(
      * The foreground conversation may use a different provider or model. */
     internal suspend fun projectModels(scope: CronScope): com.lingxi.code.model.EngineModelState? = withContext(Dispatchers.IO) {
         if (scopeScanner.find(scope.scopeId) != scope) return@withContext null
-        val handle = HeadlessEngineFactory.build(appContext, scope) ?: return@withContext null
-        try {
-            val snapshot = com.lingxi.code.settings.decodeProviderAccounts(handle.providerAccountsSnapshot())
-            val catalog = com.lingxi.code.conversation.reduceModelEvent(
-                com.lingxi.code.model.EngineModelState(), handle.scheduledModelCatalog(),
-            )
-            cronProjectCatalog(catalog, cronProjectModels(snapshot))
-                .takeIf { scopeScanner.find(scope.scopeId) == scope }
-        } finally {
-            handle.destroy()
+        HeadlessEngineFactory.withEngine(appContext, scope) { handle ->
+            if (handle == null) return@withEngine null
+            read {
+                val snapshot = com.lingxi.code.settings.decodeProviderAccounts(handle.providerAccountsSnapshot())
+                val catalog = com.lingxi.code.conversation.reduceModelEvent(
+                    com.lingxi.code.model.EngineModelState(), handle.scheduledModelCatalog(),
+                )
+                cronProjectCatalog(catalog, cronProjectModels(snapshot))
+                    .takeIf { scopeScanner.find(scope.scopeId) == scope }
+            }
         }
     }
 

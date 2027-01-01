@@ -36,6 +36,109 @@ final class PersonalBotTeamPublicationTests: XCTestCase {
         return try JSONDecoder().decode(TeamBotCard.self, from: Data(json.utf8))
     }
 
+    private func pairPublication(_ draft: PersonalBotTeamDraft, teamID: String = "f_current",
+                                 friend: String? = "reader", duplicateOwner: Bool = false) throws -> PersonalBotTeamPublication {
+        let owner = TeamMemberRef(uid: "owner", generation: 4)
+        return try PersonalBotTeamPublication(uid: owner.uid, teamID: teamID, generation: 4, projectID: "project_01",
+            name: "Editor", description: "Public", model: "provider/model", profileRevision: 4, hostID: "ios_host_01",
+            hostSession: "v2_123456789_host", sharedBotID: "sharedbot_01", expectedRevision: 0, prior: nil, draft: draft,
+            roster: [owner, duplicateOwner ? owner : member], peers: ["other_bot"], consentDigest: "private-consent",
+            consentEpoch: "epoch", market: nil, friendUID: friend)
+    }
+
+    func testFriendPublicationUsesOnlyTheCurrentPairAndDisablesDelegation() throws {
+        var pair = PersonalBotTeamDraft(role: "Only for this friend", friend: true)
+        pair.examples = [" Edit my draft ", "", " Review "]
+        let value = try pairPublication(pair)
+        XCTAssertEqual(value.binding.friendUID, "reader")
+        XCTAssertEqual(value.payload["examples"] as? [String], ["Edit my draft", "Review"])
+        XCTAssertEqual(value.payload["usePolicy"] as? [String: String], ["mode": "all"])
+        let deployment = try XCTUnwrap(value.payload["deployment"] as? [String: Any])
+        XCTAssertEqual(deployment["capabilities"] as? [String: Bool],
+                       ["delegation": false, "durableWait": false, "writeOperations": false])
+        let encoded = String(decoding: try JSONSerialization.data(withJSONObject: value.payload), as: UTF8.self)
+        for text in ["reader", "Only for this friend", "delegateTo", "acceptFrom", "autoReply"] {
+            XCTAssertFalse(encoded.contains(text))
+        }
+        XCTAssertThrowsError(try pairPublication(pair, teamID: "ordinary"))
+        XCTAssertThrowsError(try pairPublication(pair, friend: nil))
+        XCTAssertThrowsError(try pairPublication(pair, friend: "replacement"))
+        XCTAssertThrowsError(try pairPublication(pair, duplicateOwner: true))
+        XCTAssertThrowsError(try PersonalBotTeamMutation(stopping: value.binding, revision: 1, revoke: true))
+        XCTAssertNoThrow(try PersonalBotTeamMutation(stopping: value.binding, revision: 1, revoke: false))
+        pair.acceptDelegation = "team_bots"
+        XCTAssertThrowsError(try pairPublication(pair))
+        pair.acceptDelegation = "none"
+        pair.delegateTo = ["other_bot"]
+        XCTAssertThrowsError(try pairPublication(pair))
+        pair.delegateTo = []
+        pair.everyone = false
+        pair.members = [member]
+        XCTAssertThrowsError(try pairPublication(pair))
+    }
+
+    func testFriendHostNeverFallsBackToATeamOrADifferentFriendship() throws {
+        let grant = try pairPublication(.init(role: "Edit", friend: true)).binding
+        let decoded = try JSONDecoder().decode(PersonalBotTeamBinding.self, from: JSONEncoder().encode(grant))
+        let friend = PersonalBotFriend(uid: member.uid, generation: member.generation)
+        XCTAssertEqual(decoded.membership(teamGeneration: nil, friends: [grant.teamID: friend]), 4)
+        XCTAssertNil(decoded.membership(teamGeneration: 4, friends: [:]))
+        XCTAssertNil(decoded.membership(teamGeneration: nil, friends: ["f_new": friend]))
+        XCTAssertNil(decoded.membership(teamGeneration: nil, friends: [grant.teamID: .init(uid: "different", generation: 4)]))
+        XCTAssertNil(decoded.membership(teamGeneration: nil, friends: [grant.teamID: .init(uid: member.uid, generation: 5)]))
+        XCTAssertTrue(decoded.allowsRequest(member, conversation: "bot_dm", delegated: false))
+        XCTAssertTrue(decoded.allowsRequest(.init(uid: "owner", generation: 4), conversation: "bot_dm", delegated: false))
+        XCTAssertFalse(decoded.allowsRequest(.init(uid: "different", generation: 4), conversation: "bot_dm", delegated: false))
+        XCTAssertFalse(decoded.allowsRequest(.init(uid: member.uid, generation: 5), conversation: "bot_dm", delegated: false))
+        XCTAssertFalse(decoded.allowsRequest(member, conversation: "bot_dm", delegated: true))
+        XCTAssertFalse(decoded.allowsRequest(member, conversation: "dm", delegated: false))
+    }
+
+    func testEndingFriendshipRetiresBackgroundHostAndDelayedPublicationsOnlyForThatPair() throws {
+        var pair = try pairPublication(.init(role: "Edit", friend: true)).binding
+        pair.enabled = true
+        pair.pending = false
+        pair.backgroundEnabled = true
+        let team = try confirmed()
+        var directory = PersonalBotTeamDirectory(hostID: team.hostID, entries: [pair, team])
+        let stop = try PersonalBotTeamMutation(stopping: pair, revision: pair.revision, revoke: false)
+        try directory.stage(stop, replacing: pair)
+        let friend = PersonalBotFriend(uid: member.uid, generation: member.generation)
+        XCTAssertTrue(directory.removeEndedFriendships(uid: "other", friends: [:]).isEmpty)
+        XCTAssertTrue(directory.removeEndedFriendships(uid: pair.uid, friends: [pair.teamID: friend]).isEmpty)
+        XCTAssertEqual(directory.removeEndedFriendships(uid: pair.uid, friends: ["f_new": friend]), [pair])
+        XCTAssertEqual(directory.entries, [team])
+        XCTAssertNil(directory.pendingChange(for: pair))
+        let receipt = PersonalBotTeamReceipt(sharedBotId: pair.sharedBotID, revision: 2, grantIds: nil)
+        XCTAssertThrowsError(try directory.resolve(stop, receipt: receipt))
+        let late = try PersonalBotTeamMutation(publishing: pairPublication(.init(role: "Delayed", friend: true)))
+        try directory.stage(late, replacing: nil)
+        XCTAssertTrue(directory.removeEndedFriendships(uid: pair.uid, friends: [:]).isEmpty)
+        XCTAssertNil(directory.pendingChange(for: pair))
+        XCTAssertThrowsError(try directory.resolve(late, receipt: .init(sharedBotId: late.binding.sharedBotID,
+            revision: 1, grantIds: late.binding.grantIDs)))
+    }
+
+    func testSharedExamplesRoundTripWithoutTruncatingMultibyteText() throws {
+        var incoming = try card(publication(draft()).binding)
+        let exact = String(repeating: "文", count: 666) + "AB"
+        incoming.examples = ["  First  ", exact]
+        var fields = PersonalBotTeamDraft(card: incoming, role: "Edit")
+        XCTAssertEqual(fields.examples, ["  First  ", exact, ""])
+        XCTAssertEqual(try publication(fields, expected: 1, prior: incoming).payload["examples"] as? [String], ["First", exact])
+        fields.examples = ["1", "2", "3", "4"]
+        XCTAssertThrowsError(try publication(fields))
+        for bad in ["bad\0input", exact + "!"] {
+            fields.examples = [bad]
+            XCTAssertThrowsError(try publication(fields))
+        }
+        let pair = PersonalBotTeamDraft(card: incoming, role: "Edit", friend: true)
+        XCTAssertTrue(pair.everyone)
+        XCTAssertEqual(pair.acceptDelegation, "none")
+        XCTAssertTrue(pair.delegateTo.isEmpty)
+        XCTAssertEqual(pair.publicExamples, ["First", exact])
+    }
+
     func testPublicationSendsOnlyRoleDigestAndNoDesktopCapabilities() throws {
         let value = try publication(draft())
         let body = value.payload

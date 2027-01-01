@@ -260,6 +260,60 @@ internal class ProjectRepository(
     fun updatePersonalBot(expected: ProjectRecord, name: String, profile: PersonalBotProfile): ProjectSnapshot =
         changePersonalBot(expected, name, profile)
 
+    fun upgradePersonalBot(expected: ProjectRecord, profile: PersonalBotProfile, files: ReviewedBotFiles,
+                           ensureActive: () -> Unit = {}): ProjectSnapshot {
+        fun authorized() {
+            ensureActive()
+            check(files.authorized())
+        }
+        authorized()
+        val current = load().projects.singleOrNull { it.record.id == expected.id }?.record
+            ?: throw PersonalBotConflictException()
+        val previous = current.personalBot ?: throw PersonalBotConflictException()
+        val source = previous.market ?: throw PersonalBotConflictException()
+        if (expected.name != current.name || expected.personalBot != previous ||
+            expected.directory != current.directory || expected.createdAtEpochMillis != current.createdAtEpochMillis) {
+            throw PersonalBotConflictException()
+        }
+        val reviewed = requireNotNull(profile.market)
+        require(source.listingId == files.source.listingId && source.versionId != files.source.versionId &&
+            source.releaseDigest != files.source.releaseDigest && reviewed.withoutGrants() == files.source)
+        // A reviewed release can update only the persona, market grants and market skill choices.
+        require(profile.copy(persona = previous.persona, market = previous.market, skillNames = previous.skillNames,
+            revision = previous.revision) == previous)
+        fun localSkills(bot: PersonalBotProfile) = bot.skillNames.orEmpty().filterNot { it.startsWith("market:") }
+        require(localSkills(previous) == localSkills(profile) && (previous.skillNames == null || profile.skillNames != null))
+        require(reviewed.skills.none {
+            it.command in profile.skillNames.orEmpty() && (it !in source.skills || it.command !in previous.skillNames.orEmpty())
+        })
+        require(reviewed.resources.all { grant ->
+            grant.text == null || source.resources.any { it.id == grant.id && it.text == grant.text }
+        })
+        val next = current.copy(personalBot = profile.normalized(current.name, previous.revision + 1),
+            updatedAtEpochMillis = now())
+        val project = projectDirectory(current.id)
+        val transaction = BotMarketUpgradeTransaction.prepare(project, source, files)
+        fun guard() {
+            authorized()
+            val manifest = File(project, PROJECT_MANIFEST_FILE)
+            if (!Files.isRegularFile(manifest.toPath(), LinkOption.NOFOLLOW_LINKS) ||
+                decodeProject(manifest.readText()) != current) throw PersonalBotConflictException()
+        }
+        try {
+            transaction.stage(files)
+            withWritePublication({ _, publish -> transaction.publish(::guard, publish) }) { writeProject(next) }
+        } catch (error: Throwable) {
+            // A failed acknowledgment may follow a successful atomic rename. Reload the actual commit record.
+            val restored = try { loadProject(current.id) } catch (recovery: Throwable) {
+                error.addSuppressed(recovery)
+                throw error
+            }
+            if (restored.record != next) throw error
+            return restored
+        }
+        return loadProject(current.id)
+    }
+
     /** Keep the project and its exact session ownership after the Bot is removed. */
     fun removePersonalBot(expected: ProjectRecord) {
         changePersonalBot(expected, expected.name, null)
@@ -807,6 +861,7 @@ internal class ProjectRepository(
         }
         val record = decodeProject(File(dir, PROJECT_MANIFEST_FILE).readText(Charsets.UTF_8))
         require(record.id == projectId) { "project manifest id does not match directory" }
+        if (record.personalBot?.market != null) BotMarketUpgradeTransaction.recover(dir, record)
         val workspace = File(dir, PROJECT_WORKSPACE_DIR)
         require(
             !Files.isSymbolicLink(workspace.toPath()) &&

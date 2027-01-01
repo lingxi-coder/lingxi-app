@@ -76,7 +76,13 @@ data class SettingsJump(val id: Long, val route: String, val origin: AppTab?)
 data class BotsRequest(val id: Long, val hostId: String, val sessionId: String?)
 
 /** Only identifiers cross into the local session host. A null session starts a new conversation. */
-internal data class PersonalBotRequest(val id: Long, val projectId: String, val sessionId: String?, val schedule: Boolean)
+internal data class PersonalBotRequest(
+    val id: Long,
+    val projectId: String,
+    val sessionId: String?,
+    val schedule: Boolean,
+    val scheduleTaskId: String? = null,
+)
 
 /** Only inbox rows and notifications carry the expected pair team. Keep Back in their own section. */
 data class FriendsRequest(val id: Long, val link: FriendLink) {

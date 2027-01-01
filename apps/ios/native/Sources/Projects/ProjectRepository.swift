@@ -293,21 +293,66 @@ final class ProjectRepository: @unchecked Sendable {
         }
     }
 
+    func upgradePersonalBot(expected: ProjectRecord, profile: PersonalBotProfile,
+                            marketFiles: PersonalBotMarketFiles) throws -> ProjectSnapshot {
+        try Task.checkCancellation()
+        try marketFiles.authorization.check()
+        let (live, previous, manifest) = try editablePersonalBot(expected)
+        guard live.createdAt == expected.createdAt, live.directory == expected.directory,
+              previous.revision < Int.max, let current = previous.market, let incoming = profile.market,
+              incoming.unbound == marketFiles.info,
+              profile.memory.utf8.elementsEqual(previous.memory.utf8), profile.model == previous.model,
+              profile.permissionMode == previous.permissionMode, profile.description == previous.description,
+              (previous.skillNames ?? []).filter({ !$0.hasPrefix("market:") }) ==
+                (profile.skillNames ?? []).filter({ !$0.hasPrefix("market:") }) else {
+            throw ProjectRepositoryError.invalidProjectData
+        }
+        // Package updates cannot silently enable automatic use, even when a
+        // replacement has the same command name as a previously approved skill.
+        let approved = Set(previous.skillNames ?? [])
+        let unchanged = Set(current.skills.filter { approved.contains($0.command) && incoming.skills.contains($0) }
+            .map(\.command))
+        guard (previous.skillNames == nil || profile.skillNames != nil),
+              (profile.skillNames ?? []).allSatisfy({ !$0.hasPrefix("market:") || unchanged.contains($0) }) else {
+            throw ProjectRepositoryError.invalidProjectData
+        }
+        // The upgrade may carry existing grants, never manufacture them.
+        let granted = Dictionary(uniqueKeysWithValues: current.resources.map { ($0.id, $0) })
+        for resource in incoming.resources where resource.text != granted[resource.id]?.text {
+            throw ProjectRepositoryError.invalidProjectData
+        }
+        var record = live
+        record.personalBot = try profile.normalized(name: record.name, nextRevision: previous.revision + 1)
+        record.updatedAt = now()
+        let transaction = try BotPackageTransaction.upgrade(in: projectDirectory(record.id), previous: current,
+                                                            files: marketFiles)
+        defer { transaction.discardUpgrade() }
+        try writeProject(record, expected: manifest, authorization: marketFiles.authorization, transaction: transaction)
+        return try loadProject(id: expected.id)
+    }
+
     /// Removing the profile preserves the project, files and transcript owners.
     func removePersonalBot(expected: ProjectRecord) throws -> ProjectSnapshot {
         try changePersonalBot(expected: expected) { record, _ in record.personalBot = nil }
     }
 
-    private func changePersonalBot(expected: ProjectRecord,
-                                   change: (inout ProjectRecord, PersonalBotProfile) throws -> Void) throws -> ProjectSnapshot {
+    private func editablePersonalBot(_ expected: ProjectRecord) throws
+        -> (ProjectRecord, PersonalBotProfile, OwnerCatalogExpectation) {
         try validateProjectID(expected.id)
         let manifest = try ownerCatalogExpectation(projectDirectory(expected.id).appendingPathComponent(projectManifestFileName))
         // A session may have changed the project's timestamp or modes while the
         // editor was open. Apply only the Bot edit to the fresh project record.
-        guard var record = try healthyState().projects.first(where: { $0.id == expected.id })?.record,
+        guard let record = try healthyState().projects.first(where: { $0.id == expected.id })?.record,
               let previous = record.personalBot, previous == expected.personalBot, record.name == expected.name else {
             throw ProjectRepositoryError.personalBotChanged
         }
+        return (record, previous, manifest)
+    }
+
+    private func changePersonalBot(expected: ProjectRecord,
+                                   change: (inout ProjectRecord, PersonalBotProfile) throws -> Void) throws -> ProjectSnapshot {
+        let (live, previous, manifest) = try editablePersonalBot(expected)
+        var record = live
         try change(&record, previous)
         record.updatedAt = now()
         if previous.market != nil && record.personalBot == nil {
@@ -1344,14 +1389,15 @@ final class ProjectRepository: @unchecked Sendable {
     }
 
     private func writeProject(_ record: ProjectRecord, expected: OwnerCatalogExpectation,
-                              authorization: PersonalBotMarketAuthorization? = nil, in directory: URL? = nil) throws {
+                              authorization: PersonalBotMarketAuthorization? = nil, in directory: URL? = nil,
+                              transaction: BotPackageTransaction? = nil) throws {
         try authorization?.check()
         try validatePersonalBot(record)
         if record.personalBot != nil, try encoder.encode(record).count > 2_097_152 {
             throw ProjectRepositoryError.invalidProjectData
         }
         try write(record, to: (directory ?? projectDirectory(record.id)).appendingPathComponent(projectManifestFileName),
-                  expected: expected, authorization: authorization)
+                  expected: expected, authorization: authorization, transaction: transaction)
     }
 
     private func writeSessions(projectId: String, sessions: [ProjectSessionSummary], expected: OwnerCatalogExpectation) throws {
@@ -1415,10 +1461,14 @@ final class ProjectRepository: @unchecked Sendable {
         try writer.writeData(data, to: url, expected: expected, validate: { _ = try self.decoder.decode(T.self, from: $0) },
                              commit: { replace in
             if let authorization {
+                try transaction?.validateUpgrade()
                 try authorization.commit {
                     if let transaction { try transaction.publish(replace) }
                     else { try replace() }
                 }
+            } else if url.lastPathComponent == projectManifestFileName {
+                // Serialize all profile edits with the brief package swap.
+                try BotPackageTransaction.catalogLock.withLock { try replace() }
             } else { try replace() }
         })
     }
@@ -1554,7 +1604,7 @@ private func boundedAuthoringIntentSnapshot(_ url: URL) throws -> OwnerCatalogSn
     try boundedOwnerCatalogSnapshot(url, maximumSize: 65_536)
 }
 
-private func boundedOwnerCatalogSnapshot(_ url: URL, maximumSize: Int) throws -> OwnerCatalogSnapshot {
+func boundedOwnerCatalogSnapshot(_ url: URL, maximumSize: Int) throws -> OwnerCatalogSnapshot {
     let descriptor = url.path.withCString { Darwin.open($0, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK) }
     guard descriptor >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
     let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)

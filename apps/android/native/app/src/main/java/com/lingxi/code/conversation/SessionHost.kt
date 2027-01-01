@@ -9,6 +9,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.viewModelScope
+import com.lingxi.code.computeruse.ComputerUseFeatureProvider
 import com.lingxi.code.model.ConversationScope
 import com.lingxi.code.model.SessionMode
 import com.lingxi.code.model.SessionRef
@@ -548,6 +549,30 @@ internal class SessionHost(private val context: Context, initialGeneration: Int)
 
     companion object {
         @Volatile private var processHost: SessionHost? = null
+
+        /** Called on Main before deletion and again after acquiring the scope change barrier. */
+        internal fun botRemovalBlocked(botId: String): Boolean {
+            val computerOwners = ComputerUseFeatureProvider.activeEngineOwners()
+            if (ConversationHeadlessRecovery.botRemovalBlocked(botId, computerOwners)) return true
+            val host = processHost ?: return false
+            val project = ConversationScope.Project(botId)
+            return host.entries.any { entry ->
+                val vm = entry.viewModel
+                val source = vm.engineSource.value
+                val spec = source.recoverySpec
+                if (vm.sourceScope.value != project && spec?.projectId != botId) return@any false
+                entry.leases != 0 || source is ConnectingConversationSource || !source.turnAdmissionReady ||
+                    vm.state.value.blocksEngineReconnect(vm.pendingPermission.value != null) ||
+                    vm.sideChats.hasLiveChats || vm.hasActiveComputerUseTurn() || spec?.ownerKey in computerOwners ||
+                    host.ownerHasVoiceWork(vm) ||
+                    (entry.flowController != null && host.pendingVoicePermission.get() === entry.flowController) ||
+                    (host.selected.value === vm && VoiceCaptureStore.state.value.phase in setOf(
+                        VoiceCapturePhase.PermissionRequired, VoiceCapturePhase.Starting,
+                        VoiceCapturePhase.Listening, VoiceCapturePhase.Stopping,
+                    ))
+            }
+        }
+
         fun get(context: Context, generation: Int, ownerClaimsAllowed: () -> Boolean): SessionHost {
             val host = processHost ?: synchronized(this) {
                 processHost ?: SessionHost(context.applicationContext, generation).also { processHost = it }

@@ -101,7 +101,7 @@ private extension TeamMember {
     var botMemberRef: TeamMemberRef { .init(uid: uid, generation: generation) }
 }
 
-private struct PersonalBotTeamEditor: View {
+struct PersonalBotTeamEditor: View {
     let bot: PersonalBotRow
     let team: TeamSummary
     let uid: String
@@ -128,16 +128,20 @@ private struct PersonalBotTeamEditor: View {
 
     private enum Operation {
         case publish, pause, revoke, enableBackground
-        var question: LocalizedStringKey {
+        func question(friend: Bool) -> LocalizedStringKey {
             switch self {
-            case .publish: "local_bot_team_confirm_publish"
-            case .pause: "local_bot_team_confirm_pause"
+            case .publish: friend ? "local_bot_friend_confirm" : "local_bot_team_confirm_publish"
+            case .pause: friend ? "local_bot_friend_confirm_pause" : "local_bot_team_confirm_pause"
             case .revoke: "local_bot_team_confirm_revoke"
-            case .enableBackground: "local_bot_background_confirm"
+            case .enableBackground: friend ? "local_bot_friend_background_confirm" : "local_bot_background_confirm"
             }
         }
     }
 
+    private var friend: Bool { team.id.hasPrefix("f_") }
+    private func label(_ teamLabel: LocalizedStringKey, _ friendLabel: LocalizedStringKey) -> LocalizedStringKey {
+        friend ? friendLabel : teamLabel
+    }
     private var owner: TeamMemberRef { .init(uid: uid, generation: team.generation) }
     private var owned: [TeamBotCard] { cards.filter { $0.maintainer == owner && $0.instanceId == bot.id } }
     private var current: TeamBotCard? { owned.first { $0.id == selectedID } }
@@ -153,14 +157,14 @@ private struct PersonalBotTeamEditor: View {
     }
     private var publishLabel: LocalizedStringKey { current == nil ? "local_bot_team_publish" : "local_bot_team_republish" }
     private var stillOwned: Bool {
-        workspace.uid == uid && workspace.teams.contains { $0.id == team.id && $0.generation == team.generation }
+        workspace.hasBotMembership(uid: uid, teamID: team.id, generation: team.generation) && (!friend || workspace.pair != nil)
             && projects.projects.contains { $0.id == bot.id && $0.record.personalBot == bot.profile && $0.record.name == bot.project.record.name }
     }
 
     var body: some View {
         Form {
             if !stillOwned {
-                Text("local_bot_team_conflict")
+                Text(label("local_bot_team_conflict", "local_bot_friend_conflict"))
             } else {
                 if let error {
                     Section {
@@ -173,7 +177,7 @@ private struct PersonalBotTeamEditor: View {
                         #endif
                     }
                 } else if completed {
-                    Label("local_bot_team_saved", systemImage: "checkmark")
+                    Label(label("local_bot_team_saved", "local_bot_friend_saved"), systemImage: "checkmark")
                 }
                 if busy { ProgressView() }
                 if ready {
@@ -186,11 +190,11 @@ private struct PersonalBotTeamEditor: View {
                     #endif
                     if !missingResources.isEmpty {
                         Section("local_bot_market_resources") {
-                            Text("local_bot_team_required_resources")
+                            Text(label("local_bot_team_required_resources", "local_bot_friend_required_resources"))
                             ForEach(missingResources, id: \.self) { Text(verbatim: $0) }
                         }
                     } else if !editable {
-                        Text("local_bot_team_other_host")
+                        Text(label("local_bot_team_other_host", "local_bot_friend_other_host"))
                     } else if !validModel {
                         Text("local_bot_team_model_required")
                     } else {
@@ -205,7 +209,7 @@ private struct PersonalBotTeamEditor: View {
         .interactiveDismissDisabled(busy)
         .task { run { try await load() } }
         .onDisappear { operation?.cancel() }
-        .confirmationDialog(confirm?.question ?? "local_bot_team_title",
+        .confirmationDialog(confirm?.question(friend: friend) ?? "local_bot_team_title",
             isPresented: Binding(get: { confirm != nil }, set: { if !$0 { confirm = nil } }),
             titleVisibility: .visible, presenting: confirm) { choice in
             switch choice {
@@ -251,7 +255,8 @@ private struct PersonalBotTeamEditor: View {
             }
             if enabled {
                 guard let current, current.state == "published", previous.mayEdit(current), validModel,
-                      PersonalBotTeamBindings.authorized(previous, projects: projects.projects, teams: workspace.teams)
+                      PersonalBotTeamBindings.authorized(previous, projects: projects.projects, teams: workspace.teams,
+                                                         friends: workspace.botFriendPairs)
                 else { throw CancellationError() }
                 try MobileTeamBotBackground.shared.requestWake()
             }
@@ -282,17 +287,56 @@ private struct PersonalBotTeamEditor: View {
                     Text(LocalizedStringKey(current.ready ? "local_bot_team_published" : "local_bot_team_offline"))
                     Button("local_bot_team_pause") { confirm = .pause }
                 } else { Text("local_bot_team_paused") }
-                Button("local_bot_team_revoke", role: .destructive) { confirm = .revoke }
+                if !friend { Button("local_bot_team_revoke", role: .destructive) { confirm = .revoke } }
             } else { Text("local_bot_team_new").foregroundStyle(.secondary) }
-        } footer: { Text("local_bot_team_privacy") }
+        } footer: { Text(label("local_bot_team_privacy", "local_bot_friend_privacy")) }
     }
 
     @ViewBuilder private var fields: some View {
-        Section("local_bot_team_role") {
-            TextField("local_bot_team_role_hint", text: $draft.role, axis: .vertical)
+        Section(label("local_bot_team_role", "local_bot_friend_role")) {
+            TextField(label("local_bot_team_role_hint", "local_bot_friend_role_hint"), text: $draft.role, axis: .vertical)
                 .lineLimit(3...12).accessibilityIdentifier("bots.local.team.role")
             Text(verbatim: bot.profile.model).font(.caption).foregroundStyle(.secondary)
         }
+        Section {
+            ForEach(draft.examples.indices, id: \.self) { index in
+                TextField("local_bot_team_example", text: $draft.examples[index], axis: .vertical)
+                    .lineLimit(1...5)
+                    .accessibilityIdentifier("bots.local.team.example.\(index)")
+            }
+        } header: { Text("local_bot_market_examples") }
+          footer: { Text("local_bot_team_examples_hint") }
+        if !friend { audience }
+        Section("local_bot_team_quotas") {
+            quota(label("local_bot_team_quota_team", "local_bot_friend_quota"), $draft.teamDaily)
+            quota("local_bot_team_quota_member", $draft.memberDaily)
+            quota("local_bot_team_quota_bot", $draft.botDaily)
+        }
+        if !friend { delegation }
+        Section {
+            Toggle(label("local_bot_team_consent", "local_bot_friend_consent"), isOn: Binding(get: { consent != nil }, set: { requested in
+                consent = nil
+                guard requested else { return }
+                run {
+                    let route = PersonalBotTeamBindings.route(model: bot.profile.model)
+                    guard await SafetyConsent.shared.request(route), stillOwned else {
+                        throw TeamMessageFailure(code: "AI_CONSENT_REQUIRED")
+                    }
+                    consent = Consent(route: route, epoch: SafetyConsent.shared.outboxEpoch)
+                }
+            }))
+            let valid = draft.valid(roster: roster, peers: Set(peers.map(\.id)))
+            if !valid, consent != nil {
+                if !draft.everyone && draft.members.isEmpty { Text("local_bot_team_member_required") }
+                else { Text(label("local_bot_team_invalid", "local_bot_friend_invalid")) }
+            }
+            Button(publishLabel) { confirm = .publish }
+                .disabled(consent == nil || !valid)
+                .accessibilityIdentifier("bots.local.team.publish")
+        }
+    }
+
+    private var audience: some View {
         Section("local_bot_team_audience") {
             Picker("local_bot_team_audience", selection: $draft.everyone) {
                 Text("local_bot_team_listed").tag(false)
@@ -309,11 +353,9 @@ private struct PersonalBotTeamEditor: View {
                 }
             }
         }
-        Section("local_bot_team_quotas") {
-            quota("local_bot_team_quota_team", $draft.teamDaily)
-            quota("local_bot_team_quota_member", $draft.memberDaily)
-            quota("local_bot_team_quota_bot", $draft.botDaily)
-        }
+    }
+
+    @ViewBuilder private var delegation: some View {
         Section("local_bot_team_accept") {
             Picker("local_bot_team_accept", selection: $draft.acceptDelegation) {
                 Text("local_bot_team_none").tag("none")
@@ -327,27 +369,6 @@ private struct PersonalBotTeamEditor: View {
             if !draft.delegateTo.isEmpty { quota("local_bot_team_daily", $draft.delegationDaily) }
         } header: { Text("local_bot_team_outgoing") }
           footer: { Text("local_bot_team_delegation_hint") }
-        Section {
-            Toggle("local_bot_team_consent", isOn: Binding(get: { consent != nil }, set: { requested in
-                consent = nil
-                guard requested else { return }
-                run {
-                    let route = PersonalBotTeamBindings.route(model: bot.profile.model)
-                    guard await SafetyConsent.shared.request(route), stillOwned else {
-                        throw TeamMessageFailure(code: "AI_CONSENT_REQUIRED")
-                    }
-                    consent = Consent(route: route, epoch: SafetyConsent.shared.outboxEpoch)
-                }
-            }))
-            let valid = draft.valid(roster: roster, peers: Set(peers.map(\.id)))
-            if !valid, consent != nil {
-                if !draft.everyone && draft.members.isEmpty { Text("local_bot_team_member_required") }
-                else { Text("local_bot_team_invalid") }
-            }
-            Button(publishLabel) { confirm = .publish }
-                .disabled(consent == nil || !valid)
-                .accessibilityIdentifier("bots.local.team.publish")
-        }
     }
 
     @ViewBuilder private func peerList(_ selected: Binding<Set<String>>) -> some View {
@@ -378,9 +399,9 @@ private struct PersonalBotTeamEditor: View {
             catch let failure as TeamMessageFailure {
                 switch failure.code {
                 case "BOT_REVISION_CONFLICT", "INPUT_REVISION_CONFLICT", "STALE_MEMBERSHIP", "MAINTAINER_REQUIRED":
-                    error = "local_bot_team_conflict"
+                    error = label("local_bot_team_conflict", "local_bot_friend_conflict")
                 case "AI_CONSENT_REQUIRED": error = "teams_error_ai_consent_required"
-                case "RESOURCE_BINDING_REQUIRED": error = "local_bot_team_required_resources"
+                case "RESOURCE_BINDING_REQUIRED": error = label("local_bot_team_required_resources", "local_bot_friend_required_resources")
                 default: error = "local_bot_team_error"
                 }
             } catch { self.error = "local_bot_team_error" }
@@ -392,8 +413,8 @@ private struct PersonalBotTeamEditor: View {
         // Revoking this device's background grant does not depend on a
         // successful roster/directory refresh.
         local = try PersonalBotTeamBindings.lookup(uid: uid, team: team, projectID: bot.id)
-        try await reconcilePending()
         let roster = try await workspace.personalBotRoster(uid: uid, team: team)
+        try await reconcilePending()
         var directory: [TeamBotCard] = []
         var cursor: String?
         var seen = Set<String>()
@@ -416,7 +437,8 @@ private struct PersonalBotTeamEditor: View {
 
     private func resetDraft() {
         let recover = current == nil && local?.pending == true
-        draft = PersonalBotTeamDraft(card: current, role: recover || local?.sharedBotID == current?.id ? local?.role ?? "" : "")
+        let role = recover || local?.sharedBotID == current?.id ? local?.role ?? "" : ""
+        draft = PersonalBotTeamDraft(card: current, role: role, friend: friend)
         draft.members.removeAll { !roster.contains($0) }
         let available = Set(peers.map(\.id))
         draft.acceptFrom.formIntersection(available)
@@ -483,7 +505,7 @@ private struct PersonalBotTeamEditor: View {
             sharedBotID: current?.id ?? pendingID ?? UUID().uuidString.lowercased(), expectedRevision: current?.revision ?? 0,
             prior: prior, previousEpoch: previous?.accountEpoch ?? 0,
             draft: draft, roster: roster, peers: Set(peers.map(\.id)), consentDigest: route.digest, consentEpoch: epoch,
-            market: bot.profile.market)
+            market: bot.profile.market, friendUID: workspace.pair?.friendUID)
         let change = try PersonalBotTeamMutation(publishing: publication)
         try PersonalBotTeamBindings.stage(change, replacing: previous)
         ready = false
@@ -493,7 +515,7 @@ private struct PersonalBotTeamEditor: View {
     }
 
     private func stop(revoke: Bool) async throws {
-        guard let current, current.maintainer == owner, (1..<9_007_199_254_740_991).contains(current.revision)
+        guard stillOwned, !revoke || !friend, let current, current.maintainer == owner, (1..<9_007_199_254_740_991).contains(current.revision)
         else { throw TeamMessageFailure(code: "MAINTAINER_REQUIRED") }
         ready = false
         if let binding = try PersonalBotTeamBindings.lookup(uid: uid, team: team, projectID: bot.id),

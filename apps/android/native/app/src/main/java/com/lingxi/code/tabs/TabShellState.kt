@@ -247,10 +247,12 @@ class TabShellState(
         botSkills = if (catalog == null) emptyList() else skills
     }
 
-    internal fun requestPersonalBot(projectId: String, sessionId: String? = null, schedule: Boolean = false) {
+    internal fun requestPersonalBot(
+        projectId: String, sessionId: String? = null, schedule: Boolean = false, scheduleTaskId: String? = null,
+    ) {
         if (selected == AppTab.Bots && !remoteBotsSelected) {
             selectionSequence.incrementAndGet()
-            personalBotRequest = PersonalBotRequest(nextId(), projectId, sessionId, schedule)
+            personalBotRequest = PersonalBotRequest(nextId(), projectId, sessionId, schedule || scheduleTaskId != null, scheduleTaskId)
         }
     }
 

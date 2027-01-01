@@ -1642,6 +1642,7 @@ struct RootView: View {
                 if SafetyConsent.shared.termsAccepted {
                     await FirebaseAccount.waitForInitialCache()
                     guard !Task.isCancelled, SafetyConsent.shared.termsAccepted else { return }
+                    teamsWorkspace.botFriends = friendsWorkspace
                     teamsWorkspace.start()
                     friendsWorkspace.start()
                 } else {
@@ -1819,7 +1820,11 @@ struct RootView: View {
                                   sessionID: row.sessionId, transcriptPath: row.transcriptPath)
             },
             openProject: { project in navigation.openProject(project.id) },
-            openSchedule: { project in requestCron(.cron(scopeID: project.id, taskID: nil)) },
+            openSchedule: { project, taskID in
+                guard projectStore.projects.contains(where: { $0.personalBotProjectID == project.id }) else { return }
+                requestCron(.cron(scopeID: project.id, taskID: taskID))
+            },
+            loadSchedules: { try await cronRepository.personalBotSchedules(projectID: $0) },
             localBotTurn: { model, role, prompt in
                 #if canImport(harness_runtimeFFI)
                 guard scenePhase == .active, navigation.selectedTab == .bots,

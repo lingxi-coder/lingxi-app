@@ -122,6 +122,11 @@ internal object ConversationServiceOwners {
     }
     @Synchronized fun isEmpty(): Boolean = owners.isEmpty()
 
+    @Synchronized fun hasBotWork(botId: String): Boolean = owners.values.any { snapshot ->
+        snapshot != null && snapshot.recoverySpec?.projectId == botId &&
+            (snapshot.executorActive || snapshot.activeTaskIds.isNotEmpty())
+    }
+
     private fun persist() {
         val context = context ?: return
         val array = org.json.JSONArray()
@@ -758,6 +763,17 @@ internal object ConversationHeadlessRecovery {
     private val pendingCancellations = ConcurrentHashMap<String, ConversationBackgroundSnapshot>()
 
     fun existing(scopeKey: String): EngineConversationSource? = owners[scopeKey]?.source
+
+    /** Includes UI reservations that have not published a source yet and service-only engines. */
+    fun botRemovalBlocked(botId: String, computerOwners: Set<String>): Boolean {
+        if (ConversationServiceOwners.hasBotWork(botId)) return true
+        return owners.values.any { owner ->
+            val spec = owner.recoverySpec
+            spec.projectId == botId && (!owner.pending.isCompleted || owner.monitorJob?.isActive == true ||
+                owner.headlessExecutorActive || owner.cancellationInFlight.get() ||
+                spec.ownerKey in computerOwners || owner.source?.hasQueuedTurnRecovery() == true)
+        }
+    }
 
     /**
      * Atomically acquire the process source for a UI owner. Without this

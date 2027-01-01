@@ -42,10 +42,15 @@ internal class PersonalTeamApi(val user: FirebaseUser) {
     suspend fun teams(): List<TeamSummary> =
         request("").getJSONArray("teams").objects().map { TeamsViewModel.summary(it) }
 
-    suspend fun directory(store: PersonalTeamBindings, team: TeamSummary, projectId: String): TeamPublicationDirectory {
+    suspend fun directory(store: PersonalTeamBindings, team: TeamSummary, projectId: String,
+                          friendUid: String? = null): TeamPublicationDirectory {
         require(team.id.matches(Regex("[A-Za-z0-9_-]{8,64}")))
-        val detail = TeamsViewModel.detail(request("/" + team.id))
-        if (detail.team.id != team.id || detail.team.generation != team.generation) throw TeamMessageFailure("STALE_MEMBERSHIP")
+        require(team.friendship == (friendUid != null))
+        val response = request("/" + team.id)
+        val detail = TeamsViewModel.detail(response)
+        if (detail.team.id != team.id || detail.team.generation != team.generation ||
+            (response.getJSONObject("team").opt("kind") == "pair") != team.friendship ||
+            team.friendship && detail.team.memberCount != 2) throw TeamMessageFailure("STALE_MEMBERSHIP")
         val bots = mutableListOf<TeamBotCard>()
         var after: String? = null
         do {
@@ -58,7 +63,7 @@ internal class PersonalTeamApi(val user: FirebaseUser) {
         } while (after != null)
         val local = store.local(user.uid, team, projectId)
         checkAccount()
-        return TeamPublicationDirectory.from(user.uid, team, detail.members, projectId, bots, local)
+        return TeamPublicationDirectory.from(user.uid, team, detail.members, projectId, bots, local, friendUid)
     }
 
     suspend fun publish(store: PersonalTeamBindings, bot: PersonalBotRow, directory: TeamPublicationDirectory,
@@ -67,16 +72,19 @@ internal class PersonalTeamApi(val user: FirebaseUser) {
         if (!current()) throw TeamMessageFailure("BOT_REVISION_CONFLICT")
         val publication = PersonalTeamPublication.prepare(
             bot, directory.team, user.uid, UUID.randomUUID().toString(), draft, directory.roster, directory.peerIds,
-            directory.previous?.binding, directory.current, directory.sharedBotId,
+            directory.previous?.binding, directory.current, directory.sharedBotId, directory.friendUid,
         )
         store.stage(publication)
         if (!current()) throw TeamMessageFailure("BOT_REVISION_CONFLICT")
-        val reply = request("/messages", publication.command)
+        val reply = request("/messages", publication.command) {
+            if (!current()) throw TeamMessageFailure("BOT_REVISION_CONFLICT")
+        }
         withContext(NonCancellable) { store.confirm(publication, reply) }
     }
 
     suspend fun stop(store: PersonalTeamBindings, bot: PersonalBotRow, directory: TeamPublicationDirectory, remove: Boolean) {
         val team = directory.team
+        require(!remove || !team.friendship)
         val card = requireNotNull(directory.current)
         require(card.ownedBy(user.uid, team.generation, bot.record.id) && (remove || card.state == "published"))
         val response = command(team.id, team.generation, if (remove) "deleteSharedBot" else "pauseSharedBot",

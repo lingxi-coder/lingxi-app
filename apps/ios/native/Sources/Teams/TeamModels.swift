@@ -33,6 +33,7 @@ struct TeamSummary: Decodable, Identifiable, Equatable, Sendable {
     let role: String
     let generation: Int
     var duties: [String]? = nil
+    var kind: String? = nil
 }
 
 struct TeamMember: Decodable, Identifiable, Equatable, Sendable {

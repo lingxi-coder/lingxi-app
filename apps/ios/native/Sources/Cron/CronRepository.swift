@@ -381,6 +381,16 @@ final class CronRepository {
         await loadState(lastReconciledAtMs: state.scheduling.lastReconciledAtMs)
     }
 
+    /// Opening the Bot's list should not reschedule work, discard a Cron draft,
+    /// or fail because an unrelated project store cannot be read.
+    func personalBotSchedules(projectID: String) async throws -> [CronTaskRecord] {
+        let scopes = await scopeProvider.scopes(appSandboxRoot: appSandboxRoot)
+        return try await loadPersonalBotSchedules(projectID: projectID, scopes: scopes) { scope in
+            let store = try await storeProvider.store(for: scope, appSandboxRoot: appSandboxRoot)
+            return try await store.list()
+        }
+    }
+
     static func persistedGeneratedSessions(appSandboxRoot: String) throws -> [CronGeneratedSession] {
         let file = URL(fileURLWithPath: appSandboxRoot).appendingPathComponent("cron/sessions.json")
         guard try ownerCatalogFileExists(file) else { throw ProjectRepositoryError.missingSessionIndex }

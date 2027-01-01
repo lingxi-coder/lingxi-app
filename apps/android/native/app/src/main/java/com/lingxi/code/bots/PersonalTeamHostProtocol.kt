@@ -90,6 +90,10 @@ internal class PersonalTeamRequest(val binding: PersonalTeamBinding, row: JSONOb
     init {
         check(!row.has("resume") && !row.has("scheduledOccurrence") && messageSeq > 0)
         check(binding.audience?.contains(requester) != false)
+        binding.friendUid?.let { peer ->
+            check(requester.generation == binding.generation && (requester.uid == peer || requester.uid == binding.uid))
+            check(!row.has("delegation"))
+        }
         if (parent != null) check(parent != binding.sharedBotId && (binding.acceptDelegation == "team_bots" ||
             binding.acceptDelegation == "listed" && parent in binding.acceptFrom))
         checkTask(row, "queued", 0)
@@ -127,7 +131,7 @@ internal class PersonalTeamRequest(val binding: PersonalTeamBinding, row: JSONOb
                 deployment.getString("definitionDigest") == definitionDigest && deployment.getBoolean("enabled") &&
                 TeamMemberRef.parse(deployment.getJSONObject("owner")) == owner &&
                 deployment.getInt("executionVersion") == 2 && capability.getBoolean("durableWait") == durableWait &&
-                !capability.getBoolean("writeOperations") && capability.getBoolean("delegation"))
+                !capability.getBoolean("writeOperations") && capability.getBoolean("delegation") == (friendUid == null))
             check(input.getString("kind") == "persona" && input.getString("grantId") == grantId &&
                 input.getString("resourceId") == resourceId && input.getLong("revision") == resourceRevision &&
                 input.getString("digest") == personaDigest && TeamMemberRef.parse(input.getJSONObject("publisher")) == owner)
@@ -150,6 +154,7 @@ internal class PersonalTeamRequest(val binding: PersonalTeamBinding, row: JSONOb
     /** Keep the task's text only. A DM can also include a short, contiguous exchange with this
      * exact Bot. Never forward IDs, attachments, hidden replies or other members' history. */
     fun prompt(page: JSONObject, kind: String, cursor: Long): String {
+        check(binding.friendUid == null || kind == "bot_dm")
         val request = requestText(page, cursor)
         val context = mutableListOf<JSONObject>()
         if (kind == "bot_dm" && parent == null) {

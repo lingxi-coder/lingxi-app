@@ -5,12 +5,100 @@ import com.lingxi.code.safety.SharingConsent
 import android.content.Context
 import android.util.Log
 import com.lingxi.code.bindings.runtime.MobileEngineHandle
+import com.lingxi.code.bots.BotMcpChanges
+import com.lingxi.code.bots.PersonalBotBusyException
 import com.lingxi.code.project.ProjectWorkspace
 import com.lingxi.code.runtimeintegration.NativeEngineFactory
 import com.lingxi.code.runtimeintegration.NativeEngineScenario
 import com.lingxi.code.runtimeintegration.resolveEngineEnvironmentOverrides
 import com.lingxi.code.settings.ProviderSettingsRepository
 import com.lingxi.code.voice.audio.AndroidNativeMediaHostProvider
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
+
+/** Only a refusal before engine construction is safe for the worker to retry. */
+internal class CronBotBusyException : IllegalStateException()
+
+internal class CronEngineLifetime(private val bot: Boolean) {
+    var settled = true
+        private set
+
+    suspend fun <T> read(block: suspend () -> T): T =
+        if (bot) withContext(NonCancellable) { block() } else block()
+
+    /** cancelAndWait closes the owner callback, not an already-admitted
+     * model turn. Protect the Bot's UniFFI future from caller cancellation
+     * and join it before destroying either native handle. */
+    suspend fun <T> runAdmitted(
+        cancelAndWait: suspend () -> Unit,
+        destroyAdmission: () -> Unit,
+        turn: suspend () -> T,
+    ): T {
+        var native: Deferred<T>? = null
+        return try {
+            if (bot) {
+                val context = currentCoroutineContext()
+                context.ensureActive()
+                val task = CoroutineScope(context.minusKey(Job)).async(start = CoroutineStart.UNDISPATCHED) { turn() }
+                native = task
+                task.await()
+            } else turn()
+        } finally {
+            settled = false
+            withContext(NonCancellable) {
+                try {
+                    try { cancelAndWait() }
+                    catch (failure: Exception) {
+                        if (!bot) throw failure
+                        // Retry the same admission after the independent turn
+                        // has exited. Only a confirmed barrier can clear its
+                        // failed owner reservation. Never repeat the model turn.
+                        native?.join()
+                        cancelAndWait()
+                    }
+                    settled = true
+                } finally {
+                    native?.join()
+                    runCatching { destroyAdmission() }
+                }
+            }
+        }
+    }
+}
+
+internal suspend fun <H, T> withCronEngine(
+    scope: CronScope,
+    build: () -> H,
+    destroy: (H) -> Unit,
+    block: suspend CronEngineLifetime.(H) -> T,
+): T {
+    val lifetime = CronEngineLifetime(scope.personalBotProjectId != null)
+    val lease = try {
+        BotMcpChanges.acquireCron(scope.projectId, scope.personalBotProjectId)
+    } catch (_: PersonalBotBusyException) {
+        throw CronBotBusyException()
+    }
+    val handle = try {
+        build()
+    } catch (failure: Throwable) {
+        lease.close()
+        throw failure
+    }
+    return try {
+        lifetime.block(handle)
+    } finally {
+        destroy(handle)
+        // An unconfirmed native barrier keeps just this project's Bot credentials fenced.
+        if (lifetime.settled) lease.close()
+    }
+}
 
 /**
  * Builds a NO-UI [MobileEngineHandle] for the cron background path — the same
@@ -35,8 +123,16 @@ object HeadlessEngineFactory {
 
     private const val TAG = "CronHeadlessEngine"
 
-    /** Build a transient headless engine, or `null` if unavailable. */
-    fun build(context: Context, scope: CronScope = CronScope.global(context)): MobileEngineHandle? {
+    /** Shared team workers have no personal project or Bot authorization. */
+    fun build(context: Context): MobileEngineHandle? = build(context, CronScope.global(context))
+
+    internal suspend fun <T> withEngine(
+        context: Context,
+        scope: CronScope,
+        block: suspend CronEngineLifetime.(MobileEngineHandle?) -> T,
+    ): T = withCronEngine(scope, { build(context, scope) }, { it?.destroy() }, block)
+
+    private fun build(context: Context, scope: CronScope): MobileEngineHandle? {
         val appContext = context.applicationContext
         val environment = resolveEngineEnvironmentOverrides(System.getenv())
         val providerLaunch = ProviderSettingsRepository(appContext).engineLaunchConfig()

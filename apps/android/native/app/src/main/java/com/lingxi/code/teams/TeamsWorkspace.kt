@@ -316,17 +316,27 @@ internal class TeamsWorkspace(
 
     /** Freeze the identity before asynchronous conversation creation; changing away and back invalidates it too. */
     fun botEntryContext(uid: String): TeamBotEntryContext? {
-        val state = teamsModel.state.value
         val team = startedTeam ?: return null
-        if (uid != currentUid || state.uid != uid || state.selectedId != team.id || auth.currentUser?.uid != uid) return null
+        if (uid != currentUid || auth.currentUser?.uid != uid) return null
+        if (pair != null) return TeamBotEntry.friendContext(pair, uid, team, messagingModel.state.value, botEntryEpoch)
+        val state = teamsModel.state.value
+        if (state.uid != uid || state.selectedId != team.id) return null
         return TeamBotEntryContext(uid, team.id, team.generation, botEntryEpoch)
     }
 
     fun seedBotExample(context: TeamBotEntryContext, conversationId: String, example: String) {
-        if (botEntryContext(context.uid) != context) return
-        val draft = draft(conversationId)
-        if (TeamBotEntry.canSeed(draft, mutableDraftFiles.value[draftKey(conversationId)].orEmpty().isNotEmpty(), example))
-            setDraft(conversationId, draft.copy(text = example))
+        val key = draftKey(conversationId)
+        val edited = key in editedDrafts
+        scope.launch {
+            val seed = TeamBotEntry.exampleDraft(example, read = {
+                draftStorage.read(TeamDraftPersistence.Key(context.uid, key))
+            }) {
+                context == botEntryContext(context.uid) && key == draftKey(conversationId) &&
+                    (edited || key !in editedDrafts) && draftFailure(key) == null &&
+                    TeamBotEntry.canSeed(draft(conversationId), !mutableDraftFiles.value[key].isNullOrEmpty(), example)
+            }
+            if (seed != null) setDraft(conversationId, seed)
+        }
     }
 
     /** Return a failed message to an empty composer. The failed journal item remains until the person discards it. */

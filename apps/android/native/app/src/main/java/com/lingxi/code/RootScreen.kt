@@ -2926,8 +2926,15 @@ internal fun RootScreen(
                 (request.sessionId != null && row == null) ->
                 android.widget.Toast.makeText(context, R.string.chat_resume_session_failed, android.widget.Toast.LENGTH_LONG).show()
             request.schedule -> {
-                tabState.select(AppTab.Cron)
-                openCronPage(CronPageRoute.New(prompt = "", projectId = request.projectId))
+                val route = com.lingxi.code.bots.personalBotScheduleRoute(
+                    request.projectId, request.scheduleTaskId, cronRepository.state.value,
+                )
+                if (route == null) {
+                    android.widget.Toast.makeText(context, R.string.cron_task_not_in_project, android.widget.Toast.LENGTH_LONG).show()
+                } else {
+                    tabState.select(AppTab.Cron)
+                    openCronPage(route)
+                }
             }
             row != null -> openSession(target, SessionRef(row.sessionId, row.title), row.mode, row.transcriptPath)
             else -> {

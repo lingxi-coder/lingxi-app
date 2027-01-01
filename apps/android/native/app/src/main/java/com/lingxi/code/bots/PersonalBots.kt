@@ -125,6 +125,7 @@ internal fun PersonalBots(
                             onChat = { shell.requestPersonalBot(selected.record.id, it) },
                             onWorkspace = { shell.openProject(selected.record.id) },
                             onSchedule = { shell.requestPersonalBot(selected.record.id, schedule = true) },
+                            onEditSchedule = { shell.requestPersonalBot(selected.record.id, scheduleTaskId = it) },
                             onRemove = { shell.leavePersonalBot(); screen.confirmRemoval(selected.record) })
                     }
                 } else if (wide) {
@@ -221,6 +222,7 @@ internal fun PersonalBotDetail(
     onWorkspace: () -> Unit,
     onSchedule: () -> Unit,
     onRemove: () -> Unit,
+    onEditSchedule: ((String) -> Unit)? = null,
     delegation: @Composable () -> Unit = {},
 ) {
     val now = rememberNowMs()
@@ -245,9 +247,11 @@ internal fun PersonalBotDetail(
                 }
                 SettingsRow(stringResource(R.string.local_bot_workspace), icon = LXIconName.Folder, onTap = onWorkspace)
                 SettingsRow(stringResource(R.string.local_bot_schedule), icon = LXIconName.Clock, onTap = onSchedule)
+                if (onEditSchedule != null) PersonalBotSchedules(bot.record.id, onEditSchedule)
                 bot.profile.market?.let {
                     BotMarketExamples(it.examples)
                     BotMarketSourceRow(it)
+                    BotMarketCopyAction(it.listingId, null, enabled = true, installed = bot) {}
                 }
                 delegation()
                 PersonalBotTeamAction(bot)

@@ -578,6 +578,198 @@ final class ProjectRepositoryTests: XCTestCase {
                                license: Data("License".utf8), skills: ["demo": bytes])
     }
 
+    private func upgradePackage(_ version: String, owner: String = "account-one",
+                                origin: String? = "https://market.test/api/v3/",
+                                listing: String = "review") throws -> PersonalBotMarketFiles {
+        let text = Data("Run checks \(version)\r\n".utf8)
+        let skill = PersonalBotMarketInfo.Skill(name: version, sha256: UnifiedAppMarket.digest(text))
+        let info = PersonalBotMarketInfo(listingId: listing, versionId: version, releaseDigest: skill.sha256,
+            version: "2.0.0", license: "MIT", skills: [skill], resources: [.init(id: "notes", required: true)],
+            examples: ["Try \(version)"])
+        return try marketFiles(authorization: .init(owner: owner, origin: origin) { true }, info: info,
+                               license: Data("License \(version)".utf8), skills: [version: text])
+    }
+
+    private func updatedProfile(_ bot: ProjectSnapshot, _ files: PersonalBotMarketFiles) throws -> PersonalBotProfile {
+        var profile = try XCTUnwrap(bot.record.personalBot)
+        let grants = profile.market?.resources ?? []
+        profile.market = files.info
+        for (i, item) in files.info.resources.enumerated() {
+            profile.market?.resources[i].text = grants.first { $0.id == item.id }?.text
+        }
+        profile.persona = "New role"
+        profile.skillNames = profile.skillNames?.filter { !$0.hasPrefix("market:") }
+        return profile
+    }
+
+    func testMarketUpgradePreservesLocalIdentitySessionsAndWorkspaceAndBindsLegacyInstall() throws {
+        let repository = ProjectRepository(projectsRoot: root)
+        let files = try upgradePackage("v1", origin: nil)
+        var old = PersonalBotProfile(description: "Local", persona: "Role", memory: "Remember", model: "my/model",
+                                     permissionMode: "acceptEdits", skillNames: ["market:v1", "local"], market: files.info)
+        old.market?.resources[0].text = "Local grant"
+        let bot = try repository.createPersonalBot(name: "My Bot", profile: old, marketFiles: files)
+        _ = try repository.setActiveProject(bot.id)
+        _ = try repository.recordStartedSession(projectId: bot.id, sessionId: "chat", title: "Saved", initialMessageCount: 1,
+                                                authoritativeTranscriptPath: "/catalog/chat.jsonl")
+        let project = root.appendingPathComponent(bot.id)
+        let package = project.appendingPathComponent("market-package")
+        let workspace = project.appendingPathComponent("workspace/notes.md")
+        try Data("Personal".utf8).write(to: workspace)
+        let sessions = project.appendingPathComponent(projectSessionIndexFileName)
+        let index = root.appendingPathComponent(projectIndexFileName)
+        let oldIndex = try Data(contentsOf: index), oldSessions = try Data(contentsOf: sessions)
+        let next = try upgradePackage("v2")
+        var profile = try updatedProfile(bot, next)
+        let upgraded = try repository.upgradePersonalBot(expected: bot.record, profile: profile, marketFiles: next)
+        profile.revision = old.revision + 1
+        XCTAssertEqual(upgraded.record.personalBot, profile)
+        XCTAssertEqual(upgraded.record.personalBot?.skillNames, ["local"])
+        XCTAssertEqual(upgraded.record.personalBot?.market?.resources.first?.text, "Local grant")
+        XCTAssertEqual(upgraded.id, bot.id)
+        XCTAssertEqual(upgraded.record.name, bot.record.name)
+        XCTAssertEqual(upgraded.sessions.map(\.sessionId), ["chat"])
+        XCTAssertEqual(try Data(contentsOf: sessions), oldSessions)
+        XCTAssertEqual(try Data(contentsOf: index), oldIndex)
+        XCTAssertEqual(try Data(contentsOf: workspace), Data("Personal".utf8))
+        XCTAssertEqual(try Data(contentsOf: package.appendingPathComponent("skills/v2/SKILL.md")), Data("Run checks v2\r\n".utf8))
+        XCTAssertEqual(try Data(contentsOf: package.appendingPathComponent("LICENSE")), Data("License v2".utf8))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: package.appendingPathComponent("skills").path), ["v2"])
+        let marker = package.appendingPathComponent(".installation.json")
+        let proof = try String(contentsOf: marker, encoding: .utf8)
+        XCTAssertFalse(proof.contains("account-one"))
+        XCTAssertFalse(proof.contains("market.test"))
+        XCTAssertFalse(proof.contains("Local grant"))
+        XCTAssertTrue(proof.contains(next.info.releaseDigest))
+        XCTAssertEqual(try FileManager.default.attributesOfItem(atPath: marker.path)[.posixPermissions] as? Int, 0o400)
+        let cold = ProjectRepository(projectsRoot: root)
+        XCTAssertEqual(try cold.project(projectId: bot.id), upgraded)
+        for denied in [try upgradePackage("v3", owner: "account-two"), try upgradePackage("v3", origin: nil),
+                       try upgradePackage("v3", origin: "https://other.test/api/v3/"), try upgradePackage("v2"),
+                       try upgradePackage("v3", listing: "other")] {
+            XCTAssertThrowsError(try cold.upgradePersonalBot(expected: upgraded.record, profile: updatedProfile(upgraded, denied),
+                                                              marketFiles: denied))
+        }
+        let third = try upgradePackage("v3")
+        let candidate = try updatedProfile(upgraded, third)
+        var forged = candidate
+        forged.market?.resources[0].text = "Unapproved grant"
+        XCTAssertThrowsError(try cold.upgradePersonalBot(expected: upgraded.record, profile: forged, marketFiles: third))
+        forged = candidate
+        forged.skillNames = []
+        XCTAssertThrowsError(try cold.upgradePersonalBot(expected: upgraded.record, profile: forged, marketFiles: third))
+        forged = candidate
+        forged.skillNames = ["local", "market:v3"]
+        XCTAssertThrowsError(try cold.upgradePersonalBot(expected: upgraded.record, profile: forged, marketFiles: third))
+        var replaced = upgraded.record
+        replaced.createdAt = Date(timeIntervalSince1970: 1)
+        XCTAssertThrowsError(try cold.upgradePersonalBot(expected: replaced, profile: candidate, marketFiles: third))
+        XCTAssertThrowsError(try cold.upgradePersonalBot(expected: bot.record, profile: candidate, marketFiles: third))
+        XCTAssertThrowsError(try cold.upgradePersonalBot(expected: upgraded.record, profile: profile, marketFiles: third))
+        XCTAssertEqual(try cold.project(projectId: bot.id), upgraded)
+        XCTAssertEqual(try cold.upgradePersonalBot(expected: upgraded.record, profile: candidate, marketFiles: third)
+            .record.personalBot?.revision, 3)
+    }
+
+    func testMarketUpgradeRejectsAlteredSkillsForeignFilesAndMismatchedSourceProof() throws {
+        let repository = ProjectRepository(projectsRoot: root)
+        let first = try upgradePackage("v1"), next = try upgradePackage("v2")
+        let bot = try repository.createPersonalBot(name: "Bot", profile: .init(skillNames: [], market: first.info),
+                                                   marketFiles: first)
+        let profile = try updatedProfile(bot, next)
+        let package = root.appendingPathComponent("\(bot.id)/market-package")
+        func reject() throws {
+            XCTAssertThrowsError(try repository.upgradePersonalBot(expected: bot.record, profile: profile, marketFiles: next))
+            XCTAssertEqual(try repository.project(projectId: bot.id), bot)
+        }
+        for path in ["README.md", "skills/keep.md", "skills/v1/private.md", "skills/v1/SKILL.md", "LICENSE", ".installation.json"] {
+            let file = package.appendingPathComponent(path)
+            let original = try? Data(contentsOf: file)
+            try Data("Local change".utf8).write(to: file, options: .atomic)
+            try reject()
+            XCTAssertEqual(try Data(contentsOf: file), Data("Local change".utf8))
+            try FileManager.default.removeItem(at: file)
+            try original?.write(to: file)
+        }
+        let old = package.appendingPathComponent("skills/v1/SKILL.md")
+        let user = root.appendingPathComponent("\(bot.id)/workspace/keep")
+        try FileManager.default.moveItem(at: old, to: user)
+        try FileManager.default.createSymbolicLink(at: old, withDestinationURL: user)
+        try reject()
+        try FileManager.default.removeItem(at: old)
+        try FileManager.default.linkItem(at: user, to: old)
+        try reject()
+        XCTAssertEqual(try Data(contentsOf: user), Data("Run checks v1\r\n".utf8))
+    }
+
+    func testMarketUpgradeCommitRechecksApprovalFilesAndConcurrentManifest() throws {
+        let repository = ProjectRepository(projectsRoot: root)
+        let first = try upgradePackage("v1")
+        let bot = try repository.createPersonalBot(name: "Bot", profile: .init(skillNames: [], market: first.info),
+                                                   marketFiles: first)
+        let project = root.appendingPathComponent(bot.id)
+        let old = project.appendingPathComponent("market-package/skills/v1/SKILL.md")
+        let manifest = project.appendingPathComponent(projectManifestFileName)
+        let original = try Data(contentsOf: manifest)
+        for race in 0...2 {
+            let next = try upgradePackage("v2")
+            let profile = try updatedProfile(bot, next)
+            let writer = DefaultProjectAtomicWriter(onGuardedVerified: {
+                switch race {
+                case 0: next.authorization.revoke()
+                case 1: try? Data("User edit".utf8).write(to: old, options: .atomic)
+                default: try? original.write(to: manifest, options: .atomic)
+                }
+            })
+            let editing = ProjectRepository(projectsRoot: root, writer: writer)
+            XCTAssertThrowsError(try editing.upgradePersonalBot(expected: bot.record, profile: profile, marketFiles: next))
+            XCTAssertEqual(try Data(contentsOf: old), Data((race == 1 ? "User edit" : "Run checks v1\r\n").utf8))
+            if race == 1 { try Data("Run checks v1\r\n".utf8).write(to: old) }
+            XCTAssertEqual(try Data(contentsOf: manifest), original)
+            XCTAssertEqual(try repository.project(projectId: bot.id), bot)
+            XCTAssertEqual(Set(try FileManager.default.contentsOfDirectory(atPath: root.path)), [bot.id, projectIndexFileName])
+        }
+    }
+
+    func testMarketUpgradeRecoveryFollowsManifestAcrossEverySwapBoundary() throws {
+        let first = try upgradePackage("v1"), next = try upgradePackage("v2")
+        for boundary in 0...3 {
+            let repository = ProjectRepository(projectsRoot: root)
+            let bot = try repository.createPersonalBot(name: "Bot", profile: .init(skillNames: [], market: first.info),
+                                                       marketFiles: first)
+            let project = root.appendingPathComponent(bot.id)
+            let package = project.appendingPathComponent("market-package")
+            do {
+                let tx = try BotPackageTransaction.upgrade(in: project, previous: first.info, files: next)
+                try tx.validateUpgrade()
+                withExtendedLifetime(tx) {
+                    XCTAssertNil(ProjectRepository(projectsRoot: root).load().errorMessage)
+                    XCTAssertTrue(FileManager.default.fileExists(atPath: tx.staged.path))
+                }
+                if boundary == 1 || boundary == 2 {
+                    XCTAssertEqual(renamex_np(package.path, tx.staged.path, UInt32(RENAME_SWAP)), 0)
+                }
+                if boundary >= 2 {
+                    var record = bot.record
+                    record.personalBot = try updatedProfile(bot, next).normalized(name: record.name, nextRevision: 2)
+                    let encoder = JSONEncoder()
+                    encoder.dateEncodingStrategy = .iso8601
+                    try encoder.encode(record).write(to: project.appendingPathComponent(projectManifestFileName), options: .atomic)
+                }
+            }
+            let cold = ProjectRepository(projectsRoot: root)
+            let expected = boundary >= 2 ? "v2" : "v1"
+            for _ in 0..<2 {
+                XCTAssertNil(cold.load().errorMessage)
+                XCTAssertEqual(try cold.project(projectId: bot.id).record.personalBot?.market?.versionId, expected)
+                XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: package.appendingPathComponent("skills").path),
+                               [expected])
+                XCTAssertEqual(try Data(contentsOf: package.appendingPathComponent("LICENSE")), Data("License \(expected)".utf8))
+                XCTAssertFalse(try FileManager.default.contentsOfDirectory(atPath: root.path).contains { $0.hasPrefix(".market-bot-") })
+            }
+        }
+    }
+
     func testInterruptedMarketStageNeverBlocksTheCatalogOrReapsALiveWriter() throws {
         let repository = ProjectRepository(projectsRoot: root)
         let ordinary = try repository.createInternal(name: "Keep")

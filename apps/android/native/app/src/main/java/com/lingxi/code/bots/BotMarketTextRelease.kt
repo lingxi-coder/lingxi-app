@@ -43,7 +43,9 @@ internal fun botCanonical(value: Any, depth: Int = 0): String {
     }
 }
 
-internal suspend fun loadBotRelease(user: FirebaseUser, listing: String, pinned: String?): VerifiedBotRelease = withContext(Dispatchers.IO) {
+internal suspend fun loadBotRelease(
+    user: FirebaseUser, listing: String, pinned: String?, installedVersion: String? = null,
+): VerifiedBotRelease? = withContext(Dispatchers.IO) {
     val auth = FirebaseAuth.getInstance()
     val client = MarketClient(requireBotMarketApiRoot(BuildConfig.BOT_MARKET_API_ROOT))
     require(listing.matches(botMarketIdentifier))
@@ -57,6 +59,10 @@ internal suspend fun loadBotRelease(user: FirebaseUser, listing: String, pinned:
     check(info.get("id") == listing && info.get("resourceKind") == "bot")
     val version = pinned ?: info.getJSONObject("currentVersion").get("id") as String
     require(version.matches(botMarketIdentifier))
+    if (version == installedVersion) {
+        authorized()
+        return@withContext null
+    }
     val release = client.authenticatedRequest("/bots/$listing/versions/$version", authorized()).getJSONObject("data")
     val verified = checkedBotRelease(listing, version, info.get("summary") as String, release)
     val bytes = client.botArchive(listing, version, verified.size, authorized())

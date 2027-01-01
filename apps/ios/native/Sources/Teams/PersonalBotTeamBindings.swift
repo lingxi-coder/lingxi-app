@@ -63,8 +63,9 @@ enum PersonalBotTeamBindings {
         return session
     }
 
-    static func active(uid: String, projects: [ProjectSnapshot], teams: [TeamSummary]) -> [PersonalBotTeamBinding] {
-        guard !teams.isEmpty, projects.contains(where: { $0.record.personalBot != nil }),
+    static func active(uid: String, projects: [ProjectSnapshot], teams: [TeamSummary],
+                       friends: [String: PersonalBotFriend] = [:]) -> [PersonalBotTeamBinding] {
+        guard !teams.isEmpty || !friends.isEmpty, projects.contains(where: { $0.record.personalBot != nil }),
               FirebaseAccount.shared.user?.uid == uid, let stored = try? snapshot(uid),
               !stored.deployments.isEmpty else { return [] }
         let byProject = MobileTeamBotWork.uniqueIndex(projects, by: \.id)
@@ -74,7 +75,7 @@ enum PersonalBotTeamBindings {
         return stored.directory.entries.filter { binding in
             guard stored.deployments[binding.deploymentID] == binding else { return false }
             return permits(binding, uid: uid, hostID: stored.directory.hostID, project: byProject[binding.projectID],
-                           team: byTeam[binding.teamID]) {
+                           team: byTeam[binding.teamID], friends: friends) {
                 if let digest = digests[binding.model] { return digest }
                 let current = launch ?? ProviderRepository.shared.makeLaunchSnapshot()
                 launch = current
@@ -103,24 +104,45 @@ enum PersonalBotTeamBindings {
         }
     }
 
-    static func authorized(_ binding: PersonalBotTeamBinding, projects: [ProjectSnapshot], teams: [TeamSummary]) -> Bool {
+    static func authorized(_ binding: PersonalBotTeamBinding, projects: [ProjectSnapshot], teams: [TeamSummary],
+                           friends: [String: PersonalBotFriend] = [:]) -> Bool {
         guard let uid = FirebaseAccount.shared.user?.uid, uid == binding.uid,
               let stored = try? snapshot(uid), stored.deployments[binding.deploymentID] == binding else { return false }
         return permits(binding, uid: uid, hostID: stored.directory.hostID,
                        project: MobileTeamBotWork.unique(projects, id: binding.projectID),
-                       team: MobileTeamBotWork.unique(teams, id: binding.teamID)) { route(model: binding.model).digest }
+                       team: MobileTeamBotWork.unique(teams, id: binding.teamID), friends: friends) { route(model: binding.model).digest }
     }
 
     private static func permits(_ binding: PersonalBotTeamBinding, uid: String, hostID: String,
-                                project: ProjectSnapshot?, team: TeamSummary?, digest: () -> String) -> Bool {
-        guard binding.enabled, binding.uid == uid, let team, let project,
+                                project: ProjectSnapshot?, team: TeamSummary?, friends: [String: PersonalBotFriend],
+                                digest: () -> String) -> Bool {
+        guard binding.enabled, binding.uid == uid, let project,
+              let generation = binding.membership(teamGeneration: team?.generation, friends: friends),
               let profile = project.record.personalBot, project.record.storageKind == .internal,
               PersonalBotTeamPublication.missingTeamResources(profile.market).isEmpty,
               SafetyConsent.shared.permitsQueued(digest: binding.consentDigest, epoch: binding.consentEpoch)
         else { return false }
-        return binding.permits(uid: uid, hostID: hostID, generation: team.generation,
+        return binding.permits(uid: uid, hostID: hostID, generation: generation,
             profileRevision: profile.revision, model: profile.model,
             consentDigest: digest(), consentEpoch: SafetyConsent.shared.outboxEpoch)
+    }
+
+    static func backgroundPairIDs(uid: String) throws -> Set<String> {
+        guard FirebaseAccount.shared.user?.uid == uid else { return [] }
+        return try Set(snapshot(uid).deployments.values.compactMap {
+            $0.uid == uid && $0.hostsInBackground && $0.friendUID != nil ? $0.teamID : nil
+        })
+    }
+
+    static func reconcileFriends(uid: String, friends: [String: PersonalBotFriend]) throws {
+        guard FirebaseAccount.shared.user?.uid == uid else { return }
+        if cache.directories[uid] == nil, !FileManager.default.fileExists(atPath: try location(uid).path) { return }
+        var current = try directory(uid)
+        let pendingCount = current.pending?.count
+        let removed = current.removeEndedFriendships(uid: uid, friends: friends)
+        guard !removed.isEmpty || current.pending?.count != pendingCount else { return }
+        try save(current, uid: uid)
+        for entry in removed { didCommit(entry, nil) }
     }
 
     static func activate(_ binding: PersonalBotTeamBinding, accountEpoch: Int) throws -> PersonalBotTeamBinding {
@@ -143,6 +165,18 @@ enum PersonalBotTeamBindings {
         try directory(uid).pending?.first {
             $0.binding.matches(uid: uid, teamID: team.id, generation: team.generation, projectID: projectID)
         }
+    }
+
+    /// The existing Friends stop command is queued by the messaging layer.
+    /// Stop this device immediately even if its network acknowledgement is lost.
+    static func stopFriendHost(uid: String, team: TeamSummary, card: TeamBotCard) throws {
+        guard team.id.hasPrefix("f_"), let projectID = card.instanceId,
+              let current = try lookup(uid: uid, team: team, projectID: projectID),
+              current.friendUID != nil, current.mayEdit(card), current.revision == card.revision else { return }
+        var paused = current
+        paused.enabled = false
+        paused.backgroundEnabled = false
+        try replace(current, with: paused)
     }
 
     static func stage(_ change: PersonalBotTeamMutation, replacing previous: PersonalBotTeamBinding?) throws {

@@ -32,7 +32,11 @@ class NativeHostTests(unittest.TestCase):
                 return
             if "build-for-testing" in command:
                 self.assertEqual(kwargs, {"cwd": ci.IOS, "check": True, "timeout": 45 * 60})
-                self.assertEqual(resolutions, [command[2:-2]])
+                self.assertEqual(resolutions, [command[2:-6]])
+                self.assertEqual(command[-6:-2], [
+                    "-jobs", "2", "OTHER_SWIFT_FLAGS=$(inherited) -driver-batch-size-limit 12",
+                    "COMPILER_INDEX_STORE_ENABLE=NO",
+                ])
                 self.assertEqual(command[-2:], ["-disableAutomaticPackageResolution", "-skipPackageUpdates"])
                 self.builds.append(command)
                 root = Path(command[command.index("-derivedDataPath") + 1]) / "Build/Products"

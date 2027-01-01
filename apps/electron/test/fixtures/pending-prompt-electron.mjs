@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { setTimeout as delay } from 'node:timers/promises';
 import { app, BrowserWindow } from 'electron';
+import { waitForFixture } from './electron-test-environment.mjs';
 import { runSettingsFixture as runFixture } from './settings-screen-process.mjs';
 
 app.setPath('userData', process.env.LINGXI_TEST_USER_DATA);
@@ -24,6 +25,8 @@ async function runTests() {
   };
   const load = async () => {
     await window.loadURL(process.argv.find(arg => arg.startsWith('http://')));
+    // The first turn is emitted only after the React bridge subscribes.
+    await waitForFixture(web, "Boolean(document.querySelector('#root > *'))", 20_000);
     await wait("document.body.innerText.includes('The main task is running')");
   };
   const draft = async (text, selector = main) => {

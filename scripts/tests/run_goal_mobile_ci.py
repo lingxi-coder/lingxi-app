@@ -448,7 +448,11 @@ def ios(address, simulator, include_regressions, regressions_only=False, regress
             with open(output, "a", encoding="utf-8") as stream:
                 print("resolved=true", file=stream)
         print("Building iOS test bundles", flush=True)
+        # Bound both Xcode's target scheduling and each Swift driver's frontend
+        # fan-out. The simulator tests consume products, not the IDE index.
         subprocess.run(["xcodebuild", "build-for-testing", *project,
+                        "-jobs", "2", "OTHER_SWIFT_FLAGS=$(inherited) -driver-batch-size-limit 12",
+                        "COMPILER_INDEX_STORE_ENABLE=NO",
                         "-disableAutomaticPackageResolution", "-skipPackageUpdates"],
                        cwd=IOS, check=True, timeout=45 * 60)
         [run_file] = (derived / "Build/Products").glob("*.xctestrun")

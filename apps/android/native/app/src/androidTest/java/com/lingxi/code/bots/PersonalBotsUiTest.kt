@@ -171,9 +171,14 @@ class PersonalBotsUiTest {
             assertEquals(null, draft.profile.market!!.resources.single().text)
             assertEquals("Reference", draft.profileForSave().market!!.resources.single().text)
         }
+        // The bindings sheet moves with IME insets. Finish editing before
+        // scrolling to the newly inserted action and tapping it.
+        androidx.test.espresso.Espresso.closeSoftKeyboard()
+        compose.waitForIdle()
         val revoke = compose.activity.getString(R.string.local_bot_market_revoke)
         list.performScrollToNode(hasText(revoke))
-        compose.onNodeWithText(revoke).performClick()
+        compose.onNodeWithText(revoke).assertIsDisplayed().performClick()
+        compose.onNodeWithText(revoke).assertDoesNotExist()
         compose.runOnIdle { assertEquals(marketForm(), draft) }
     }
 

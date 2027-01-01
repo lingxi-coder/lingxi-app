@@ -40,6 +40,18 @@ class PersonalTeamPublicationTest {
     private fun receipt(publication: PersonalTeamPublication) = JSONObject().put("sharedBotId", botId)
         .put("revision", publication.binding.revision).put("grantIds", JSONArray().put(publication.binding.grantId))
 
+    @Test fun automaticReplyPublishesOnlyCapAndRestoresPrivateHostRules() {
+        val rules = BotReplyPolicy(daily = "7", keywords = "confidential", policy = "private direction", approval = "always")
+        val p = publication(draft.copy(autoReply = rules))
+        val visible = p.command.getJSONObject("payload").getJSONObject("autoReply")
+        assertEquals(1, visible.length())
+        assertEquals(7, visible.getInt("daily"))
+        assertFalse(p.command.toString().contains("confidential"))
+        assertFalse(p.command.toString().contains("private direction"))
+        assertEquals(rules, PersonalTeamPublication.decode(JSONObject(p.record.toString())).draft().autoReply)
+        assertFalse(draft.copy(autoReply = rules.copy(daily = "0")).valid(roster, peers))
+    }
+
     @Test fun publicationIsTextOnlyAndContainsNoPersonalOrProviderData() {
         val prepared = publication()
         val command = prepared.command

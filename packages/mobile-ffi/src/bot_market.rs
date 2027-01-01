@@ -70,6 +70,7 @@ struct Instructions {
     sha256: String,
     automatic: bool,
     private_name: Option<String>,
+    bundle: Option<String>,
 }
 
 impl Instructions {
@@ -99,6 +100,7 @@ impl Instructions {
             profile["privateSkills"]
                 .as_array()
                 .and_then(|items| items.iter().find(|row| row["name"] == *name))
+                .filter(|row| row["bundle"].as_str() == self.bundle.as_deref())
                 .and_then(|row| row["text"].as_str())
                 .ok_or_else(damaged)?
                 .to_owned()
@@ -111,6 +113,11 @@ impl Instructions {
             || format!("{:x}", Sha256::digest(body.as_bytes())) != self.sha256
         {
             return Err(damaged());
+        }
+        if let Some(hash) = &self.bundle {
+            let project = self.relative.parent().ok_or_else(damaged)?;
+            super::files::check_bundle(&self.root, project, hash).map_err(|_| damaged())?;
+            return Ok(format!("Skill directory relative to the Bot workspace: bot-skills/{hash}/. Read supporting files here only as needed.\n\n{body}"));
         }
         Ok(body)
     }
@@ -141,7 +148,9 @@ impl BundledPromptFn for Instructions {
                 } else {
                     "market"
                 },
-                self.sha256
+                self.bundle
+                    .as_ref()
+                    .map_or_else(|| self.sha256.clone(), |id| format!("{}:{id}", self.sha256))
             )
             .into(),
         ))
@@ -199,6 +208,7 @@ impl Skill {
             sha256: self.sha256,
             automatic,
             private_name: None,
+            bundle: None,
         };
         // Only a model-visible skill needs its description at boot. Verify it
         // before using even a single line, and drop the body before the next.
@@ -356,7 +366,15 @@ impl Installation {
                 let key = format!("private:{name}");
                 let automatic = profile.get("skillNames").is_some()
                     && allowed.is_some_and(|grants| grants.contains(&key));
+                let bundle = row
+                    .get("bundle")
+                    .map(|v| v.as_str().ok_or_else(invalid))
+                    .transpose()?;
+                if bundle.is_some_and(|id| !valid_digest(id)) {
+                    return Err(invalid());
+                }
                 let instructions = Instructions {
+                    bundle: bundle.map(str::to_owned),
                     root: projects.to_owned(),
                     relative: Path::new(id).join("project.json"),
                     private_name: Some(name.to_owned()),

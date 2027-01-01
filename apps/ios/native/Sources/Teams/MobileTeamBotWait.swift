@@ -34,7 +34,7 @@ struct MobileTeamBotWait: Codable {
         func check(_ current: Work.Request) throws {
             guard task.eligible, current.taskId == task.taskId, current.requester == task.requester,
                   current.sharedBotId == task.sharedBotId, current.conversationId == task.conversationId,
-                  current.optional != true, current.delegation == task.delegation,
+                  (current.optional == true) == (task.optional == true), current.delegation == task.delegation,
                   current.messageId == nil || current.messageId == task.messageId,
                   current.messageSeq == nil || current.messageSeq == task.messageSeq
             else { throw Work.Failure.invalidTask }

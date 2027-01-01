@@ -12,7 +12,11 @@ You can also enter /create-bot in Chat or Code and describe the assistant you wa
 
 You can select which skills the Bot can invoke automatically. Leave the selection empty to disable automatic calls. You can still use slash commands yourself.
 
-In the Bot editor, open Private skills. Write a prompt, copy one from your local skills or choose a SKILL.md file. Only the text is copied. Review it before saving the Bot. Use /private:name to run it manually. For automatic use, select the exact private command under Skills. Editing a skill clears its approval.
+On a saved Bot, open Private skills to import a complete folder from the local skill library or the file picker. Include SKILL.md at the root. Check the file list before confirming. The copy preserves nested resources and binary files, up to 512 files and 16 MiB. Canceling edits or removing the skill keeps its copy in bot-skills. Importing does not run scripts.
+
+You can also write a prompt or import just one Markdown file. Save the Bot and run /private:name. To allow automatic use, select the private command in the skill list. Review access again after changing instructions or replacing the folder.
+
+Open Bot voice to choose automatic read-aloud, text only or the app setting. You can preview a system voice, an installed offline model or a configured provider. Cloud speech sends spoken text to the provider and uses normal speed. Save the voice settings and then save the Bot. Other Bots keep their own settings.
 
 Open Auto-memory files on the Bot to review, edit or delete Markdown notes in its default project memory folder. If a note changed while open, reopen it before saving. Check the links in MEMORY.md after deleting a note. You can still edit long-term memory separately in the Bot editor.
 
@@ -27,6 +31,10 @@ Local Bots stay on this device and use your configured model providers. To use a
 Select a specific model in the local Bot editor. Open Team sharing, choose a team and write a separate role for the team. Review the name and description, select who may use the Bot, set daily limits and confirm model use. Your model account may incur charges.
 
 Stay signed in to handle team text requests. The team role cannot read your personal memory, conversations, workspace files, package skills or bound resources. After editing the local Bot, review and republish the team configuration. Pause or revoke sharing before deleting the Bot.
+
+To answer without a direct request, enable automatic replies in Team sharing, set a daily UTC limit and publish. Enable the Bot in each team conversation too. Direct calls take priority over quiet hours, cooldown and keywords. Group replies must win the service selection. Friend sharing does not offer automatic replies.
+
+Leave the decision instructions blank for rules only. Otherwise the hosted model may receive the current message and those instructions for an extra decision. By default, scores below 0.30 skip the reply and scores from 0.30 to below 0.75 count as uncertain. Require review for uncertain replies or for all replies, including direct requests.
 
 To allow replies while you use other apps, enable Background hosting in Team sharing for this publication. It is off by default and needs fresh approval after republishing. It uses battery, data and your model account. Android and iOS decide when the app may run. If the device is locked or a reply is late, unlock it and open the app.
 
@@ -70,6 +78,10 @@ To update an installed Bot, choose Check for updates on its details page. Review
 On a phone, open a local Bot and choose Delegate to another Bot. Select a second local Bot and review the task and both models. The receiving Bot answers first and the requesting Bot summarizes the result. You can cancel either step. If the summary fails, retry just that step. Confirm each follow-up to include earlier questions and replies from this task. Summaries stay private.
 
 In the receiving Bot editor, choose Accept requests from to allow specific local Bots. An empty selection declines all requests. On the requesting Bot, enter the task and choose Suggest a Bot to match names and descriptions locally. Review the suggested recipient before confirming.
+
+Before confirming a new task, attach files, select a folder on the device or select individual files from the requesting workspace. Remove anything the receiving Bot should not see. Sending authorizes a copy in the receiving workspace under inbox. The original folder stays private. You can send up to 16 files, 32 MiB each and 64 MiB total. The recipient model sees UTF-8 text up to 64 KiB per file and the paths and sizes of other files. The request must fit in 256 KiB. The reply may quote that text. Copies remain even if you cancel the model call.
+
+After a reply, choose Return files to review a separate one-time write. Keep or remove reply.md and choose any other files from the receiving Bot’s workspace. Approving creates a new inbox folder in the requesting Bot’s workspace. No originals change and no model runs again.
 
 Save questions, replies and summaries on this device to continue later. Open Saved delegations to read or delete a record. You can resume if both Bot versions and access still match. New turns require another save. Closing the panel clears unsaved turns.
 

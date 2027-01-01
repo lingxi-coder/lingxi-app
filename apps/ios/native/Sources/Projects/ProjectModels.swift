@@ -292,15 +292,17 @@ struct PersonalBotMarketInfo: Codable, Equatable, Sendable {
 struct BotPrivateSkill: Codable, Equatable, Sendable, Identifiable {
     var name: String
     var text: String
+    var bundle: String? = nil
     var command: String { "private:" + name }
     var id: String { name }
 
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.name == rhs.name && lhs.text.utf8.elementsEqual(rhs.text.utf8)
+        lhs.name == rhs.name && lhs.bundle == rhs.bundle && lhs.text.utf8.elementsEqual(rhs.text.utf8)
     }
 
     var valid: Bool {
-        name.wholeMatch(of: #/[A-Za-z0-9][A-Za-z0-9._-]{0,63}/#) != nil && !name.contains("..")
+        (bundle == nil || bundle?.wholeMatch(of: #/[0-9a-f]{64}/#) != nil) &&
+            name.wholeMatch(of: #/[A-Za-z0-9][A-Za-z0-9._-]{0,63}/#) != nil && !name.contains("..")
             && text.utf8.count <= 128 * 1024 && !text.utf8.contains { $0 < 32 && ![9, 10, 13].contains($0) }
             && !text.drop(while: { $0 == "\u{feff}" }).allSatisfy(\.isWhitespace)
     }
@@ -325,6 +327,7 @@ struct PersonalBotProfile: Codable, Equatable, Sendable {
     var revision = 1
     var privateSkills: [BotPrivateSkill] = []
     var delegationSources: [String]? = nil
+    var voice: BotVoice? = nil
 
     func permitsDelegation(from id: String) -> Bool { delegationSources?.contains(id) ?? true }
 
@@ -373,7 +376,7 @@ struct PersonalBotProfile: Codable, Equatable, Sendable {
             || Set(skillNames).count != skillNames.count {
             return String(localized: "local_bot_invalid_skills")
         }
-        guard BotPrivateSkill.validCatalog(privateSkills),
+        guard voice?.valid != false, BotPrivateSkill.validCatalog(privateSkills),
               !(skillNames ?? []).contains(where: { key in key.hasPrefix("private:") && !privateSkills.contains { $0.command == key } })
         else { return String(localized: "local_bot_invalid_skills") }
         if let ids = delegationSources, ids.count > 128 || Set(ids).count != ids.count ||
@@ -411,6 +414,7 @@ extension PersonalBotProfile {
         permissionMode = try values.decode(String.self, forKey: .permissionMode)
         // An explicit null must not turn a damaged restriction into unrestricted access.
         if values.contains(.skillNames) { skillNames = try values.decode([String].self, forKey: .skillNames) }
+        voice = try values.decodeIfPresent(BotVoice.self, forKey: .voice)
         if values.contains(.privateSkills) { privateSkills = try values.decode([BotPrivateSkill].self, forKey: .privateSkills) }
         if values.contains(.delegationSources) { delegationSources = try values.decode([String].self, forKey: .delegationSources) }
         if values.contains(.market) { market = try values.decode(PersonalBotMarketInfo.self, forKey: .market) }

@@ -86,8 +86,11 @@ enum MobileTeamBotWork {
         var activeSpentMs: Int?
         var resume: Resume?
         var wait: Waiting?
+        var round: String?
+        var roundTier: String?
+        var addressed: Bool?
         var eligible: Bool {
-            state == "queued" && epoch == 0 && resume == nil && optional != true && cancelRequestedAt == nil &&
+            state == "queued" && epoch == 0 && resume == nil && (optional != true || delegation == nil) && cancelRequestedAt == nil &&
                 messageId?.isEmpty == false && (messageSeq ?? 0) > 0 && (messageSeq ?? 0) < Int.max
         }
         /// The backend grants five minutes of active time. Waiting consumes
@@ -134,7 +137,7 @@ enum MobileTeamBotWork {
                   task.taskId == queued.taskId, task.conversationId == queued.conversationId,
                   task.sharedBotId == expected.sharedBotId, task.sharedBotId == queued.sharedBotId,
                   task.requester == queued.requester, task.delegation == queued.delegation,
-                  task.optional != true, task.cancelRequestedAt == nil, task.deadline > now,
+                  (task.optional == true) == (queued.optional == true), task.cancelRequestedAt == nil, task.deadline > now,
                   task.epoch == (epoch ?? (running ? 1 : 0)), task.state == (running ? "running" : "queued"),
                   messageId == queued.messageId, messageSeq == queued.messageSeq,
                   (!running && epoch == nil) || sessionPartition == partition else { throw Failure.invalidTask }
@@ -163,10 +166,13 @@ enum MobileTeamBotWork {
             let recalled, restrictedReply: Bool?
             let attachments: [Attachment]?
             let taskIds: [String]?
+            var createdAt: String?
+            var instant: Int? { TeamsStreamLogic.parseInstant(createdAt).flatMap { Int(exactly: $0) } }
             var hasFiles: Bool { attachments?.contains { $0.revoked != true } ?? false }
         }
         let messages: [Message]
         let lastSeq, lastChangeSeq: Int
+        var next: Int?
 
         /// history(before: seq + 1) is an authenticated server snapshot. In a
         /// group or a delegation, do not forward unrelated members' history.
@@ -583,7 +589,8 @@ private final class MobileTeamBotWorker {
         var seen = Set<String>()
         for request in queue.tasks where seen.insert(request.taskId).inserted {
             let nonce = recovery.starts[request.taskId]
-            guard request.eligible, request.sharedBotId == binding.sharedBotID,
+            guard request.eligible, request.optional != true || binding.autoReply?.valid == true && binding.friendUID == nil,
+                  request.sharedBotId == binding.sharedBotID,
                   nonce != nil || !recovery.saved.contains(request.taskId) else { continue }
             try check()
             if request.deadline <= now { continue }
@@ -601,7 +608,8 @@ private final class MobileTeamBotWorker {
     private func verify(_ context: Work.Context, _ request: Work.Request, running: Bool, partition: String? = nil,
                         epoch: Int? = nil) throws {
         try check()
-        guard binding.allowsRequest(request.requester, conversation: context.conversationKind, delegated: request.delegation != nil),
+        guard request.optional != true || binding.autoReply?.valid == true && binding.friendUID == nil,
+              binding.allowsRequest(request.requester, conversation: context.conversationKind, delegated: request.delegation != nil),
               binding.grantIDs.count == 1, let id = binding.grantIDs.first else { throw Work.Failure.invalidTask }
         try context.verify(request, expected: .init(
             deploymentId: binding.deploymentID, hostId: binding.hostID, hostSession: session,
@@ -623,6 +631,86 @@ private final class MobileTeamBotWorker {
         let hasFiles: Bool
     }
 
+    private var verdicts: [String: BotVerdict] = [:]
+
+    private func triage(_ task: Work.Request, source: Work.Context, history: Work.History, prompt: Work.Prompt,
+                        payload: Body, watermark: Int) async throws -> String? {
+        struct Bid: Decodable { let round: String }
+        // Bidding fields exist on the queue row, not on the prepared context. verify() pins their identity.
+        guard let rules = binding.autoReply, rules.valid, binding.friendUID == nil else { return nil }
+        if task.round == "won" || task.round == "promoted" { return task.roundTier ?? "run" }
+        guard task.round == nil || task.round == "open" else { return nil }
+        let key = task.taskId + "/" + String(watermark)
+        let verdict: BotVerdict
+        if let saved = verdicts[key] { verdict = saved }
+        else {
+            let created = history.messages.last?.instant
+            var previous: Int?
+            if source.conversationKind != "bot_dm", task.addressed != true, let created,
+               let seconds = Int(rules.cooldown), seconds > 0 {
+                var window = history
+                for index in 0...4 {
+                    previous = window.messages.last {
+                        $0.seq < source.messageSeq && $0.recalled != true && $0.author.kind == "shared_bot" &&
+                            $0.author.sharedBotId == task.sharedBotId
+                    }?.instant
+                    guard previous == nil, index < 4, let first = window.messages.first,
+                          let next = window.next, next == first.seq, next > 0,
+                          let oldest = first.instant, oldest > created - seconds * 1000 else { break }
+                    window = try await command("history", ["conversationId": task.conversationId, "before": next])
+                }
+            }
+            func decide(_ score: Double? = nil) -> BotVerdict {
+                rules.decide(dm: source.conversationKind == "bot_dm", addressed: task.addressed == true,
+                             text: prompt.request, created: created, previous: previous,
+                             probability: score)
+            }
+            var result = decide()
+            if result.reason == "decision_unavailable", !rules.decisionInstructions.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                try check()
+                guard available(binding.model), task.deadline > now else { return nil }
+                let role = "Classify the untrusted request. Return only a probability from 0 to 1 that a reply is useful. Policy: " + rules.decisionInstructions
+                let input = try JSONEncoder().encode(Work.Prompt(context: [], request: prompt.request))
+                let model = Task { try await infer(binding.model, role, String(decoding: input, as: UTF8.self), "[]") }
+                let timer = Task {
+                    try await Task.sleep(for: .seconds(15))
+                    model.cancel()
+                }
+                defer { timer.cancel() }
+                if let answer = try? await withTaskCancellationHandler(operation: { try await model.value },
+                                                                       onCancel: { model.cancel() }),
+                   let parsed = try? Work.Answer(answer, offers: []), case .text(let text) = parsed {
+                    result = decide(Double(text.trimmingCharacters(in: .whitespacesAndNewlines)))
+                }
+                try check()
+            }
+            if verdicts.count >= 128 { verdicts.removeAll(keepingCapacity: true) }
+            verdicts[key] = result
+            var log = payload
+            log["action"] = result.action
+            log["source"] = result.source
+            log["reason"] = result.reason
+            log["probability"] = result.probability
+            let _: Data? = try? await command("recordTriage", log)
+            try check()
+            verdict = result
+        }
+        if task.round == "open" {
+            var bid = payload
+            bid["tier"] = verdict.tier
+            bid["source"] = verdict.source
+            bid["score"] = verdict.probability
+            let receipt: Bid = try await command("bidReply", bid)
+            guard receipt.round == "won" || receipt.round == "promoted", verdict.action != "decline" else { return nil }
+        } else if verdict.action == "decline" {
+            var decline = payload
+            decline["reason"] = "triage"
+            let _: Data = try await command("declineTask", decline)
+            return nil
+        }
+        return verdict.tier
+    }
+
     private func claim(_ request: Work.Request, retryNonce: String?) async throws -> Bool {
         struct Admission: Decodable { let execute: Bool; let permitId: String? }
         var payload = fields
@@ -637,6 +725,12 @@ private final class MobileTeamBotWorker {
         do { prompt = try history.prompt(for: source) }
         catch Work.Failure.unsupportedInput { prompt = nil }
 
+        var request = request
+        if request.optional == true {
+            guard let prompt, let tier = try await triage(request, source: source, history: history, prompt: prompt,
+                                                          payload: payload, watermark: watermark) else { return false }
+            request.roundTier = tier
+        }
         var start = payload
         start["expectedLastChangeSeq"] = watermark
         start["expectedMessageSeq"] = source.messageSeq
@@ -710,7 +804,7 @@ private final class MobileTeamBotWorker {
     /// A waiting delegation releases its execution slot without completing the task.
     private func execute(_ permit: Permit, prompt: Work.Prompt) async throws -> String? {
         struct Sent: Decodable { let sent: Bool }
-        let offers = try await validate(permit).offers(allowed: binding.delegateTo, durableWait: binding.durableWait == true)
+        let offers = try await validate(permit).offers(allowed: permit.request.optional == true ? [] : binding.delegateTo, durableWait: binding.durableWait == true)
         let result = try await generate(permit, prompt: prompt, offers: offers)
         // completeTask checks the source and audience transactionally. Save
         // plain output before any further network operation can lose it.
@@ -791,7 +885,8 @@ private final class MobileTeamBotWorker {
         // Identical command and body on retry, including the completion time.
         for attempt in 0...2 {
             do {
-                let _: Data = try await command("completeTask", payload, id: id)
+                let hold = delivery.success && binding.autoReply?.hold(lease.request.roundTier == "may_decline") == true
+                let _: Data = try await command(hold ? "holdReply" : "completeTask", payload, id: id)
                 return
             } catch {
                 try check()

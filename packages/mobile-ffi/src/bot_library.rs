@@ -89,7 +89,7 @@ impl BotLibraryArea {
 }
 
 impl BotLibraryScope {
-    fn folder(&self, area: BotLibraryArea) -> Result<PathBuf> {
+    pub(super) fn folder(&self, area: BotLibraryArea) -> Result<PathBuf> {
         let home = Path::new(&self.config_home);
         if !home.is_absolute() {
             return Err(invalid());

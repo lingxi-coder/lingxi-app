@@ -26,9 +26,9 @@ class PersonalBotRepositoryTest {
     @Test fun privateSkillsAndSourcePolicyRoundTripWithoutBroadeningOldProfiles() {
         val source = repository().createPersonalBot("Source", PersonalBotProfile()).record
         assertNull(source.personalBot!!.delegationSources)
-        val skill = BotPrivateSkill("review", "SKILL\n! literal")
+        val skill = BotPrivateSkill("review", "SKILL\n! literal", "a".repeat(64))
         val profile = PersonalBotProfile(privateSkills = listOf(skill), skillNames = listOf(skill.command),
-            delegationSources = listOf(source.id))
+            delegationSources = listOf(source.id), voice = BotVoice("voice", "system", voice = "local", rate = 0.9))
         val target = repository().createPersonalBot("Target", profile).record
         fun reloaded() = repository().load().projects.single { it.record.id == target.id }.record.personalBot
         assertEquals(profile, reloaded())

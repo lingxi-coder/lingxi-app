@@ -7176,6 +7176,686 @@
         }
       }
     },
+    "bot_reply_always": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "每次都审核"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "每次都審核"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Always review"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "常に確認"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "항상 검토"
+          }
+        }
+      }
+    },
+    "bot_reply_approval": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "发送前审核"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "傳送前審核"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Review before sending"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "送信前の確認"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "전송 전 검토"
+          }
+        }
+      }
+    },
+    "bot_reply_cooldown": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "冷却秒数（0–86400）"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "冷卻秒數（0–86400）"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cooldown in seconds (0–86400)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "待機秒数（0–86400）"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "대기 시간(0–86400초)"
+          }
+        }
+      }
+    },
+    "bot_reply_daily": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "每日自主回复上限（UTC）"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "每日自主回覆上限（UTC）"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Daily automatic replies (UTC)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自動応答の 1 日上限（UTC）"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "일일 자동 답장 한도(UTC)"
+          }
+        }
+      }
+    },
+    "bot_reply_enable": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "允许在已开启的团队会话中自主回复"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "允許在已開啟的團隊對話中自主回覆"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Allow automatic replies in opted-in team chats"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "許可されたチームチャットで自動応答"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "허용된 팀 대화에서 자동 답장"
+          }
+        }
+      }
+    },
+    "bot_reply_end": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "静默结束 HH:mm"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "靜默結束 HH:mm"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quiet until HH:mm"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "静音終了 HH:mm"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "무응답 종료 HH:mm"
+          }
+        }
+      }
+    },
+    "bot_reply_high": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "达到此概率直接回复"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "達到此機率直接回覆"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Confident reply at or above"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "確信ありとする確率（以上）"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 확률 이상이면 확신"
+          }
+        }
+      }
+    },
+    "bot_reply_hint": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "先在会话中开启。被点名时优先回复，否则依次检查静默时段、冷却和关键词。填写判断说明后，未命中规则的消息和说明将额外发送给托管模型，可能产生费用。审核也适用于直接提问。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "先在對話中開啟。被點名時優先回覆，否則依序檢查靜默時段、冷卻和關鍵字。填寫判斷說明後，未命中規則的訊息和說明將額外傳送給託管模型，可能產生費用。審核也適用於直接提問。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enable in each chat. Direct calls take priority, then quiet hours, cooldown and keywords. With instructions, unmatched messages and those instructions go to the hosted model for an extra decision that may incur charges. Review also applies to direct requests."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "チャットごとに有効にします。名指しを優先し、静音時間、待機時間、キーワードの順に判定します。指示がある場合は未一致のメッセージと指示をホストモデルに送信し、追加料金が発生する場合があります。直接の質問も審査対象です。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "각 대화에서 켜세요. 직접 호출을 우선하고 무응답 시간, 대기 시간, 키워드 순으로 확인합니다. 판단 지침이 있으면 일치하지 않는 메시지와 지침을 호스팅 모델에 보내며 추가 비용이 들 수 있습니다. 직접 요청도 검토 대상입니다."
+          }
+        }
+      }
+    },
+    "bot_reply_invalid": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请检查时段、时区和 0–1 的有序阈值。关键词最多 32 个，每个 64 字，说明最多 4000 字，仅使用前 1000 字。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "請檢查時段、時區和 0–1 的有序門檻。關鍵字最多 32 個，每個 64 字，說明最多 4000 字，只使用前 1000 字。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Check hours, time zone and ordered thresholds from 0 to 1. Up to 32 keywords of 64 characters each and 4,000 instruction characters. Only the first 1,000 are used."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "時刻、タイムゾーン、0〜1 のしきい値の順序を確認してください。キーワードは各 64 文字で 32 件まで、指示は 4000 文字までで、先頭 1000 文字を使用します。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "시간대와 0~1 사이의 기준 순서를 확인하세요. 키워드는 각 64자, 최대 32개이며 지침은 4000자까지이며 처음 1000자만 사용합니다."
+          }
+        }
+      }
+    },
+    "bot_reply_keywords": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "触发关键词，用逗号分隔"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "觸發關鍵字，以逗號分隔"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Trigger keywords, comma separated"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "キーワード（カンマ区切り）"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "트리거 키워드(쉼표로 구분)"
+          }
+        }
+      }
+    },
+    "bot_reply_low": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "低于此概率不回复"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "低於此機率不回覆"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Skip below this probability"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "応答しない確率の上限（未満）"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 확률 미만이면 건너뛰기"
+          }
+        }
+      }
+    },
+    "bot_reply_never": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无需审核"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "無需審核"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No review"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "確認なし"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "검토 안 함"
+          }
+        }
+      }
+    },
+    "bot_reply_policy": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "判断说明（使用前 1000 字，留空仅按规则）"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "判斷說明（使用前 1000 字，留空僅用規則）"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "When to reply (first 1,000 characters, blank for rules only)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "応答の指示（先頭 1000 文字、空欄はルールのみ）"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "답장 지침(처음 1000자, 비우면 규칙만 사용)"
+          }
+        }
+      }
+    },
+    "bot_reply_start": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "静默开始 HH:mm"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "靜默開始 HH:mm"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quiet from HH:mm"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "静音開始 HH:mm"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "무응답 시작 HH:mm"
+          }
+        }
+      }
+    },
+    "bot_reply_unsure": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅审核两阈值之间的回复"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "只審核兩個門檻之間的回覆"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Review between thresholds"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "しきい値の間だけ確認"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "두 기준 사이만 검토"
+          }
+        }
+      }
+    },
+    "bot_reply_zone": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "时区（IANA）"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "時區（IANA）"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Time zone (IANA)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "タイムゾーン（IANA）"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "시간대(IANA)"
+          }
+        }
+      }
+    },
+    "bot_return_allow": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "允许本次写入"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "允許本次寫入"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Allow this write"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "今回の書き込みを許可"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이번 쓰기 허용"
+          }
+        }
+      }
+    },
+    "bot_return_choose": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "从接收方工作区选择"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "從接收方工作區選擇"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose from recipient’s workspace"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "受信側のワークスペースから選択"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "수신 작업 공간에서 선택"
+          }
+        }
+      }
+    },
+    "bot_return_hint": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请核对写回清单。仅本次授权在发起方的 inbox 新增这些文件，不覆盖原文件，也不再调用模型。可移除回复文件或取消授权。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "請核對寫回清單。僅本次授權在發起方的 inbox 新增這些檔案，不覆寫原檔案，也不再呼叫模型。可移除回覆檔案或取消授權。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Review this one-time write to the sender’s inbox. It adds only the listed files, without overwriting originals or calling a model. Remove the reply file or cancel to decline."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "依頼元の inbox に一度だけ追加するファイルを確認します。元のファイルは上書きせず、モデルの呼び出しもありません。回答ファイルを外すかキャンセルできます。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "발신 inbox에 한 번만 쓸 목록을 확인하세요. 원본을 덮어쓰거나 모델을 호출하지 않고 표시된 파일만 추가합니다. 답장 파일을 제거하거나 취소할 수 있습니다."
+          }
+        }
+      }
+    },
+    "bot_return_title": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "回传文件到发起方工作区"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "回傳檔案至發起方工作區"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Return files to the sender’s workspace"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "依頼元のワークスペースにファイルを返す"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "발신 작업 공간에 파일 보내기"
+          }
+        }
+      }
+    },
     "bot_routine_default_folder": {
       "localizations": {
         "zh-Hans": {
@@ -7342,6 +8022,686 @@
           "stringUnit": {
             "state": "translated",
             "value": "데스크톱 Bot 권한에서 예약 작업 폴더 원격 변경을 허용한 다음 새로 고치세요."
+          }
+        }
+      }
+    },
+    "bot_skill_folder": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "导入技能文件夹"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "匯入技能資料夾"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Import skill folder"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "スキルフォルダを読み込む"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "스킬 폴더 가져오기"
+          }
+        }
+      }
+    },
+    "bot_skill_folder_hint": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "需含 SKILL.md，最多 512 个文件、16 MiB。确认后立即保存副本，取消编辑或移除技能不会删除副本。不会自动执行脚本。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "需含 SKILL.md，最多 512 個檔案、16 MiB。確認後立即儲存副本，取消編輯或移除技能不會刪除副本。不會自動執行指令碼。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Requires SKILL.md. Up to 512 files and 16 MiB. Confirming saves a copy immediately. Canceling edits or removing the skill keeps the copy. Scripts never run automatically."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SKILL.md が必要です。512 ファイル、16 MiB まで。確定時にコピーを保存し、編集を中止したりスキルを外したりしても残ります。スクリプトは自動実行しません。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SKILL.md가 필요합니다. 최대 512개 파일, 16 MiB입니다. 확인 즉시 사본이 저장되며 편집을 취소하거나 스킬을 제거해도 남습니다. 스크립트는 자동 실행되지 않습니다."
+          }
+        }
+      }
+    },
+    "bot_skill_save_first": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "先保存 Bot，再导入目录。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "先儲存 Bot，再匯入目錄。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Save the Bot before importing a folder."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "フォルダの読み込み前に Bot を保存してください。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "먼저 Bot을 저장한 후 폴더를 가져오세요."
+          }
+        }
+      }
+    },
+    "bot_transfer_add": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "添加附件"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "加入附件"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Add attachments"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "添付ファイルを追加"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "첨부 추가"
+          }
+        }
+      }
+    },
+    "bot_transfer_done": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "附件已复制到接收方工作区"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "附件已複製到接收方工作區"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Attachments copied to the recipient’s workspace"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "受信側のワークスペースにコピーしました"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "수신 작업 공간에 첨부 파일을 복사했습니다"
+          }
+        }
+      }
+    },
+    "bot_transfer_empty": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有可共享的文件"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "沒有可分享的檔案"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No files available to share"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "共有できるファイルはありません"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "공유할 파일이 없습니다"
+          }
+        }
+      }
+    },
+    "bot_transfer_error": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法读取或复制文件，请检查权限、路径、重名和大小。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "無法讀取或複製檔案，請檢查權限、路徑、同名檔案和大小。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not read or copy files. Check permissions, paths, duplicate names and sizes."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "読み込みまたはコピーできません。権限、パス、重複する名前とサイズを確認してください。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "파일을 읽거나 복사할 수 없습니다. 권한, 경로, 중복 이름과 크기를 확인하세요."
+          }
+        }
+      }
+    },
+    "bot_transfer_folder": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "授权读取文件夹副本"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "授權讀取資料夾副本"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Allow a folder copy"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "フォルダのコピーを許可"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "폴더 사본 허용"
+          }
+        }
+      }
+    },
+    "bot_transfer_hint": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "发送即授权把所选文件复制到接收方工作区的 inbox。最多 16 个文件，每个 32 MiB，共 64 MiB。仅发送每个不超过 64 KiB 的 UTF-8 文本给模型，整个请求限 256 KiB。其他文件只提供路径和大小。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "傳送即授權將所選檔案複製到接收方工作區的 inbox。最多 16 個檔案，每個 32 MiB，共 64 MiB。僅傳送每個不超過 64 KiB 的 UTF-8 文字給模型，整個請求限 256 KiB。其他檔案只提供路徑和大小。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sending copies selected files to the recipient’s workspace inbox. Up to 16 files, 32 MiB each, 64 MiB total. Only UTF-8 text up to 64 KiB per file reaches the model, with a 256 KiB request limit. Other files share only paths and sizes."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "送信すると選択したファイルを受信側の inbox にコピーします。最大 16 件、各 32 MiB、合計 64 MiB。モデルには各 64 KiB までの UTF-8 テキストを渡します。要求全体は 256 KiB まで。他のファイルはパスとサイズのみです。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "전송하면 선택한 파일을 수신 작업 공간의 inbox에 복사합니다. 최대 16개, 각 32 MiB, 총 64 MiB입니다. 모델에는 파일당 64 KiB 이하의 UTF-8 텍스트만 전달하며 요청 전체는 256 KiB로 제한됩니다. 다른 파일은 경로와 크기만 전달합니다."
+          }
+        }
+      }
+    },
+    "bot_transfer_workspace": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "从发起方工作区选择"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "從發起方工作區選擇"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose from sender’s workspace"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "送信側のワークスペースから選択"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "발신 작업 공간에서 선택"
+          }
+        }
+      }
+    },
+    "bot_voice_always": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自动朗读"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自動朗讀"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Read aloud"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自動読み上げ"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "자동 읽기"
+          }
+        }
+      }
+    },
+    "bot_voice_follow": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "跟随设置"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "跟隨設定"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Follow settings"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "設定に従う"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "설정 따르기"
+          }
+        }
+      }
+    },
+    "bot_voice_hint": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "只影响此 Bot 在本机的回复朗读和试听。云端语音会将朗读内容发送给所选提供商，语速固定为 1 倍。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "只影響此 Bot 在本機的回覆朗讀和試聽。雲端語音會將朗讀內容傳送給所選供應商，語速固定為 1 倍。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Applies only to this Bot’s local read-aloud and preview. Cloud speech sends spoken text to the selected provider at 1× speed."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "この端末のこの Bot の読み上げと試聴にのみ適用します。クラウド音声では対象の文章を選択したプロバイダに送信します。速度は 1 倍です。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 기기에서 이 Bot의 읽기와 미리 듣기에만 적용됩니다. 클라우드 음성은 읽을 텍스트를 선택한 제공업체에 보내며 속도는 1배입니다."
+          }
+        }
+      }
+    },
+    "bot_voice_id": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "音色 ID（可选）"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "聲音 ID（選填）"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Voice ID (optional)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "音声 ID（任意）"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "음색 ID(선택)"
+          }
+        }
+      }
+    },
+    "bot_voice_invalid": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请检查配置 ID。离线音色需指定模型。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "請檢查設定 ID。離線聲音需指定模型。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Check the profile ID. Offline voices require a model."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "設定 ID を確認してください。オフライン音声にはモデルが必要です。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "프로필 ID를 확인하세요. 오프라인 음성에는 모델이 필요합니다."
+          }
+        }
+      }
+    },
+    "bot_voice_model": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "模型 ID（可选）"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "模型 ID（選填）"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Model ID (optional)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "モデル ID（任意）"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "모델 ID(선택)"
+          }
+        }
+      }
+    },
+    "bot_voice_profile": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已配置的提供商配置 ID"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已設定的供應商設定 ID"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Existing provider profile ID"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "設定済みのプロファイル ID"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "등록된 제공업체 프로필 ID"
+          }
+        }
+      }
+    },
+    "bot_voice_reset": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "恢复为全局设置"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "還原全域設定"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reset to global settings"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "全体設定に戻す"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "전역 설정으로 재설정"
+          }
+        }
+      }
+    },
+    "bot_voice_text": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅文字"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "僅文字"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Text only"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "テキストのみ"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "텍스트만"
+          }
+        }
+      }
+    },
+    "bot_voice_title": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bot 语音"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bot 語音"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bot voice"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bot の音声"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bot 음성"
           }
         }
       }
@@ -54419,31 +55779,31 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "将调用两次模型。接收方处理任务，发起方根据任务和回复汇总。每个模型只收到自己的角色设定和本次所需文本。不会读取记忆、文件或历史对话，也不会创建会话或继续委派。"
+            "value": "接收方处理任务和已确认的附件，发起方根据任务和回复汇总。各调用一次模型，只使用各自的角色设定。不读取记忆或历史对话，不创建会话或继续委派。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "將呼叫兩次模型。接收方處理任務，發起方根據任務和回覆彙整。每個模型只會收到自己的角色設定和本次所需文字。不會讀取記憶、檔案或歷史對話，也不會建立對話或繼續委派。"
+            "value": "接收方處理任務和已確認的附件，發起方根據任務和回覆彙整。各呼叫一次模型，只使用各自的角色設定。不讀取記憶或歷史對話，不建立對話或繼續委派。"
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "This uses two model calls. The receiving Bot handles the task, then the requesting Bot summarizes the response with the task. Each model receives its own role and the text needed for this request. No memory, files or chat history are read. No chat is created and the task cannot be delegated again."
+            "value": "The recipient processes the task and approved attachments. The sender summarizes the task and reply. Each model runs once with its own role, without memory, chat history, new chats or further delegation."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "モデルを 2 回呼び出します。依頼先がタスクを処理し、依頼元がタスクと回答を基に要約します。各モデルに渡すのは自身の役割と今回必要なテキストだけです。メモリ、ファイル、会話履歴は読み込まず、新しい会話の作成や再委任も行いません。"
+            "value": "受信側はタスクと承認済みの添付を処理し、送信側はタスクと回答を要約します。各モデルは自身の役割で 1 回動作し、記憶や履歴の参照、新規チャット、再委任は行いません。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "모델을 두 번 호출합니다. 수신 Bot이 작업을 처리하면 요청 Bot이 작업과 답변을 바탕으로 요약합니다. 각 모델에는 자신의 역할과 이번 작업에 필요한 텍스트만 전달됩니다. 기억, 파일, 대화 기록을 읽거나 대화를 생성하거나 다시 위임하지 않습니다."
+            "value": "수신 Bot은 작업과 승인된 첨부를 처리하고 발신 Bot은 작업과 답변을 요약합니다. 각 모델은 자체 역할로 한 번 호출되며 메모리나 기록 조회, 새 대화 생성, 재위임은 하지 않습니다."
           }
         }
       }
@@ -58227,31 +59587,31 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "仅复制 SKILL.md 正文，不导入脚本或附带文件。保存 Bot 后可用 /private:名称 调用。编辑正文会撤销自动授权，可在技能选择中重新勾选。"
+            "value": "可编辑正文或导入整个技能目录。保存 Bot 后用 /private:名称 调用。修改正文或资源会撤销自动调用授权。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "僅複製 SKILL.md 內容，不匯入指令碼或附帶檔案。儲存 Bot 後可用 /private:名稱 呼叫。編輯內容會撤銷自動授權，可在技能選擇中重新勾選。"
+            "value": "可編輯內文或匯入整個技能目錄。儲存 Bot 後用 /private:名稱 呼叫。修改內文或資源會撤銷自動呼叫授權。"
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Only SKILL.md text is copied. Scripts and other files stay behind. Save the Bot to use /private:name. Editing a skill clears its automatic approval. Select it again to reapprove."
+            "value": "Edit instructions or import a skill folder. After saving the Bot, use /private:name. Editing instructions or assets revokes automatic access."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "SKILL.md の本文だけをコピーします。スクリプトや添付ファイルは含みません。Bot を保存後、/private:名前 で呼び出せます。編集すると自動実行の許可が外れます。必要に応じて再選択してください。"
+            "value": "本文を編集するか、スキルフォルダを読み込みます。Bot の保存後は /private:名前 で呼び出せます。本文や資料の変更で自動実行の許可は解除されます。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "SKILL.md 본문만 복사하며 스크립트와 다른 파일은 제외합니다. Bot 저장 후 /private:이름 으로 호출하세요. 수정하면 자동 승인이 해제되며 다시 선택할 수 있습니다."
+            "value": "본문을 편집하거나 스킬 폴더를 가져오세요. Bot 저장 후 /private:이름 으로 호출합니다. 본문이나 리소스를 변경하면 자동 호출 권한이 해제됩니다."
           }
         }
       }

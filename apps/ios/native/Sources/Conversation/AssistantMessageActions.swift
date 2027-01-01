@@ -93,14 +93,15 @@ final class AssistantResponseStore {
         Task { await AssistantReactionTelemetry.send(event, owner: owner) }
     }
 
-    func toggleReading(_ message: Message, owner: IOSAudioOwner?) {
+    func toggleReading(_ message: Message, owner: IOSAudioOwner?, botVoice: BotVoice? = nil) {
         if reading == message.id {
             stopReading()
             return
         }
         let text = VoiceInteractionController.spokenText(from: message.text)
         guard !text.isEmpty else { readFailed = true; return }
-        let request = VoiceSpeechRequest.assistantReply(text, snapshot: AudioConfigurationStore.shared.snapshot, owner: owner)
+        let global = AudioConfigurationStore.shared.snapshot
+        let request = VoiceSpeechRequest.assistantReply(text, snapshot: botVoice?.resolved(global) ?? global, owner: owner)
         let id = UUID()
         playback?.cancel()
         requestID = id
@@ -135,6 +136,7 @@ extension EnvironmentValues {
 }
 
 struct AssistantMessageActions: View {
+    @Environment(\.botVoice) private var botVoice
     @Environment(\.branchReply) private var branchReply
     @Environment(\.theme) private var t
     @Environment(\.responseAudioOwner) private var audioOwner
@@ -156,7 +158,7 @@ struct AssistantMessageActions: View {
             .accessibilityIdentifier("conversation.message.assistant.copy")
             feedback
             Button {
-                responses.toggleReading(message, owner: audioOwner)
+                responses.toggleReading(message, owner: audioOwner, botVoice: botVoice)
             } label: {
                 icon(reading ? Image(systemName: "stop.fill") : Image("ResponseRead"), active: reading)
             }

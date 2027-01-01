@@ -64,6 +64,7 @@ struct CapturedComposerDraft {
 
 // MARK: - ChatView — main conversation surface
 struct ChatView: View {
+    @Environment(\.botVoice) private var botVoice
     #if canImport(harness_runtimeFFI)
         private static let questionLog = Logger(
             subsystem: "com.lingxi.code",
@@ -1288,6 +1289,7 @@ struct ChatView: View {
         let capturedChip = owner.model.visualizationChip
         let capturedChipRevision = owner.model.visualizationChipRevision
         let submittedAttachment = attachment
+        let submittedVoice = botVoice
         let capturedDraft = CapturedComposerDraft(draft: $draft, units: draftSourceCodeUnitsBinding,
             attachment: attachmentBinding ?? $localAttachment, submittedUnits: sourceCodeUnits,
             revision: draftRevision)
@@ -1307,7 +1309,7 @@ struct ChatView: View {
                         submitted: submitted)
                 }
             }
-            voiceInteraction.registerAutomaticPlaybackCandidate(token, audioOwner: owner.voiceAudioOwner)
+            voiceInteraction.registerAutomaticPlaybackCandidate(token, audioOwner: owner.voiceAudioOwner, botVoice: submittedVoice)
             latestMessageRequestRevision &+= 1
         }
         // The asynchronous admission owns the captured bindings; Composer

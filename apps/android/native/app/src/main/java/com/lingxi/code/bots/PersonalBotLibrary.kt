@@ -20,6 +20,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.lingxi.code.R
+import com.lingxi.code.bindings.android.BotPayloadFile
+import com.lingxi.code.bindings.android.installPersonalBotSkill
+import com.lingxi.code.bindings.android.revisePersonalBotSkill
+import com.lingxi.code.bindings.android.personalBotSkillFiles
 import com.lingxi.code.bindings.android.BotLibraryArea
 import com.lingxi.code.bindings.android.BotLibraryEntry
 import com.lingxi.code.bindings.android.BotLibraryScope
@@ -86,7 +90,8 @@ internal fun BotMemoryAction(record: ProjectRecord) {
     if (active) BotContentDialog(record, null, onClose = { active = false })
 }
 
-private data class EditorItem(val original: BotPrivateSkill?, val name: String, val text: String)
+private data class EditorItem(val original: BotPrivateSkill?, val name: String, val text: String,
+                              val files: List<BotPayloadFile> = emptyList())
 
 @Composable
 internal fun BotContentDialog(
@@ -121,6 +126,15 @@ internal fun BotContentDialog(
     }
     fun refresh() = perform { listing = library.entries() }
     LaunchedEffect(library) { if (memory) refresh() }
+    fun preview(files: List<BotPayloadFile>, suggestion: String = ""): EditorItem {
+        val text = files.single { it.path == "SKILL.md" }.bytes.decodeToString(throwOnInvalidSequence = true)
+        val name = text.lineSequence().take(32).firstOrNull { it.startsWith("name:") }
+            ?.substringAfter(':')?.trim()?.trim('"', 39.toChar()) ?: suggestion
+        return EditorItem(null, name, text, files)
+    }
+    val directory = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) perform { editor = preview(readBotDocuments(context, listOf(uri), true)) }
+    }
     val file = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) perform {
             val text = withContext(Dispatchers.IO) {
@@ -146,7 +160,21 @@ internal fun BotContentDialog(
         }
     }
     fun save(item: EditorItem, remove: Boolean) = perform {
-        val next = if (remove) null else BotPrivateSkill(item.name, item.text)
+        val next = if (remove) null else {
+            val original = item.original
+            val bundle = when {
+                item.files.isNotEmpty() -> withContext(Dispatchers.IO) {
+                    installPersonalBotSkill(botFileScope(context, checkNotNull(record)), item.files.map {
+                        if (it.path == "SKILL.md") BotPayloadFile(it.path, item.text.toByteArray()) else it
+                    })
+                }
+                original?.bundle != null && original.text != item.text -> withContext(Dispatchers.IO) {
+                    revisePersonalBotSkill(botFileScope(context, checkNotNull(record)), original.bundle, item.text)
+                }
+                else -> original?.bundle
+            }
+            BotPrivateSkill(item.name, item.text, bundle)
+        }
         if (skills == null) library.save(item.name, item.original?.text, next?.text)
         else onChange(skills.changePrivateSkill(item.original, next))
         editor = null
@@ -186,6 +214,11 @@ internal fun BotContentDialog(
                             colors = lingxiOutlinedColors(), label = { Text(if (memory) "Markdown" else "SKILL.md") })
                         Text(stringResource(if (memory) R.string.local_bot_memory_rules else R.string.local_bot_skill_rules),
                             style = MaterialTheme.typography.bodySmall)
+                        if (item.files.isNotEmpty()) {
+                            Text(stringResource(R.string.bot_skill_folder_hint))
+                            Text(item.files.joinToString("\n") { it.path + " · " + it.bytes.size + " B" },
+                                style = MaterialTheme.typography.bodySmall)
+                        }
                         Button(onClick = { save(item, false) }, enabled = !busy && valid,
                             modifier = Modifier.fillMaxWidth().testTag("bots.library.save")) {
                             Text(stringResource(if (memory) R.string.common_save else R.string.common_done))
@@ -205,6 +238,11 @@ internal fun BotContentDialog(
                                 Text(stringResource(R.string.common_create))
                             }
                             if (!memory) {
+                                if (record != null) {
+                                    TextButton(onClick = { directory.launch(null) }, enabled = !busy) {
+                                        Text(stringResource(R.string.bot_skill_folder))
+                                    }
+                                } else Text(stringResource(R.string.bot_skill_save_first))
                                 TextButton(onClick = { importing = true; refresh() }, enabled = !busy) {
                                     Text(stringResource(R.string.local_bot_import_skill))
                                 }
@@ -220,8 +258,15 @@ internal fun BotContentDialog(
                             items(listing, key = { it.name }) { entry ->
                                 LibraryRow(entry, !busy) {
                                     perform {
-                                        val text = library.read(entry.name)
-                                        editor = EditorItem(if (memory) BotPrivateSkill(entry.name, text) else null, entry.name, text)
+                                        if (!memory && record != null) {
+                                            val files = withContext(Dispatchers.IO) {
+                                                personalBotSkillFiles(botFileScope(context, record), entry.name)
+                                            }
+                                            editor = preview(files, entry.name)
+                                        } else {
+                                            val text = library.read(entry.name)
+                                            editor = EditorItem(if (memory) BotPrivateSkill(entry.name, text) else null, entry.name, text)
+                                        }
                                     }
                                 }
                             }

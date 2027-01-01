@@ -13,9 +13,9 @@ internal fun validPersonalBotSkill(name: String): Boolean =
         name.toByteArray(Charsets.UTF_8).toString(Charsets.UTF_8) == name
 
 /** Literal prompt text, never a directory, executable or tool grant. */
-data class BotPrivateSkill(val name: String, val text: String) {
+data class BotPrivateSkill(val name: String, val text: String, val bundle: String? = null) {
     val command: String get() = "private:$name"
-    fun valid() = namePattern.matches(name) && ".." !in name &&
+    fun valid() = (bundle == null || bundle.matches(Regex("[0-9a-f]{64}"))) && namePattern.matches(name) && ".." !in name &&
         text.length <= 128 * 1024 && text.trimStart('\uFEFF').isNotBlank() &&
         text.none { it < ' ' && it !in "\n\r\t" } &&
         text.toByteArray().let { it.size <= 128 * 1024 && it.toString(Charsets.UTF_8) == text }
@@ -42,6 +42,7 @@ data class PersonalBotProfile(
     val privateSkills: List<BotPrivateSkill> = emptyList(),
     /** null accepts reviewed requests from any local Bot. Empty accepts none. */
     val delegationSources: List<String>? = null,
+    val voice: BotVoice? = null,
 ) {
     fun permitsDelegation(sourceId: String) = delegationSources?.contains(sourceId) != false
 
@@ -69,7 +70,7 @@ data class PersonalBotProfile(
             reference.length > 256 || reference.hasControl() -> PersonalBotProblem.InvalidModel
             permissionMode != "default" && permissionMode != "auto" && permissionMode != "acceptEdits" ->
                 PersonalBotProblem.InvalidPermissionMode
-            !BotPrivateSkill.validCatalog(privateSkills) ||
+            voice?.valid() == false || !BotPrivateSkill.validCatalog(privateSkills) ||
                 skillNames?.any { key -> key.startsWith("private:") && privateSkills.none { it.command == key } } == true ||
                 delegationSources?.let { it.size > 128 || it.toSet().size != it.size || !it.all(::isLowercaseUuid) } == true ->
                 PersonalBotProblem.InvalidSkills

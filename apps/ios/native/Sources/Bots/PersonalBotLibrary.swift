@@ -14,7 +14,7 @@ struct PersonalBotLibrary: Sendable {
         self.owner = owner
     }
 
-    private var scope: BotLibraryScope {
+    var scope: BotLibraryScope {
         BotLibraryScope(configHome: MobileUserStorage.directories().configHome, projectId: projectID,
                         revision: revision, owner: owner)
     }
@@ -65,6 +65,7 @@ struct BotContentList: View {
     @State private var entries: [BotLibraryEntry] = []
     @State private var importing = false
     @State private var selectingFile = false
+    @State private var selectingFolder = false
     @State private var editor: Editor?
     @State private var busy = false
     @State private var failed = false
@@ -73,6 +74,7 @@ struct BotContentList: View {
         let id = UUID()
         let initial: BotPrivateSkill
         let existing: Bool
+        var files: [BotPayloadFile] = []
     }
 
     private var memory: Bool { skills == nil }
@@ -94,6 +96,9 @@ struct BotContentList: View {
                     .accessibilityIdentifier("bots.library.new")
                     if !memory {
                         Button("local_bot_import_skill", systemImage: "square.and.arrow.down") { importing = true; load() }
+                        if record != nil {
+                            Button("bot_skill_folder", systemImage: "folder") { selectingFolder = true }
+                        } else { Text("bot_skill_save_first").font(.footnote) }
                         Button("local_bot_import_file", systemImage: "doc") { selectingFile = true }
                     }
                 } footer: {
@@ -108,8 +113,13 @@ struct BotContentList: View {
                 ForEach(entries, id: \.name) { entry in
                     Button {
                         perform {
-                            let text = try await library.read(area, entry.name)
-                            editor = Editor(initial: .init(name: entry.name, text: text), existing: memory)
+                            if !memory && record != nil {
+                                let files = try await library.skillDirectory(entry.name)
+                                editor = Editor(initial: try BotFiles.skill(files, fallback: entry.name), existing: false, files: files)
+                            } else {
+                                let text = try await library.read(area, entry.name)
+                                editor = Editor(initial: .init(name: entry.name, text: text), existing: memory)
+                            }
                         }
                     } label: {
                         VStack(alignment: .leading, spacing: 4) {
@@ -146,9 +156,27 @@ struct BotContentList: View {
                 editor = Editor(initial: item, existing: false)
             }
         }
+        .fileImporter(isPresented: $selectingFolder, allowedContentTypes: [.folder]) { result in
+            guard case .success(let url) = result else { return }
+            perform {
+                let files = try await Task.detached { try BotFiles.folder(url) }.value
+                editor = Editor(initial: try BotFiles.skill(files, fallback: url.lastPathComponent), existing: false, files: files)
+            }
+        }
         .sheet(item: $editor) { item in
-            BotContentEditor(initial: item.initial, existing: item.existing, profile: skills?.wrappedValue) { value in
+            BotContentEditor(initial: item.initial, existing: item.existing, profile: skills?.wrappedValue, files: item.files) { value in
                 if let skills {
+                    var value = value
+                    if let text = value?.text, !item.files.isEmpty {
+                        let hash = try await library.installSkill(item.files, text: text)
+                        value?.bundle = hash
+                    } else if let hash = item.initial.bundle, let text = value?.text, text != item.initial.text {
+                        let scope = library.scope
+                        let revised = try await Task.detached {
+                            try revisePersonalBotSkill(scope: scope, bundle: hash, text: text)
+                        }.value
+                        value?.bundle = revised
+                    }
                     var profile = skills.wrappedValue
                     try profile.changePrivateSkill(item.existing ? item.initial : nil, to: value)
                     skills.wrappedValue = profile
@@ -182,6 +210,7 @@ private struct BotContentEditor: View {
     let initial: BotPrivateSkill
     let existing: Bool
     let profile: PersonalBotProfile?
+    let files: [BotPayloadFile]
     let commit: (BotPrivateSkill?) async throws -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var value: BotPrivateSkill
@@ -190,11 +219,12 @@ private struct BotContentEditor: View {
     @State private var deleting = false
     @State private var discarding = false
 
-    init(initial: BotPrivateSkill, existing: Bool, profile: PersonalBotProfile?,
+    init(initial: BotPrivateSkill, existing: Bool, profile: PersonalBotProfile?, files: [BotPayloadFile],
          commit: @escaping (BotPrivateSkill?) async throws -> Void) {
         self.initial = initial
         self.existing = existing
         self.profile = profile
+        self.files = files
         self.commit = commit
         _value = State(initialValue: initial)
     }
@@ -224,6 +254,14 @@ private struct BotContentEditor: View {
                 } header: { Text(verbatim: profile == nil ? "Markdown" : "SKILL.md") }
                 footer: {
                     if profile == nil { Text("local_bot_memory_rules") } else { Text("local_bot_skill_rules") }
+                }
+                if !files.isEmpty {
+                    Section {
+                        ForEach(files, id: \.path) { file in
+                            LabeledContent { Text(ByteCountFormatter.string(fromByteCount: Int64(file.bytes.count), countStyle: .file)) }
+                                label: { Text(verbatim: file.path) }
+                        }
+                    } header: { Text("bot_skill_folder_hint") }
                 }
                 if existing {
                     Button("common_delete", role: .destructive) { deleting = true }

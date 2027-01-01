@@ -27,15 +27,16 @@ internal class AutomaticReplySpeechGate(private val blocked: () -> Boolean) {
         signal()
     }
 
-    fun acceptsCompletion(): Boolean = configuration.value.let { it.enabled && it.foreground }
-    fun mayStart(): Boolean = acceptsCompletion() && !blocked()
+    fun acceptsCompletion(override: Boolean? = null): Boolean = configuration.value.let { (override ?: it.enabled) && it.foreground }
+    fun mayStart(override: Boolean? = null): Boolean = acceptsCompletion(override) && !blocked()
     fun signal() { revision.update { it + 1 } }
 
-    suspend fun awaitStart(): Boolean {
+    suspend fun awaitStart(override: () -> Boolean? = { null }): Boolean {
         while (true) {
             val seen = revision.value
-            if (!configuration.value.enabled) return false
-            if (mayStart()) return true
+            val preference = override()
+            if (!(preference ?: configuration.value.enabled)) return false
+            if (mayStart(preference)) return true
             // Some audio operations finish without emitting a new visible phase.
             withTimeoutOrNull(1_000) { revision.first { it != seen } }
         }

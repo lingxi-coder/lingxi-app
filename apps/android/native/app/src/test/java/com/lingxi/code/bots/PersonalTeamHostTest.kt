@@ -159,6 +159,7 @@ class PersonalTeamHostTest {
 
         fun context(started: Boolean): JSONObject {
             val row = JSONObject(task.toString())
+            listOf("round", "roundTier", "addressed").forEach { row.remove(it) }
             if (started) row.put("state", "running").put("epoch", if (paused == null) 1 else 2)
                 .put("deadline", clock + 300_000)
             else if (paused != null) row.put("epoch", 1)
@@ -469,6 +470,54 @@ class PersonalTeamHostTest {
         assertEquals(10, f.calls.count { it.first == "getHostTask" && it.second.getString("taskId").startsWith("other-") })
         assertEquals(10, store.load(f.published, f.clock).size)
         assertEquals(1, f.runs)
+    }
+
+    @Test fun optionalTasksNeedConsentAndWinningBidBeforeStarting() = runTest {
+        for (outcome in listOf("open", "lost", "won")) {
+            val f = Fixture(binding.copy(autoReply = BotReplyPolicy(keywords = "question")))
+            f.task.put("optional", true).put("round", "open")
+            assertTrue(runCatching { PersonalTeamRequest(binding, f.task) }.isFailure)
+            f.intercept = { action, body ->
+                when (action) {
+                    "recordTriage" -> JSONObject()
+                    "bidReply" -> {
+                        assertEquals("rule", body.getString("tier"))
+                        JSONObject().put("round", outcome)
+                    }
+                    else -> null
+                }
+            }
+            f.host(once = true).run()
+            assertEquals(1, f.calls.count { it.first == "bidReply" })
+            assertEquals(outcome == "won", f.calls.any { it.first == "startTask" })
+            assertEquals(if (outcome == "won") 1 else 0, f.runs)
+            if (outcome == "won") assertEquals("[]", f.lastOffers)
+        }
+    }
+
+    @Test fun quietHoursUseServerIsoTimeAndExplicitCallsComeFromQueue() = runTest {
+        for (direct in listOf(true, false)) {
+            val f = Fixture(binding.copy(autoReply = BotReplyPolicy(start = "23:00", end = "06:00", zone = "UTC")))
+            f.task.put("optional", true).put("addressed", direct)
+            f.message.put("createdAt", "2026-12-31T23:15:00.000Z")
+            f.intercept = { action, _ -> if (action in listOf("recordTriage", "declineTask")) JSONObject() else null }
+            f.host(once = true).run()
+            assertEquals(if (direct) "addressed" else "quiet_hours",
+                f.calls.single { it.first == "recordTriage" }.second.getString("reason"))
+            assertEquals(if (direct) 1 else 0, f.runs)
+        }
+    }
+
+    @Test fun promotedUncertainReplyIsHeldWithoutRepeatingTriage() = runTest {
+        val f = Fixture(binding.copy(autoReply = BotReplyPolicy(approval = "uncertain")))
+        f.task.put("optional", true).put("round", "promoted").put("roundTier", "may_decline")
+        f.intercept = { action, _ -> if (action == "holdReply") JSONObject().put("taskId", "tasktest") else null }
+        f.host(once = true).run()
+        assertEquals(1, f.runs)
+        assertEquals(1, f.calls.count { it.first == "holdReply" })
+        assertFalse(f.calls.any { it.first in listOf("recordTriage", "bidReply", "completeTask") })
+        val request = PersonalTeamRequest(f.published, f.task)
+        assertEquals("holdReply", PersonalTeamRequest(f.published, request.sourceIdentity()).successAction)
     }
 
     @Test fun losingForegroundDuringHistoryReadDoesNotStartAModelRequest() = runTest {

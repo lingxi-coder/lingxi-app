@@ -10,6 +10,9 @@ use orchestrator::prompt::{
     memory_block::InstructionFilesMode, MemoryFile, MemoryHierarchyProvider,
 };
 
+#[path = "bot_files.rs"]
+mod files;
+
 #[path = "bot_library.rs"]
 mod library;
 
@@ -891,5 +894,179 @@ mod tests {
         data["personalBot"]["skillNames"] = json!(["private:missing"]);
         std::fs::write(&manifest, data.to_string()).unwrap();
         assert!(prepare(&mut cfg.clone(), Some(ID)).is_err());
+    }
+
+    #[test]
+    fn folder_import_preserves_nested_assets_and_authenticates_the_entire_snapshot() {
+        use files::*;
+        let tmp = tempfile::tempdir().unwrap();
+        let (cfg, _) = fixture(tmp.path());
+        let skill = cfg.lingxi_home.join("skills/notes");
+        std::fs::create_dir_all(skill.join("references/图")).unwrap();
+        std::fs::write(skill.join("SKILL.md"), SKILL).unwrap();
+        let asset = "references/图/logo.bin";
+        std::fs::write(skill.join(asset), [0, 255, 128]).unwrap();
+        let mut input = personal_bot_skill_files(scope(&cfg), "notes".into()).unwrap();
+        assert_eq!(input.len(), 2);
+        let hash = install_personal_bot_skill(scope(&cfg), input.clone()).unwrap();
+        let root = cfg.cwd.join("bot-skills").join(&hash);
+        assert_eq!(std::fs::read(root.join(asset)).unwrap(), [0, 255, 128]);
+        input.reverse();
+        assert_eq!(
+            install_personal_bot_skill(scope(&cfg), input.clone()).unwrap(),
+            hash
+        );
+        let projects = cfg.cwd.parent().unwrap().parent().unwrap();
+        check_bundle(projects, Path::new(ID), &hash).unwrap();
+        assert!(personal_bot_workspace_files(scope(&cfg))
+            .unwrap()
+            .is_empty());
+        assert!(
+            personal_bot_workspace_file(scope(&cfg), format!("bot-skills/{hash}/{asset}")).is_err()
+        );
+        let replacement =
+            revise_personal_bot_skill(scope(&cfg), hash.clone(), "updated".into()).unwrap();
+        assert_ne!(hash, replacement);
+        let next = cfg.cwd.join("bot-skills").join(replacement);
+        assert_eq!(std::fs::read(next.join(asset)).unwrap(), [0, 255, 128]);
+        assert_eq!(
+            std::fs::read_to_string(next.join("SKILL.md")).unwrap(),
+            "updated"
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("SKILL.md")).unwrap(),
+            SKILL
+        );
+        std::fs::write(root.join(asset), "changed").unwrap();
+        assert!(check_bundle(projects, Path::new(ID), &hash).is_err());
+        assert!(install_personal_bot_skill(scope(&cfg), input).is_err());
+        std::os::unix::fs::symlink(tmp.path(), skill.join("link")).unwrap();
+        assert!(personal_bot_skill_files(scope(&cfg), "notes".into()).is_err());
+    }
+
+    #[test]
+    fn import_refuses_incomplete_ambiguous_oversized_and_stale_trees() {
+        use files::*;
+        let tmp = tempfile::tempdir().unwrap();
+        let (cfg, _) = fixture(tmp.path());
+        let file = |path: &str| BotPayloadFile {
+            path: path.into(),
+            bytes: vec![65],
+        };
+        for bad in [
+            "../outside",
+            "nested/../outside",
+            "SKILL.MD",
+            "/absolute",
+            "a\\b",
+            "a//b",
+            " a",
+            "SKILL.md/child",
+        ] {
+            assert!(
+                install_personal_bot_skill(scope(&cfg), vec![file("SKILL.md"), file(bad)]).is_err(),
+                "{bad}"
+            );
+        }
+        assert!(install_personal_bot_skill(scope(&cfg), vec![file("notes")]).is_err());
+        assert!(install_personal_bot_skill(
+            scope(&cfg),
+            vec![BotPayloadFile {
+                path: "SKILL.md".into(),
+                bytes: vec![65; 131073]
+            }]
+        )
+        .is_err());
+        let mut old = scope(&cfg);
+        old.revision += 1;
+        assert!(install_personal_bot_skill(old, vec![file("SKILL.md")]).is_err());
+        assert!(
+            !cfg.cwd.join("bot-skills").exists()
+                || cfg
+                    .cwd
+                    .join("bot-skills")
+                    .read_dir()
+                    .unwrap()
+                    .next()
+                    .is_none()
+        );
+    }
+
+    #[test]
+    fn delegation_only_copies_selected_files_and_rechecks_both_bots() {
+        use files::*;
+        let tmp = tempfile::tempdir().unwrap();
+        let (cfg, manifest) = fixture(tmp.path());
+        let other = "abcdef12-abcd-4abc-8abc-123456789abc";
+        let dir = cfg.cwd.parent().unwrap().parent().unwrap().join(other);
+        std::fs::create_dir_all(dir.join("workspace")).unwrap();
+        let json = std::fs::read_to_string(manifest)
+            .unwrap()
+            .replace(ID, other);
+        std::fs::write(dir.join("project.json"), &json).unwrap();
+        std::fs::write(cfg.cwd.join("report.txt"), "reviewed").unwrap();
+        std::fs::write(cfg.cwd.join(".hidden"), "private").unwrap();
+        std::fs::write(cfg.cwd.join("other.txt"), "not selected").unwrap();
+        std::os::unix::fs::symlink(cfg.cwd.join("other.txt"), cfg.cwd.join("linked")).unwrap();
+        assert_eq!(personal_bot_workspace_files(scope(&cfg)).unwrap().len(), 2);
+        for file in [".hidden", "linked", "../project.json"] {
+            assert!(personal_bot_workspace_file(scope(&cfg), file.into()).is_err());
+        }
+        let files = vec![
+            personal_bot_workspace_file(scope(&cfg), "report.txt".into()).unwrap(),
+            BotPayloadFile {
+                path: "file.png".into(),
+                bytes: vec![255, 0, 1],
+            },
+        ];
+        let mut receiver = scope(&cfg);
+        receiver.project_id = other.into();
+        let send = |source, task: &str| {
+            deliver_bot_attachments(
+                receiver.clone(),
+                source,
+                files.clone(),
+                task.into(),
+                "compare".into(),
+            )
+        };
+        let mut stale = scope(&cfg);
+        stale.revision += 1;
+        assert!(send(stale, ID).is_err());
+        assert!(send(receiver.clone(), ID).is_err());
+        let mut wrong = scope(&cfg);
+        wrong.owner = "second".into();
+        assert!(send(wrong, ID).is_err());
+        assert!(send(scope(&cfg), "../outside").is_err());
+        std::fs::write(cfg.cwd.join("report.txt"), "replaced").unwrap();
+        let prompt = send(scope(&cfg), ID).unwrap();
+        let target = dir.join("workspace/inbox").join(ID);
+        assert!(prompt.contains("reviewed") && !prompt.contains("not selected"));
+        assert!(!target.join("other.txt").exists());
+        assert_eq!(std::fs::read(target.join("file.png")).unwrap(), [255, 0, 1]);
+        assert_eq!(
+            std::fs::read_to_string(target.join("report.txt")).unwrap(),
+            "reviewed"
+        );
+        assert!(send(scope(&cfg), ID).is_err());
+        let output = vec![BotPayloadFile {
+            path: "reply.md".into(),
+            bytes: b"answer".to_vec(),
+        }];
+        let relative =
+            return_bot_artifacts(scope(&cfg), receiver.clone(), output.clone(), ID.into()).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(cfg.cwd.join(relative).join("reply.md")).unwrap(),
+            "answer"
+        );
+        assert!(
+            return_bot_artifacts(scope(&cfg), receiver.clone(), output.clone(), ID.into()).is_err()
+        );
+        let mut blocked: serde_json::Value = serde_json::from_str(&json).unwrap();
+        blocked["personalBot"]["delegationSources"] = json!([]);
+        std::fs::write(dir.join("project.json"), blocked.to_string()).unwrap();
+        assert!(send(scope(&cfg), other).is_err());
+        assert!(return_bot_artifacts(scope(&cfg), receiver.clone(), output, other.into()).is_err());
+        assert!(!dir.join("workspace/inbox").join(other).exists());
     }
 }

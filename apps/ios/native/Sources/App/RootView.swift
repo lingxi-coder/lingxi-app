@@ -1995,6 +1995,9 @@ struct RootView: View {
                     inbox.dismissNotificationPreview()
                 }
             )
+            .environment(\.botVoice, owner?.scope.projectID.flatMap { id in
+                projectStore.projects.first { $0.id == id }?.record.personalBot?.voice
+            })
             .environment(\.branchReply, branchReplyAction)
             .safeAreaInset(edge: .top, spacing: 0) {
                 if let notice = inbox.inlineNotice, notice.ref == localInboxContext {

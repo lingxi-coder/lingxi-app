@@ -13,6 +13,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import com.lingxi.code.bindings.android.BotLibraryArea
+import com.lingxi.code.bindings.android.BotPayloadFile
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
@@ -195,6 +196,9 @@ internal fun PersonalBotDelegationAction(
     var result by remember { mutableStateOf<String?>(null) }
     val scroll = rememberScrollState()
     val active = review
+    var choosingFiles by remember(active) { mutableStateOf(false) }
+    var attachments by remember(active) { mutableStateOf(emptyList<BotPayloadFile>()) }
+    var delivered by remember(active) { mutableStateOf<String?>(null) }
     var followUp by remember(active) { mutableStateOf("") }
     val busy = progress != null
     val current = remember(active, state) { active?.current(state) != false }
@@ -219,8 +223,20 @@ internal fun PersonalBotDelegationAction(
         job = scope.launch {
             try {
                 val available = { auth.currentUser === owner && request.current(store.state.value) && runner != null }
+                if (!available()) throw LocalDelegationChanged()
+                var evidence: String? = null
+                if (request.history.isEmpty() && savedReply == null && (attachments.isNotEmpty() || delivered != null)) {
+                    val target = state.projects.single { it.record.id == request.target.id }.record
+                    evidence = delivered ?: deliverAttachments(context, bot.record, target, owner?.uid.orEmpty(),
+                        attachments, request.task).also {
+                        delivered = it
+                        attachments = emptyList()
+                    }
+                }
                 val turn: suspend (String, String, String) -> String = { model, role, prompt ->
-                    checkNotNull(runner)(model, role, prompt)
+                    val input = evidence ?: prompt
+                    evidence = null
+                    checkNotNull(runner)(model, role, input)
                 }
                 result = if (savedReply != null) request.summarize(savedReply, available, turn)
                 else request.execute(available, turn) {
@@ -312,15 +328,29 @@ internal fun PersonalBotDelegationAction(
                                     Text(stringResource(R.string.local_bot_delegate_cancel))
                                 }
                             } else if (result == null && reply == null) {
-                                Button(onClick = { begin(active) }, enabled = run != null,
+                                if (active.history.isEmpty() && delivered == null) {
+                                    BotAttachmentPicker(bot.record, attachments, { choosingFiles = it }) { attachments = it }
+                                }
+                                if (delivered != null) Text(stringResource(R.string.bot_transfer_done))
+                                Button(onClick = { begin(active) }, enabled = run != null && !choosingFiles,
                                     modifier = Modifier.fillMaxWidth().testTag("bots.delegate.confirm")) {
                                     Text(stringResource(R.string.local_bot_delegate_confirm))
                                 }
                             }
                             val received = reply
+                            if (received != null && delivered != null) Text(stringResource(R.string.bot_transfer_done))
                             received?.let { DelegateAnswer(R.string.local_bot_delegate_reply, it) }
                             result?.let { DelegateAnswer(R.string.local_bot_delegate_result, it) }
-                            if (!busy && received != null) SaveDelegation(library, active, received, result)
+                            if (!busy && received != null) {
+                                SaveDelegation(library, active, received, result)
+                                state.projects.singleOrNull { it.record.id == active.target.id }?.let { target ->
+                                    key(active, received) {
+                                        BotReturnFiles(bot.record, target.record, owner?.uid.orEmpty(), received) {
+                                            auth.currentUser === owner && active.current(store.state.value)
+                                        }
+                                    }
+                                }
+                            }
                             if (!busy && received != null && problem != R.string.local_bot_delegate_context_limit) {
                                 if (result == null) {
                                     Button(onClick = { begin(active, received) }, enabled = run != null,

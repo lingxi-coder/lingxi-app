@@ -1061,9 +1061,14 @@ internal fun RootScreen(
     var handoffJob by remember { mutableStateOf<Job?>(null) }
     var handoffCanCancel by remember { mutableStateOf(false) }
     var handoffRetry by remember { mutableStateOf<HandoffRetryPrompt?>(null) }
+    val botVoices = remember(projectState.projects) {
+        projectState.projects.mapNotNull { row -> row.record.personalBot?.voice?.let { row.record.id to it } }.toMap()
+    }
+    androidx.compose.runtime.SideEffect { if (viewModel == null) sessionHost.updateBotVoices(botVoices) }
+    val botVoice = (sourceScope as? ConversationScope.Project)?.let { botVoices[it.projectId] }
     RootAutomaticSpeech(
         sessionHost, chatViewModel, viewModel, flowVoiceController, voiceSpeechPlayer,
-        settingsState.voice.autoPlayReplies, flowActive, appInForeground,
+        settingsState.voice.autoPlayReplies, flowActive, appInForeground, botVoice,
     ) { voiceNotices.request(it, voiceNotices.routes.speech) }
     val modelProviderStatuses = rememberRootProviderStatuses(
         chatViewModel, resolvedSettingsStore, settingsState, reconnectToken,
@@ -3671,7 +3676,7 @@ internal fun RootScreen(
                     onShare = onShare,
                     onReadAloud = { text ->
                         voiceSpeechPlayer.yieldAutomaticPlayback()
-                        voiceSpeechPlayer.speakAsync(text, foregroundUserInitiated = true, onError = { error ->
+                        voiceSpeechPlayer.speakAsync(text, foregroundUserInitiated = true, botVoice = botVoice, onError = { error ->
                             voiceNotices.request(com.lingxi.code.voice.AudioSetupGuidance.fromError(
                                 error.kind.name, error.message), voiceNotices.routes.speech)
                         })
@@ -4343,10 +4348,12 @@ private fun RootAutomaticSpeech(
     autoPlayReplies: Boolean,
     flowActive: Boolean,
     appInForeground: Boolean,
+    botVoice: com.lingxi.code.project.BotVoice?,
     onGuidance: (com.lingxi.code.voice.AudioSetupGuidance?) -> Unit,
 ) {
     val latestGuidance = rememberUpdatedState(onGuidance)
-    val currentAutoPlayReplies = rememberUpdatedState(autoPlayReplies)
+    val currentBotVoice = rememberUpdatedState(botVoice)
+    val currentAutoPlayReplies = rememberUpdatedState(botVoice?.automatic ?: autoPlayReplies)
     val currentFlowActive = rememberUpdatedState(flowActive)
     val currentAppInForeground = rememberUpdatedState(appInForeground)
     LaunchedEffect(sessionHost, viewModel, autoPlayReplies, appInForeground) {
@@ -4381,7 +4388,7 @@ private fun RootAutomaticSpeech(
             if (!currentAutoPlayReplies.value || currentFlowActive.value) return@collect
             val text = completion.finalAssistantText.trim()
             if (text.isEmpty()) return@collect
-            voiceSpeechPlayer.speakAsync(text, onError = { error ->
+            voiceSpeechPlayer.speakAsync(text, botVoice = currentBotVoice.value, onError = { error ->
                 if (viewModel != null || sessionHost.selected.value === chatViewModel) {
                     latestGuidance.value(com.lingxi.code.voice.AudioSetupGuidance.fromError(error.kind.name, error.message))
                 }

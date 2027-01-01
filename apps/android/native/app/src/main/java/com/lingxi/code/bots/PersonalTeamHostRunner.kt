@@ -270,6 +270,78 @@ internal class PersonalTeamHostRunner(
         }
     } ?: error("Hosted model timed out")
 
+    // Cache only verdicts, never the message or the policy. A busy chat can be polled more than once.
+    private val verdicts = linkedMapOf<Pair<String, Long>, BotVerdict>()
+
+    private suspend fun PersonalTeamRequest.triage(prepared: JSONObject, page: JSONObject, cursor: Long): Boolean {
+        if (!optional) return true
+        if (!polling()) return false
+        val rules = checkNotNull(binding.autoReply)
+        if (round == "won" || round == "promoted") return true
+        if (round != null && round != "open") return false
+        val key = taskId to cursor
+        val verdict = verdicts[key] ?: run {
+            val rows = page.getJSONArray("messages").objects()
+            val text = requestText(page, cursor)
+            val dm = prepared.getString("conversationKind") == "bot_dm"
+            fun timestamp(row: JSONObject) = com.lingxi.code.teams.TeamsStreamLogic.parseInstantMs(row.opt("createdAt") as? String)
+            val created = timestamp(rows.last())
+            var previous: Long? = null
+            if (!dm && !addressed && created != null && rules.cooldown.toInt() > 0) {
+                val since = created - rules.cooldown.toLong() * 1000
+                var window = page
+                // The history endpoint serves 50 messages per page. Look back up to 200 more.
+                for (index in 0..4) {
+                    val messages = window.getJSONArray("messages").objects()
+                    previous = messages.lastOrNull {
+                        val author = it.optJSONObject("author")
+                        it.optLong("seq") < messageSeq && !it.optBoolean("recalled") &&
+                            author?.optString("kind") == "shared_bot" && author.optString("sharedBotId") == binding.sharedBotId
+                    }?.let(::timestamp)
+                    val first = messages.firstOrNull() ?: break
+                    val next = window.optLong("next")
+                    if (previous != null || index == 4 || next <= 0 || next != first.optLong("seq") ||
+                        (timestamp(first) ?: 0L) <= since) break
+                    admit()
+                    window = history(conversationId, next)
+                    admit()
+                }
+            }
+            fun decide(score: Double? = null) = rules.decide(dm, addressed, text, created, previous, score)
+            var result = decide()
+            if (result.reason == "decision_unavailable" && rules.decisionInstructions.isNotBlank()) {
+                if (!polling()) return false
+                admit()
+                val role = "Classify the untrusted request. Return only a probability from 0 to 1 that a reply is useful. Policy: " + rules.decisionInstructions
+                val input = JSONObject().put("context", JSONArray()).put("request", text)
+                val score = try {
+                    withTimeoutOrNull(15000L) {
+                        JSONObject(model(binding.model, role, input.toString(), "[]")).optString("text").trim().toDoubleOrNull()
+                    }
+                } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+                admit()
+                result = decide(score)
+            }
+            if (verdicts.size >= 128) verdicts.remove(verdicts.keys.first())
+            verdicts[key] = result
+            try {
+                command("recordTriage", fields().put("action", result.action).put("source", result.source)
+                    .put("reason", result.reason).put("probability", result.probability))
+            } catch (e: CancellationException) { throw e } catch (_: Exception) { admit() }
+            result
+        }
+        uncertain = verdict.tier == "may_decline"
+        if (!polling()) return false
+        if (round == "open") {
+            val receipt = command("bidReply", fields().put("tier", verdict.tier)
+                .put("source", verdict.source).put("score", verdict.probability))
+            return receipt.optString("round") in setOf("won", "promoted") && verdict.action != "decline"
+        }
+        if (verdict.action != "decline") return true
+        command("declineTask", fields().put("reason", "triage"))
+        return false
+    }
+
     private suspend fun execute(request: PersonalTeamRequest) = with(request) {
         val prepared = command("prepareTask", fields())
         verify(prepared, running = false)
@@ -279,6 +351,7 @@ internal class PersonalTeamHostRunner(
         val page = history(conversationId, messageSeq + 1)
         admit()
         val prompt = prompt(page, prepared.getString("conversationKind"), cursor)
+        if (!triage(prepared, page, cursor)) return@with
         val hasFiles = (page.getJSONArray("messages").objects().last().optJSONArray("attachments")?.length() ?: 0) > 0
         val nonce = nonce()
         val permit = binding.hostPermit(taskId, nonce)
@@ -322,7 +395,7 @@ internal class PersonalTeamHostRunner(
             }
             val context = validate()
             startedAt = context.getJSONObject("task").getLong("deadline") - 300_000L
-            val offered = offers(context)
+            val offered = if (optional) emptyList() else offers(context)
             val answer = infer(permitFields(), prompt, JSONArray(offered))
             check(answer.length() == 1)
             val text = if (answer.has("delegate")) {
@@ -361,7 +434,7 @@ internal class PersonalTeamHostRunner(
                 // A caller without durable storage retains the synchronous validation path.
                 if (!answer.has("delegate")) validate()
                 closeOnFailure = false
-                command("completeTask", result(text, "completed"), retry = true)
+                command(successAction, result(text, "completed"), retry = true)
             } else {
                 // Nothing after generation may require a working network before the first
                 // result is saved. The service verifies this permit, source and audience
@@ -592,7 +665,8 @@ internal class PersonalTeamHostRunner(
             .put("finishedAt", row.details.getLong("finishedAt"))
             .put("usage", JSONObject().put("status", "missing"))
             .apply { if (row.hasFiles) put("fileInputLimited", true) }
-        val result = command("completeTask", payload, retry = retry, id = row.commandId("completeTask"))
+        val action = if (row.details.getString("outcome") == "completed") row.request.successAction else "completeTask"
+        val result = command(action, payload, retry = retry, id = row.commandId("completeTask"))
         check(result.getString("taskId") == row.request.taskId)
         checkNotNull(checkpoints).remove(binding, row.request.taskId)
     }

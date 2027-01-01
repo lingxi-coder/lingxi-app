@@ -36,8 +36,10 @@ internal data class PersonalTeamBinding(
     val resourceId: String = "", val resourceRevision: Long = 1,
     val durableWait: Boolean = false,
     val friendUid: String? = null,
+    val autoReply: BotReplyPolicy? = null,
 ) {
     init {
+        require(autoReply == null || friendUid == null && autoReply.valid())
         require((friendUid != null) == teamId.startsWith("f_"))
         if (friendUid != null) {
             require(friendUid.isNotBlank() && friendUid != uid && audience == null && !durableWait)
@@ -63,6 +65,7 @@ internal data class PersonalTeamDraft(
     val memberQuota: String = "20",
     val botQuota: String = "100",
     val examples: List<String> = emptyList(),
+    val autoReply: BotReplyPolicy? = null,
 ) {
     val publicExamples: List<String> get() = examples.map { it.trim() }.filter { it.isNotEmpty() }
     val validExamples: Boolean get() = examples.size <= 3 && publicExamples.all {
@@ -73,7 +76,7 @@ internal data class PersonalTeamDraft(
 
     /** Invalid or obsolete selections cannot broaden the audience or silently remove another grant. */
     fun valid(roster: Set<TeamMemberRef>, peers: Set<String>): Boolean =
-        role.isNotBlank() && '\u0000' !in role && role.length <= 12000 && validExamples &&
+        role.isNotBlank() && '\u0000' !in role && role.length <= 12000 && validExamples && autoReply?.valid() != false &&
             (allMembers || members.size in 1..200 && roster.containsAll(members)) &&
             (accept == "none" || accept == "team_bots" ||
                 accept == "listed" && from.size in 1..20 && peers.containsAll(from)) &&
@@ -124,9 +127,11 @@ internal class PersonalTeamPublication private constructor(val record: JSONObjec
         resourceId = resource, resourceRevision = input.getLong("revision"),
         durableWait = deployment.getJSONObject("capabilities").getBoolean("durableWait"),
         friendUid = record.opt("friendUid") as? String,
+        autoReply = record.optJSONObject("replyPolicy")?.let { BotReplyPolicy.decode(it) },
     )
     val state = record.getString("state")
     init {
+        require(payload.optJSONObject("autoReply")?.getInt("daily") == binding.autoReply?.daily?.toInt())
         require(state in setOf("pending", "published", "paused"))
         require(command.getString("action") == "publishSharedBot" && command.getLong("generation") == owner.generation)
         require(deployment.getString("sharedBotId") == sharedId && deployment.getLong("revision") == version)
@@ -153,6 +158,7 @@ internal class PersonalTeamPublication private constructor(val record: JSONObjec
             daily = payload.optJSONObject("delegation")?.getInt("daily")?.toString() ?: "10",
             teamQuota = quotas.getInt("team").toString(), memberQuota = quotas.getInt("member").toString(),
             botQuota = quotas.getInt("bot").toString(),
+            autoReply = binding.autoReply,
             examples = payload.optJSONArray("examples")?.strings().orEmpty(),
         )
     }
@@ -181,12 +187,13 @@ internal class PersonalTeamPublication private constructor(val record: JSONObjec
                 require(friendUid.isNotBlank() && friendUid != ownerUid && team.memberCount == 2 && team.generation > 0)
                 require(roster == setOf(TeamMemberRef(ownerUid, team.generation), TeamMemberRef(friendUid, team.generation)))
                 require(previous == null || previous.friendUid == friendUid)
-                require(draft.allMembers && draft.members.isEmpty() && draft.accept == "none" && draft.from.isEmpty() && draft.to.isEmpty())
+                require(draft.autoReply == null && draft.allMembers && draft.members.isEmpty() && draft.accept == "none" && draft.from.isEmpty() && draft.to.isEmpty())
             }
             if (current != null) {
                 require(current.sharedBotId == sharedBotId && current.ownedBy(ownerUid, team.generation, bot.record.id))
                 require(previous != null && previous.sharedBotId == sharedBotId &&
                     previous.matches(team, ownerUid, bot.record.id) &&
+                    previous.autoReply?.daily?.toInt() == current.autoReply?.daily &&
                     previous.revision + (if (current.state == "paused") 1 else 0) == current.revision)
             } else require(previous == null)
             val revision = (current?.revision ?: 0L) + 1
@@ -209,12 +216,13 @@ internal class PersonalTeamPublication private constructor(val record: JSONObjec
                 .put("quotas", JSONObject().put("team", draft.teamQuota.toInt()).put("member", draft.memberQuota.toInt())
                     .put("bot", draft.botQuota.toInt()))
                 .put("examples", JSONArray(draft.publicExamples))
+            draft.autoReply?.let { payload.put("autoReply", JSONObject().put("daily", it.daily.toInt())) }
             if (!team.friendship) payload.put("acceptDelegation", draft.accept)
             if (draft.accept == "listed") payload.put("acceptFrom", JSONArray(draft.from.sorted()))
             if (draft.to.isNotEmpty()) payload.put("delegateTo", JSONArray(draft.to.sorted()))
                 .put("delegation", JSONObject().put("daily", draft.daily.toInt()))
             return PersonalTeamPublication(JSONObject().put("state", "pending")
-                .put("friendUid", friendUid)
+                .put("friendUid", friendUid).put("replyPolicy", draft.autoReply?.json())
                 .put("profileRevision", bot.profile.revision).put("model", bot.profile.model).put("role", draft.role)
                 .put("command", teamCommand(team.id, team.generation, "publishSharedBot", payload)))
         }

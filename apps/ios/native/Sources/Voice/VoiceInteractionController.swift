@@ -690,6 +690,7 @@ final class VoiceInteractionController {
     private var automaticPlaybackToken: ConversationTurnToken?
     private var automaticPlaybackOwner: IOSAudioOwner?
     private var automaticPlaybackSnapshot: AudioConfigurationSnapshot?
+    private var automaticBotVoice: BotVoice?
     private var pendingAutomaticCompletion: ConversationTurnCompletion?
     private var automaticPlaybackCleanup: Task<Bool, Never>?
     private var automaticStopUnconfirmed = false
@@ -1074,12 +1075,14 @@ final class VoiceInteractionController {
     /// Register the exact ordinary-chat turn that may be played when the
     /// user's auto-play preference is enabled. Flow turns bypass this path and
     /// always speak through their owned token.
-    func registerAutomaticPlaybackCandidate(_ token: ConversationTurnToken, audioOwner: IOSAudioOwner? = nil) {
+    func registerAutomaticPlaybackCandidate(_ token: ConversationTurnToken, audioOwner: IOSAudioOwner? = nil,
+                                            botVoice: BotVoice? = nil) {
         ownership.removeAutomatic(self)
         pendingAutomaticCompletion = nil
         automaticPlaybackToken = token
         automaticPlaybackOwner = audioOwner
-        automaticPlaybackSnapshot = capability.configurationSnapshot
+        automaticBotVoice = botVoice
+        automaticPlaybackSnapshot = botVoice?.resolved(capability.configurationSnapshot) ?? capability.configurationSnapshot
         if ownership.isAutomatic(self), speechTask != nil || automaticPlaybackCleanup != nil {
             _ = beginAutomaticPlaybackCleanup()
         }
@@ -2217,8 +2220,8 @@ final class VoiceInteractionController {
     ) {
         guard completion.token == automaticPlaybackToken else { return }
         guard completion.outcome == .completed,
-              capability.autoPlay,
-              currentReadiness.ttsReady
+              automaticBotVoice?.automatic ?? capability.autoPlay,
+              (automaticBotVoice?.source ?? "inherit") != "inherit" || currentReadiness.ttsReady
         else {
             automaticPlaybackToken = nil
             automaticPlaybackOwner = nil

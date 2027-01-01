@@ -77,6 +77,17 @@ internal class SessionHost(private val context: Context, initialGeneration: Int)
     val busy: StateFlow<Boolean> = _busy.asStateFlow()
     private val appContext = context.applicationContext
     @Volatile private var ownerClaimsAllowed: () -> Boolean = { true }
+    private var botVoices: Map<String, com.lingxi.code.project.BotVoice> = emptyMap()
+
+    fun updateBotVoices(voices: Map<String, com.lingxi.code.project.BotVoice>) {
+        if (botVoices == voices) return
+        botVoices = voices
+        automaticSpeechGate.signal()
+    }
+
+    private fun voiceFor(vm: ChatViewModel) = (vm.sourceScope.value as? ConversationScope.Project)
+        ?.projectId?.let { botVoices[it] }
+
     private val automaticSpeechGate = AutomaticReplySpeechGate { automaticSpeechBlocked() }
     private val _automaticSpeechErrors = MutableSharedFlow<Pair<ChatViewModel, DeviceAudioError>>(extraBufferCapacity = 8)
     val automaticSpeechErrors = _automaticSpeechErrors.asSharedFlow()
@@ -154,7 +165,7 @@ internal class SessionHost(private val context: Context, initialGeneration: Int)
         }
         entry.observers += viewModelScope.observeOwnerTurnCompletions(
             completions = vm.turnCompletions,
-            autoPlay = automaticSpeechGate::acceptsCompletion,
+            autoPlay = { automaticSpeechGate.acceptsCompletion(voiceFor(vm)?.automatic) },
             flowVisible = { entry.flowVisible.value },
             onFlow = { completion ->
                 entry.flowController?.updateReply(
@@ -163,13 +174,19 @@ internal class SessionHost(private val context: Context, initialGeneration: Int)
                 )
             },
             onAutomaticReply = { text ->
+                val voice = voiceFor(vm)
+                val ownerScope = vm.sourceScope.value
                 val player = speechPlayer(vm)
                 vm.engineSource.value.bindAudioOwner(player.audioOwner)
                 player.speakAsync(
                     text,
                     automatic = true,
-                    awaitStart = automaticSpeechGate::awaitStart,
-                    mayStart = automaticSpeechGate::mayStart,
+                    botVoice = voice,
+                    awaitStart = { automaticSpeechGate.awaitStart {
+                        if (vm.sourceScope.value == ownerScope && voice == voiceFor(vm)) voice?.automatic else false
+                    } },
+                    mayStart = { vm.sourceScope.value == ownerScope && voice == voiceFor(vm) &&
+                        automaticSpeechGate.mayStart(voice?.automatic) },
                     retryBusy = true,
                     onError = { error -> _automaticSpeechErrors.tryEmit(vm to error) },
                 )

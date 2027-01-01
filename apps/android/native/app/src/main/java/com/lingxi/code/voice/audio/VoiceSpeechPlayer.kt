@@ -51,6 +51,7 @@ internal class VoiceSpeechPlayer(
         awaitStart: suspend () -> Boolean = { true },
         mayStart: () -> Boolean = { true },
         retryBusy: Boolean = false,
+        botVoice: com.lingxi.code.project.BotVoice? = null,
         onError: (DeviceAudioError) -> Unit = {},
     ): Job {
         val preceding = playbackJob
@@ -65,6 +66,7 @@ internal class VoiceSpeechPlayer(
                         text = text,
                         language = null,
                         rate = speed,
+                        botVoice = botVoice,
                         voice = voice,
                         foregroundUserInitiated = foregroundUserInitiated,
                         flowDuplex = flowDuplex,

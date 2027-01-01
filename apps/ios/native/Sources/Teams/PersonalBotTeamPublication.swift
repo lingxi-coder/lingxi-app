@@ -44,12 +44,13 @@ struct PersonalBotTeamBinding: Equatable, Codable, Sendable {
     var durableWait: Bool? = nil
     var backgroundEnabled: Bool? = nil
     var friendUID: String? = nil
+    var autoReply: BotReplyPolicy? = nil
 
     func membership(teamGeneration: Int?, friends: [String: PersonalBotFriend]) -> Int? {
         guard teamID.hasPrefix("f_") else { return friendUID == nil ? teamGeneration : nil }
         guard let friendUID, !friendUID.isEmpty, friendUID != uid,
               friends[teamID] == PersonalBotFriend(uid: friendUID, generation: generation),
-              delegateTo.isEmpty, durableWait != true else { return nil }
+              delegateTo.isEmpty, durableWait != true, autoReply == nil else { return nil }
         return generation
     }
 
@@ -67,7 +68,7 @@ struct PersonalBotTeamBinding: Equatable, Codable, Sendable {
 
     func permits(uid: String, hostID: String, generation: Int?, profileRevision: Int?, model: String?,
                  consentDigest: String, consentEpoch: String) -> Bool {
-        enabled && !pending && self.uid == uid && self.hostID == hostID && self.generation == generation
+        enabled && !pending && autoReply?.valid != false && self.uid == uid && self.hostID == hostID && self.generation == generation
             && self.profileRevision == profileRevision && self.model == model && self.consentDigest == consentDigest
             && self.consentEpoch == consentEpoch && grantIDs.count == 1
     }
@@ -77,7 +78,7 @@ struct PersonalBotTeamBinding: Equatable, Codable, Sendable {
     /// the same Bot identity and the revision freshly read from the server.
     func mayEdit(_ card: TeamBotCard) -> Bool {
         guard revision > 0, card.revision > 0, card.sharedBotId == sharedBotID, card.instanceId == projectID,
-              card.sharedList == nil, card.autoReply == nil, card.scope?.isEmpty != false,
+              card.sharedList == nil, (pending || card.autoReply?.daily == autoReply.flatMap { Int($0.daily) }), card.scope?.isEmpty != false,
               card.maintainer == TeamMemberRef(uid: uid, generation: generation) else { return false }
         return card.revision == revision
             || (card.state == "paused" && card.revision - 1 == revision)
@@ -113,6 +114,7 @@ struct PersonalBotTeamDraft: Equatable {
     var memberDaily = "20"
     var botDaily = "100"
     var examples = ["", "", ""]
+    var autoReply: BotReplyPolicy?
     var publicExamples: [String] { examples.map { JSText.trim($0) }.filter { !$0.isEmpty } }
 
     init(card: TeamBotCard? = nil, role: String = "", friend: Bool = false) {
@@ -153,7 +155,7 @@ struct PersonalBotTeamDraft: Equatable {
     }
 
     func valid(roster: Set<TeamMemberRef>, peers: Set<String>) -> Bool {
-        guard !JSText.isBlank(role), !role.utf8.contains(0), role.utf16.count <= 12000,
+        guard autoReply?.valid != false, !JSText.isBlank(role), !role.utf8.contains(0), role.utf16.count <= 12000,
               examples.count <= 3, publicExamples.allSatisfy({ !$0.utf8.contains(0) && $0.utf8.count <= 2000 }),
               everyone || (!members.isEmpty && members.count <= Self.maxMembers &&
                   Set(members.map(\.uid)).count == members.count && selectedMembers.isSubset(of: roster)),
@@ -192,7 +194,7 @@ struct PersonalBotTeamPublication {
         // substitutes for independently reviewed team grants.
         guard Self.missingTeamResources(market).isEmpty else { throw TeamMessageFailure(code: "RESOURCE_BINDING_REQUIRED") }
         let pair = teamID.hasPrefix("f_")
-        guard pair == (friendUID != nil) else { throw TeamMessageFailure(code: "STALE_MEMBERSHIP") }
+        guard pair == (friendUID != nil), !pair || draft.autoReply == nil else { throw TeamMessageFailure(code: "STALE_MEMBERSHIP") }
         if let friendUID {
             guard PersonalBotFriend(uid: friendUID, generation: generation).matches(owner: uid, roster: roster),
                   draft.everyone, draft.members.isEmpty, draft.acceptDelegation == "none",
@@ -225,7 +227,7 @@ struct PersonalBotTeamPublication {
             role: draft.role, model: model, definitionDigest: definition,
             resourceID: resourceID, roleDigest: roleDigest, documentRevision: documentRevision, grantIDs: [grantID],
             delegateTo: draft.delegateTo.sorted(), consentDigest: consentDigest, consentEpoch: consentEpoch,
-            durableWait: !pair, friendUID: friendUID)
+            durableWait: !pair, friendUID: friendUID, autoReply: draft.autoReply)
         let capabilities = ["durableWait": !pair, "writeOperations": false, "delegation": !pair]
         let deployment: [String: Any] = [
             "deploymentId": deploymentID, "sharedBotId": sharedBotID, "revision": revision, "hostId": hostID,
@@ -248,6 +250,7 @@ struct PersonalBotTeamPublication {
             "quotas": ["team": teamQuota, "member": memberQuota, "bot": botQuota],
             "examples": draft.publicExamples, "acceptDelegation": draft.acceptDelegation
         ]
+        if let daily = draft.autoReply.flatMap({ Int($0.daily) }) { body["autoReply"] = ["daily": daily] }
         if draft.acceptDelegation == "listed" { body["acceptFrom"] = draft.acceptFrom.sorted() }
         if !draft.delegateTo.isEmpty, let daily = Int(draft.delegationDaily) {
             body["delegateTo"] = binding.delegateTo

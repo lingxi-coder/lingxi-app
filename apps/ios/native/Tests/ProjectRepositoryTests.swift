@@ -336,8 +336,9 @@ final class ProjectRepositoryTests: XCTestCase {
         let repository = ProjectRepository(projectsRoot: root)
         let source = try repository.createPersonalBot(name: "Source", profile: .init())
         XCTAssertNil(source.record.personalBot?.delegationSources)
-        let skill = BotPrivateSkill(name: "review", text: "SKILL\n! literal")
-        var profile = PersonalBotProfile(skillNames: [skill.command], privateSkills: [skill], delegationSources: [source.id])
+        let skill = BotPrivateSkill(name: "review", text: "SKILL\n! literal", bundle: String(repeating: "a", count: 64))
+        var profile = PersonalBotProfile(skillNames: [skill.command], privateSkills: [skill], delegationSources: [source.id],
+                                         voice: BotVoice(reply: "voice", source: "system", voice: "local", rate: 0.9))
         let target = try repository.createPersonalBot(name: "Target", profile: profile)
         func reloaded() -> PersonalBotProfile? {
             ProjectRepository(projectsRoot: root).load().projects.first(where: { $0.id == target.id })?.record.personalBot

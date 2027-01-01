@@ -23,6 +23,21 @@ final class PersonalBotTeamPublicationTests: XCTestCase {
             peers: ["inbound_1", "outbound_1", "sharedbot_01"], consentDigest: "private-consent", consentEpoch: "epoch", market: market)
     }
 
+    func testAutomaticReplyOnlyPublishesTheCap() throws {
+        var value = draft()
+        let policy = BotReplyPolicy(daily: "7", keywords: "confidential", policy: "private direction", approval: "always")
+        value.autoReply = policy
+        let result = try publication(value)
+        XCTAssertEqual(result.payload["autoReply"] as? [String: Int], ["daily": 7])
+        let wire = String(decoding: try JSONSerialization.data(withJSONObject: result.payload), as: UTF8.self)
+        XCTAssertFalse(wire.contains("confidential"))
+        XCTAssertFalse(wire.contains("private direction"))
+        let local = try JSONDecoder().decode(PersonalBotTeamBinding.self, from: JSONEncoder().encode(result.binding))
+        XCTAssertEqual(local.autoReply, policy)
+        value.autoReply?.daily = "0"
+        XCTAssertThrowsError(try publication(value))
+    }
+
     private func card(_ binding: PersonalBotTeamBinding, revision: Int = 1,
                       state: String = "published", owner: String = "owner",
                       policy: String = #"{"mode":"all"}"#) throws -> TeamBotCard {

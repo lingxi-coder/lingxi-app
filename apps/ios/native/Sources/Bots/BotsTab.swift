@@ -467,6 +467,17 @@ private struct PersonalBotEditor: View {
                         }
                     }
                     NavigationLink {
+                        BotVoiceEditor(selection: $draft.profile.voice)
+                    } label: {
+                        LabeledContent("bot_voice_title") {
+                            switch draft.profile.voice?.reply {
+                            case "text": Text("bot_voice_text")
+                            case "voice": Text("bot_voice_always")
+                            default: Text("bot_voice_follow")
+                            }
+                        }
+                    }.accessibilityIdentifier("bots.local.voice")
+                    NavigationLink {
                         BotContentList(record: initial.expected, skills: $draft.profile)
                     } label: {
                         LabeledContent("local_bot_private_skills") { Text(draft.profile.privateSkills.count, format: .number) }

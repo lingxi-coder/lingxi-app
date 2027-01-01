@@ -74,6 +74,26 @@ final class MobileTeamBotHostTests: XCTestCase {
         return try history.prompt(for: source)
     }
 
+    func testHistoryUsesServiceTimestampAndQueueOnlyBidFields() throws {
+        var row = message(3)
+        row["createdAt"] = "2026-12-31T23:15:00.125Z"
+        let history: Work.History = try decode(["messages": [row], "lastSeq": 3, "lastChangeSeq": 8, "next": 3])
+        let created = try XCTUnwrap(history.messages.first?.instant)
+        XCTAssertEqual(history.next, 3)
+        let rules = BotReplyPolicy(start: "23:00", end: "06:00", zone: "UTC")
+        XCTAssertEqual(rules.decide(dm: false, addressed: false, text: "sample", created: created, previous: nil).reason, "quiet_hours")
+        var queue = request
+        queue["optional"] = true
+        queue["addressed"] = true
+        queue["round"] = "won"
+        queue["roundTier"] = "may_decline"
+        let original: Work.Request = try decode(queue)
+        let restored = try JSONDecoder().decode(Work.Request.self, from: JSONEncoder().encode(original))
+        XCTAssertTrue(restored.eligible)
+        XCTAssertEqual(restored.roundTier, "may_decline")
+        XCTAssertEqual(restored.addressed, true)
+    }
+
     func testHistoryRejectsUnrelatedTasksEditsAndRecalledMessages() throws {
         let source = try context(request)
         let input = try prompt(message(3), source: source)

@@ -40,6 +40,7 @@ internal fun PersonalBotEditor(
 ) {
     val profile = draft.profile
     var choosingModel by remember { mutableStateOf(false) }
+    var editingVoice by remember { mutableStateOf(false) }
     var editingPrivate by remember { mutableStateOf(false) }
     var editingSources by remember { mutableStateOf(false) }
     var choosingSkills by remember { mutableStateOf(false) }
@@ -80,6 +81,12 @@ internal fun PersonalBotEditor(
                     value = profile.model.ifBlank { stringResource(R.string.settings_provider_default_model) },
                     onTap = if (busy) null else ({ choosingModel = true }),
                 )
+                SettingsRow(stringResource(R.string.bot_voice_title), icon = LXIconName.AudioWave,
+                    value = stringResource(when (profile.voice?.reply) {
+                        "voice" -> R.string.bot_voice_always
+                        "text" -> R.string.bot_voice_text
+                        else -> R.string.bot_voice_follow
+                    }), onTap = if (busy) null else ({ editingVoice = true }))
                 SettingsRow(stringResource(R.string.local_bot_private_skills), icon = LXIconName.Skill,
                     value = profile.privateSkills.size.toString(), onTap = if (busy) null else ({ editingPrivate = true }))
                 SettingsRow(stringResource(R.string.local_bot_sources), icon = LXIconName.Branch,
@@ -105,6 +112,10 @@ internal fun PersonalBotEditor(
                 }, selected = profile.permissionMode, onSelect = { onChange(draft.copy(profile = profile.copy(permissionMode = it))) })
             }
         }
+    }
+    if (editingVoice) BotVoiceEditor(profile.voice, { editingVoice = false }) {
+        onChange(draft.copy(profile = profile.copy(voice = it)))
+        editingVoice = false
     }
     if (editingPrivate) BotContentDialog(draft.expected, profile, { editingPrivate = false }) {
         onChange(draft.copy(profile = it))

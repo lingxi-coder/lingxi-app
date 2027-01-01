@@ -971,8 +971,9 @@ internal class ProjectRepository(
                 .put("permissionMode", bot.permissionMode)
                 .put("revision", bot.revision)
                 .put("skillNames", bot.skillNames?.let { JSONArray(it) })
+                .put("voice", bot.voice?.json())
                 .put("privateSkills", bot.privateSkills.takeIf { it.isNotEmpty() }?.let { skills ->
-                    JSONArray(skills.map { JSONObject().put("name", it.name).put("text", it.text) })
+                    JSONArray(skills.map { JSONObject().put("name", it.name).put("text", it.text).put("bundle", it.bundle) })
                 })
                 .put("delegationSources", bot.delegationSources?.let { JSONArray(it) })
                 .put("market", bot.market?.encode())
@@ -997,11 +998,13 @@ internal class ProjectRepository(
                 require(names.length() <= MAX_PERSONAL_BOT_SKILLS)
                 List(names.length()) { names.get(it) as String }
             } else null,
+            voice = if (json.has("voice")) BotVoice.decode(json.getJSONObject("voice")) else null,
             privateSkills = if (json.has("privateSkills")) json.getJSONArray("privateSkills").let { entries ->
                 require(entries.length() <= 64)
                 List(entries.length()) { index ->
                     val entry = entries.getJSONObject(index)
-                    BotPrivateSkill(entry.get("name") as String, entry.get("text") as String)
+                    BotPrivateSkill(entry.get("name") as String, entry.get("text") as String,
+                        if (entry.has("bundle")) entry.get("bundle") as String else null)
                 }
             } else emptyList(),
             delegationSources = if (json.has("delegationSources")) json.getJSONArray("delegationSources").let { ids ->

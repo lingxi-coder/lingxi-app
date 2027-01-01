@@ -85,9 +85,16 @@ internal class PersonalTeamRequest(val binding: PersonalTeamBinding, row: JSONOb
     val messageSeq = row.getLong("messageSeq")
     private val messageId = row.getString("messageId")
     private val requester = TeamMemberRef.parse(row.getJSONObject("requester"))
+    // Only listHostTasks carries the bidding metadata. prepareTask returns the narrower task view.
+    val optional = row.optBoolean("optional")
+    val addressed = row.optBoolean("addressed")
+    val round = row.opt("round") as? String
+    var uncertain = row.optString("roundTier") == "may_decline"
+    val successAction get() = if (binding.autoReply?.hold(uncertain) == true) "holdReply" else "completeTask"
     private val parent = row.optJSONObject("delegation")?.getString("parentBotId")
 
     init {
+        check(!optional || parent == null && binding.autoReply != null && binding.friendUid == null)
         check(!row.has("resume") && !row.has("scheduledOccurrence") && messageSeq > 0)
         check(binding.audience?.contains(requester) != false)
         binding.friendUid?.let { peer ->
@@ -104,13 +111,17 @@ internal class PersonalTeamRequest(val binding: PersonalTeamBinding, row: JSONOb
         .put("conversationId", conversationId).put("messageId", messageId).put("messageSeq", messageSeq)
         .put("requester", JSONObject().put("uid", requester.uid).put("generation", requester.generation))
         .put("state", "queued").put("epoch", 0)
+        .apply {
+            if (optional) put("optional", true)
+            if (uncertain) put("roundTier", "may_decline")
+        }
         .apply { parent?.let { put("delegation", JSONObject().put("parentBotId", it)) } }
 
     fun checkTask(task: JSONObject, state: String, epoch: Long) {
         check(task.getString("taskId") == taskId && task.getString("conversationId") == conversationId &&
             task.getString("sharedBotId") == binding.sharedBotId && !task.has("cancelRequestedAt") &&
             TeamMemberRef.parse(task.getJSONObject("requester")) == requester &&
-            task.optJSONObject("delegation")?.getString("parentBotId") == parent && !task.optBoolean("optional"))
+            task.optJSONObject("delegation")?.getString("parentBotId") == parent && task.optBoolean("optional") == optional)
         check(task.getString("state") == state && task.getLong("epoch") == epoch)
     }
 

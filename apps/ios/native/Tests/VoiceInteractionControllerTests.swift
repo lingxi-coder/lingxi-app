@@ -1433,6 +1433,24 @@ final class VoiceInteractionControllerTests: XCTestCase {
         XCTAssertEqual(controller.phase, .paused)
     }
 
+    func testBotReplyOverrideHonorsCapturedRateAndTextOnlyPreference() async throws {
+        for enabled in [false, true] {
+            let player = RecordingSpeechPlayer()
+            let source = ControllerConversationSource()
+            let voice = makeController(sessions: [], player: player, autoPlay: !enabled)
+            let host = SessionHost { voice }
+            _ = try host.retain(source: source, scope: .global, mode: .code, sessionID: "A", workspace: "/a", draft: "")
+            let value = await source.send("ordinary question")
+            let token = try XCTUnwrap(value)
+            let settings = BotVoice(reply: enabled ? "voice" : "text", source: "system", rate: 0.8)
+            voice.registerAutomaticPlaybackCandidate(token, botVoice: settings)
+            source.complete(token: token, text: "bot response")
+            await settle(50)
+            XCTAssertEqual(player.requests.map(\.text), enabled ? ["bot response"] : [])
+            if enabled { XCTAssertEqual(player.requests.first?.speed, 0.8) }
+        }
+    }
+
     func testNavigationKeepsHiddenOrdinaryTurnEligibleForAutomaticSpeech() async throws {
         let player = RecordingSpeechPlayer()
         let source = ControllerConversationSource()

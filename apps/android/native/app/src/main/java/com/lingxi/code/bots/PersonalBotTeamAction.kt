@@ -442,6 +442,12 @@ internal fun LazyListScope.teamPublicationForm(
                 colors = lingxiOutlinedColors(), modifier = Modifier.fillMaxWidth().testTag("bots.team.example.$index"))
         }
     }
+    if (!friend) teamSection("reply") {
+        TeamCheck(stringResource(R.string.bot_reply_enable), draft.autoReply != null, enabled) {
+            update(draft.copy(autoReply = if (it) BotReplyPolicy() else null))
+        }
+        draft.autoReply?.let { policy -> BotReplySettings(policy, enabled) { update(draft.copy(autoReply = it)) } }
+    }
     teamSection("quotas") {
         if (!friend && draft.to.isNotEmpty()) TeamLimit(R.string.local_bot_team_daily, draft.daily, enabled) { update(draft.copy(daily = it)) }
         TeamHeading(R.string.local_bot_team_quotas)
@@ -504,4 +510,29 @@ private fun TeamLimit(label: Int, value: String, enabled: Boolean, change: (Stri
     OutlinedTextField(value, { if (it.length <= 5 && it.all(Char::isDigit)) change(it) }, enabled = enabled, singleLine = true,
         modifier = Modifier.fillMaxWidth(), label = { Text(stringResource(label)) }, colors = lingxiOutlinedColors(),
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
+}
+
+@Composable
+private fun BotReplySettings(rules: BotReplyPolicy, enabled: Boolean, update: (BotReplyPolicy) -> Unit) {
+    Text(stringResource(R.string.bot_reply_hint), style = MaterialTheme.typography.bodySmall)
+    @Composable fun field(title: Int, value: String, change: (String) -> BotReplyPolicy) {
+        OutlinedTextField(value, { update(change(it)) }, label = { Text(stringResource(title)) },
+            singleLine = title != R.string.bot_reply_policy && title != R.string.bot_reply_keywords,
+            enabled = enabled, colors = lingxiOutlinedColors(), modifier = Modifier.fillMaxWidth())
+    }
+    field(R.string.bot_reply_daily, rules.daily) { rules.copy(daily = it) }
+    field(R.string.bot_reply_keywords, rules.keywords) { rules.copy(keywords = it) }
+    field(R.string.bot_reply_policy, rules.policy) { rules.copy(policy = it) }
+    field(R.string.bot_reply_cooldown, rules.cooldown) { rules.copy(cooldown = it) }
+    field(R.string.bot_reply_start, rules.start) { rules.copy(start = it) }
+    field(R.string.bot_reply_end, rules.end) { rules.copy(end = it) }
+    field(R.string.bot_reply_zone, rules.zone) { rules.copy(zone = it) }
+    field(R.string.bot_reply_low, rules.low) { rules.copy(low = it) }
+    field(R.string.bot_reply_high, rules.high) { rules.copy(high = it) }
+    TeamHeading(R.string.bot_reply_approval)
+    listOf("never" to R.string.bot_reply_never, "uncertain" to R.string.bot_reply_unsure,
+        "always" to R.string.bot_reply_always).forEach { (mode, title) ->
+        TeamChoice(title, rules.approval == mode, enabled) { update(rules.copy(approval = mode)) }
+    }
+    if (!rules.valid()) Text(stringResource(R.string.bot_reply_invalid), color = MaterialTheme.colorScheme.error)
 }

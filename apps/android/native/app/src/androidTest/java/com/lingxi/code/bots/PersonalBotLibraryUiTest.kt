@@ -20,6 +20,16 @@ class PersonalBotLibraryUiTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
     @After fun finish() = finishComposeFixture(compose.activity)
 
+    @Test fun botVoiceEditorAppliesOnlyTheSelectedLocalOutput() {
+        val selected = mutableStateOf<com.lingxi.code.project.BotVoice?>(null)
+        compose.setContent { LingXiTheme { BotVoiceEditor(null, {}) { selected.value = it } } }
+        compose.onNodeWithTag("bots.voice.voice").performClick()
+        compose.onNodeWithTag("bots.voice.system").performClick()
+        compose.onNodeWithTag("bots.voice.apply").performScrollTo().performClick()
+        compose.waitForIdle()
+        assertEquals(com.lingxi.code.project.BotVoice(reply = "voice", source = "system"), selected.value)
+    }
+
     @Test fun newPrivateSkillIsManualAndRemovalNeedsConfirmation() {
         val profile = mutableStateOf(PersonalBotProfile())
         compose.setContent { LingXiTheme { BotContentDialog(null, profile.value, {}) { profile.value = it } } }

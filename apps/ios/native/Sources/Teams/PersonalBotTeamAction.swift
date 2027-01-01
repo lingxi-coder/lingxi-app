@@ -312,7 +312,10 @@ struct PersonalBotTeamEditor: View {
             quota("local_bot_team_quota_member", $draft.memberDaily)
             quota("local_bot_team_quota_bot", $draft.botDaily)
         }
-        if !friend { delegation }
+        if !friend {
+            BotReplySettings(value: $draft.autoReply)
+            delegation
+        }
         Section {
             Toggle(label("local_bot_team_consent", "local_bot_friend_consent"), isOn: Binding(get: { consent != nil }, set: { requested in
                 consent = nil
@@ -439,6 +442,7 @@ struct PersonalBotTeamEditor: View {
         let recover = current == nil && local?.pending == true
         let role = recover || local?.sharedBotID == current?.id ? local?.role ?? "" : ""
         draft = PersonalBotTeamDraft(card: current, role: role, friend: friend)
+        if !friend && (recover || local?.sharedBotID == current?.id) { draft.autoReply = local?.autoReply }
         draft.members.removeAll { !roster.contains($0) }
         let available = Set(peers.map(\.id))
         draft.acceptFrom.formIntersection(available)

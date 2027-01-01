@@ -20,6 +20,22 @@ import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class AutomaticReplySpeechTest {
+    @Test fun botSpeechPreferencesCannotBypassForegroundOrOwnerGates() = runTest {
+        var blocked = false
+        val gate = AutomaticReplySpeechGate { blocked }
+        gate.configure(enabled = false, foreground = true)
+        assertTrue(gate.acceptsCompletion(true))
+        assertFalse(gate.acceptsCompletion())
+        blocked = true
+        assertFalse(gate.mayStart(true))
+        gate.configure(enabled = true, foreground = false)
+        assertFalse(gate.acceptsCompletion(true))
+        gate.setForeground(true)
+        blocked = false
+        assertFalse(gate.awaitStart { false })
+        assertTrue(gate.mayStart())
+    }
+
     @Test
     fun hiddenOwnerCompletionWaitsForSelectedOwnersWorkAndPlaysOnceForItsOwnOwner() = runTest {
         var selected = "A"

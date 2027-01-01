@@ -179,6 +179,9 @@ private struct PersonalBotDelegationSheet: View {
     @State private var archives = false
     @State private var saved = false
     @State private var saving = false
+    @State private var attachments = [BotPayloadFile]()
+    @State private var delivered: String?
+    @State private var selectingFiles = false
 
     private var library: PersonalBotLibrary {
         PersonalBotLibrary(participants.first { $0.id == sourceID }, owner: ownerID ?? "")
@@ -294,6 +297,10 @@ private struct PersonalBotDelegationSheet: View {
         } header: {
             if request.history.isEmpty { Text("local_bot_delegate_task") } else { Text("local_bot_delegate_followup") }
         }
+        if delivered != nil { Text("bot_transfer_done").font(.footnote) }
+        if operation == nil && request.history.isEmpty && reply == nil && delivered == nil {
+            BotAttachmentPicker(library: library, files: $attachments, busy: $selectingFiles)
+        }
         if let reply { output("local_bot_delegate_reply", reply) }
         if let summary { output("local_bot_delegate_result", summary) }
         if operation != nil {
@@ -305,6 +312,12 @@ private struct PersonalBotDelegationSheet: View {
             }
         } else {
             if let reply {
+                if let recipient = participants.first(where: { $0.id == request.target.id }) {
+                    BotReturnFiles(requester: library, recipient: PersonalBotLibrary(recipient, owner: ownerID ?? ""),
+                                   name: request.source.name, reply: reply) {
+                        try request.check(current())
+                    }.id(request.history.count)
+                }
                 Button {
                     let archive = BotDelegationArchive(request, reply: reply, summary: summary)
                     let destination = library
@@ -347,9 +360,10 @@ private struct PersonalBotDelegationSheet: View {
             Section {
                 if reply == nil {
                     Button("local_bot_delegate_confirm") { run(request) }
+                        .disabled(selectingFiles)
                         .accessibilityIdentifier("bots.local.delegate.confirm")
                 }
-                Button("remote_back", action: resetReview)
+                Button("remote_back", action: resetReview).disabled(selectingFiles)
             }
         }
     }
@@ -380,6 +394,8 @@ private struct PersonalBotDelegationSheet: View {
     private func resetReview() {
         reviewed = nil
         saved = false
+        attachments = []
+        delivered = nil
         reply = nil
         summary = nil
         followUp = ""
@@ -413,7 +429,24 @@ private struct PersonalBotDelegationSheet: View {
                 if let savedReply {
                     result = try await request.summarize(savedReply, current: current, turn: turn)
                 } else {
-                    result = try await request.run(current: current, turn: turn) { reply = $0 }
+                    var evidence: String?
+                    if request.history.isEmpty && (!attachments.isEmpty || delivered != nil) {
+                        let records = try current()
+                        try request.check(records)
+                        let target = PersonalBotLibrary(records.first { $0.id == request.target.id }, owner: ownerID ?? "")
+                        if let delivered { evidence = delivered }
+                        else {
+                            evidence = try await library.deliver(attachments, to: target, question: request.task)
+                            try Task.checkCancellation()
+                            delivered = evidence
+                            attachments = []
+                        }
+                    }
+                    result = try await request.run(current: current, turn: { model, role, prompt in
+                        let input = evidence ?? prompt
+                        evidence = nil
+                        return try await turn(model, role, input)
+                    }) { reply = $0 }
                 }
                 if !Task.isCancelled { summary = result }
             } catch {

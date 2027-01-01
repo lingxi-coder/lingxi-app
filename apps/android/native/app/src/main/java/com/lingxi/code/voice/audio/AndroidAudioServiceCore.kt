@@ -69,6 +69,7 @@ internal sealed interface DeviceAudioOperation {
         val flowDuplex: Boolean = false,
         val configuration: AudioConfigurationV4? = null,
         val configurationRevision: Long? = null,
+        val botVoice: com.lingxi.code.project.BotVoice? = null,
     ) : DeviceAudioOperation
     data class OffloadMediaPlay(val label: String, val target: String) : DeviceAudioOperation
     data class OffloadMediaControl(val label: String, val command: OffloadMediaCommand) : DeviceAudioOperation
@@ -1607,7 +1608,8 @@ internal class AndroidAudioServiceCore(
     ): DeviceAudioResult {
         validateText(operation.text)
         val currentSnapshot = runtime.configurationSnapshot()
-        val snapshot = operation.configuration ?: currentSnapshot.configuration
+        val snapshot = operation.configuration ?: operation.botVoice?.resolved(currentSnapshot.configuration)
+            ?: currentSnapshot.configuration
         requireHostConfiguredLocalOnly(state, snapshot.speech.source, snapshot.speech.voice?.source)
         state.configurationRevision = operation.configurationRevision ?: currentSnapshot.revision
         val resolution = providerRoute(state, snapshot, "speech", operation.voice)

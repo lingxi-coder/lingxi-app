@@ -292,7 +292,7 @@ struct PersonalBotSkills {
     init(commands: some Sequence<ConversationSlashCommand>, selected: [String], marketSkills: [String] = []) {
         let sources: Set<String> = ["user", "managed", "bundled", "plugin"]
         available = Set(commands.compactMap { command in
-            guard !command.hidden, sources.contains(command.source), !command.name.hasPrefix("market:"),
+            guard !command.hidden, sources.contains(command.source), !command.name.hasPrefix("market:"), !command.name.hasPrefix("private:"),
                   PersonalBotProfile.validSkillName(command.name),
                   command.sourceNameCodeUnits.map({ command.name.utf16.elementsEqual($0) }) ?? true
             else { return nil }

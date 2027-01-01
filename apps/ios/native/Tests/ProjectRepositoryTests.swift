@@ -332,6 +332,25 @@ final class ProjectRepositoryTests: XCTestCase {
         XCTAssertTrue(try repository.pendingLocalAppSourceCreations().isEmpty)
     }
 
+    func testPrivateSkillsAndDelegationSourcesPersistAndRevoke() throws {
+        let repository = ProjectRepository(projectsRoot: root)
+        let source = try repository.createPersonalBot(name: "Source", profile: .init())
+        XCTAssertNil(source.record.personalBot?.delegationSources)
+        let skill = BotPrivateSkill(name: "review", text: "SKILL\n! literal")
+        var profile = PersonalBotProfile(skillNames: [skill.command], privateSkills: [skill], delegationSources: [source.id])
+        let target = try repository.createPersonalBot(name: "Target", profile: profile)
+        func reloaded() -> PersonalBotProfile? {
+            ProjectRepository(projectsRoot: root).load().projects.first(where: { $0.id == target.id })?.record.personalBot
+        }
+        XCTAssertEqual(reloaded(), profile)
+        try profile.changePrivateSkill(skill, to: nil)
+        profile.delegationSources = []
+        _ = try repository.updatePersonalBot(expected: target.record, name: "Target", profile: profile)
+        profile.revision = 2
+        XCTAssertEqual(reloaded(), profile)
+        XCTAssertEqual(reloaded()?.permitsDelegation(from: source.id), false)
+    }
+
     func testPersonalBotProfileIsGuardedAndSurvivesSessionWorkspaceChanges() throws {
         let repository = ProjectRepository(projectsRoot: root)
         let original = try repository.createInternal(name: "Project")

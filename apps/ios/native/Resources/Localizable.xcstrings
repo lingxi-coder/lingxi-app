@@ -53462,6 +53462,210 @@
         }
       }
     },
+    "local_bot_archive_delete": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "删除这条委派记录及其全部问答？"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "刪除此委派記錄和所有問答？"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Delete this delegation and all its saved turns?"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "この委任と保存済みのやりとりを削除しますか？"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 위임과 저장된 모든 대화를 삭제할까요?"
+          }
+        }
+      }
+    },
+    "local_bot_archive_empty": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "尚未保存委派记录。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "尚未儲存委派記錄。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No saved delegations yet."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保存した委任はありません。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "저장된 위임이 없습니다."
+          }
+        }
+      }
+    },
+    "local_bot_archive_resume": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "继续这次委派"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "繼續這次委派"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Continue delegation"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "この委任を続ける"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 위임 계속하기"
+          }
+        }
+      }
+    },
+    "local_bot_archive_save": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在本机保存本次问答和汇总"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在本機儲存本次問答和摘要"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Save questions, replies and summaries on this device"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "質問・回答・要約を端末に保存"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 기기에 질문, 답변 및 요약 저장"
+          }
+        }
+      }
+    },
+    "local_bot_archive_saved": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已保存在本机"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已儲存在本機"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Saved on this device"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "端末に保存しました"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 기기에 저장됨"
+          }
+        }
+      }
+    },
+    "local_bot_archives": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已保存的委派"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已儲存的委派"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Saved delegations"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保存した委任"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "저장된 위임"
+          }
+        }
+      }
+    },
     "local_bot_background_confirm": {
       "localizations": {
         "zh-Hans": {
@@ -54147,31 +54351,31 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "两个模型都会收到本次任务此前的问题和接收方回复。发起方的汇总不会转发。关闭后清除本次记录。"
+            "value": "两个模型都会收到本次任务此前的问题和接收方回复。发起方的汇总不会转发。关闭后只保留手动保存的记录。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "兩個模型都會收到本次任務先前的問題和接收方回覆。發起方的彙整不會轉發。關閉後清除此記錄。"
+            "value": "兩個模型都會收到本次任務先前的問題和接收方回覆。發起方的摘要不會轉傳。關閉後僅保留手動儲存的記錄。"
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Both models receive earlier questions and replies from the receiving Bot for this task. Summaries stay private. Closing clears this history."
+            "value": "Both models receive earlier questions and replies for this task. Summaries stay with the requester. Only records you save remain after closing."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "このタスクの過去の質問と依頼先の回答を両方のモデルに送ります。依頼元の要約は共有されません。閉じると履歴が消えます。"
+            "value": "両方のモデルにこのタスクの質問と回答が渡されます。要約は転送しません。閉じた後は手動で保存した記録のみ残ります。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "두 모델에 이 작업의 이전 질문과 수신 Bot의 답변을 보냅니다. 요청 Bot의 요약은 전달하지 않습니다. 닫으면 기록이 지워집니다."
+            "value": "두 모델 모두 이 작업의 이전 질문과 답변을 받습니다. 요청자의 요약은 전달되지 않습니다. 닫은 후에는 직접 저장한 기록만 남습니다."
           }
         }
       }
@@ -54317,31 +54521,31 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "请先在本机创建另一个 Bot。"
+            "value": "没有可接收委派的本机 Bot。请新建 Bot 或检查接收方的委派设置。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "請先在本機建立另一個 Bot。"
+            "value": "沒有可接收委派的本機 Bot。請新增 Bot 或檢查接收方的委派設定。"
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Create another Bot on this device first."
+            "value": "No local Bot can receive this task. Create one or check the receiving Bot’s delegation settings."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "先にこの端末で別の Bot を作成してください。"
+            "value": "委任できる Bot がありません。Bot を作成するか、相手の委任設定を確認してください。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "먼저 이 기기에 다른 Bot을 만드세요."
+            "value": "위임을 받을 로컬 Bot이 없습니다. Bot을 만들거나 상대 Bot의 위임 설정을 확인하세요."
           }
         }
       }
@@ -55332,6 +55536,74 @@
         }
       }
     },
+    "local_bot_import_file": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "选择 SKILL.md 文件"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "選擇 SKILL.md 檔案"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose a SKILL.md file"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SKILL.md を選択"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SKILL.md 파일 선택"
+          }
+        }
+      }
+    },
+    "local_bot_import_skill": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "从本机技能库导入"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "從本機技能庫匯入"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Import from local skills"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "端末のスキルから読み込む"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "기기의 스킬에서 가져오기"
+          }
+        }
+      }
+    },
     "local_bot_invalid_description": {
       "localizations": {
         "zh-Hans": {
@@ -55566,6 +55838,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "스킬은 최대 128개까지 선택할 수 있습니다. 스킬 이름을 확인하세요."
+          }
+        }
+      }
+    },
+    "local_bot_library_error": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法完成操作。请检查文件大小、格式或内容是否已更改，重新打开后再试。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "無法完成操作。請確認檔案大小、格式或內容是否已變更，重新開啟後再試。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not finish. Check the file size, format and recent changes, then reopen and try again."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "操作できませんでした。サイズ、形式、最新の変更を確認し、開き直して再試行してください。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "작업을 완료할 수 없습니다. 파일 크기, 형식 및 변경 사항을 확인한 후 다시 열어 시도하세요."
           }
         }
       }
@@ -57542,6 +57848,40 @@
         }
       }
     },
+    "local_bot_memories": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自动记忆文件"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自動記憶檔案"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Auto-memory files"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自動メモリファイル"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "자동 메모리 파일"
+          }
+        }
+      }
+    },
     "local_bot_memory": {
       "localizations": {
         "zh-Hans": {
@@ -57572,6 +57912,142 @@
           "stringUnit": {
             "state": "translated",
             "value": "장기 기억"
+          }
+        }
+      }
+    },
+    "local_bot_memory_empty": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这个 Bot 还没有记忆文件。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "這個 Bot 還沒有記憶檔案。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This Bot has no memory files yet."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "この Bot にはまだメモリファイルがありません。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 Bot에는 아직 메모리 파일이 없습니다."
+          }
+        }
+      }
+    },
+    "local_bot_memory_file": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文件名（含 .md）"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "檔案名稱（含 .md）"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "File name including .md"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ファイル名（.md を含む）"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "파일 이름(.md 포함)"
+          }
+        }
+      }
+    },
+    "local_bot_memory_hint": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这里是当前 Bot 项目的默认记忆目录。MEMORY.md 是索引，删除笔记后请检查其中的链接。手填的长期记忆仍在 Bot 编辑页。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "這裡是目前 Bot 專案的預設記憶目錄。MEMORY.md 是索引，刪除筆記後請檢查其中的連結。手動填寫的長期記憶仍在 Bot 編輯頁。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "These files belong to the default memory folder for this Bot. Check links in MEMORY.md after deleting a note. Edit long-term memory in the Bot editor."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "この Bot の既定のメモリフォルダです。ノートを削除したら MEMORY.md のリンクを確認してください。長期記憶は Bot 編集画面で変更できます。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 Bot의 기본 메모리 폴더입니다. 노트를 삭제한 후 MEMORY.md의 링크를 확인하세요. 장기 메모리는 Bot 편집 화면에서 수정할 수 있습니다."
+          }
+        }
+      }
+    },
+    "local_bot_memory_rules": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文件名须以字母或数字开头，以 .md 结尾，不得包含路径或连续的点。正文最多 128 KiB。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "檔名須以字母或數字開頭，以 .md 結尾，不得包含路徑或連續的點。內容最多 128 KiB。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Start with a letter or digit and end with .md. Avoid paths and consecutive dots. Text can be up to 128 KiB."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ファイル名は文字か数字で始まり .md で終わります。パスと連続の点は不可。本文は 128 KiB まで。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "파일 이름은 문자나 숫자로 시작하고 .md로 끝나야 합니다. 경로나 연속된 점은 사용할 수 없습니다. 본문은 최대 128 KiB입니다."
           }
         }
       }
@@ -57644,6 +58120,40 @@
         }
       }
     },
+    "local_bot_no_recommendation": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有唯一匹配的 Bot，请手动选择。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "沒有唯一符合的 Bot，請手動選擇。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No single match. Select a Bot manually."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "候補を絞れませんでした。手動で選択してください。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "일치하는 Bot을 하나로 좁힐 수 없습니다. 직접 선택하세요."
+          }
+        }
+      }
+    },
     "local_bot_no_results": {
       "localizations": {
         "zh-Hans": {
@@ -57708,6 +58218,108 @@
           "stringUnit": {
             "state": "translated",
             "value": "역할 설정"
+          }
+        }
+      }
+    },
+    "local_bot_private_hint": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅复制 SKILL.md 正文，不导入脚本或附带文件。保存 Bot 后可用 /private:名称 调用。编辑正文会撤销自动授权，可在技能选择中重新勾选。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "僅複製 SKILL.md 內容，不匯入指令碼或附帶檔案。儲存 Bot 後可用 /private:名稱 呼叫。編輯內容會撤銷自動授權，可在技能選擇中重新勾選。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Only SKILL.md text is copied. Scripts and other files stay behind. Save the Bot to use /private:name. Editing a skill clears its automatic approval. Select it again to reapprove."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SKILL.md の本文だけをコピーします。スクリプトや添付ファイルは含みません。Bot を保存後、/private:名前 で呼び出せます。編集すると自動実行の許可が外れます。必要に応じて再選択してください。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SKILL.md 본문만 복사하며 스크립트와 다른 파일은 제외합니다. Bot 저장 후 /private:이름 으로 호출하세요. 수정하면 자동 승인이 해제되며 다시 선택할 수 있습니다."
+          }
+        }
+      }
+    },
+    "local_bot_private_skills": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "私有技能"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "專屬技能"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Private skills"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "プライベートスキル"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "비공개 스킬"
+          }
+        }
+      }
+    },
+    "local_bot_recommend": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "根据任务推荐接收方"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "依任務推薦接收方"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Suggest a Bot for this task"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "タスクに合う Bot を選ぶ"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "작업에 맞는 Bot 추천"
           }
         }
       }
@@ -57916,6 +58528,74 @@
         }
       }
     },
+    "local_bot_skill_name": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "技能名"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "技能名稱"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Skill name"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "スキル名"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "스킬 이름"
+          }
+        }
+      }
+    },
+    "local_bot_skill_rules": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "名称须唯一，使用 1–64 个英文字母、数字、点、短横线或下划线，以字母或数字开头，不能包含连续的点。正文必填，最多 128 KiB。最多 64 个技能，合计 256 KiB。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "名稱須唯一，使用 1–64 個英文字母、數字、點、連字號或底線，以字母或數字開頭，不得包含連續的點。內容必填，最多 128 KiB。最多 64 個技能，合計 256 KiB。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use a unique name of 1–64 ASCII letters, digits, dots, dashes or underscores. Start with a letter or digit and avoid consecutive dots. Enter up to 128 KiB of text. Limit of 64 skills and 256 KiB total."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "名前は一意の半角英数字と . - _ の 1〜64 文字。先頭は英数字で、点の連続は不可。本文は必須で 128 KiB まで。最大 64 件、合計 256 KiB。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "영문, 숫자, 점, 하이픈, 밑줄을 사용한 고유한 이름을 1~64자로 입력하세요. 영문이나 숫자로 시작하고 연속된 점은 사용할 수 없습니다. 본문은 필수이며 최대 128 KiB, 스킬은 64개, 총 256 KiB까지입니다."
+          }
+        }
+      }
+    },
     "local_bot_skills": {
       "localizations": {
         "zh-Hans": {
@@ -57989,31 +58669,31 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "此设置只限制 Bot 自动调用技能。选择“仅限所选技能”并留空时，Bot 不会自动调用任何技能。你仍可手动使用斜杠命令。"
+            "value": "仅限制自动调用，手动斜杠命令仍可用。选择“仅限所选技能”并留空可关闭自动调用。私有技能须在列表中明确勾选。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "此設定只限制 Bot 自動使用技能。選擇「僅限所選技能」並留空時，Bot 不會自動使用任何技能。你仍可手動使用斜線指令。"
+            "value": "僅限制自動呼叫，手動斜線指令仍可用。選擇「僅限所選技能」並留空可關閉自動呼叫。私有技能須在清單中明確勾選。"
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "This setting only limits automatic skill use. Choose “Selected skills only” and leave the list empty to prevent the Bot from using any skills automatically. You can still use slash commands manually."
+            "value": "Manual slash commands remain available. Leave the selected list empty to disable automatic use. Private skills always require explicit selection."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "この設定は Bot によるスキルの自動使用だけを制限します。「選択したスキルのみ」で何も選ばないと、Bot はスキルを自動で使いません。スラッシュコマンドは引き続き手動で使えます。"
+            "value": "手動のスラッシュコマンドは利用できます。選択リストを空にすると自動実行を無効にできます。プライベートスキルは明示的に選択してください。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "이 설정은 Bot의 자동 스킬 사용만 제한합니다. ‘선택한 스킬만’을 선택하고 목록을 비워 두면 Bot이 어떤 스킬도 자동으로 사용하지 않습니다. 슬래시 명령어는 직접 사용할 수 있습니다."
+            "value": "수동 슬래시 명령은 계속 사용할 수 있습니다. 선택 목록을 비우면 자동 호출이 비활성화됩니다. 비공개 스킬은 직접 선택해야 합니다."
           }
         }
       }
@@ -58048,6 +58728,108 @@
           "stringUnit": {
             "state": "translated",
             "value": "선택한 스킬만"
+          }
+        }
+      }
+    },
+    "local_bot_sources": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "允许接收谁的委派"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "允許接收誰的委派"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Accept requests from"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "委任を受ける相手"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "위임을 허용할 대상"
+          }
+        }
+      }
+    },
+    "local_bot_sources_all": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "所有本机 Bot"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "所有本機 Bot"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "All local Bots"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "端末のすべての Bot"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "모든 로컬 Bot"
+          }
+        }
+      }
+    },
+    "local_bot_sources_hint": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅适用于本机 Bot 间的委派。关闭全部并留空可拒绝所有委派。每次发送仍需你确认。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "僅適用於本機 Bot 間的委派。關閉全部並留空即可拒絕所有委派。每次傳送仍需你確認。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Applies to local delegation. Turn off all Bots and leave the list empty to decline every request. Each send still needs your confirmation."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "端末内の委任にのみ適用します。すべてをオフにし、何も選択しないとすべての依頼を拒否します。送信には毎回確認が必要です。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "로컬 위임에만 적용됩니다. 전체 허용을 끄고 목록을 비우면 모든 요청을 거부합니다. 전송할 때마다 확인이 필요합니다."
           }
         }
       }

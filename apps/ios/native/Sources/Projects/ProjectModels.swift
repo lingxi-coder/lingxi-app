@@ -289,6 +289,28 @@ struct PersonalBotMarketInfo: Codable, Equatable, Sendable {
     }
 }
 
+struct BotPrivateSkill: Codable, Equatable, Sendable, Identifiable {
+    var name: String
+    var text: String
+    var command: String { "private:" + name }
+    var id: String { name }
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.name == rhs.name && lhs.text.utf8.elementsEqual(rhs.text.utf8)
+    }
+
+    var valid: Bool {
+        name.wholeMatch(of: #/[A-Za-z0-9][A-Za-z0-9._-]{0,63}/#) != nil && !name.contains("..")
+            && text.utf8.count <= 128 * 1024 && !text.utf8.contains { $0 < 32 && ![9, 10, 13].contains($0) }
+            && !text.drop(while: { $0 == "\u{feff}" }).allSatisfy(\.isWhitespace)
+    }
+
+    static func validCatalog(_ entries: [Self]) -> Bool {
+        entries.count <= 64 && Set(entries.map { $0.name.lowercased() }).count == entries.count &&
+            entries.allSatisfy(\.valid) && entries.reduce(0) { $0 + $1.text.utf8.count } <= 256 * 1024
+    }
+}
+
 /// A personal Bot owns a dedicated internal project. Its identity and display
 /// name are the project's, so one manifest commit publishes the entire edit.
 struct PersonalBotProfile: Codable, Equatable, Sendable {
@@ -301,6 +323,21 @@ struct PersonalBotProfile: Codable, Equatable, Sendable {
     var skillNames: [String]? = nil
     var market: PersonalBotMarketInfo? = nil
     var revision = 1
+    var privateSkills: [BotPrivateSkill] = []
+    var delegationSources: [String]? = nil
+
+    func permitsDelegation(from id: String) -> Bool { delegationSources?.contains(id) ?? true }
+
+    mutating func changePrivateSkill(_ original: BotPrivateSkill?, to updated: BotPrivateSkill?) throws {
+        guard original != nil || updated != nil,
+              original.map({ privateSkills.contains($0) }) ?? true else { throw ProjectRepositoryError.invalidProjectData }
+        guard original != updated else { return }
+        var next = privateSkills.filter { $0 != original }
+        if let updated { next.append(updated) }
+        guard BotPrivateSkill.validCatalog(next) else { throw ProjectRepositoryError.invalidProjectData }
+        privateSkills = next
+        skillNames?.removeAll { $0 == original?.command || $0 == updated?.command }
+    }
 
     static let maxSkills = 128
     static func validSkillName(_ name: String) -> Bool {
@@ -336,6 +373,13 @@ struct PersonalBotProfile: Codable, Equatable, Sendable {
             || Set(skillNames).count != skillNames.count {
             return String(localized: "local_bot_invalid_skills")
         }
+        guard BotPrivateSkill.validCatalog(privateSkills),
+              !(skillNames ?? []).contains(where: { key in key.hasPrefix("private:") && !privateSkills.contains { $0.command == key } })
+        else { return String(localized: "local_bot_invalid_skills") }
+        if let ids = delegationSources, ids.count > 128 || Set(ids).count != ids.count ||
+            !ids.allSatisfy({ UUID(uuidString: $0)?.uuidString.lowercased() == $0 }) {
+            return String(localized: "local_bot_invalid_skills")
+        }
         if market?.skills.isEmpty == false && skillNames == nil {
             return String(localized: "local_bot_invalid_skills")
         }
@@ -367,6 +411,8 @@ extension PersonalBotProfile {
         permissionMode = try values.decode(String.self, forKey: .permissionMode)
         // An explicit null must not turn a damaged restriction into unrestricted access.
         if values.contains(.skillNames) { skillNames = try values.decode([String].self, forKey: .skillNames) }
+        if values.contains(.privateSkills) { privateSkills = try values.decode([BotPrivateSkill].self, forKey: .privateSkills) }
+        if values.contains(.delegationSources) { delegationSources = try values.decode([String].self, forKey: .delegationSources) }
         if values.contains(.market) { market = try values.decode(PersonalBotMarketInfo.self, forKey: .market) }
         revision = try values.decode(Int.self, forKey: .revision)
     }

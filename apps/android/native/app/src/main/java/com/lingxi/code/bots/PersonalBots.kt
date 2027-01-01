@@ -102,7 +102,9 @@ internal fun PersonalBots(
             key(draft.install, draft.expected?.id) {
                 PersonalBotEditor(draft, remember(models) { personalBotModels(models) }, screen.busy, screen.error,
                     onChange = screen::edit, onBack = screen::cancelEdit, onSave = { screen.save(store) },
-                    skills = shell.botSkills)
+                    skills = shell.botSkills, sources = remember(rows, draft.expected?.id) {
+                        rows.filterNot { it.record.id == draft.expected?.id }.map { it.record.id to it.record.name }
+                    })
             }
         } else {
             Row(Modifier.fillMaxSize()) {
@@ -248,6 +250,7 @@ internal fun PersonalBotDetail(
                 SettingsRow(stringResource(R.string.local_bot_workspace), icon = LXIconName.Folder, onTap = onWorkspace)
                 SettingsRow(stringResource(R.string.local_bot_schedule), icon = LXIconName.Clock, onTap = onSchedule)
                 if (onEditSchedule != null) PersonalBotSchedules(bot.record.id, onEditSchedule)
+                BotMemoryAction(bot.record)
                 bot.profile.market?.let {
                     BotMarketExamples(it.examples)
                     BotMarketSourceRow(it)

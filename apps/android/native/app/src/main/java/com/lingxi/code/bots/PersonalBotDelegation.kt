@@ -10,7 +10,9 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import com.lingxi.code.bindings.android.BotLibraryArea
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
@@ -46,8 +48,9 @@ private const val MAX_PROMPT_BYTES = 256 * 1024
  * workspace permission, skill selection or personal memory in a one-time request. */
 internal data class LocalDelegate(
     val id: String, val name: String, val revision: Long, val model: String, val role: String,
-    private val directory: String, private val createdAt: Long,
+    private val directory: String, private val createdAt: Long, private val sources: List<String>? = null,
 ) {
+    fun accepts(source: String) = sources?.contains(source) != false
     companion object {
         fun from(record: ProjectRecord): LocalDelegate? {
             val profile = record.personalBot ?: return null
@@ -58,7 +61,7 @@ internal data class LocalDelegate(
                 else "# " + record.name + "\n" + profile.persona
             val role = if (instructions.toByteArray().size <= MAX_DELEGATION_TEXT_BYTES) instructions else profile.persona
             return LocalDelegate(record.id, record.name, profile.revision, profile.model, role,
-                record.directory, record.createdAtEpochMillis)
+                record.directory, record.createdAtEpochMillis, profile.delegationSources)
         }
     }
 }
@@ -77,14 +80,14 @@ internal class LocalDelegation private constructor(
     data class Exchange(val task: String, val reply: String, val summary: String?)
 
     init {
-        require(source.id != target.id && qualifiedTeamModel(source.model) && qualifiedTeamModel(target.model))
+        require(target.accepts(source.id) && source.id != target.id && qualifiedTeamModel(source.model) && qualifiedTeamModel(target.model))
         require(validTask(task))
         if (history.size > MAX_FOLLOW_UPS) throw LocalDelegationLimit()
     }
 
     companion object {
         fun validTask(text: String) = text.isNotBlank() && text.length <= 8000 && '\u0000' !in text
-        private fun validateReply(text: String) {
+        internal fun validateReply(text: String) {
             check(text.isNotBlank() && '\u0000' !in text && text.toByteArray().size <= MAX_DELEGATION_TEXT_BYTES)
         }
     }
@@ -175,11 +178,13 @@ internal fun PersonalBotDelegationAction(
     val state by store.state.collectAsStateWithLifecycle()
     val source = remember(bot.record.id, bot.record.name, bot.profile) { LocalDelegate.from(bot.record) } ?: return
     val others = remember(state.projects, source.id) {
-        state.projects.mapNotNull { LocalDelegate.from(it.record) }.filter { it.id != source.id }
+        state.projects.mapNotNull { LocalDelegate.from(it.record) }.filter { it.id != source.id && it.accepts(source.id) }
     }
+    val context = LocalContext.current.applicationContext
+    val library = remember(source, owner) { PersonalBotLibrary(context, BotLibraryArea.DELEGATION, bot.record, owner?.uid.orEmpty()) }
     val scope = rememberCoroutineScope()
     val runner by rememberUpdatedState(run)
-    // All text is transient. Never put a role, task or answer in the saved-instance bundle.
+    // Only an explicit save archives a received answer. Never put a role, task or answer in the saved-instance bundle.
     var selected by remember { mutableStateOf<String?>(null) }
     var task by remember { mutableStateOf("") }
     var review by remember { mutableStateOf<LocalDelegation?>(null) }
@@ -257,7 +262,7 @@ internal fun PersonalBotDelegationAction(
                             others.forEach { choice ->
                                 val chosen = choice.id == selected
                                 Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("bots.delegate." + choice.id)
-                                    .selectable(chosen, role = Role.RadioButton) { selected = choice.id },
+                                    .selectable(chosen, role = Role.RadioButton) { selected = choice.id; problem = null },
                                     verticalAlignment = Alignment.CenterVertically) {
                                     RadioButton(chosen, onClick = null)
                                     Text(choice.name + " · " + choice.model.ifBlank { stringResource(R.string.local_bot_delegate_model_required) },
@@ -268,6 +273,12 @@ internal fun PersonalBotDelegationAction(
                         OutlinedTextField(task, { task = it }, modifier = Modifier.fillMaxWidth().testTag("bots.delegate.task"),
                             label = { Text(stringResource(R.string.local_bot_delegate_task)) }, minLines = 4, maxLines = 12,
                             colors = lingxiOutlinedColors())
+                        TextButton(enabled = LocalDelegation.validTask(task), modifier = Modifier.testTag("bots.delegate.recommend"),
+                            onClick = {
+                                selected = recommendDelegate(source.id, task, state.projects.map { it.record })
+                                problem = if (selected == null) R.string.local_bot_no_recommendation else null
+                            }) { Text(stringResource(R.string.local_bot_recommend)) }
+                        problem?.let { Text(stringResource(it)) }
                         val models = qualifiedTeamModel(source.model) && target?.model?.let(::qualifiedTeamModel) != false
                         val valid = LocalDelegation.validTask(task)
                         when {
@@ -279,6 +290,12 @@ internal fun PersonalBotDelegationAction(
                             modifier = Modifier.fillMaxWidth().testTag("bots.delegate.review"), onClick = {
                                 if (target != null) review = LocalDelegation(source, target, task)
                             }) { Text(stringResource(R.string.local_bot_delegate_review)) }
+                        DelegationArchiveList(library, source, others) { request, turn ->
+                            review = request
+                            reply = turn.reply
+                            result = turn.summary
+                            problem = null
+                        }
                     } else {
                         DelegateLabel(R.string.local_bot_delegate_target, active.target)
                         if (!current) {
@@ -303,6 +320,7 @@ internal fun PersonalBotDelegationAction(
                             val received = reply
                             received?.let { DelegateAnswer(R.string.local_bot_delegate_reply, it) }
                             result?.let { DelegateAnswer(R.string.local_bot_delegate_result, it) }
+                            if (!busy && received != null) SaveDelegation(library, active, received, result)
                             if (!busy && received != null && problem != R.string.local_bot_delegate_context_limit) {
                                 if (result == null) {
                                     Button(onClick = { begin(active, received) }, enabled = run != null,
@@ -372,7 +390,7 @@ private fun DelegateLabel(label: Int, bot: LocalDelegate) {
 }
 
 @Composable
-private fun DelegateAnswer(label: Int, answer: String) {
+internal fun DelegateAnswer(label: Int, answer: String) {
     val title = stringResource(label)
     val copy = rememberCopyToClipboard(title)
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {

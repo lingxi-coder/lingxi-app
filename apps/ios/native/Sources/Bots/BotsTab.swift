@@ -298,6 +298,10 @@ private struct PersonalBotDetail: View {
                 }
             }
             Section {
+                NavigationLink {
+                    BotContentList(record: bot.project.record).id(bot.profile.revision)
+                } label: { Label("local_bot_memories", systemImage: "brain") }
+                .accessibilityIdentifier("bots.local.memories")
                 PersonalBotDelegationAction(bot: bot)
                 PersonalBotTeamAction(bot: bot)
                 PersonalBotMarketAction(bot: bot)
@@ -463,8 +467,23 @@ private struct PersonalBotEditor: View {
                         }
                     }
                     NavigationLink {
+                        BotContentList(record: initial.expected, skills: $draft.profile)
+                    } label: {
+                        LabeledContent("local_bot_private_skills") { Text(draft.profile.privateSkills.count, format: .number) }
+                    }.accessibilityIdentifier("bots.local.privateSkills")
+                    NavigationLink {
+                        BotSourcePicker(selection: $draft.profile.delegationSources,
+                                        records: store.projects.map(\.record).filter { $0.id != initial.expected?.id && $0.personalBot != nil })
+                    } label: {
+                        LabeledContent("local_bot_sources") {
+                            if let sources = draft.profile.delegationSources { Text(sources.count, format: .number) }
+                            else { Text("local_bot_sources_all") }
+                        }
+                    }.accessibilityIdentifier("bots.local.sources")
+                    NavigationLink {
                         PersonalBotSkillPicker(selection: $draft.profile.skillNames,
-                                               marketSkills: draft.profile.market?.skills.map(\.command) ?? [])
+                                               marketSkills: draft.profile.market?.skills.map(\.command) ?? [],
+                                               privateSkills: draft.profile.privateSkills.map(\.command))
                     } label: {
                         LabeledContent("local_bot_skills") {
                             if let names = draft.profile.skillNames { Text(names.count, format: .number) }
@@ -629,10 +648,11 @@ private struct PersonalBotSkillPicker: View {
     @EnvironmentObject private var conversation: ConversationModel
     @Binding var selection: [String]?
     let marketSkills: [String]
+    let privateSkills: [String]
 
     var body: some View {
         PersonalBotSkillList(selection: $selection,
-            skills: PersonalBotSkills(commands: conversation.slashCommands, selected: selection ?? [], marketSkills: marketSkills),
+            skills: PersonalBotSkills(commands: conversation.slashCommands, selected: selection ?? [], marketSkills: marketSkills + privateSkills),
             loaded: conversation.slashCommandsLoaded, allowAll: marketSkills.isEmpty)
     }
 }

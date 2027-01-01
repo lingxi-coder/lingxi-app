@@ -23,6 +23,21 @@ class PersonalBotRepositoryTest {
         projectsGuestRoot = "/home/mobile/.custom-workspaces/projects", userHomeGuestPath = "/home/mobile",
     )
 
+    @Test fun privateSkillsAndSourcePolicyRoundTripWithoutBroadeningOldProfiles() {
+        val source = repository().createPersonalBot("Source", PersonalBotProfile()).record
+        assertNull(source.personalBot!!.delegationSources)
+        val skill = BotPrivateSkill("review", "SKILL\n! literal")
+        val profile = PersonalBotProfile(privateSkills = listOf(skill), skillNames = listOf(skill.command),
+            delegationSources = listOf(source.id))
+        val target = repository().createPersonalBot("Target", profile).record
+        fun reloaded() = repository().load().projects.single { it.record.id == target.id }.record.personalBot
+        assertEquals(profile, reloaded())
+        val updated = profile.changePrivateSkill(skill, null).copy(delegationSources = emptyList())
+        repository().updatePersonalBot(target, "Target", updated)
+        assertEquals(updated.copy(revision = 2), reloaded())
+        assertFalse(reloaded()!!.permitsDelegation(source.id))
+    }
+
     private fun manifest(id: String) = File(projects, "$id/$PROJECT_MANIFEST_FILE")
 
     @Test fun creationPreservesSelectionAndUsesDistinctBrandedWorkspacesEvenForEqualNames() {

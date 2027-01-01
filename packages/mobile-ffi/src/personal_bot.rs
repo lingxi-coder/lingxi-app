@@ -10,6 +10,9 @@ use orchestrator::prompt::{
     memory_block::InstructionFilesMode, MemoryFile, MemoryHierarchyProvider,
 };
 
+#[path = "bot_library.rs"]
+mod library;
+
 #[path = "bot_market.rs"]
 mod market;
 
@@ -94,16 +97,7 @@ pub(crate) fn prepare(
     let Some(id) = project_id else {
         return Ok(None);
     };
-    if cfg.app_agent_host
-        || id.len() != 36
-        || !id.bytes().enumerate().all(|(i, b)| {
-            if matches!(i, 8 | 13 | 18 | 23) {
-                b == b'-'
-            } else {
-                b.is_ascii_digit() || (b'a'..=b'f').contains(&b)
-            }
-        })
-    {
+    if cfg.app_agent_host || !library::valid_id(id) {
         return Err(invalid());
     }
     let projects = branding::workspace_home(&cfg.lingxi_home).join("projects");
@@ -187,7 +181,7 @@ pub(crate) fn prepare(
         body.push_str("\n\n## Long-term memory\n");
         body.push_str(memory);
     }
-    let market = match profile.get("market") {
+    let mut market = match profile.get("market") {
         Some(package) => market::Installation::load(
             &projects,
             id,
@@ -197,6 +191,12 @@ pub(crate) fn prepare(
         )?,
         None => market::Installation::default(),
     };
+    market.add_private(
+        &projects,
+        id,
+        profile,
+        cfg.session_skill_allowlist.as_deref(),
+    )?;
     cfg.memory_provider = Some(Arc::new(BotInstructions {
         base: cfg.memory_provider.clone().ok_or_else(invalid)?,
         profile: MemoryFile {
@@ -688,5 +688,208 @@ mod tests {
         std::fs::rename(&path, &moved).unwrap();
         std::os::unix::fs::symlink(moved, path).unwrap();
         assert!(prepare(&mut cfg, Some(ID)).is_err());
+    }
+    fn scope(cfg: &MobileConfig) -> library::BotLibraryScope {
+        library::BotLibraryScope {
+            project_id: ID.into(),
+            revision: 1,
+            owner: "first".into(),
+            config_home: cfg.lingxi_home.display().to_string(),
+        }
+    }
+
+    #[test]
+    fn edits_real_project_memory_rejects_stale_writes_and_refuses_links() {
+        use library::{
+            edit_personal_bot_content as edit, personal_bot_content as read,
+            personal_bot_entries as list, BotLibraryArea::Memory,
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let (cfg, manifest) = fixture(tmp.path());
+        let root = memory::memdir::paths::user_memdir_for_project(
+            &cfg.lingxi_home,
+            cfg.logical_cwd.as_ref().unwrap(),
+        );
+        let name = "笔记 1.md";
+        assert!(list(scope(&cfg), Memory).unwrap().is_empty());
+        let contents = "---\ndescription: Review\n---\n# Notes\n";
+        edit(
+            scope(&cfg),
+            Memory,
+            name.into(),
+            None,
+            Some(contents.into()),
+        )
+        .unwrap();
+        assert_eq!(std::fs::read_to_string(root.join(name)).unwrap(), contents);
+        assert_eq!(list(scope(&cfg), Memory).unwrap()[0].detail, "Review");
+        assert!(edit(
+            scope(&cfg),
+            Memory,
+            name.into(),
+            None,
+            Some("overwrite".into())
+        )
+        .is_err());
+        let loaded = read(scope(&cfg), Memory, name.into()).unwrap();
+        std::fs::write(root.join(name), "new").unwrap();
+        assert!(edit(scope(&cfg), Memory, name.into(), Some(loaded.clone()), None).is_err());
+        assert!(edit(
+            scope(&cfg),
+            Memory,
+            name.into(),
+            Some(loaded),
+            Some("mine".into())
+        )
+        .is_err());
+        assert_eq!(read(scope(&cfg), Memory, name.into()).unwrap(), "new");
+        edit(
+            scope(&cfg),
+            Memory,
+            name.into(),
+            Some("new".into()),
+            Some("updated".into()),
+        )
+        .unwrap();
+        for bad in [
+            "..md",
+            "../file.md",
+            "file..md",
+            "1.md/extra",
+            "note.txt",
+            "x\0.md",
+        ] {
+            assert!(edit(scope(&cfg), Memory, bad.into(), None, Some("x".into())).is_err());
+        }
+        for data in ["x\0y".into(), "文".repeat(44000)] {
+            assert!(edit(scope(&cfg), Memory, "size.md".into(), None, Some(data)).is_err());
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&manifest, root.join("link.md")).unwrap();
+            std::fs::hard_link(&manifest, root.join("hard.md")).unwrap();
+            for bad in ["link.md", "hard.md"] {
+                assert!(read(scope(&cfg), Memory, bad.into()).is_err());
+            }
+            assert_eq!(list(scope(&cfg), Memory).unwrap().len(), 1);
+        }
+        edit(
+            scope(&cfg),
+            Memory,
+            name.into(),
+            Some("updated".into()),
+            None,
+        )
+        .unwrap();
+        assert!(!root.join(name).exists());
+        let mut stale = scope(&cfg);
+        stale.revision += 1;
+        assert!(list(stale, Memory).is_err());
+        std::fs::remove_file(manifest).unwrap();
+        assert!(list(scope(&cfg), Memory).is_err());
+    }
+
+    #[test]
+    fn skill_sources_are_read_only_and_task_archives_are_owner_scoped() {
+        use library::{
+            edit_personal_bot_content as edit, personal_bot_content as read,
+            personal_bot_entries as list, BotLibraryArea::*,
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let (cfg, _) = fixture(tmp.path());
+        let original = cfg.lingxi_home.join("skills/local/SKILL.md");
+        std::fs::create_dir_all(original.parent().unwrap()).unwrap();
+        std::fs::write(&original, SKILL).unwrap();
+        assert_eq!(list(scope(&cfg), ImportSkill).unwrap()[0].name, "local");
+        assert_eq!(
+            read(scope(&cfg), ImportSkill, "local".into()).unwrap(),
+            SKILL
+        );
+        assert!(edit(
+            scope(&cfg),
+            ImportSkill,
+            "local".into(),
+            Some(SKILL.into()),
+            None
+        )
+        .is_err());
+        edit(
+            scope(&cfg),
+            Delegation,
+            ID.into(),
+            None,
+            Some("private".into()),
+        )
+        .unwrap();
+        assert_eq!(read(scope(&cfg), Delegation, ID.into()).unwrap(), "private");
+        let mut other = scope(&cfg);
+        other.owner = "other".into();
+        assert!(list(other.clone(), Delegation).unwrap().is_empty());
+        assert!(read(other, Delegation, ID.into()).is_err());
+        assert!(list(scope(&cfg), Memory).unwrap().is_empty());
+    }
+
+    #[test]
+    fn private_commands_need_exact_grants_and_live_content() {
+        for grant in [None, Some("review"), Some("private:review")] {
+            let tmp = tempfile::tempdir().unwrap();
+            let (mut cfg, manifest) = fixture(tmp.path());
+            let mut data: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&manifest).unwrap()).unwrap();
+            data["personalBot"]["privateSkills"] = json!([{"name":"review","text": SKILL}]);
+            if let Some(key) = grant {
+                data["personalBot"]["skillNames"] = json!([key]);
+            }
+            std::fs::write(&manifest, data.to_string()).unwrap();
+            let bot = prepare(&mut cfg, Some(ID)).unwrap().unwrap();
+            let handle =
+                crate::tests::build_handle_with_config(tmp.path(), |options| *options = cfg);
+            bot.apply(&handle).unwrap();
+            handle.runtime().block_on(async {
+                let registry = handle.inner().slash_registry.read().await;
+                let cmd = registry.resolve(&"private:review".into()).unwrap();
+                let approved = grant == Some("private:review");
+                assert_eq!(registry.session_skill_allowed(cmd), approved);
+                let command_api::SlashCommandKind::Bundled {
+                    prompt_fn: Some(prompt),
+                    ..
+                } = &cmd.kind
+                else {
+                    panic!()
+                };
+                assert!(prompt.skip_shell_expansion());
+                assert_eq!(prompt.build(&"".into()).string_at(""), Some(SKILL));
+                assert_eq!(
+                    prompt.build_for_preload(&"".into()).string_at(""),
+                    Some(if approved { SKILL } else { "" })
+                );
+                data["personalBot"]["privateSkills"][0]["text"] = json!("changed");
+                std::fs::write(&manifest, data.to_string()).unwrap();
+                assert_eq!(prompt.build(&"".into()).string_at(""), Some(""));
+            });
+        }
+    }
+
+    #[test]
+    fn malformed_private_catalog_or_dangling_grants_never_launch() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (cfg, manifest) = fixture(tmp.path());
+        let mut data: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&manifest).unwrap()).unwrap();
+        for rows in [
+            json!(null),
+            json!([{"name":"../bad","text":"x"}]),
+            json!([{"name":"ok","text":"  "}]),
+            json!([{"name":"A","text":"x"},{"name":"a","text":"y"}]),
+            json!([{"name":"a","text":"文".repeat(44000)}]),
+        ] {
+            data["personalBot"]["privateSkills"] = rows;
+            std::fs::write(&manifest, data.to_string()).unwrap();
+            assert!(prepare(&mut cfg.clone(), Some(ID)).is_err());
+        }
+        data["personalBot"]["privateSkills"] = json!([]);
+        data["personalBot"]["skillNames"] = json!(["private:missing"]);
+        std::fs::write(&manifest, data.to_string()).unwrap();
+        assert!(prepare(&mut cfg.clone(), Some(ID)).is_err());
     }
 }

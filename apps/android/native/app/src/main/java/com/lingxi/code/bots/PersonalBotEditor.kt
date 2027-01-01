@@ -36,9 +36,12 @@ internal fun PersonalBotEditor(
     onBack: () -> Unit,
     onSave: () -> Unit,
     skills: List<String> = emptyList(),
+    sources: List<Pair<String, String>> = emptyList(),
 ) {
     val profile = draft.profile
     var choosingModel by remember { mutableStateOf(false) }
+    var editingPrivate by remember { mutableStateOf(false) }
+    var editingSources by remember { mutableStateOf(false) }
     var choosingSkills by remember { mutableStateOf(false) }
     Column(Modifier.widthIn(max = 640.dp).fillMaxSize().testTag("bots.personal.form")) {
         PageTopBar(stringResource(if (draft.expected == null) R.string.local_bot_new else R.string.local_bot_edit), onBack) {
@@ -77,6 +80,11 @@ internal fun PersonalBotEditor(
                     value = profile.model.ifBlank { stringResource(R.string.settings_provider_default_model) },
                     onTap = if (busy) null else ({ choosingModel = true }),
                 )
+                SettingsRow(stringResource(R.string.local_bot_private_skills), icon = LXIconName.Skill,
+                    value = profile.privateSkills.size.toString(), onTap = if (busy) null else ({ editingPrivate = true }))
+                SettingsRow(stringResource(R.string.local_bot_sources), icon = LXIconName.Branch,
+                    value = profile.delegationSources?.size?.toString() ?: stringResource(R.string.local_bot_sources_all),
+                    onTap = if (busy) null else ({ editingSources = true }))
                 SettingsRow(
                     label = stringResource(R.string.local_bot_skills),
                     icon = LXIconName.Skill,
@@ -98,6 +106,33 @@ internal fun PersonalBotEditor(
             }
         }
     }
+    if (editingPrivate) BotContentDialog(draft.expected, profile, { editingPrivate = false }) {
+        onChange(draft.copy(profile = it))
+    }
+    if (editingSources) ModelSelectionSheet(stringResource(R.string.local_bot_sources), { editingSources = false }) {
+        val allowed = profile.delegationSources
+        fun set(ids: List<String>?) = onChange(draft.copy(profile = profile.copy(delegationSources = ids)))
+        LazyColumn(Modifier.weight(1f)) {
+            item {
+                Text(stringResource(R.string.local_bot_sources_hint), Modifier.padding(16.dp))
+                ListItem(headlineContent = { Text(stringResource(R.string.local_bot_sources_all)) },
+                    trailingContent = { Switch(allowed == null, null) },
+                    modifier = Modifier.toggleable(allowed == null, role = Role.Switch) { set(if (it) null else emptyList()) })
+            }
+            if (allowed != null) {
+                val names = sources.toMap()
+                items((names.keys + allowed).toList(), key = { it }) { id ->
+                    val checked = id in allowed
+                    val enabled = checked || allowed.size < 128
+                    ListItem(headlineContent = { Text(names[id] ?: id) },
+                        trailingContent = { Checkbox(checked, null, enabled = enabled) },
+                        modifier = Modifier.toggleable(checked, role = Role.Checkbox, enabled = enabled) {
+                            set(if (it) allowed + id else allowed - id)
+                        })
+                }
+            }
+        }
+    }
     if (choosingModel) {
         BotModelPicker(available, profile.model, onDismiss = { choosingModel = false }) {
             choosingModel = false
@@ -106,7 +141,9 @@ internal fun PersonalBotEditor(
     }
     if (choosingSkills) {
         val marketSkills = profile.market?.skills.orEmpty()
-        val availableSkills = remember(marketSkills, skills) { marketSkills.map { it.command } + skills }
+        val availableSkills = remember(marketSkills, skills, profile.privateSkills) {
+            profile.privateSkills.map { it.command } + marketSkills.map { it.command } + skills
+        }
         BotSkillPicker(availableSkills, profile.skillNames, explicit = marketSkills.isNotEmpty(),
             onDismiss = { choosingSkills = false }) {
             onChange(draft.copy(profile = profile.copy(skillNames = it)))

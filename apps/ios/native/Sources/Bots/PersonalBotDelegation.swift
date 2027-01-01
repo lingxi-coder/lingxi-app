@@ -56,7 +56,7 @@ struct PersonalBotDelegation {
     private(set) var history: [Exchange] = []
 
     init(source: ProjectRecord, target: ProjectRecord, task: String) throws {
-        guard source.id != target.id else { throw Failure.changed }
+        guard source.id != target.id, target.personalBot?.permitsDelegation(from: source.id) == true else { throw Failure.changed }
         self.source = try Participant(source)
         self.target = try Participant(target)
         self.task = try Self.checkedTask(task)
@@ -103,6 +103,8 @@ struct PersonalBotDelegation {
     }
 
     func check(_ records: [ProjectRecord]) throws {
+        guard records.first(where: { $0.id == target.id })?.personalBot?.permitsDelegation(from: source.id) == true
+        else { throw Failure.changed }
         for expected in [source, target] {
             let matches = records.filter { $0.id == expected.id }
             guard matches.count == 1, let record = matches.first,
@@ -110,7 +112,7 @@ struct PersonalBotDelegation {
         }
     }
 
-    private func validate(_ text: String) throws {
+    func validate(_ text: String) throws {
         guard text.utf8.count <= 65536, !text.utf8.contains(0),
               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw Failure.invalidReply }
     }
@@ -174,6 +176,13 @@ private struct PersonalBotDelegationSheet: View {
     @State private var historyExpanded = false
     @State private var ownerID = FirebaseAccount.shared.user?.uid
     @State private var notice: String?
+    @State private var archives = false
+    @State private var saved = false
+    @State private var saving = false
+
+    private var library: PersonalBotLibrary {
+        PersonalBotLibrary(participants.first { $0.id == sourceID }, owner: ownerID ?? "")
+    }
 
     private var participants: [ProjectRecord] {
         store.projects.map(\.record).filter { $0.personalBot != nil && $0.storageKind == .internal }
@@ -190,6 +199,20 @@ private struct PersonalBotDelegationSheet: View {
                 Section { Text("local_bot_delegate_intro").font(.subheadline).foregroundStyle(.secondary) }
                 if let reviewed { review(reviewed) } else { editor }
                 if let notice { Text(notice).foregroundStyle(.secondary) }
+            }
+            .disabled(saving)
+            .navigationDestination(isPresented: $archives) {
+                BotArchiveList(library: library, records: participants) { next, last in
+                    do {
+                        try next.check(current())
+                        reviewed = next
+                        reply = last.reply
+                        summary = last.summary
+                        notice = nil
+                        saved = true
+                        archives = false
+                    } catch { notice = message(error); archives = false }
+                }
             }
             .navigationTitle("local_bot_delegate_action")
             .navigationBarTitleDisplayMode(.inline)
@@ -208,7 +231,7 @@ private struct PersonalBotDelegationSheet: View {
 
     @ViewBuilder private var editor: some View {
         let records = participants
-        let targets = records.filter { $0.id != sourceID }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        let targets = records.filter { $0.id != sourceID && $0.personalBot?.permitsDelegation(from: sourceID) == true }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
         if targets.isEmpty {
             Text("local_bot_delegate_no_targets").foregroundStyle(.secondary)
         } else {
@@ -222,6 +245,12 @@ private struct PersonalBotDelegationSheet: View {
                     .lineLimit(4...12)
                     .accessibilityIdentifier("bots.local.delegate.task")
             }
+            Button("local_bot_recommend") {
+                let choice = PersonalBotDelegation.recommend(sourceID: sourceID, task: task, records: targets)
+                targetID = choice ?? ""
+                notice = choice == nil ? String(localized: "local_bot_no_recommendation") : nil
+            }.disabled(task.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || task.utf16.count > 8000)
+            .accessibilityIdentifier("bots.delegate.recommend")
             Button("local_bot_delegate_review") {
                 do {
                     guard let source = records.first(where: { $0.id == sourceID }),
@@ -237,6 +266,8 @@ private struct PersonalBotDelegationSheet: View {
             .disabled(targetID.isEmpty)
             .accessibilityIdentifier("bots.local.delegate.review")
         }
+        Button("local_bot_archives") { archives = true }
+            .accessibilityIdentifier("bots.delegate.archives")
     }
 
     @ViewBuilder private func review(_ request: PersonalBotDelegation) -> some View {
@@ -274,6 +305,22 @@ private struct PersonalBotDelegationSheet: View {
             }
         } else {
             if let reply {
+                Button {
+                    let archive = BotDelegationArchive(request, reply: reply, summary: summary)
+                    let destination = library
+                    saving = true
+                    Task { @MainActor in
+                        defer { saving = false }
+                        do {
+                            try request.check(current())
+                            try await destination.save(.delegation, UUID().uuidString.lowercased(),
+                                                       expected: nil, text: archive.encode())
+                            saved = true
+                        } catch { notice = String(localized: "local_bot_library_error") }
+                    }
+                } label: {
+                    if saved { Text("local_bot_archive_saved") } else { Text("local_bot_archive_save") }
+                }.disabled(saved || saving).accessibilityIdentifier("bots.delegate.save")
                 if summary == nil && !atLimit {
                     Button("local_bot_delegate_retry_summary") { run(request, savedReply: reply) }
                         .accessibilityIdentifier("bots.local.delegate.retrySummary")
@@ -332,6 +379,7 @@ private struct PersonalBotDelegationSheet: View {
 
     private func resetReview() {
         reviewed = nil
+        saved = false
         reply = nil
         summary = nil
         followUp = ""
@@ -352,6 +400,7 @@ private struct PersonalBotDelegationSheet: View {
             return
         }
         reviewed = request
+        saved = false
         notice = nil
         reply = savedReply
         summary = nil

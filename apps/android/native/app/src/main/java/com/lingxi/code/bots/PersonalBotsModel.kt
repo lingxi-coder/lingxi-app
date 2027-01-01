@@ -75,7 +75,7 @@ private val sharedSkillSources = setOf("user", "managed", "bundled", "plugin")
 /** The live command catalog belongs to another project. Never offer project-private names or aliases. */
 internal fun personalBotSkills(commands: List<ConversationSlashCommand>): List<String> =
     commands.asSequence().filter { !it.hidden && it.source in sharedSkillSources }
-        .map { it.name }.filter { '\uFFFD' !in it && !it.startsWith("market:") && validPersonalBotSkill(it) }
+        .map { it.name }.filter { '\uFFFD' !in it && !it.startsWith("market:") && !it.startsWith("private:") && validPersonalBotSkill(it) }
         .distinct().sorted().toList()
 
 internal class PersonalBotSkillChoices(available: List<String>, previous: List<String>, selected: List<String>?) {

@@ -10,7 +10,11 @@ On iPhone or Android, open Bots → This device → New Bot. Give it a name, des
 
 You can also enter /create-bot in Chat or Code and describe the assistant you want. On Desktop or mobile, choose Review and create Bot on the proposal. Check its name, description and persona, then choose the model and permissions yourself. Saving the form creates the Bot.
 
-To control which skills the Bot can invoke automatically, allow all available skills or select specific ones. Leave the selection empty to disable automatic calls. You can still use slash commands yourself.
+You can select which skills the Bot can invoke automatically. Leave the selection empty to disable automatic calls. You can still use slash commands yourself.
+
+In the Bot editor, open Private skills. Write a prompt, copy one from your local skills or choose a SKILL.md file. Only the text is copied. Review it before saving the Bot. Use /private:name to run it manually. For automatic use, select the exact private command under Skills. Editing a skill clears its approval.
+
+Open Auto-memory files on the Bot to review, edit or delete Markdown notes in its default project memory folder. If a note changed while open, reopen it before saving. Check the links in MEMORY.md after deleting a note. You can still edit long-term memory separately in the Bot editor.
 
 Each Bot on this device has its own Code project. Open the Bot to start or resume a conversation. Choose Scheduled Tasks to review and edit this Bot’s tasks, or create a new one. Changes take effect when the engine starts again. Deleting the Bot removes its profile and saved instructions. The project, files and past conversations stay in Code. Check Scheduled Tasks separately for any tasks you want to stop.
 
@@ -63,7 +67,11 @@ To update an installed Bot, choose Check for updates on its details page. Review
 
 ## Let Bots ask each other
 
-On a phone, open a local Bot and choose Delegate to another Bot. Select a second local Bot and review the task and both models. The receiving Bot answers first and the requesting Bot summarizes the result. You can cancel either step. If the summary fails, retry just that step. Confirm each follow-up to include earlier questions and replies from this task. Summaries stay private. Closing the panel clears this temporary history.
+On a phone, open a local Bot and choose Delegate to another Bot. Select a second local Bot and review the task and both models. The receiving Bot answers first and the requesting Bot summarizes the result. You can cancel either step. If the summary fails, retry just that step. Confirm each follow-up to include earlier questions and replies from this task. Summaries stay private.
+
+In the receiving Bot editor, choose Accept requests from to allow specific local Bots. An empty selection declines all requests. On the requesting Bot, enter the task and choose Suggest a Bot to match names and descriptions locally. Review the suggested recipient before confirming.
+
+Save questions, replies and summaries on this device to continue later. Open Saved delegations to read or delete a record. You can resume if both Bot versions and access still match. New turns require another save. Closing the panel clears unsaved turns.
 
 For team delegation, put both Bots in the same conversation. Publish the outgoing list and daily limit on the requesting Bot and allow that Bot on the receiving side. The requester must have access to both. A phone host can ask for a direct reply in the conversation or wait for a result before answering. Republish older hosts to enable waiting.
 

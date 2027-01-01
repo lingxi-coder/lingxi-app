@@ -69,6 +69,7 @@ struct Instructions {
     relative: PathBuf,
     sha256: String,
     automatic: bool,
+    private_name: Option<String>,
 }
 
 impl Instructions {
@@ -79,8 +80,32 @@ impl Instructions {
                 "Installed Bot skill unavailable or modified",
             )
         };
-        let body = rooted_fs::read_to_string_limited(&self.root, &self.relative, 1024 * 1024)
-            .map_err(|_| damaged())?;
+        let body = if let Some(name) = &self.private_name {
+            // Edits are committed with the profile. An already open engine
+            // must not keep invoking a deleted, replaced or revoked skill.
+            let raw =
+                rooted_fs::read_to_string_limited(&self.root, &self.relative, 2 * 1024 * 1024)
+                    .map_err(|_| damaged())?;
+            let project: serde_json::Value = serde_json::from_str(&raw).map_err(|_| damaged())?;
+            let profile = &project["personalBot"];
+            let command = format!("private:{name}");
+            if self.automatic
+                && !profile["skillNames"]
+                    .as_array()
+                    .is_some_and(|v| v.iter().any(|n| n == &command))
+            {
+                return Err(damaged());
+            }
+            profile["privateSkills"]
+                .as_array()
+                .and_then(|items| items.iter().find(|row| row["name"] == *name))
+                .and_then(|row| row["text"].as_str())
+                .ok_or_else(damaged)?
+                .to_owned()
+        } else {
+            rooted_fs::read_to_string_limited(&self.root, &self.relative, 1024 * 1024)
+                .map_err(|_| damaged())?
+        };
         if body.trim_start_matches('\u{feff}').trim().is_empty()
             || body.contains('\0')
             || format!("{:x}", Sha256::digest(body.as_bytes())) != self.sha256
@@ -109,7 +134,16 @@ impl BundledPromptFn for Instructions {
     fn activation_definition_digest(&self) -> Option<[u8; 32]> {
         // Catalog and restore operations must not expand the template.
         Some(lingxi_core::host::invoked_skills::definition_digest(
-            &format!("market-skill:{}", self.sha256).into(),
+            &format!(
+                "{}-skill:{}",
+                if self.private_name.is_some() {
+                    "private"
+                } else {
+                    "market"
+                },
+                self.sha256
+            )
+            .into(),
         ))
     }
 
@@ -153,13 +187,7 @@ impl Skill {
         automatic: bool,
     ) -> Result<SlashCommand, MobileEngineError> {
         let name = &self.name;
-        if !(1..=64).contains(&name.len())
-            || name.contains("..")
-            || !valid_digest(&self.sha256)
-            || !name.bytes().enumerate().all(|(i, b)| {
-                b.is_ascii_alphanumeric() || (i > 0 && matches!(b, b'-' | b'_' | b'.'))
-            })
-        {
+        if !super::library::skill_name(name) || !valid_digest(&self.sha256) {
             return Err(invalid());
         }
         let instructions = Instructions {
@@ -170,11 +198,22 @@ impl Skill {
                 .join("SKILL.md"),
             sha256: self.sha256,
             automatic,
+            private_name: None,
         };
         // Only a model-visible skill needs its description at boot. Verify it
         // before using even a single line, and drop the body before the next.
-        let (summary, content_length) = if automatic {
-            let body = instructions.read().map_err(|_| invalid())?;
+        let body = automatic
+            .then(|| instructions.read())
+            .transpose()
+            .map_err(|_| invalid())?;
+        Ok(instructions.command(name, body.as_deref()))
+    }
+}
+
+impl Instructions {
+    fn command(self, name: &str, approved: Option<&str>) -> SlashCommand {
+        let private = self.private_name.is_some();
+        let (summary, content_length) = if let Some(body) = approved {
             let summary = body
                 .trim_start_matches('\u{feff}')
                 .lines()
@@ -189,24 +228,24 @@ impl Skill {
                 .collect::<String>();
             (summary, Some(body.len()))
         } else {
-            (name.clone(), None)
+            (name.to_owned(), None)
         };
-        Ok(SlashCommand {
-            name: format!("market:{name}").into(),
+        SlashCommand {
+            name: format!("{}:{name}", if private { "private" } else { "market" }).into(),
             description: summary.into(),
             has_user_specified_description: true,
             source: CommandSource::Settings(SettingsScope::Project),
             native_source: Some("projectSettings".into()),
-            loaded_from: Some("botMarket".into()),
+            loaded_from: Some(if private { "botPrivate" } else { "botMarket" }.into()),
             user_invocable: Some(true),
             native_type: Some(NativeCommandType::Prompt),
             content_length,
             kind: SlashCommandKind::Bundled {
                 frontmatter: Default::default(),
-                prompt_fn: Some(Arc::new(instructions)),
+                prompt_fn: Some(Arc::new(self)),
             },
             ..Default::default()
-        })
+        }
     }
 }
 
@@ -283,6 +322,70 @@ impl Installation {
         Ok(output)
     }
 
+    /// A private prompt belongs to the same atomic manifest as its grants.
+    /// Following Code defaults (no allowlist) never opts a private skill in.
+    pub(super) fn add_private(
+        &mut self,
+        projects: &Path,
+        id: &str,
+        profile: &serde_json::Value,
+        allowed: Option<&[String]>,
+    ) -> Result<(), MobileEngineError> {
+        let mut names = HashSet::new();
+        let mut total = 0;
+        if let Some(value) = profile.get("privateSkills") {
+            let items = value
+                .as_array()
+                .filter(|items| items.len() <= 64)
+                .ok_or_else(invalid)?;
+            for row in items {
+                let name = row["name"].as_str().ok_or_else(invalid)?;
+                let text = row["text"].as_str().ok_or_else(invalid)?;
+                total += text.len();
+                if !super::library::skill_name(name)
+                    || !names.insert(name.to_ascii_lowercase())
+                    || text.trim_start_matches('\u{feff}').trim().is_empty()
+                    || text.len() > 128 * 1024
+                    || total > 256 * 1024
+                    || text
+                        .chars()
+                        .any(|c| c < ' ' && !matches!(c, '\t' | '\n' | '\r'))
+                {
+                    return Err(invalid());
+                }
+                let key = format!("private:{name}");
+                let automatic = profile.get("skillNames").is_some()
+                    && allowed.is_some_and(|grants| grants.contains(&key));
+                let instructions = Instructions {
+                    root: projects.to_owned(),
+                    relative: Path::new(id).join("project.json"),
+                    private_name: Some(name.to_owned()),
+                    sha256: format!("{:x}", Sha256::digest(text.as_bytes())),
+                    automatic,
+                };
+                if automatic {
+                    self.automatic.insert(key);
+                }
+                self.commands
+                    .push(instructions.command(name, automatic.then_some(text)));
+            }
+        }
+        if profile["skillNames"].as_array().is_some_and(|list| {
+            list.iter()
+                .filter_map(|v| v.as_str())
+                .filter(|n| n.starts_with("private:"))
+                .any(|n| {
+                    !self
+                        .commands
+                        .iter()
+                        .any(|c| c.name.string_at("") == Some(n))
+                })
+        }) {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+
     pub(super) fn has_skills(&self) -> bool {
         !self.commands.is_empty()
     }
@@ -305,10 +408,16 @@ impl Installation {
             let Some(name) = command.name.string_at("") else {
                 return false;
             };
-            if command.loaded_from.as_deref() == Some("botMarket") {
+            if matches!(
+                command.loaded_from.as_deref(),
+                Some("botMarket" | "botPrivate")
+            ) {
                 automatic.contains(name)
             } else {
-                !name.starts_with("market:") && !name.contains(":market:")
+                !name.starts_with("market:")
+                    && !name.contains(":market:")
+                    && !name.starts_with("private:")
+                    && !name.contains(":private:")
             }
         });
         for skill in &self.commands {

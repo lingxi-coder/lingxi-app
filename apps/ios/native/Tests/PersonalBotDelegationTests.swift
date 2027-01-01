@@ -13,6 +13,44 @@ final class PersonalBotDelegationTests: XCTestCase {
         return record
     }
 
+    func testLocalRecommendationAndReceivingPolicy() throws {
+        let source = participant("source")
+        var peer = participant("helper")
+        peer.personalBot?.description = "审查财务报表"
+        let other = participant("third")
+        XCTAssertEqual(PersonalBotDelegation.recommend(sourceID: source.id, task: "分析报表", records: [peer, other]), peer.id)
+        XCTAssertNil(PersonalBotDelegation.recommend(sourceID: source.id, task: "unrelated", records: [peer, other]))
+        let request = try PersonalBotDelegation(source: source, target: peer, task: "task")
+        peer.personalBot?.delegationSources = []
+        XCTAssertNil(PersonalBotDelegation.recommend(sourceID: source.id, task: "报表", records: [peer]))
+        XCTAssertThrowsError(try request.check([source, peer]))
+        XCTAssertThrowsError(try PersonalBotDelegation(source: source, target: peer, task: "task"))
+    }
+
+    func testResumeSanitizedArchiveWithoutForwardingLocalSummary() async throws {
+        let source = participant("source", role: "private role")
+        var peer = participant("helper")
+        let next = try PersonalBotDelegation(source: source, target: peer, task: "first")
+            .followUp("more", reply: "answer", summary: "local only")
+        let raw = try BotDelegationArchive(next, reply: "details", summary: nil).encode()
+        XCTAssertFalse(raw.contains("private role"))
+        XCTAssertFalse(raw.contains("private memory"))
+        let saved = try JSONDecoder().decode(BotDelegationArchive.self, from: Data(raw.utf8))
+        let restored = try saved.resume(sourceID: source.id, records: [source, peer])
+        XCTAssertEqual(restored.history.first?.summary, "local only")
+        var calls = 0
+        _ = try await restored.summarize("details", current: { [source, peer] }) { model, _, prompt in
+            XCTAssertEqual(model, "provider/source")
+            XCTAssertFalse(prompt.contains("local only"))
+            calls += 1
+            return "ok"
+        }
+        XCTAssertEqual(calls, 1)
+        peer.personalBot?.revision += 1
+        XCTAssertThrowsError(try saved.resume(sourceID: source.id, records: [source, peer]))
+        XCTAssertThrowsError(try saved.resume(sourceID: peer.id, records: [source, peer]))
+    }
+
     func testExactlyTwoModelOnlyCallsWithSeparateRolesAndQuotedResult() async throws {
         let source = participant("source", role: "source role")
         let target = participant("target", role: "target role")

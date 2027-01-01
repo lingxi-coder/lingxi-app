@@ -971,9 +971,16 @@ internal class ProjectRepository(
                 .put("permissionMode", bot.permissionMode)
                 .put("revision", bot.revision)
                 .put("skillNames", bot.skillNames?.let { JSONArray(it) })
+                .put("privateSkills", bot.privateSkills.takeIf { it.isNotEmpty() }?.let { skills ->
+                    JSONArray(skills.map { JSONObject().put("name", it.name).put("text", it.text) })
+                })
+                .put("delegationSources", bot.delegationSources?.let { JSONArray(it) })
                 .put("market", bot.market?.encode())
         })
-        .toString(2)
+        .toString(2).also { manifest ->
+            // The shared mobile host reads a bounded project.json on each launch.
+            require(value.personalBot == null || manifest.toByteArray().size <= 2 * 1024 * 1024)
+        }
 
     private fun decodePersonalBot(json: JSONObject): PersonalBotProfile {
         val revision = json.get("revision")
@@ -989,6 +996,17 @@ internal class ProjectRepository(
             skillNames = if (json.has("skillNames")) json.getJSONArray("skillNames").let { names ->
                 require(names.length() <= MAX_PERSONAL_BOT_SKILLS)
                 List(names.length()) { names.get(it) as String }
+            } else null,
+            privateSkills = if (json.has("privateSkills")) json.getJSONArray("privateSkills").let { entries ->
+                require(entries.length() <= 64)
+                List(entries.length()) { index ->
+                    val entry = entries.getJSONObject(index)
+                    BotPrivateSkill(entry.get("name") as String, entry.get("text") as String)
+                }
+            } else emptyList(),
+            delegationSources = if (json.has("delegationSources")) json.getJSONArray("delegationSources").let { ids ->
+                require(ids.length() <= 128)
+                List(ids.length()) { ids.get(it) as String }
             } else null,
             market = if (json.has("market")) PersonalBotMarketSource.decode(json.getJSONObject("market")) else null,
         )

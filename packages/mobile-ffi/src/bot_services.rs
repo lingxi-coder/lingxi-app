@@ -116,7 +116,11 @@ pub fn team_bot_reply_wav(pcm: Vec<u8>, sample_rate: u32) -> Result<Vec<u8>, Mob
     const HZ: usize = 16000;
     let hz = sample_rate as usize;
     let samples = pcm.len() / 2;
-    if !(8000..=48000).contains(&hz) || pcm.len() % 2 != 0 || samples == 0 || samples > hz * 60 {
+    if !(8000..=48000).contains(&hz)
+        || !pcm.len().is_multiple_of(2)
+        || samples == 0
+        || samples > hz * 60
+    {
         return Err(unavailable());
     }
     let n = (samples * HZ / hz).max(1);

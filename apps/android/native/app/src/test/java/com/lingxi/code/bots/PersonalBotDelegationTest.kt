@@ -12,6 +12,8 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.yield
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
@@ -28,6 +30,99 @@ class PersonalBotDelegationTest {
     private val source = requireNotNull(LocalDelegate.from(first.record))
     private val target = requireNotNull(LocalDelegate.from(second.record))
     private val request = LocalDelegation(source, target, "Summarize this week's work.")
+
+    @Test fun botRequestCardsAreBoundedScopedAndDoNotCreateGrants() {
+        val read = requireNotNull(BotSuggestion.parse("read\r\nNotes\r\nReview notes"))
+        val write = read.copy(action = "write")
+        assertEquals("Notes", read.label)
+        for (invalid in listOf("write\n../outside\nread", "read\ncontent://tree\nreason", "write\nNotes\n",
+            "read\nNotes\n" + "a".repeat(301), "read\nNotes\nx\u0000", "run\nDocs\nopen")) {
+            assertNull(BotSuggestion.parse(invalid))
+        }
+        assertTrue(BotSuggestion.parse("delegate\nHelper\none\ntwo")!!.delegate)
+        var now = 1L
+        val inbox = BotRequestInbox { now }
+        assertTrue(inbox.offer("a", 1, read))
+        assertTrue(inbox.offer("a", 1, read))
+        assertTrue(inbox.list("b", 1).isEmpty())
+        assertTrue(inbox.list("a", 2).isEmpty())
+        val pending = inbox.list("a", 1).single()
+        assertTrue(inbox.resolve(pending, deny = true))
+        assertFalse(inbox.resolve(pending))
+        assertFalse(inbox.offer("a", 1, read.copy(text = "again")))
+        assertFalse(inbox.offer("a", 1, write.copy(label = "notes")))
+        now += 600_000
+        assertTrue(inbox.offer("a", 1, read))
+        repeat(7) { assertTrue(inbox.offer("a", 1, write.copy(label = "docs$it"))) }
+        assertFalse(inbox.offer("a", 1, write))
+        val old = inbox.list("a", 1).first()
+        now += 86_400_000
+        assertFalse(inbox.resolve(old))
+        assertTrue(inbox.list("a", 1).isEmpty())
+    }
+
+    @Test fun delegatedTaskRunsOnceAndOnlySenderCanOpenSummary() = runTest {
+        val board = BotTaskBoard()
+        val calls = mutableListOf<String>()
+        val id = board.start(this, "uid", request, listOf(BotTaskBoard.File("note", 12)),
+            { true }, { "evidence" }) { _, _, input ->
+            calls.add(input)
+            if (calls.size == 1) "answer" else "private summary"
+        }
+        assertNotNull(id)
+        assertNull(board.start(this, "uid", request, emptyList(), { true }, { null }) { _, _, _ -> "duplicate" })
+        yield()
+        val row = board.rows.value.single()
+        assertEquals(BotTaskBoard.Phase.DONE, row.phase)
+        assertTrue(row.visible("uid", source.id, state))
+        assertTrue(row.visible("uid", target.id, state))
+        assertFalse(row.visible("other", source.id, state))
+        assertFalse(row.visible("uid", "other", state))
+        assertFalse(row.visible("uid", source.id, state.copy(projects = listOf(first, snapshot(target.id, 2)))))
+        assertEquals("private summary", row.privateSummary(source.id))
+        assertNull(row.privateSummary(target.id))
+        assertEquals("evidence", calls.first())
+        assertFalse(calls.last().contains("evidence"))
+        assertEquals(2, calls.size)
+        board.discard(row.id)
+        assertTrue(board.rows.value.isEmpty())
+    }
+
+    @Test fun cancellationAndTimeoutCannotPublishLateAnswersOrRepeatCharges() = runTest {
+        val board = BotTaskBoard(50)
+        var calls = 0
+        fun launchOne() = board.start(this, "uid", request, emptyList(), { true }, { null }) { _, _, _ ->
+            calls++
+            if (calls == 1) "answer" else awaitCancellation()
+        }!!
+        val id = launchOne()
+        yield()
+        assertEquals(BotTaskBoard.Phase.SUMMARIZING, board.rows.value.first().phase)
+        board.cancel(id)
+        yield()
+        assertEquals(BotTaskBoard.Phase.STOPPED, board.rows.value.first().phase)
+        assertEquals("answer", board.rows.value.first().reply)
+        launchOne()
+        kotlinx.coroutines.delay(51)
+        assertEquals(BotTaskBoard.Phase.EXPIRED, board.rows.value.first().phase)
+        board.reconcile("other", state, true)
+        assertTrue(board.rows.value.isEmpty())
+        assertEquals(3, calls)
+    }
+
+    @Test fun taskStopsOnRevocationAndIsNotStartedWithoutPermission() = runTest {
+        val board = BotTaskBoard()
+        var allowed = false
+        fun submit() = board.start(this, "uid", request, emptyList(), { allowed }, { null }) { _, _, _ ->
+            allowed = false
+            "late"
+        }
+        assertNull(submit())
+        allowed = true
+        assertNotNull(submit())
+        yield()
+        assertTrue(board.rows.value.isEmpty())
+    }
 
     @Test fun routingUsesDescriptionsAndRespectsExplicitDenials() {
         val peer = second.record.copy(personalBot = second.record.personalBot!!.copy(description = "审查财务报表"))

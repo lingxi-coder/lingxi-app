@@ -1027,6 +1027,7 @@ internal fun RootScreen(
     }
     val currentEngineSource by key(chatViewModel) { chatViewModel.engineSource.collectAsStateWithLifecycle() }
     val botHostEngine = currentEngineSource as? EngineConversationSource
+    if (viewModel == null) com.lingxi.code.bots.ObserveBotTasks(projectState, appInForeground && botHostEngine != null)
     com.lingxi.code.bots.PersonalTeamBotHost(
         projectStore, resolvedSettingsStore.providerAccounts.state,
         if (botHostEngine != null && scopeStateValid == true && !projectState.storageUnavailable) botHostEngine::runHostedBot else null,
@@ -3459,7 +3460,15 @@ internal fun RootScreen(
     }
 
     Box(modifier = modifier.fillMaxSize()) {
-        com.lingxi.code.tabs.SessionHostLayer(active = tabState.conversationVisible) {
+        val botOwner = (sourceScope as? ConversationScope.Project)?.projectId?.takeIf {
+            viewModel == null && botHostEngine != null && workspaceStorageHealthy &&
+                state.sessionReady && !state.sessionTransitioning && activeSessionMode == SessionMode.Code
+        }
+        com.lingxi.code.bots.BotChatHost(
+            active = tabState.conversationVisible,
+            record = botOwner?.let { id -> projectState.projects.singleOrNull { it.record.id == id }?.record },
+            shell = tabState, store = projectStore,
+        ) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()

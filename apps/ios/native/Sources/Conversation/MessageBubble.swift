@@ -572,6 +572,7 @@ enum MDBlock: Equatable {
     /// A fenced code block (``` … ```), `lang` is the optional info string.
     case code(String, lang: String?)
     case botProposal(PersonalBotProposal, source: String)
+    case botRequest(BotSuggestion, source: String)
     /// A complete Mermaid fence. Incomplete streaming fences remain code.
     case mermaid(String)
     /// A run of ordinary text lines (paragraphs + list items).
@@ -609,6 +610,7 @@ enum MDTableAlignment: Equatable {
 /// `Equatable` on its block value so a streaming message only pays for the
 /// block that changed — see `AIText.body`.
 private struct MDBlockView: View, Equatable {
+    @Environment(\.botSuggestionReview) private var botSuggestionReview
     @Environment(\.reviewPersonalBot) private var reviewPersonalBot
     @Environment(\.theme) private var t
     @Environment(\.messageBodySize) private var bodySize
@@ -623,6 +625,12 @@ private struct MDBlockView: View, Equatable {
         switch block {
         case let .code(code, language):
             codeBlock(code, language: language)
+        case let .botRequest(proposal, source):
+            if let botSuggestionReview {
+                BotSuggestionCard(suggestion: proposal, review: botSuggestionReview)
+            } else {
+                codeBlock(source, language: "lingxi-request")
+            }
         case let .botProposal(proposal, source):
             if let reviewPersonalBot {
                 VStack(alignment: .leading, spacing: 6) {
@@ -995,6 +1003,8 @@ struct AIText: View, Equatable {
                 let source = code.joined(separator: "\n")
                 if closed && lang.lowercased() == "mermaid" {
                     blocks.append(.mermaid(source))
+                } else if closed && botProposals && lang == "lingxi-request", let request = BotSuggestion.parse(source) {
+                    blocks.append(.botRequest(request, source: source))
                 } else if closed && botProposals && lang == "lingxi-bot", let proposal = PersonalBotProposal.parse(source) {
                     blocks.append(.botProposal(proposal, source: source))
                 } else {

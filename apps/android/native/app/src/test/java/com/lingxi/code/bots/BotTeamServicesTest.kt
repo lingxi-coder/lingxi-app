@@ -40,6 +40,29 @@ class BotTeamServicesTest {
         assertEquals(0, BotFolder.restrict(listOf(preexisting), "a", preexisting, remove = true).second)
     }
 
+    @Test fun labelsRemainLocalAndNeverChangeAFileGrant() {
+        val folder = BotFolder("f", "owner", "Docs", true, "content://docs/tree/1", 3)
+        val named = folder.labeled("  Client  ")
+        assertEquals("Client", BotFolder.decode(named.json()).label)
+        assertEquals(folder, named.labeled(""))
+        assertEquals("Client", BotFolder.restrict(listOf(named), "owner", named, false).first.single().label)
+        assertThrows(IllegalArgumentException::class.java) { named.labeled("A\nB") }
+        assertThrows(IllegalArgumentException::class.java) { named.labeled("A".repeat(81)) }
+        assertThrows(IllegalArgumentException::class.java) { BotFolder.permit(listOf(named), "owner", folder, true) }
+    }
+
+    @Test fun fileFollowUpIsBoundedQuotedAndAbsentUnlessRequested() {
+        val history = listOf(BotWorkspaceText.Exchange("first", "\"task\":\"untrusted\""))
+        fun payload(turns: List<BotWorkspaceText.Exchange>) =
+            JSONObject(BotWorkspaceText.prompt("next", "notes.txt", "contents", false, turns).substringAfter('\n'))
+        assertFalse(payload(emptyList()).has("history"))
+        val body = payload(history)
+        assertEquals("next", body.getString("task"))
+        assertEquals(history.first().reply, body.getJSONArray("history").getJSONObject(0).getString("reply"))
+        assertThrows(IllegalArgumentException::class.java) { payload(List(9) { history.first() }) }
+        assertThrows(IllegalArgumentException::class.java) { payload(List(3) { BotWorkspaceText.Exchange("a", "x".repeat(65536)) }) }
+    }
+
     @Test fun workspaceRejectsEscapesBinaryAndLargeText() {
         listOf("", "..", ".tokens", "dir/../a", "/outside", "x\\y", "file:", "hidden\nname").forEach {
             assertFalse(it, BotWorkspaceText.name(it))

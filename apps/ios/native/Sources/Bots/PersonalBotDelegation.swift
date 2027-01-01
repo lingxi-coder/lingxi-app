@@ -147,19 +147,30 @@ struct PersonalBotDelegation {
 
 struct PersonalBotDelegationAction: View {
     let bot: PersonalBotRow
-    @State private var presenting = false
+    private struct Review: Identifiable {
+        let id = UUID()
+        let proposal: BotSuggestion?
+    }
+    @State private var review: Review?
 
     var body: some View {
-        Button { presenting = true } label: {
+        BotTaskCenter(botID: bot.id)
+        BotPendingRequests(botID: bot.id) { review = Review(proposal: $0) }
+        Button { review = Review(proposal: nil) } label: {
             Label("local_bot_delegate_action", systemImage: "arrow.triangle.branch")
         }
         .accessibilityIdentifier("bots.local.delegate")
-        .sheet(isPresented: $presenting) { PersonalBotDelegationSheet(sourceID: bot.id) }
+        .sheet(item: $review) { item in
+            PersonalBotDelegationSheet(sourceID: bot.id, proposal: item.proposal)
+        }
     }
 }
 
-private struct PersonalBotDelegationSheet: View {
+struct PersonalBotDelegationSheet: View {
     let sourceID: String
+    let proposal: BotSuggestion?
+    var restored: BotTaskBoard.Row? = nil
+    @State private var initialized = false
     @Environment(ProjectStore.self) private var store
     @Environment(\.personalBotActions) private var actions
     @Environment(\.mainSectionIsActive) private var active
@@ -223,6 +234,22 @@ private struct PersonalBotDelegationSheet: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("common_close") { cancel(); dismiss() }
                 }
+            }
+        }
+        .onAppear {
+            guard !initialized else { return }
+            initialized = true
+            if let restored, restored.request.source.id == sourceID,
+               restored.visible(uid: ownerID ?? "", bot: sourceID, records: participants) {
+                reviewed = restored.request
+                reply = restored.reply
+                summary = restored.privateSummary(sourceID)
+            } else if let proposal {
+                task = proposal.text
+                let matches = participants.filter {
+                    $0.id != sourceID && $0.name == proposal.label && $0.personalBot?.permitsDelegation(from: sourceID) == true
+                }
+                if matches.count == 1 { targetID = matches[0].id }
             }
         }
         .onDisappear { cancel() }
@@ -362,6 +389,11 @@ private struct PersonalBotDelegationSheet: View {
                     Button("local_bot_delegate_confirm") { run(request) }
                         .disabled(selectingFiles)
                         .accessibilityIdentifier("bots.local.delegate.confirm")
+                    if delivered == nil {
+                        Button("bot_tasks_start") { sendToList(request) }
+                            .disabled(selectingFiles).accessibilityIdentifier("bots.tasks.start")
+                        Text("bot_tasks_hint").font(.footnote).foregroundStyle(.secondary)
+                    }
                 }
                 Button("remote_back", action: resetReview).disabled(selectingFiles)
             }
@@ -408,6 +440,25 @@ private struct PersonalBotDelegationSheet: View {
         guard active, ownerID == FirebaseAccount.shared.user?.uid,
               let fresh = try? store.projectsForOwnerAdmission() else { throw PersonalBotDelegation.Failure.changed }
         return fresh.map(\.record)
+    }
+
+    private func sendToList(_ request: PersonalBotDelegation) {
+        guard operation == nil, let turn = actions?.localBotTurn, let records = try? current(),
+              (try? request.check(records)) != nil else {
+            notice = String(localized: "local_bot_delegate_changed")
+            return
+        }
+        let files = attachments, account = ownerID, sender = library, projects = store
+        let target = PersonalBotLibrary(records.first { $0.id == request.target.id }, owner: account ?? "")
+        let id = BotTaskBoard.shared.start(owner: account ?? "", request: request,
+            files: files.map { .init(path: $0.path, size: $0.bytes.count) }, current: {
+                guard FirebaseAccount.shared.user?.uid == account else { throw PersonalBotDelegation.Failure.changed }
+                return try projects.projectsForOwnerAdmission().map(\.record)
+            }, prepare: {
+                guard !files.isEmpty else { return nil }
+                return try await sender.deliver(files, to: target, question: request.task)
+            }, turn: turn)
+        if id != nil { dismiss() } else { notice = String(localized: "bot_tasks_busy") }
     }
 
     private func run(_ request: PersonalBotDelegation, savedReply: String? = nil) {

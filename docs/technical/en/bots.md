@@ -22,6 +22,10 @@ On mobile, open Authorized folders in a saved Bot. Add a read-only or writable f
 
 Select a UTF-8 text file up to 64 KiB. Ask Bot sends its relative path and contents to the selected model. In a writable folder, preview the complete edit and confirm before writing to the original. If the file changes, reopen it and generate a new preview. Team members and other Bots do not receive the folder grant.
 
+Give the folder a label to distinguish directories with the same name. The label is private to this Bot. Search by filename or relative path, then choose Follow up on this file to include earlier questions and answers with your next request. Up to eight exchanges fit within the context limit. Clear the history or close the file to start fresh.
+
+In a local Bot chat, the Bot can suggest a folder or another Bot for a task. Choose Review in Bots on the card. You can decline, select an actual folder with the system picker or review a delegation before sending. A write request can be granted read-only access. Pending requests expire after 24 hours or an app restart. Declining blocks the same request for ten minutes.
+
 Open Auto-memory files on the Bot to review, edit or delete Markdown notes in its default project memory folder. If a note changed while open, reopen it before saving. Check the links in MEMORY.md after deleting a note. You can still edit long-term memory separately in the Bot editor.
 
 Each Bot on this device has its own Code project. Open the Bot to start or resume a conversation. Choose Scheduled Tasks to review and edit this Bot’s tasks, or create a new one. Changes take effect when the engine starts again. Deleting the Bot removes its profile and saved instructions. The project, files and past conversations stay in Code. Check Scheduled Tasks separately for any tasks you want to stop.
@@ -92,6 +96,10 @@ Before confirming a new task, attach files, select a folder on the device or sel
 After a reply, choose Return files to review a separate one-time write. Keep or remove reply.md and choose any other files from the receiving Bot’s workspace. Approving creates a new inbox folder in the requesting Bot’s workspace. No originals change and no model runs again.
 
 Save questions, replies and summaries on this device to continue later. Open Saved delegations to read or delete a record. You can resume if both Bot versions and access still match. New turns require another save. Closing the panel clears unsaved turns.
+
+Choose Confirm and run in task list to continue browsing Bots during a delegation. Open Delegated tasks on either Bot to see sent and received requests, attachments, progress and replies, or stop a running task. Only the sender can reopen the reply to retry a missing summary, return files or save the conversation.
+
+The task list holds the latest 32 entries in memory for this account. Keep the app in the foreground. Each task has five minutes and a Bot can participate in only one listed task at a time. A changed Bot or revoked access invalidates its entries. Canceling a task leaves any files already copied in place.
 
 For team delegation, put both Bots in the same conversation. Publish the outgoing list and daily limit on the requesting Bot and allow that Bot on the receiving side. The requester must have access to both. A phone host can ask for a direct reply in the conversation or wait for a result before answering. Republish older hosts to enable waiting.
 

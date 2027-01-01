@@ -59,6 +59,7 @@ struct BotsTab: View {
         }
         .onChange(of: tabs.botsRequest, initial: true) { _, _ in followPendingRequest() }
         .onChange(of: tabs.marketBotInstall) { _, _ in followPendingRequest() }
+        .onChange(of: tabs.botReviewID) { _, _ in followPendingRequest() }
         .onChange(of: tabs.personalBotProposal) { _, _ in followPendingRequest() }
         .onChange(of: showingRemote) { _, remote in
             if !remote { tabs.botsRequest = nil }
@@ -85,6 +86,11 @@ struct BotsTab: View {
             tabs.personalBotProposal = nil
             showingRemote = false
             editor = PersonalBotDraft(proposal: proposal)
+        } else if let id = tabs.botReviewID {
+            tabs.botReviewID = nil
+            showingRemote = false
+            search.text = ""
+            selectedID = id
         }
     }
 }

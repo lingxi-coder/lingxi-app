@@ -86,6 +86,14 @@ final class TabCoordinator {
     /// Set by deep links and push routes; `BotsTab` consumes it and sets it back to nil.
     var botsRequest: BotsRequest?
     var personalBotProposal: PersonalBotProposal?
+    var botReviewID: String?
+
+    func reviewBotRequest(_ id: String) {
+        guard selected.mode != nil else { return }
+        botsRequest = nil
+        botReviewID = id
+        select(.bots)
+    }
     var marketBotInstall: PersonalBotMarketInstall?
 
     func reviewMarketBot(_ install: PersonalBotMarketInstall) {

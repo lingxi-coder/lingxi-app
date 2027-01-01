@@ -60,6 +60,10 @@ private fun BotWorkspaceDialog(manager: BotWorkspace, bot: LocalDelegate?, close
     val scope = rememberCoroutineScope()
     var folders by remember { mutableStateOf(emptyList<BotFolder>()) }
     var folder by remember { mutableStateOf<BotFolder?>(null) }
+    var renaming by remember { mutableStateOf<BotFolder?>(null) }
+    var label by remember { mutableStateOf("") }
+    var search by remember { mutableStateOf("") }
+    var history by remember { mutableStateOf(emptyList<BotWorkspaceText.Exchange>()) }
     var files by remember { mutableStateOf(emptyList<String>()) }
     var path by remember { mutableStateOf<String?>(null) }
     var input by remember { mutableStateOf("") }
@@ -89,15 +93,15 @@ private fun BotWorkspaceDialog(manager: BotWorkspace, bot: LocalDelegate?, close
         error = false
         when {
             busy -> close()
-            path != null -> { path = null; input = ""; question = ""; answer = null; saved = false }
-            folder != null -> { folder = null; files = emptyList() }
+            path != null -> { path = null; input = ""; question = ""; answer = null; saved = false; history = emptyList() }
+            folder != null -> { folder = null; files = emptyList(); search = "" }
             else -> close()
         }
     }
     Dialog(onDismissRequest = ::back, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxSize()) {
             Column(Modifier.safeDrawingPadding()) {
-                PageTopBar(path ?: folder?.name ?: stringResource(R.string.bot_access_title), ::back) {}
+                PageTopBar(path ?: folder?.label ?: folder?.name ?: stringResource(R.string.bot_access_title), ::back) {}
                 if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
                 if (error) Text(stringResource(R.string.bot_access_error), Modifier.padding(16.dp), color = MaterialTheme.colorScheme.error)
                 val selected = folder
@@ -124,9 +128,17 @@ private fun BotWorkspaceDialog(manager: BotWorkspace, bot: LocalDelegate?, close
                                     files = manager.files(grant)
                                     folder = grant
                                 } }) {
-                                    Text(grant.name + " · " + stringResource(if (grant.writable) R.string.bot_access_rw else R.string.bot_access_ro))
+                                    Column {
+                                        Text(grant.label ?: grant.name, style = MaterialTheme.typography.titleMedium)
+                                        if (grant.label != null) Text(grant.name, style = MaterialTheme.typography.bodySmall)
+                                        Text(stringResource(if (grant.writable) R.string.bot_access_rw else R.string.bot_access_ro))
+                                    }
                                 }
                                 Column {
+                                    TextButton(enabled = !busy, onClick = {
+                                        label = grant.label.orEmpty()
+                                        renaming = grant
+                                    }) { Text(stringResource(R.string.bot_access_label)) }
                                     if (grant.writable) TextButton(enabled = !busy, onClick = { work {
                                         manager.restrict(grant, remove = false)
                                         folders = manager.list()
@@ -139,8 +151,13 @@ private fun BotWorkspaceDialog(manager: BotWorkspace, bot: LocalDelegate?, close
                             }
                         }
                     } else if (document == null) {
-                        if (files.isEmpty()) item { Text(stringResource(R.string.bot_transfer_empty)) }
-                        items(files) { name ->
+                        item {
+                            OutlinedTextField(search, { search = it }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+                                label = { Text(stringResource(R.string.bot_access_find)) })
+                        }
+                        val matches = files.filter { it.contains(search.trim(), ignoreCase = true) }
+                        if (matches.isEmpty()) item { Text(stringResource(R.string.bot_transfer_empty)) }
+                        items(matches) { name ->
                             TextButton(enabled = !busy, onClick = { work {
                                 input = manager.read(selected, name)
                                 path = name
@@ -148,6 +165,22 @@ private fun BotWorkspaceDialog(manager: BotWorkspace, bot: LocalDelegate?, close
                         }
                     } else {
                         item { SelectionContainer { Text(input) } }
+                        if (history.isNotEmpty()) {
+                            item {
+                                Text(stringResource(R.string.bot_access_history), style = MaterialTheme.typography.bodySmall)
+                                TextButton(enabled = !busy, onClick = { history = emptyList(); answer = null }) {
+                                    Text(stringResource(R.string.bot_access_clear))
+                                }
+                            }
+                            items(history) { previous ->
+                                SelectionContainer {
+                                    Column {
+                                        Text(previous.task, style = MaterialTheme.typography.titleSmall)
+                                        Text(previous.reply)
+                                    }
+                                }
+                            }
+                        }
                         item { Text(bot?.model?.takeIf(::qualifiedTeamModel) ?: stringResource(R.string.local_bot_invalid_model),
                             style = MaterialTheme.typography.bodySmall) }
                         item {
@@ -161,7 +194,7 @@ private fun BotWorkspaceDialog(manager: BotWorkspace, bot: LocalDelegate?, close
                                         onClick = { work {
                                             val agent = checkNotNull(bot)
                                             check(manager.read(selected, document) == input)
-                                            val prompt = BotWorkspaceText.prompt(question, document, input, change)
+                                            val prompt = BotWorkspaceText.prompt(question, document, input, change, history)
                                             val result = invoke(agent.model, agent.role, prompt)
                                             check(manager.read(selected, document) == input)
                                             require(result.isNotBlank() && BotWorkspaceText.text(result.toByteArray()) == result)
@@ -174,6 +207,16 @@ private fun BotWorkspaceDialog(manager: BotWorkspace, bot: LocalDelegate?, close
                         }
                         answer?.let { text ->
                             item { SelectionContainer { Text(text) } }
+                            item {
+                                TextButton(enabled = !busy && history.size < 8, onClick = {
+                                    val turns = history + BotWorkspaceText.Exchange(question, text)
+                                    if (runCatching { BotWorkspaceText.prompt("?", document, input, false, turns) }.isSuccess) {
+                                        history = turns
+                                        question = ""; answer = null; saved = false; error = false
+                                    } else error = true
+                                }) { Text(stringResource(R.string.bot_access_continue)) }
+                                if (history.size >= 8) Text(stringResource(R.string.local_bot_delegate_context_limit))
+                            }
                             if (edit && selected.writable) item {
                                 Button(enabled = !busy && !saved, onClick = { confirm = true }, modifier = Modifier.testTag("bots.workspace.write")) {
                                     Text(stringResource(if (saved) R.string.bot_access_saved else R.string.bot_access_apply))
@@ -184,6 +227,18 @@ private fun BotWorkspaceDialog(manager: BotWorkspace, bot: LocalDelegate?, close
                 }
             }
         }
+    }
+    renaming?.let { grant ->
+        AlertDialog(onDismissRequest = { renaming = null }, title = { Text(stringResource(R.string.bot_access_label)) },
+            text = {
+                OutlinedTextField(label, { label = it }, singleLine = true, label = { Text(grant.name) },
+                    supportingText = { Text(stringResource(R.string.bot_access_label_hint)) })
+            }, confirmButton = {
+                TextButton(enabled = !busy && runCatching { grant.labeled(label) }.isSuccess, onClick = {
+                    renaming = null
+                    work { manager.rename(grant, label); folders = manager.list() }
+                }) { Text(stringResource(R.string.common_save)) }
+            }, dismissButton = { TextButton(onClick = { renaming = null }) { Text(stringResource(R.string.common_cancel)) } })
     }
     if (confirm) AlertDialog(onDismissRequest = { confirm = false },
         title = { Text(stringResource(R.string.bot_access_apply)) }, text = { Text(path.orEmpty()) },

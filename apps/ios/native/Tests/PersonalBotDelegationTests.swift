@@ -13,6 +13,104 @@ final class PersonalBotDelegationTests: XCTestCase {
         return record
     }
 
+    func testReviewSuggestionsCannotAssignPermissionsOrSpecifyADevicePath() throws {
+        let read = try XCTUnwrap(BotSuggestion.parse("read\r\nNotes\r\nCompare versions"))
+        XCTAssertFalse(read.delegate)
+        for text in ["write\n../outside\nwhy", "read\ncontent://folder\nwhy", "read\nNotes\n", "run\nNotes\na",
+                     "write\nNotes\na\0", "write\nNotes\n" + String(repeating: "a", count: 301)] {
+            XCTAssertNil(BotSuggestion.parse(text))
+        }
+        XCTAssertEqual(BotSuggestion.parse("delegate\nEditor\nline 1\nline 2")?.text, "line 1\nline 2")
+        var now = Date(timeIntervalSince1970: 100)
+        let inbox = BotRequestInbox(clock: { now })
+        XCTAssertTrue(inbox.offer(read, owner: "one", revision: 1))
+        XCTAssertTrue(inbox.offer(read, owner: "one", revision: 1))
+        XCTAssertEqual(inbox.list("one", revision: 1).count, 1)
+        XCTAssertTrue(inbox.list("other", revision: 1).isEmpty)
+        XCTAssertTrue(inbox.list("one", revision: 2).isEmpty)
+        let pending = try XCTUnwrap(inbox.list("one", revision: 1).first)
+        XCTAssertTrue(inbox.resolve(pending, deny: true))
+        XCTAssertFalse(inbox.resolve(pending))
+        XCTAssertFalse(inbox.offer(read, owner: "one", revision: 1))
+        XCTAssertFalse(inbox.offer(.init(action: "write", label: "notes", text: "again"), owner: "one", revision: 1))
+        now.addTimeInterval(600)
+        for i in 0..<8 {
+            XCTAssertTrue(inbox.offer(.init(action: "write", label: "Docs\(i)", text: "reason"), owner: "one", revision: 1))
+        }
+        XCTAssertFalse(inbox.offer(read, owner: "one", revision: 1))
+        now.addTimeInterval(86400)
+        XCTAssertTrue(inbox.list("one", revision: 1).isEmpty)
+        XCTAssertTrue(inbox.offer(read, owner: "one", revision: 1))
+    }
+
+    func testTaskBoardRechecksAuthorityAndKeepsSummaryOnSender() async throws {
+        let source = participant("writer"), peer = participant("helper")
+        let request = try PersonalBotDelegation(source: source, target: peer, task: "review")
+        let board = BotTaskBoard()
+        var calls: [String] = []
+        let records = [source, peer]
+        func submit() -> UUID? {
+            board.start(owner: "a", request: request, files: [.init(path: "draft", size: 23)],
+                        current: { records }, prepare: { "evidence" }, turn: { _, _, prompt in
+                calls.append(prompt)
+                return calls.count == 1 ? "answer" : "private summary"
+            })
+        }
+        let id = try XCTUnwrap(submit())
+        XCTAssertNil(submit())
+        for _ in 0..<100 where board.rows.first?.active == true { await Task.yield() }
+        let row = try XCTUnwrap(board.rows.first)
+        XCTAssertEqual(row.phase, .completed)
+        XCTAssertEqual(row.privateSummary(source.id), "private summary")
+        XCTAssertNil(row.privateSummary(peer.id))
+        XCTAssertTrue(row.visible(uid: "a", bot: peer.id, records: records))
+        XCTAssertFalse(row.visible(uid: "a", bot: peer.id, records: [peer]))
+        XCTAssertFalse(row.visible(uid: "b", bot: source.id, records: records))
+        XCTAssertEqual(calls.count, 2)
+        XCTAssertEqual(calls.first, "evidence")
+        XCTAssertFalse(calls.last?.contains("evidence") == true)
+        board.discard(id)
+        XCTAssertTrue(board.rows.isEmpty)
+    }
+
+    func testStoppingTaskRetainsReceivedAnswerButPreventsLateSummary() async throws {
+        let source = participant("owner"), target = participant("peer")
+        let request = try PersonalBotDelegation(source: source, target: target, task: "read")
+        let board = BotTaskBoard()
+        let id = try XCTUnwrap(board.start(owner: "a", request: request, files: [], current: { [source, target] },
+                                           prepare: { nil }, turn: { model, _, _ in
+            if model == "provider/peer" { return "received" }
+            try? await Task.sleep(for: .seconds(20))
+            return "late"
+        }))
+        for _ in 0..<100 where board.rows.first?.reply == nil { await Task.yield() }
+        XCTAssertEqual(board.rows.first?.phase, .summarizing)
+        board.cancel(id)
+        await Task.yield()
+        XCTAssertEqual(board.rows.first?.phase, .stopped)
+        XCTAssertEqual(board.rows.first?.reply, "received")
+        XCTAssertNil(board.rows.first?.summary)
+        board.reconcile(uid: "another", foreground: true, records: [source,target])
+        XCTAssertTrue(board.rows.isEmpty)
+    }
+
+    func testExpiredTaskCannotStartSummary() async throws {
+        let source = participant("owner"), target = participant("peer")
+        let request = try PersonalBotDelegation(source: source, target: target, task: "read")
+        let board = BotTaskBoard(timeout: .milliseconds(2))
+        var count = 0
+        XCTAssertNotNil(board.start(owner: "a", request: request, files: [], current: { [source,target] },
+                                    prepare: { nil }, turn: { _, _, _ in
+            count += 1
+            try await Task.sleep(for: .seconds(20))
+            return "late"
+        }))
+        for _ in 0..<100 where board.rows.first?.active == true { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertEqual(board.rows.first?.phase, .expired)
+        XCTAssertLessThanOrEqual(count, 1)
+        XCTAssertNil(board.rows.first?.reply)
+    }
+
     func testLocalRecommendationAndReceivingPolicy() throws {
         let source = participant("source")
         var peer = participant("helper")

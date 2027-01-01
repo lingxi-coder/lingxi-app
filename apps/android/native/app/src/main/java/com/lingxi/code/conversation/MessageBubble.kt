@@ -421,6 +421,16 @@ fun AIText(
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         blocks.forEach { block ->
+            if (allowBotProposals && block is MdBlock.CodeBlock && block.closed && block.language == "lingxi-request") {
+                val review = com.lingxi.code.bots.LocalBotSuggestionReview.current
+                if (review != null && LocalBotProposalReview.current != null) {
+                    val proposal = remember(block.code) { com.lingxi.code.bots.BotSuggestion.parse(block.code) }
+                    if (proposal != null) {
+                        com.lingxi.code.bots.BotSuggestionCard(proposal, review)
+                        return@forEach
+                    }
+                }
+            }
             if (allowBotProposals && block is MdBlock.CodeBlock && block.closed && block.language == "lingxi-bot") {
                 val review = LocalBotProposalReview.current
                 val proposal = if (review != null) remember(block.code) { parseBotProposal(block.code) } else null

@@ -184,6 +184,16 @@ pub(crate) fn prepare(
         body.push_str("\n\n## Long-term memory\n");
         body.push_str(memory);
     }
+    if !cfg.scheduler_controller {
+        body.push_str(
+            "\n\n## Owner review on this device\n\
+             When the user needs another local Bot or a folder, you can propose one action in a fenced code block with language lingxi-request. \
+             Put read, write or delegate alone on line 1, a short folder label or receiving Bot name on line 2 (never a path or URL), \
+             then the folder reason (up to 300 characters) or the proposed delegation task on the remaining lines. \
+             Request read unless editing is needed. This only offers a review card. The owner must choose the actual folder or confirm the recipient and task. \
+             Never claim access or a completed action from a proposal. Folder access is used in Authorized folders, not by shell tools.",
+        );
+    }
     let mut market = match profile.get("market") {
         Some(package) => market::Installation::load(
             &projects,
@@ -611,6 +621,7 @@ mod tests {
                 && body.contains("Prefer short answers.")
         );
         assert!(!body.contains("permissionMode"));
+        assert!(body.contains("lingxi-request"));
         assert!(!provider
             .load_with_mode(&cfg.cwd, InstructionFilesMode::ManagedOnly)
             .await
@@ -647,15 +658,10 @@ mod tests {
         cfg.default_model = "task-selected".into();
         assert!(prepare(&mut cfg, Some(ID)).unwrap().is_none());
         assert_eq!(cfg.default_model, "task-selected");
-        assert!(cfg
-            .memory_provider
-            .unwrap()
-            .load(&cfg.cwd)
-            .await
-            .last()
-            .unwrap()
-            .body
-            .contains("Find contradictions."));
+        let instructions = cfg.memory_provider.unwrap().load(&cfg.cwd).await;
+        let body = &instructions.last().unwrap().body;
+        assert!(body.contains("Find contradictions."));
+        assert!(!body.contains("lingxi-request"));
     }
 
     #[test]

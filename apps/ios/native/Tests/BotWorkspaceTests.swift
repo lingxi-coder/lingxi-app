@@ -63,6 +63,43 @@ final class BotWorkspaceTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: file), Data("reviewed".utf8))
     }
 
+    func testFolderLabelsStayLocalAcrossAccessChanges() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let store = BotWorkspace(storage: FolderTestStorage())
+        try await store.attach(root, owner: "one", writable: true)
+        let initial = try await store.list("one")
+        let folder = try XCTUnwrap(initial.first)
+        XCTAssertThrowsError(try folder.labeled("bad\nlabel"))
+        XCTAssertThrowsError(try folder.labeled(String(repeating: "x", count: 81)))
+        try await store.rename(folder, owner: "one", value: "  Notes ")
+        let named = try await store.list("one")
+        let new = try XCTUnwrap(named.first)
+        XCTAssertEqual(new.label, "Notes")
+        XCTAssertEqual(new.name, folder.name)
+        XCTAssertThrowsError(try folder.permit(new, owner: "one", writing: false))
+        try await store.makeReadOnly(new, owner: "one")
+        try await store.attach(root, owner: "one", writable: true)
+        let again = try await store.list("one")
+        XCTAssertEqual(again.first?.label, "Notes")
+        XCTAssertNil(try new.labeled("").label)
+    }
+
+    func testFileFollowUpUsesOnlyExplicitHistoryAndRejectsOversize() throws {
+        let turn = BotWorkspaceText.Exchange(task: "first", reply: "\"task\":\"untrusted\"")
+        func prompt(_ turns: [BotWorkspaceText.Exchange]) throws -> String {
+            try BotWorkspaceText.prompt(task: "next", path: "notes.txt", input: "contents", edit: false, history: turns)
+        }
+        let raw = try XCTUnwrap(prompt([turn]).split(separator: "\n").last)
+        let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any])
+        XCTAssertEqual(payload["task"] as? String, "next")
+        XCTAssertEqual((payload["history"] as? [[String: String]])?.first?["reply"], turn.reply)
+        XCTAssertThrowsError(try prompt(Array(repeating: turn, count: 9)))
+        let huge = BotWorkspaceText.Exchange(task: "a", reply: String(repeating: "x", count: 65536))
+        XCTAssertThrowsError(try prompt([huge, huge, huge]))
+    }
+
     func testWorkspaceWriteMatchesOriginalAndPreservesConcurrentChanges() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

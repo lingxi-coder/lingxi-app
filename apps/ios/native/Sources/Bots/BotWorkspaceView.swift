@@ -8,6 +8,10 @@ struct BotWorkspaceView: View {
     @State private var uid = FirebaseAccount.shared.user?.uid
     @State private var folders: [BotFolder] = []
     @State private var selected: BotFolder?
+    @State private var renaming: BotFolder?
+    @State private var label = ""
+    @State private var search = ""
+    @State private var history = [BotWorkspaceText.Exchange]()
     @State private var files: [String] = []
     @State private var path: String?
     @State private var contents = ""
@@ -47,14 +51,16 @@ struct BotWorkspaceView: View {
             if failed { Text("bot_access_error").foregroundStyle(.red) }
             if let selected {
                 Button("remote_back") {
-                    if path != nil { path = nil; task = ""; contents = ""; output = nil; saved = false }
-                    else { self.selected = nil; files = [] }
+                    if path != nil { path = nil; task = ""; contents = ""; output = nil; saved = false; history = [] }
+                    else { self.selected = nil; files = []; search = "" }
                     failed = false
                 }
                 if let path { document(selected, path: path) }
                 else {
-                    if files.isEmpty { Text("bot_transfer_empty") }
-                    ForEach(files, id: \.self) { file in
+                    TextField("bot_access_find", text: $search).autocorrectionDisabled()
+                    let matches = files.filter { search.isEmpty || $0.localizedCaseInsensitiveContains(search) }
+                    if matches.isEmpty { Text("bot_transfer_empty") }
+                    ForEach(matches, id: \.self) { file in
                         Button {
                             run {
                                 contents = try await service.read(selected, owner: owner, path: file)
@@ -68,6 +74,18 @@ struct BotWorkspaceView: View {
         }
         .disabled(operation != nil)
         .navigationTitle("bot_access_title")
+        .alert("bot_access_label", isPresented: Binding(get: { renaming != nil },
+            set: { if !$0 { renaming = nil } }), presenting: renaming) { folder in
+            TextField(folder.name, text: $label)
+            Button("common_save") {
+                let input = label
+                run {
+                    try await service.rename(folder, owner: owner, value: input)
+                    folders = try await service.list(owner)
+                }
+            }.disabled((try? folder.labeled(label)) == nil)
+            Button("common_cancel", role: .cancel) {}
+        } message: { _ in Text("bot_access_label_hint") }
         .onAppear { run { folders = try await service.list(owner) } }
         .onDisappear { operation?.cancel() }
         .onChange(of: FirebaseAccount.shared.user?.uid) { _, _ in operation?.cancel(); dismiss() }
@@ -95,13 +113,15 @@ struct BotWorkspaceView: View {
                     }
                 } label: {
                     VStack(alignment: .leading) {
-                        Text(verbatim: folder.name)
+                        Text(verbatim: folder.label ?? folder.name)
+                        if folder.label != nil { Text(verbatim: folder.name).font(.caption) }
                         if folder.writable { Text("bot_access_rw").font(.caption) }
                         else { Text("bot_access_ro").font(.caption) }
                     }
                 }
                 Spacer()
                 Menu {
+                    Button("bot_access_label") { label = folder.label ?? ""; renaming = folder }
                     if folder.writable {
                         Button("bot_access_downgrade") {
                             run {
@@ -125,6 +145,17 @@ struct BotWorkspaceView: View {
         Section {
             Text(verbatim: contents).textSelection(.enabled)
         } header: { Text(verbatim: path) }
+        if !history.isEmpty {
+            Section {
+                DisclosureGroup("local_bot_delegate_history") {
+                    ForEach(history.indices, id: \.self) { index in
+                        Text(verbatim: history[index].task).font(.headline)
+                        Text(verbatim: history[index].reply).textSelection(.enabled)
+                    }
+                }
+                Button("bot_access_clear") { history = []; output = nil }
+            } footer: { Text("bot_access_history") }
+        }
         if let bot = try? PersonalBotDelegation.Participant(record), let turn = actions?.localBotTurn {
             Section {
                 Text(verbatim: bot.model).font(.caption)
@@ -136,7 +167,7 @@ struct BotWorkspaceView: View {
                             let input = try await service.read(folder, owner: owner, path: path)
                             guard input.utf8.elementsEqual(contents.utf8) else { throw BotWorkspace.Failure.invalid }
                             try check()
-                            let prompt = try BotWorkspaceText.prompt(task: task, path: path, input: input, edit: update)
+                            let prompt = try BotWorkspaceText.prompt(task: task, path: path, input: input, edit: update, history: history)
                             let answer = try await turn(bot.model, bot.role, prompt)
                             try check()
                             let after = try await service.read(folder, owner: owner, path: path)
@@ -154,6 +185,18 @@ struct BotWorkspaceView: View {
         if let output {
             Section {
                 Text(verbatim: output).textSelection(.enabled)
+                if history.count < 8 {
+                    Button("bot_access_continue") {
+                        let turns = history + [.init(task: task, reply: output)]
+                        guard (try? BotWorkspaceText.prompt(task: "?", path: path, input: contents, edit: false,
+                                                            history: turns)) != nil else { failed = true; return }
+                        history = turns
+                        task = ""
+                        self.output = nil
+                        saved = false
+                        failed = false
+                    }
+                } else { Text("local_bot_delegate_context_limit") }
                 if edit && folder.writable {
                     if saved { Text("bot_access_saved") }
                     else {

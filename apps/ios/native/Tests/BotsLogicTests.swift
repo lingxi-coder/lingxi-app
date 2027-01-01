@@ -135,6 +135,19 @@ final class BotsLogicTests: XCTestCase {
     }
 
     @MainActor
+    func testBotRequestIsOnlyProposedFromAClosedAssistantFence() throws {
+        let value = "write\nNotes\nRevise the summary"
+        let proposal = try XCTUnwrap(BotSuggestion.parse(value))
+        let open = "```lingxi-request\n" + value
+        let closed = open + "\n```"
+        let fallback = [MDBlock.code(value, lang: "lingxi-request")]
+        XCTAssertEqual(AIText.parseBlocks(closed), fallback)
+        XCTAssertEqual(AIText.parseBlocks(open, botProposals: true), fallback)
+        XCTAssertEqual(AIText.parseBlocks(closed, botProposals: true), [.botRequest(proposal, source: value)])
+        XCTAssertEqual(AIText.parseBlocks(closed.replacingOccurrences(of: "Notes", with: "/path"), botProposals: true),
+                       [.code("write\n/path\nRevise the summary", lang: "lingxi-request")])
+    }
+
     func testPersonalBotProposalRequiresOptInAndAClosedFence() throws {
         let json = #"{"schemaVersion":1,"name":"  Writer ","description":" Edit prose  ","persona":" Keep the voice.\n"}"#
         let proposal = try XCTUnwrap(PersonalBotProposal.parse(json))

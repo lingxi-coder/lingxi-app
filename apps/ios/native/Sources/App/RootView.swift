@@ -928,6 +928,7 @@ struct RootView: View {
         .environment(projectStore)
         .environmentObject(source.model)
         .environment(\.personalBotActions, personalBotActions)
+        .modifier(BotTaskLifetime(store: projectStore))
         .environment(teamsWorkspace)
         .environment(friendsWorkspace)
         .environment(inbox)
@@ -1995,6 +1996,9 @@ struct RootView: View {
                     inbox.dismissNotificationPreview()
                 }
             )
+            .environment(\.botSuggestionReview, botSuggestionRoute(owner?.scope.projectID, store: projectStore) { id in
+                navigation.tabs.reviewBotRequest(id)
+            })
             .environment(\.botVoice, owner?.scope.projectID.flatMap { id in
                 projectStore.projects.first { $0.id == id }?.record.personalBot?.voice
             })

@@ -20,6 +20,41 @@ class PersonalBotLibraryUiTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
     @After fun finish() = finishComposeFixture(compose.activity)
 
+    @Test fun folderSuggestionOnlyOpensOwnerReviewWhenTapped() {
+        val suggestion = BotSuggestion.parse("write\nTeam notes\nRevise the summary")!!
+        var offers = 0
+        compose.setContent { LingXiTheme { BotSuggestionCard(suggestion) { offers++; false } } }
+        compose.onNodeWithText("Team notes").assertExists()
+        assertEquals(0, offers)
+        compose.onNodeWithTag("bots.request.review").performClick()
+        compose.onNodeWithText(compose.activity.getString(com.lingxi.code.R.string.bot_request_unavailable)).assertExists()
+        assertEquals(1, offers)
+    }
+
+    @Test fun onlyClosedLocalAssistantRequestsOfferReview() {
+        val open = "```lingxi-request\nread\nNotes\nSummarize"
+        val markdown = mutableStateOf(open)
+        val allowed = mutableStateOf(true)
+        var reviewed: BotSuggestion? = null
+        compose.setContent {
+            LingXiTheme {
+                androidx.compose.runtime.CompositionLocalProvider(
+                    LocalBotProposalReview provides { _ -> },
+                    LocalBotSuggestionReview provides { reviewed = it; true },
+                ) {
+                    com.lingxi.code.conversation.AIText(markdown.value, allowBotProposals = allowed.value)
+                }
+            }
+        }
+        val card = compose.onNodeWithTag("bots.request.review")
+        card.assertDoesNotExist()
+        compose.runOnIdle { allowed.value = false; markdown.value = open + "\n```" }
+        card.assertDoesNotExist()
+        compose.runOnIdle { allowed.value = true }
+        card.assertExists().performClick()
+        compose.runOnIdle { assertEquals("Notes", reviewed?.label) }
+    }
+
     @Test fun decisionProviderSwitchClearsTheKeyAndChangesTheModel() {
         val team = com.lingxi.code.teams.TeamSummary("team", "Team", 2, "member", 7)
         compose.setContent {

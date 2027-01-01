@@ -21,6 +21,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewModelScope
 import com.google.firebase.auth.FirebaseAuth
 import com.lingxi.code.R
 import com.lingxi.code.components.LXIconName
@@ -167,7 +168,15 @@ internal fun PersonalBotDelegationAction(
     run: (suspend (String, String, String) -> String)?,
 ) {
     var open by remember(bot.record.id) { mutableStateOf(false) }
-    SettingsRow(stringResource(R.string.local_bot_delegate_action), icon = LXIconName.Branch, onTap = { open = true })
+    var proposal by remember(bot.record.id) { mutableStateOf<BotSuggestion?>(null) }
+    var reopened by remember(bot.record.id) { mutableStateOf<BotTaskBoard.Row?>(null) }
+    BotPendingRequests(bot.record, store) { reopened = null; proposal = it; open = true }
+    BotTaskCenter(bot.record.id, store) { proposal = null; reopened = it; open = true }
+    SettingsRow(stringResource(R.string.local_bot_delegate_action), icon = LXIconName.Branch, onTap = {
+        reopened = null
+        proposal = null
+        open = true
+    })
     if (!open) return
     val auth = remember { FirebaseAuth.getInstance() }
     val owner = remember { auth.currentUser }
@@ -186,14 +195,15 @@ internal fun PersonalBotDelegationAction(
     val scope = rememberCoroutineScope()
     val runner by rememberUpdatedState(run)
     // Only an explicit save archives a received answer. Never put a role, task or answer in the saved-instance bundle.
-    var selected by remember { mutableStateOf<String?>(null) }
-    var task by remember { mutableStateOf("") }
-    var review by remember { mutableStateOf<LocalDelegation?>(null) }
+    var selected by remember { mutableStateOf(others.singleOrNull { it.name == proposal?.label }?.id) }
+    var task by remember { mutableStateOf(proposal?.text.orEmpty()) }
+    val initial = reopened?.takeIf { it.visible(owner?.uid.orEmpty(), source.id, state) }
+    var review by remember { mutableStateOf(initial?.request) }
     var job by remember { mutableStateOf<Job?>(null) }
     var progress by remember { mutableStateOf<Int?>(null) }
     var problem by remember { mutableStateOf<Int?>(null) }
-    var reply by remember { mutableStateOf<String?>(null) }
-    var result by remember { mutableStateOf<String?>(null) }
+    var reply by remember { mutableStateOf(initial?.reply) }
+    var result by remember { mutableStateOf(initial?.privateSummary(source.id)) }
     val scroll = rememberScrollState()
     val active = review
     var choosingFiles by remember(active) { mutableStateOf(false) }
@@ -212,6 +222,19 @@ internal fun PersonalBotDelegationAction(
             reply = null
             result = null
         }
+    }
+    fun sendToList(request: LocalDelegation) {
+        val call = runner ?: return
+        val from = bot.record
+        val to = store.state.value.projects.singleOrNull { it.record.id == request.target.id }?.record ?: return
+        val files = attachments
+        val uid = owner?.uid.orEmpty()
+        val valid = { auth.currentUser === owner && request.current(store.state.value) }
+        val started = BotTaskBoard.shared.start(store.viewModelScope, uid, request,
+            files.map { BotTaskBoard.File(it.path, it.bytes.size) }, valid, prepare = {
+                if (files.isEmpty()) null else deliverAttachments(context, from, to, uid, files, request.task)
+            }, turn = call)
+        if (started != null) open = false else problem = R.string.bot_tasks_busy
     }
     fun begin(request: LocalDelegation, savedReply: String? = null) {
         if (progress != null || runner == null) return
@@ -335,6 +358,13 @@ internal fun PersonalBotDelegationAction(
                                 Button(onClick = { begin(active) }, enabled = run != null && !choosingFiles,
                                     modifier = Modifier.fillMaxWidth().testTag("bots.delegate.confirm")) {
                                     Text(stringResource(R.string.local_bot_delegate_confirm))
+                                }
+                                if (delivered == null) {
+                                    OutlinedButton(onClick = { sendToList(active) }, enabled = run != null && !choosingFiles,
+                                        modifier = Modifier.fillMaxWidth().testTag("bots.tasks.start")) {
+                                        Text(stringResource(R.string.bot_tasks_start))
+                                    }
+                                    Text(stringResource(R.string.bot_tasks_hint), style = MaterialTheme.typography.bodySmall)
                                 }
                             }
                             val received = reply

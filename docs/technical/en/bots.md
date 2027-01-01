@@ -12,9 +12,13 @@ You can also enter /create-bot in Chat or Code and describe the assistant you wa
 
 You can select which skills the Bot can invoke automatically. Leave the selection empty to disable automatic calls. You can still use slash commands yourself.
 
+On mobile, choose Selected skills only to search by name, source or description and filter the results. Choose Select matching shared skills to add available user, managed, bundled and plugin skills. Approve private and market skills individually. Clear matches removes only the selections in the current results. You can review missing skills without granting them again.
+
 On a saved Bot, open Private skills to import a complete folder from the local skill library or the file picker. Include SKILL.md at the root. Check the file list before confirming. The copy preserves nested resources and binary files, up to 512 files and 16 MiB. Canceling edits or removing the skill keeps its copy in bot-skills. Importing does not run scripts.
 
 You can also write a prompt or import just one Markdown file. Save the Bot and run /private:name. To allow automatic use, select the private command in the skill list. Review access again after changing instructions or replacing the folder.
+
+To rename a private skill, open it, change the command name and save the Bot. Its files stay in place. Select the new name again for automatic use. Existing memory files open in a read-only preview. Choose Edit memory to change the text. Search memory files by name or description.
 
 Open Bot voice to choose automatic read-aloud, text only or the app setting. You can preview a system voice, an installed offline model or a configured provider. Cloud speech sends spoken text to the provider and uses normal speed. Save the voice settings and then save the Bot. Other Bots keep their own settings.
 
@@ -28,9 +32,13 @@ Open the main file and choose Add reference file to compare it with up to seven 
 
 Open Resources and network in a personal Bot. In builds with Local Apps and dataset management, choose individual app versions and personal cloud datasets. An app update requires a new grant. Datasets start read-only. Enable writes or report review on an editable stored dataset, then confirm each action. Reviewing a report does not publish it. Remove old dataset grants before changing accounts.
 
+Open Bot resource access in the mobile Bots list to find saved grants by Bot name or resource ID. In builds that support these resources, you can also check the installed app version on its details page or the dataset you selected for sharing. Confirm the Bot and resource before revoking access. Making a dataset read-only also turns off report review for this Bot.
+
 The mobile network sandbox is on by default. Add an exact domain or a wildcard such as *.example.org. The wildcard excludes example.org itself. BotResources reads public HTTPS pages without following redirects. Shell, Git and general web tools are unavailable while the sandbox is on. Model connections, MCP servers and explicitly approved apps have their own network settings. Save the Bot and start a new chat to use the new policy.
 
 In Authorized folders, select a folder and choose Start a chat in this workspace. Review or change the draft before sending. This Code chat can list and read supported text files throughout that folder. The model receives the file names and content it reads. Check the original and proposed text before approving a write. If the file changes, read it again. Reopen the chat in Bot history to continue. Revoking or replacing the grant disconnects the folder from that chat.
+
+Bot history groups chats by workspace. Start another chat from a folder heading. A label change keeps the history together. Revoking or replacing a grant moves the affected chats to a separate group. A new grant for the same folder does not reconnect them.
 
 In a local Bot chat, the Bot can suggest a folder or another Bot for a task. Choose Review in Bots on the card. You can decline, select an actual folder with the system picker or review a delegation before sending. A write request can be granted read-only access. Pending requests expire after 24 hours or an app restart. Declining blocks the same request for ten minutes.
 

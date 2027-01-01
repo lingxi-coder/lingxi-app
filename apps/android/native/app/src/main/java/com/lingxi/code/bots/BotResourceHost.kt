@@ -18,6 +18,16 @@ import org.json.JSONObject
 
 /** No SAF URI goes into the engine, project, session transcript or navigation request. */
 internal data class BotChatFolder(val owner: String, val id: String) {
+    suspend fun isCurrent(context: Context, record: com.lingxi.code.project.ProjectRecord): Boolean {
+        return try {
+            val auth = FirebaseAuth.getInstance()
+            val account = auth.currentUser
+            if (record.personalBot == null || owner != BotFolder.owner(account?.uid, record.id, record.createdAtEpochMillis)) return false
+            BotWorkspace(context, owner) { auth.currentUser === account }.availableFolders().any { it.id == id }
+        } catch (cancel: CancellationException) { throw cancel }
+        catch (_: Exception) { false }
+    }
+
     fun bind(context: Context, session: String): Boolean {
         val key = key(owner, session) ?: return false
         val prefs = context.getSharedPreferences(STORE, Context.MODE_PRIVATE)

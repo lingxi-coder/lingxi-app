@@ -294,6 +294,7 @@ struct LocalAppDetailPage: View {
                     }
                 }
                 Section("settings_parity_permissions") {
+                    BotReachButton(target: .app(app.appId, app.currentRevision))
                     Text("local_app_grant_hint").font(.footnote)
                     Button("local_app_revoke_grant",role:.destructive) { operation("revoke") }
                     if let release = releases.first(where: { $0.revision == app.currentRevision }) {

@@ -233,6 +233,9 @@ private struct PersonalBotDirectory: View {
             .mainDrawerToolbar(.bots, titleDisplayMode: .inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
+                    if snapshot.ready && !store.loading { BotReachButton() }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
                     Button("local_bot_new", systemImage: "plus") { edit(nil) }
                         .disabled(!snapshot.ready || store.loading)
                         .accessibilityIdentifier("bots.local.new")
@@ -325,22 +328,19 @@ private struct PersonalBotDetail: View {
                     }
                 }
             }
-            Section("local_bot_chats") {
-                if bot.chats.isEmpty { Text("remote_bot_no_chats").foregroundStyle(.secondary) }
-                ForEach(bot.chats) { chat in
-                    Button { actions?.openChat(bot.project, chat) } label: {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(chat.title.isEmpty ? String(localized: "remote_untitled") : chat.title)
-                                .foregroundStyle(.primary).lineLimit(2)
-                            PersonalBotActivity(status: bot.statuses[chat.id] ?? .idle, date: chat.updatedAt)
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .contentShape(.rect)
+            BotChatHistory(record: bot.project.record, chats: bot.chats, newChat: actions?.workspaceChat) { chat in
+                Button { actions?.openChat(bot.project, chat) } label: {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(chat.title.isEmpty ? String(localized: "remote_untitled") : chat.title)
+                            .foregroundStyle(.primary).lineLimit(2)
+                        PersonalBotActivity(status: bot.statuses[chat.id] ?? .idle, date: chat.updatedAt)
                     }
-                    .buttonStyle(.plain)
-                    .disabled(actions == nil)
-                    .accessibilityIdentifier("bots.local.chat.\(chat.id)")
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(.rect)
                 }
+                .buttonStyle(.plain)
+                .disabled(actions == nil)
+                .accessibilityIdentifier("bots.local.chat.\(chat.id)")
             }
             Section {
                 if let errorMessage { Text(errorMessage).foregroundStyle(.red) }
@@ -691,9 +691,11 @@ private struct PersonalBotSkillList: View {
     @State private var previousSelection: [String] = []
     @State private var search = ""
 
+    @State private var filter: BotSkillFilter = .all
+
     var body: some View {
         let selected = selection ?? []
-        let visible = skills.matching(search)
+        let visible = skills.matching(search, filter: filter)
         List {
             Section {
                 if allowAll {
@@ -715,6 +717,7 @@ private struct PersonalBotSkillList: View {
             } footer: { Text("local_bot_skills_hint") }
 
             if selection != nil {
+                filters(selected: selected, visible: visible)
                 if !loaded && skills.names.isEmpty {
                     ProgressView()
                 } else if skills.names.isEmpty {
@@ -730,9 +733,7 @@ private struct PersonalBotSkillList: View {
                             HStack {
                                 VStack(alignment: .leading, spacing: 3) {
                                     Text(name)
-                                    if !skills.available.contains(name) {
-                                        Text("skills_unavailable").font(.caption).foregroundStyle(.secondary)
-                                    }
+                                    Text(skills.detail(name)).font(.caption).foregroundStyle(.secondary).lineLimit(3)
                                 }
                                 Spacer()
                                 if checked { Image(systemName: "checkmark").foregroundStyle(Color.accentColor) }
@@ -740,13 +741,37 @@ private struct PersonalBotSkillList: View {
                             .contentShape(.rect)
                         }
                         .buttonStyle(.plain)
+                        .accessibilityLabel(Text(verbatim: name))
+                        .accessibilityValue(Text(verbatim: skills.detail(name)))
                         .accessibilityAddTraits(checked ? .isSelected : [])
-                        .disabled(!checked && selected.count >= PersonalBotProfile.maxSkills)
+                        .disabled(!checked && (!skills.available.contains(name) || selected.count >= PersonalBotProfile.maxSkills))
                     }
                 }
             }
         }
         .navigationTitle("local_bot_skills")
         .searchable(text: $search)
+    }
+
+    private func filters(selected: [String], visible: [String]) -> some View {
+        let additions = skills.additions(visible)
+        let tooMany = additions.count + selected.count > PersonalBotProfile.maxSkills
+        let matches = Set(visible)
+        return Section {
+            Picker("local_bot_skills", selection: $filter) {
+                ForEach(BotSkillFilter.allCases, id: \.self) { Text($0.label).tag($0) }
+            }
+            .accessibilityIdentifier("bots.skill.filter")
+            HStack {
+                Button("bot_catalog_add") { selection = selected + additions }
+                    .disabled(additions.isEmpty || tooMany)
+                Spacer()
+                Button("bot_catalog_clear") { selection = selected.filter { !matches.contains($0) } }
+                    .disabled(matches.isDisjoint(with: selected))
+            }.buttonStyle(.borderless)
+        } footer: {
+            if tooMany { Text("bot_catalog_limit") }
+            Text("\(selected.count) / \(PersonalBotProfile.maxSkills)")
+        }
     }
 }

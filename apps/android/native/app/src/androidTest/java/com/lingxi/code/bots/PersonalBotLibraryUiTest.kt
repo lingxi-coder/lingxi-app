@@ -52,6 +52,33 @@ class PersonalBotLibraryUiTest {
         assertEquals(listOf(next), saved?.localApps)
     }
 
+    @Test fun bulkSkillApprovalHonorsTheSearchAndNeverAddsPrivateOrMarketCommands() {
+        val selection = mutableStateOf<List<String>?>(listOf("offline"))
+        val info = mapOf("lint" to BotSkillInfo("plugin", "Check grammar"),
+            "calc" to BotSkillInfo("bundled", "Calculate totals"))
+        compose.setContent {
+            LingXiTheme {
+                BotSkillPicker(info.keys.toList() + listOf("private:lint", "market:demo"), selection.value, info,
+                    explicit = true, onDismiss = {}, onChange = { selection.value = it })
+            }
+        }
+        fun label(id: Int) = compose.activity.getString(id)
+        val list = compose.onNodeWithTag("bots.personal.skillOptions")
+        val add = label(com.lingxi.code.R.string.bot_catalog_add)
+        val clear = label(com.lingxi.code.R.string.bot_catalog_clear)
+        val search = compose.onNode(hasSetTextAction())
+        search.performTextInput("grammar")
+        list.performScrollToNode(hasText(add))
+        compose.onNodeWithText(add).performClick()
+        compose.runOnIdle { assertEquals(listOf("offline", "lint"), selection.value) }
+        compose.onNodeWithText(clear).performClick()
+        compose.runOnIdle { assertEquals(listOf("offline"), selection.value) }
+        search.performTextClearance()
+        list.performScrollToNode(hasText(add))
+        compose.onNodeWithText(add).performClick()
+        compose.runOnIdle { assertEquals(listOf("offline", "calc", "lint"), selection.value) }
+    }
+
     @Test fun folderSuggestionOnlyOpensOwnerReviewWhenTapped() {
         val suggestion = BotSuggestion.parse("write\nTeam notes\nRevise the summary")!!
         var offers = 0
@@ -116,6 +143,20 @@ class PersonalBotLibraryUiTest {
         compose.onNodeWithTag("bots.voice.apply").performScrollTo().performClick()
         compose.waitForIdle()
         assertEquals(com.lingxi.code.project.BotVoice(reply = "voice", source = "system"), selected.value)
+    }
+
+    @Test fun renamingPrivateSkillKeepsBundleAndClearsAutomaticGrant() {
+        val old = BotPrivateSkill("notes", "Review", "c".repeat(64))
+        val state = mutableStateOf(PersonalBotProfile(privateSkills = listOf(old), skillNames = listOf(old.command, "safe")))
+        compose.setContent { LingXiTheme { BotContentDialog(null, state.value, {}) { state.value = it } } }
+        fun control(id: String) = compose.onNodeWithTag("bots.library.$id")
+        control("notes").performClick()
+        control("name").performTextReplacement("revised")
+        control("save").performScrollTo().performClick()
+        compose.runOnIdle {
+            assertEquals(listOf(old.copy(name = "revised")), state.value.privateSkills)
+            assertEquals(listOf("safe"), state.value.skillNames)
+        }
     }
 
     @Test fun newPrivateSkillIsManualAndRemovalNeedsConfirmation() {

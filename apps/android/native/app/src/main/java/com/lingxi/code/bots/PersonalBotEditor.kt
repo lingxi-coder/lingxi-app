@@ -1,5 +1,6 @@
 package com.lingxi.code.bots
 
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -37,6 +38,7 @@ internal fun PersonalBotEditor(
     onSave: () -> Unit,
     skills: List<String> = emptyList(),
     sources: List<Pair<String, String>> = emptyList(),
+    skillInfo: Map<String, BotSkillInfo> = emptyMap(),
 ) {
     val profile = draft.profile
     var choosingModel by remember { mutableStateOf(false) }
@@ -162,7 +164,7 @@ internal fun PersonalBotEditor(
         val availableSkills = remember(marketSkills, skills, profile.privateSkills) {
             profile.privateSkills.map { it.command } + marketSkills.map { it.command } + skills
         }
-        BotSkillPicker(availableSkills, profile.skillNames, explicit = marketSkills.isNotEmpty(),
+        BotSkillPicker(availableSkills, profile.skillNames, skillInfo, explicit = marketSkills.isNotEmpty(),
             onDismiss = { choosingSkills = false }) {
             onChange(draft.copy(profile = profile.copy(skillNames = it)))
         }
@@ -170,13 +172,28 @@ internal fun PersonalBotEditor(
 }
 
 @Composable
-private fun BotSkillPicker(available: List<String>, selected: List<String>?, explicit: Boolean,
+internal fun BotSkillPicker(available: List<String>, selected: List<String>?, info: Map<String, BotSkillInfo>, explicit: Boolean,
                            onDismiss: () -> Unit, onChange: (List<String>?) -> Unit) {
     var previous by remember { mutableStateOf(selected.orEmpty()) }
     var query by remember { mutableStateOf("") }
     // Switching the mode temporarily must not forget saved entries absent from the current catalog.
-    val catalog = remember(available, previous, selected) { PersonalBotSkillChoices(available, previous, selected) }
-    val choices = remember(catalog, query) { catalog.matching(query) }
+    var filter by remember { mutableStateOf("all") }
+    val labels = linkedMapOf(
+        "all" to stringResource(R.string.bot_tasks_all),
+        "selected" to stringResource(R.string.bot_catalog_selected),
+        "available" to stringResource(R.string.bot_catalog_available),
+        "missing" to stringResource(R.string.skills_unavailable),
+        "private" to stringResource(R.string.local_bot_private_skills),
+        "market" to stringResource(R.string.bot_catalog_market),
+        "user" to stringResource(R.string.skills_source_user),
+        "bundled" to stringResource(R.string.skills_source_bundled),
+        "managed" to stringResource(R.string.skills_source_managed),
+        "plugin" to stringResource(R.string.skills_source_plugin),
+    )
+    val catalog = remember(available, previous, selected, info) { PersonalBotSkillChoices(available, previous, selected, info) }
+    val choices = remember(catalog, query, filter, labels) { catalog.matching(query, filter, labels) }
+    val additions = remember(catalog, choices) { catalog.additions(choices) }
+    val visible = remember(choices) { choices.toSet() }
     ModelSelectionSheet(stringResource(R.string.local_bot_skills), onDismiss) {
         LazyColumn(Modifier.weight(1f).testTag("bots.personal.skillOptions")) {
             item {
@@ -198,15 +215,38 @@ private fun BotSkillPicker(available: List<String>, selected: List<String>?, exp
                         singleLine = true, modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp), colors = lingxiOutlinedColors(),
                         trailingIcon = { Text("${selected.size} / $MAX_PERSONAL_BOT_SKILLS", Modifier.padding(end = 12.dp)) })
                 }
+                item {
+                    Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        labels.forEach { (source, label) ->
+                            FilterChip(filter == source, { filter = source }, { Text(label) },
+                                modifier = Modifier.testTag("bots.skill.filter.$source"))
+                        }
+                    }
+                    val tooMany = additions.size + selected.size > MAX_PERSONAL_BOT_SKILLS
+                    Row(Modifier.padding(horizontal = 8.dp)) {
+                        TextButton({ onChange(selected + additions) }, enabled = additions.isNotEmpty() && !tooMany) {
+                            Text(stringResource(R.string.bot_catalog_add))
+                        }
+                        TextButton({ onChange(selected.filterNot { it in visible }) }, enabled = selected.any { it in visible }) {
+                            Text(stringResource(R.string.bot_catalog_clear))
+                        }
+                    }
+                    if (tooMany) Text(stringResource(R.string.bot_catalog_limit), Modifier.padding(horizontal = 16.dp),
+                        style = MaterialTheme.typography.bodySmall)
+                }
                 if (choices.isEmpty()) item {
                     Text(stringResource(if (query.isBlank()) R.string.skills_empty_state else R.string.drawer_no_match), Modifier.padding(16.dp))
                 }
                 items(choices, key = { it }) { name ->
                     val checked = name in catalog.selectedNames
-                    val enabled = checked || selected.size < MAX_PERSONAL_BOT_SKILLS
+                    val enabled = checked || name in catalog.availableNames && selected.size < MAX_PERSONAL_BOT_SKILLS
                     ListItem(
                         headlineContent = { Text(name) },
-                        supportingContent = if (name in catalog.availableNames) null else ({ Text(stringResource(R.string.skills_unavailable)) }),
+                        supportingContent = {
+                            Text(listOfNotNull(labels[catalog.source(name)] ?: labels["available"], catalog.description(name).takeIf { it.isNotEmpty() })
+                                .joinToString(" · "), maxLines = 3)
+                        },
                         trailingContent = { Checkbox(checked, null, enabled = enabled) },
                         modifier = Modifier.toggleable(checked, enabled = enabled, role = Role.Checkbox) { value ->
                             onChange(if (value) selected + name else selected - name)

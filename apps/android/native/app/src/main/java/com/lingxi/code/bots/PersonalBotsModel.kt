@@ -70,23 +70,59 @@ internal fun personalBotModels(models: List<ProviderAccountModelAvailability>): 
     models.filter { it.hasEligibleAccounts && it.executionBindingId.isNotBlank() && it.modelId.isNotBlank() }
         .map { "${it.executionBindingId}/${it.modelId}" }.distinct()
 
+internal data class BotSkillInfo(val source: String, val description: String = "")
+
 private val sharedSkillSources = setOf("user", "managed", "bundled", "plugin")
 
-/** The live command catalog belongs to another project. Never offer project-private names or aliases. */
-internal fun personalBotSkills(commands: List<ConversationSlashCommand>): List<String> =
-    commands.asSequence().filter { !it.hidden && it.source in sharedSkillSources }
-        .map { it.name }.filter { '\uFFFD' !in it && !it.startsWith("market:") && !it.startsWith("private:") && validPersonalBotSkill(it) }
-        .distinct().sorted().toList()
+/** Only share the safe presentation fields. Aliases, local project commands and private skill bodies stay with the owner. */
+internal fun personalBotSkillInfo(commands: List<ConversationSlashCommand>): Map<String, BotSkillInfo> = buildMap {
+    for (command in commands) {
+        val name = command.name
+        if (command.hidden || command.source !in sharedSkillSources || '\uFFFD' in name ||
+            name.startsWith("market:") || name.startsWith("private:") || !validPersonalBotSkill(name)) continue
+        val detail = command.menuDescription?.takeUnless { it.isBlank() } ?: command.description
+        putIfAbsent(name, BotSkillInfo(command.source, detail.trim().take(300)))
+    }
+}
 
-internal class PersonalBotSkillChoices(available: List<String>, previous: List<String>, selected: List<String>?) {
+internal fun personalBotSkills(commands: List<ConversationSlashCommand>): List<String> =
+    personalBotSkillInfo(commands).keys.sorted()
+
+internal class PersonalBotSkillChoices(
+    available: List<String>, previous: List<String>, selected: List<String>?,
+    private val info: Map<String, BotSkillInfo> = emptyMap(),
+) {
     val availableNames = available.toSet()
     val selectedNames = selected.orEmpty().toSet()
     private val ordered = (availableNames + previous + selectedNames).sorted()
 
-    fun matching(query: String): List<String> {
-        val needle = query.trim()
-        return if (needle.isEmpty()) ordered else ordered.filter { it.contains(needle, ignoreCase = true) }
+    fun source(name: String): String = when {
+        name !in availableNames -> "missing"
+        name.startsWith("private:") -> "private"
+        name.startsWith("market:") -> "market"
+        else -> info[name]?.source ?: "shared"
     }
+
+    fun description(name: String): String = info[name]?.description.orEmpty()
+
+    fun matching(query: String, filter: String = "all", labels: Map<String, String> = emptyMap()): List<String> {
+        val needle = query.trim()
+        if (needle.isEmpty() && filter == "all") return ordered
+        return ordered.filter { name ->
+            val source = source(name)
+            val keep = when (filter) {
+                "all" -> true
+                "selected" -> name in selectedNames
+                "available" -> name in availableNames
+                else -> source == filter
+            }
+            keep && (needle.isEmpty() || name.contains(needle, true) || source.contains(needle, true) ||
+                labels[source]?.contains(needle, true) == true || description(name).contains(needle, true))
+        }
+    }
+
+    /** Bulk selection never approves a private script, market import or unavailable entry. */
+    fun additions(visible: List<String>) = visible.filter { it !in selectedNames && source(it) in sharedSkillSources }
 }
 
 internal data class PersonalBotDraft(

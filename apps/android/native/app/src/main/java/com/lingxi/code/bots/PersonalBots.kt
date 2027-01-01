@@ -102,7 +102,7 @@ internal fun PersonalBots(
             key(draft.install, draft.expected?.id) {
                 PersonalBotEditor(draft, remember(models) { personalBotModels(models) }, screen.busy, screen.error,
                     onChange = screen::edit, onBack = screen::cancelEdit, onSave = { screen.save(store) },
-                    skills = shell.botSkills, sources = remember(rows, draft.expected?.id) {
+                    skills = shell.botSkills, skillInfo = shell.botSkillInfo, sources = remember(rows, draft.expected?.id) {
                         rows.filterNot { it.record.id == draft.expected?.id }.map { it.record.id to it.record.name }
                     })
             }
@@ -130,6 +130,7 @@ internal fun PersonalBots(
                             },
                             onEdit = { shell.leavePersonalBot(); screen.edit(PersonalBotDraft(selected.record)) },
                             onChat = { shell.requestPersonalBot(selected.record.id, it) },
+                            onWorkspaceChat = { shell.requestPersonalBot(selected.record.id, workspace = it) },
                             onWorkspace = { shell.openProject(selected.record.id) },
                             onSchedule = { shell.requestPersonalBot(selected.record.id, schedule = true) },
                             onEditSchedule = { shell.requestPersonalBot(selected.record.id, scheduleTaskId = it) },
@@ -175,6 +176,7 @@ private fun PersonalBotDirectory(
     Column(modifier.testTag("bots.personal")) {
         PageTopBar(stringResource(R.string.local_bot_title), onBack = null) {
             if (!loading && !unavailable && rows.isNotEmpty()) {
+                BotReachButton()
                 IconButton(onClick = onNew, modifier = Modifier.testTag("bots.personal.create")) {
                     LXIcon(LXIconName.Plus, color = LocalPalette.current.accent, contentDescription = stringResource(R.string.local_bot_new))
                 }
@@ -229,10 +231,12 @@ internal fun PersonalBotDetail(
     onWorkspace: () -> Unit,
     onSchedule: () -> Unit,
     onRemove: () -> Unit,
+    onWorkspaceChat: ((BotChatFolder) -> Unit)? = null,
     onEditSchedule: ((String) -> Unit)? = null,
     delegation: @Composable () -> Unit = {},
 ) {
     val now = rememberNowMs()
+    val history = rememberBotHistory(bot, onWorkspaceChat != null)
     Column(Modifier.fillMaxSize().testTag("bots.personal.detail")) {
         PageTopBar(bot.record.name, onBack) {
             IconButton(onClick = onEdit, modifier = Modifier.testTag("bots.personal.edit")) {
@@ -265,20 +269,29 @@ internal fun PersonalBotDetail(
                 PersonalBotTeamAction(bot)
                 PersonalBotMarketAction(bot)
                 Text(stringResource(R.string.local_bot_chats), Modifier.padding(16.dp), style = MaterialTheme.typography.titleSmall)
-                if (bot.chats.isEmpty()) Text(stringResource(R.string.remote_bot_no_chats),
-                    Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodyMedium, color = LocalPalette.current.text2)
+                if (history.failed) {
+                    Text(stringResource(R.string.bot_access_error), Modifier.padding(horizontal = 16.dp))
+                    TextButton(onClick = { botFolderChanges.value++ }) { Text(stringResource(R.string.common_retry)) }
+                } else if (history.groups.isEmpty()) LinearProgressIndicator(Modifier.fillMaxWidth())
             }
-            items(bot.chats, key = { it.sessionId }) { chat ->
-                ListItem(
-                    headlineContent = { Text(chat.title.ifBlank { stringResource(R.string.remote_untitled) }, maxLines = 2, overflow = TextOverflow.Ellipsis) },
-                    trailingContent = {
-                        BotActivity(chat.sessionId == bot.awaiting, chat.sessionId == bot.running, chat.updatedAtEpochMillis, now)
-                    },
-                    leadingContent = { LXIcon(LXIconName.Message, size = 20.dp) },
-                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                    modifier = Modifier.fillMaxWidth().clickable(role = Role.Button) { onChat(chat.sessionId) }
-                        .testTag("bots.personal.session.${chat.sessionId}"),
-                )
+            for (group in history.groups) {
+                if (history.groups.size > 1) item { BotHistoryHeader(group, onWorkspaceChat) }
+                if (group.chats.isEmpty()) item {
+                    Text(stringResource(R.string.remote_bot_no_chats), Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                        style = MaterialTheme.typography.bodyMedium, color = LocalPalette.current.text2)
+                }
+                items(group.chats, key = { it.sessionId }) { chat ->
+                    ListItem(
+                        headlineContent = { Text(chat.title.ifBlank { stringResource(R.string.remote_untitled) }, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+                        trailingContent = {
+                            BotActivity(chat.sessionId == bot.awaiting, chat.sessionId == bot.running, chat.updatedAtEpochMillis, now)
+                        },
+                        leadingContent = { LXIcon(LXIconName.Message, size = 20.dp) },
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                        modifier = Modifier.fillMaxWidth().clickable(enabled = !group.removed, role = Role.Button) { onChat(chat.sessionId) }
+                            .testTag("bots.personal.session.${chat.sessionId}"),
+                    )
+                }
             }
             item {
                 SettingsRow(stringResource(R.string.local_bot_remove), Modifier.padding(top = 16.dp),

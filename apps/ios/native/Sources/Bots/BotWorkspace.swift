@@ -85,6 +85,7 @@ enum BotWorkspaceText {
 actor BotWorkspace {
     enum Failure: Error { case invalid }
     static let shared = BotWorkspace()
+    static let foldersChanged = Notification.Name("personalBot.foldersChanged")
     private let storage: any IosSecureStorage
     private let service = "bot-folders-v1"
     private var changing = Set<String>()
@@ -138,6 +139,7 @@ actor BotWorkspace {
                              name: url.lastPathComponent, writable: writable, bookmark: data, label: previous?.label)
         try Task.checkCancellation()
         try await storage.store(service: service, account: owner + "." + item.id, blob: JSONEncoder().encode(item))
+        NotificationCenter.default.post(name: Self.foldersChanged, object: nil)
     }
 
     func rename(_ folder: BotFolder, owner: String, value: String) async throws {
@@ -147,6 +149,7 @@ actor BotWorkspace {
         let updated = try folder.labeled(value)
         try Task.checkCancellation()
         try await storage.store(service: service, account: owner + "." + folder.id, blob: JSONEncoder().encode(updated))
+        NotificationCenter.default.post(name: Self.foldersChanged, object: nil)
     }
 
     func revoke(_ folder: BotFolder, owner: String) async throws {
@@ -154,6 +157,7 @@ actor BotWorkspace {
         defer { changing.remove(owner) }
         try folder.permit(try await saved(folder.id, owner: owner), owner: owner, writing: false)
         try await storage.delete(service: service, account: owner + "." + folder.id)
+        NotificationCenter.default.post(name: Self.foldersChanged, object: nil)
     }
 
     func makeReadOnly(_ folder: BotFolder, owner: String) async throws {
@@ -163,6 +167,7 @@ actor BotWorkspace {
         let updated = BotFolder(id: folder.id, owner: owner, name: folder.name, writable: false,
                                 bookmark: folder.bookmark, label: folder.label)
         try await storage.store(service: service, account: owner + "." + folder.id, blob: JSONEncoder().encode(updated))
+        NotificationCenter.default.post(name: Self.foldersChanged, object: nil)
     }
 
     private func access<T>(_ folder: BotFolder, owner: String, write: Bool, _ body: (URL) throws -> T) async throws -> T {

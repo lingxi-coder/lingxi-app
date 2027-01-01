@@ -235,16 +235,20 @@ class TabShellState(
         private set
     internal var botSkills by mutableStateOf(emptyList<String>())
         private set
+    internal var botSkillInfo by mutableStateOf(emptyMap<String, com.lingxi.code.bots.BotSkillInfo>())
+        private set
     // Valid only while the foreground session host owns a live model transport.
     internal var localBotTurn by mutableStateOf<(suspend (String, String, String) -> String)?>(null)
 
     /** The mounted session host is the only source of live draft and turn state. Never persist it. */
     internal fun reportBotSessions(catalog: ComposerDraftCatalog?, running: String?, awaiting: String?,
-                                   skills: List<String>) {
+                                   skills: List<String>,
+                                   details: Map<String, com.lingxi.code.bots.BotSkillInfo> = emptyMap()) {
         botDraftCatalog = catalog
         runningBotSession = running
         awaitingBotSession = awaiting
         botSkills = if (catalog == null) emptyList() else skills
+        botSkillInfo = if (catalog == null) emptyMap() else details
     }
 
     internal fun requestPersonalBot(

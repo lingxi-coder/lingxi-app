@@ -2280,15 +2280,16 @@ internal fun RootScreen(
     val botSkills = if (localBotsVisible) {
         remember(currentEngineSource, sourceScope, projectState.activeProjectId, providerAccountState.storeScope,
             providerAccountState.bindingGeneration, providerAccountState.configRevision, state.slashCommands) {
-            com.lingxi.code.bots.personalBotSkills(state.slashCommands)
+            com.lingxi.code.bots.personalBotSkillInfo(state.slashCommands)
         }
-    } else emptyList()
+    } else emptyMap()
+    val botSkillNames = remember(botSkills) { botSkills.keys.sorted() }
     androidx.compose.runtime.SideEffect {
         tabState.reportBotSessions(
             draftCatalog.takeIf { localBotsVisible },
             state.session.id.takeIf { it != "new" && state.isStreaming },
             state.session.id.takeIf { it != "new" && (pendingPermission != null || state.pendingQuestions.isNotEmpty()) },
-            skills = botSkills,
+            skills = botSkillNames, details = botSkills,
         )
     }
     val listProjects = remember(projectState.projects, context, draftCatalog) {
@@ -2877,6 +2878,12 @@ internal fun RootScreen(
                 live.messages.none { it.role == com.lingxi.code.model.Role.User }
         }
         scope.launch {
+            if (workspace != null) {
+                if (project == null || !workspace.isCurrent(context, project.record) || !stillVisible()) {
+                    reportRefusal()
+                    return@launch
+                }
+            }
             queueCurrentDraft()
             val previous = if (carryDraft || workspace != null) null else try {
                 ordinaryDraft(target, mode)

@@ -137,8 +137,10 @@ internal class BotWorkspace(context: Context, private val owner: String, private
         val records = JSONArray(data.decodeToString(throwOnInvalidSequence = true))
         return List(records.length()) { BotFolder.decode(records.getJSONObject(it)) }
     }
-    private suspend fun save(list: List<BotFolder>) =
+    private suspend fun save(list: List<BotFolder>) {
         store.store(SERVICE, "bindings", JSONArray(list.map { it.json() }).toString().toByteArray())
+        botFolderChanges.value++
+    }
 
     private fun held(uri: Uri): Int {
         val item = resolver.persistedUriPermissions.firstOrNull { it.uri == uri } ?: return 0
@@ -146,6 +148,15 @@ internal class BotWorkspace(context: Context, private val owner: String, private
     }
 
     suspend fun list() = withContext(Dispatchers.IO) { gate.withLock { check(live()); rows().filter { it.owner == owner } } }
+
+    /** A user may also revoke the SAF grant in system settings. */
+    suspend fun availableFolders(): List<BotFolder> = withContext(Dispatchers.IO) {
+        val permissions = resolver.persistedUriPermissions.associateBy { it.uri.toString() }
+        list().filter { folder ->
+            val grant = permissions[folder.tree]
+            grant?.isReadPermission == true && (!folder.writable || grant.isWritePermission)
+        }
+    }
 
     suspend fun attach(uri: Uri, writable: Boolean) = withContext(Dispatchers.IO) {
         gate.withLock {

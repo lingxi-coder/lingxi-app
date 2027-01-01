@@ -284,27 +284,82 @@ struct PersonalBotProposal: Equatable, Sendable {
 
 /// A project-only skill in the current conversation does not belong to a new Bot.
 /// Unavailable selections remain removable without silently changing the profile.
+enum BotSkillFilter: String, CaseIterable {
+    case all, selected, available, missing, `private`, market, user, bundled, managed, plugin
+
+    var label: String {
+        switch self {
+        case .all: String(localized: "bot_tasks_all")
+        case .selected: String(localized: "bot_catalog_selected")
+        case .available: String(localized: "bot_catalog_available")
+        case .missing: String(localized: "skills_unavailable")
+        case .private: String(localized: "local_bot_private_skills")
+        case .market: String(localized: "bot_catalog_market")
+        case .user: String(localized: "skills_source_user")
+        case .bundled: String(localized: "skills_source_bundled")
+        case .managed: String(localized: "skills_source_managed")
+        case .plugin: String(localized: "skills_source_plugin")
+        }
+    }
+}
+
 struct PersonalBotSkills {
     let available: Set<String>
     let selected: Set<String>
     let names: [String]
+    private let metadata: [String: (source: BotSkillFilter, description: String)]
 
     init(commands: some Sequence<ConversationSlashCommand>, selected: [String], marketSkills: [String] = []) {
         let sources: Set<String> = ["user", "managed", "bundled", "plugin"]
-        available = Set(commands.compactMap { command in
-            guard !command.hidden, sources.contains(command.source), !command.name.hasPrefix("market:"), !command.name.hasPrefix("private:"),
-                  PersonalBotProfile.validSkillName(command.name),
+        var details: [String: (source: BotSkillFilter, description: String)] = [:]
+        for command in commands {
+            guard !command.hidden, sources.contains(command.source), let source = BotSkillFilter(rawValue: command.source),
+                  !command.name.hasPrefix("market:"), !command.name.hasPrefix("private:"),
+                  PersonalBotProfile.validSkillName(command.name), details[command.name] == nil,
                   command.sourceNameCodeUnits.map({ command.name.utf16.elementsEqual($0) }) ?? true
-            else { return nil }
-            return command.name
-        }).union(marketSkills)
+            else { continue }
+            let menu = command.menuDescription?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            details[command.name] = (source, String((menu.isEmpty ? command.description : menu).prefix(300)))
+        }
+        metadata = details
+        available = Set(details.keys).union(marketSkills)
         self.selected = Set(selected)
         names = available.union(self.selected).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
     }
 
-    func matching(_ query: String) -> [String] {
+    func source(_ name: String) -> BotSkillFilter {
+        guard available.contains(name) else { return .missing }
+        if name.hasPrefix("private:") { return .private }
+        if name.hasPrefix("market:") { return .market }
+        return metadata[name]?.source ?? .available
+    }
+
+    func detail(_ name: String) -> String {
+        let label = source(name).label
+        guard let text = metadata[name]?.description, !text.isEmpty else { return label }
+        return label + " · " + text
+    }
+
+    func matching(_ query: String, filter: BotSkillFilter = .all) -> [String] {
         let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !term.isEmpty else { return names }
-        return names.filter { $0.localizedStandardContains(term) }
+        if term.isEmpty && filter == .all { return names }
+        let labels = Dictionary(uniqueKeysWithValues: BotSkillFilter.allCases.map { ($0, $0.label) })
+        return names.filter { name in
+            let origin = source(name)
+            switch filter {
+            case .all: break
+            case .selected: guard selected.contains(name) else { return false }
+            case .available: guard available.contains(name) else { return false }
+            default: guard filter == origin else { return false }
+            }
+            return term.isEmpty || name.localizedStandardContains(term) || origin.rawValue.localizedStandardContains(term)
+                || labels[origin]?.localizedStandardContains(term) == true
+                || metadata[name]?.description.localizedStandardContains(term) == true
+        }
+    }
+
+    /// Private and imported market commands still require individual owner review.
+    func additions(_ visible: [String]) -> [String] {
+        visible.filter { metadata[$0] != nil && !selected.contains($0) }
     }
 }

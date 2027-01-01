@@ -64,6 +64,7 @@ struct BotContentList: View {
     var skills: Binding<PersonalBotProfile>? = nil
     @State private var entries: [BotLibraryEntry] = []
     @State private var importing = false
+    @State private var search = ""
     @State private var selectingFile = false
     @State private var selectingFolder = false
     @State private var editor: Editor?
@@ -82,7 +83,23 @@ struct BotContentList: View {
     private var area: BotLibraryArea { memory ? .memory : .importSkill }
 
     var body: some View {
+        let term = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        let stored = memory || importing
+        let local = skills?.wrappedValue.privateSkills ?? []
+        let notes = term.isEmpty ? entries : entries.filter {
+            $0.name.localizedStandardContains(term) || $0.detail.localizedStandardContains(term)
+        }
+        let matches = term.isEmpty ? local : local.filter {
+            $0.command.localizedStandardContains(term) || $0.text.localizedStandardContains(term)
+        }
         List {
+            if !search.isEmpty || (stored ? entries.count : local.count) > 1 {
+                TextField("chat_tool_verb_search", text: $search).autocorrectionDisabled()
+                    .accessibilityIdentifier("bots.library.search")
+            }
+            if !term.isEmpty && (stored ? notes.isEmpty : matches.isEmpty) {
+                Text("drawer_no_match").foregroundStyle(.secondary)
+            }
             if busy { ProgressView() }
             if failed {
                 Text("local_bot_library_error").foregroundStyle(.red)
@@ -110,7 +127,7 @@ struct BotContentList: View {
                 if entries.isEmpty && !busy && !failed {
                     if memory { Text("local_bot_memory_empty") } else { Text("skills_empty_state") }
                 }
-                ForEach(entries, id: \.name) { entry in
+                ForEach(notes, id: \.name) { entry in
                     Button {
                         perform {
                             if !memory && record != nil {
@@ -132,8 +149,8 @@ struct BotContentList: View {
                         }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                     }.buttonStyle(.plain)
                 }
-            } else if let skills {
-                ForEach(skills.wrappedValue.privateSkills) { item in
+            } else {
+                ForEach(matches) { item in
                     Button {
                         editor = Editor(initial: item, existing: true)
                     } label: {
@@ -149,6 +166,7 @@ struct BotContentList: View {
         .navigationTitle(memory ? LocalizedStringKey("local_bot_memories") : LocalizedStringKey("local_bot_private_skills"))
         .navigationBarTitleDisplayMode(.inline)
         .onAppear { if memory { load() } }
+        .onChange(of: importing) { _, _ in search = "" }
         .fileImporter(isPresented: $selectingFile, allowedContentTypes: [.text, .plainText, UTType(filenameExtension: "md") ?? .text]) { result in
             guard case .success(let url) = result else { return }
             perform {
@@ -180,6 +198,7 @@ struct BotContentList: View {
                     var profile = skills.wrappedValue
                     try profile.changePrivateSkill(item.existing ? item.initial : nil, to: value)
                     skills.wrappedValue = profile
+                    if item.initial.name != value?.name { search = "" }
                     importing = false
                 } else {
                     try await library.save(.memory, value?.name ?? item.initial.name,
@@ -218,6 +237,8 @@ private struct BotContentEditor: View {
     @State private var failed = false
     @State private var deleting = false
     @State private var discarding = false
+    @State private var editingNote = false
+    private var preview: Bool { profile == nil && existing && !editingNote }
 
     init(initial: BotPrivateSkill, existing: Bool, profile: PersonalBotProfile?, files: [BotPayloadFile],
          commit: @escaping (BotPrivateSkill?) async throws -> Void) {
@@ -241,19 +262,27 @@ private struct BotContentEditor: View {
             Form {
                 if failed { Text("local_bot_library_error").foregroundStyle(.red) }
                 Section {
-                    if existing { Text(verbatim: value.name) }
+                    if existing && profile == nil { Text(verbatim: value.name) }
                     else if profile == nil { TextField("local_bot_memory_file", text: $value.name) }
                     else { TextField("local_bot_skill_name", text: $value.name) }
                 }
                 .textInputAutocapitalization(.never).autocorrectionDisabled()
                 .accessibilityIdentifier("bots.library.name")
                 Section {
-                    TextEditor(text: $value.text).font(.body.monospaced()).frame(minHeight: 220)
-                        .textInputAutocapitalization(.never).autocorrectionDisabled()
-                        .accessibilityIdentifier("bots.library.text")
+                    if preview {
+                        Text(verbatim: value.text).font(.body.monospaced()).textSelection(.enabled)
+                            .accessibilityIdentifier("bots.library.preview")
+                    } else {
+                        TextEditor(text: $value.text).font(.body.monospaced()).frame(minHeight: 220)
+                            .textInputAutocapitalization(.never).autocorrectionDisabled()
+                            .accessibilityIdentifier("bots.library.text")
+                    }
                 } header: { Text(verbatim: profile == nil ? "Markdown" : "SKILL.md") }
                 footer: {
-                    if profile == nil { Text("local_bot_memory_rules") } else { Text("local_bot_skill_rules") }
+                    if profile == nil { Text("local_bot_memory_rules") } else {
+                        Text("local_bot_skill_rules")
+                        if existing && value.name != initial.name { Text("bot_catalog_rename_hint") }
+                    }
                 }
                 if !files.isEmpty {
                     Section {
@@ -275,9 +304,13 @@ private struct BotContentEditor: View {
                     Button("common_cancel") { if value == initial { dismiss() } else { discarding = true } }.disabled(saving)
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button { apply(value) } label: {
-                        if saving { ProgressView() } else if profile == nil { Text("common_save") } else { Text("common_done") }
-                    }.disabled(saving || !valid).accessibilityIdentifier("bots.library.save")
+                    if preview {
+                        Button("bot_note_edit") { editingNote = true }.accessibilityIdentifier("bots.library.editMemory")
+                    } else {
+                        Button { apply(value) } label: {
+                            if saving { ProgressView() } else if profile == nil { Text("common_save") } else { Text("common_done") }
+                        }.disabled(saving || !valid).accessibilityIdentifier("bots.library.save")
+                    }
                 }
             }
             .confirmationDialog("common_delete", isPresented: $deleting, titleVisibility: .visible) {

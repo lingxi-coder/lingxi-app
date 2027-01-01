@@ -258,6 +258,7 @@ fun UnifiedAppDetailsPage(apps: UnifiedLocalApps, appId: String, onBack: () -> U
             error?.let { item { Text(it, color = MaterialTheme.colorScheme.error) } }
             val app = record
             if (app != null) {
+                item { com.lingxi.code.bots.BotReachButton(com.lingxi.code.bots.BotReachTarget.App(app.id, app.currentRevision)) }
                 item { Text(app.summary); Text(serving?.phase ?: runs.lastOrNull()?.phase ?: "stopped", style = MaterialTheme.typography.labelMedium) }
                 item { Row { TextButton(onClick = { onOpen(appId) }) { Text(stringResource(R.string.local_app_v2_open)) }; TextButton(onClick = { authoringAction { onAuthoring(appId, app.name, null) } }) { Text(stringResource(R.string.local_app_v2_develop)) }; TextButton(enabled = !busy, onClick = { action { apps.stop(appId) } }) { Text(stringResource(R.string.local_app_v2_stop)) } } }
                 item { Row { TextButton(enabled = !busy, onClick = { action { apps.start(appId, "restart") } }) { Text(stringResource(R.string.local_app_v2_restart)) }; TextButton(enabled = !busy, onClick = { action { apps.repair(appId) } }) { Text(stringResource(R.string.local_app_v2_repair)) }; TextButton(enabled = !busy, onClick = { action { apps.revoke(appId); permissionRevision++ } }) { Text(stringResource(R.string.local_app_v2_revoke)) } } }

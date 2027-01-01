@@ -145,6 +145,7 @@ internal fun TeamDatasetShareDialog(
                     TextButton(enabled = !busy, onClick = { providersOpen = true }) { Text(stringResource(R.string.teams_providers_title)) }
                 } else {
                     Text(selected.title)
+                    com.lingxi.code.bots.BotReachButton(com.lingxi.code.bots.BotReachTarget.Table(selected.id, model.uid))
                     Text(stringResource(R.string.teams_dataset_audience_fmt, selected.people.joinToString(" · ", transform = person)))
                     val modes = listOf("pinned" to R.string.teams_dataset_fixed, "live" to R.string.teams_dataset_live, "edit" to R.string.teams_dataset_edit)
                     modes.filter { !selected.live || it.first == "live" }.forEach { (value, label) ->

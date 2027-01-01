@@ -107,6 +107,8 @@ internal fun BotContentDialog(
     }
     val scope = rememberCoroutineScope()
     var importing by remember { mutableStateOf(false) }
+    var search by remember(memory, importing) { mutableStateOf("") }
+    var editingNote by remember { mutableStateOf(false) }
     var listing by remember { mutableStateOf<List<BotLibraryEntry>>(emptyList()) }
     var editor by remember { mutableStateOf<EditorItem?>(null) }
     var busy by remember { mutableStateOf(false) }
@@ -177,6 +179,7 @@ internal fun BotContentDialog(
         }
         if (skills == null) library.save(item.name, item.original?.text, next?.text)
         else onChange(skills.changePrivateSkill(item.original, next))
+        if (item.original?.name != next?.name) search = ""
         editor = null
         importing = false
         if (memory) listing = library.entries()
@@ -199,17 +202,23 @@ internal fun BotContentDialog(
                 }
                 val item = editor
                 if (item != null) {
+                    val preview = memory && item.original != null && !editingNote
                     val valid = remember(item, skills) {
                         if (skills == null) validMemoryFile(item.name, item.text)
                         else runCatching { skills.changePrivateSkill(item.original, BotPrivateSkill(item.name, item.text)) }.isSuccess
                     }
                     Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        OutlinedTextField(item.name, { editor = item.copy(name = it) }, readOnly = item.original != null,
+                        OutlinedTextField(item.name, { editor = item.copy(name = it) }, readOnly = memory && item.original != null,
                             enabled = !busy, singleLine = true, colors = lingxiOutlinedColors(),
                             modifier = Modifier.fillMaxWidth().testTag("bots.library.name"),
                             label = { Text(stringResource(if (memory) R.string.local_bot_memory_file else R.string.local_bot_skill_name)) })
-                        OutlinedTextField(item.text, { editor = item.copy(text = it) }, enabled = !busy,
+                        if (!memory && item.original != null && item.original.name != item.name) {
+                            Text(stringResource(R.string.bot_catalog_rename_hint), style = MaterialTheme.typography.bodySmall)
+                        }
+                        if (preview) TextButton({ editingNote = true }, enabled = !busy,
+                            modifier = Modifier.testTag("bots.library.editMemory")) { Text(stringResource(R.string.bot_note_edit)) }
+                        OutlinedTextField(item.text, { editor = item.copy(text = it) }, enabled = !busy, readOnly = preview,
                             modifier = Modifier.fillMaxWidth().testTag("bots.library.text"), minLines = 8, maxLines = 20,
                             colors = lingxiOutlinedColors(), label = { Text(if (memory) "Markdown" else "SKILL.md") })
                         Text(stringResource(if (memory) R.string.local_bot_memory_rules else R.string.local_bot_skill_rules),
@@ -219,7 +228,7 @@ internal fun BotContentDialog(
                             Text(item.files.joinToString("\n") { it.path + " · " + it.bytes.size + " B" },
                                 style = MaterialTheme.typography.bodySmall)
                         }
-                        Button(onClick = { save(item, false) }, enabled = !busy && valid,
+                        if (!preview) Button(onClick = { save(item, false) }, enabled = !busy && valid,
                             modifier = Modifier.fillMaxWidth().testTag("bots.library.save")) {
                             Text(stringResource(if (memory) R.string.common_save else R.string.common_done))
                         }
@@ -229,7 +238,23 @@ internal fun BotContentDialog(
                         }
                     }
                 } else {
+                    val term = search.trim()
+                    val files = remember(listing, term) {
+                        if (term.isEmpty()) listing else listing.filter {
+                            it.name.contains(term, true) || it.detail.contains(term, true)
+                        }
+                    }
+                    val local = remember(skills?.privateSkills, term) {
+                        skills?.privateSkills.orEmpty().filter { term.isEmpty() || it.command.contains(term, true) || it.text.contains(term, true) }
+                    }
+                    val stored = memory || importing
+                    if (search.isNotEmpty() || (if (stored) listing.size else skills?.privateSkills?.size ?: 0) > 1) {
+                        OutlinedTextField(search, { search = it }, singleLine = true, label = { Text(stringResource(R.string.chat_tool_verb_search)) },
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).testTag("bots.library.search"))
+                    }
                     LazyColumn(Modifier.fillMaxWidth().weight(1f), contentPadding = PaddingValues(16.dp)) {
+                        if (term.isNotEmpty() && (if (stored) files.isEmpty() else local.isEmpty()))
+                            item { Text(stringResource(R.string.drawer_no_match)) }
                         if (!importing) item {
                             Text(stringResource(if (memory) R.string.local_bot_memory_hint else R.string.local_bot_private_hint),
                                 style = MaterialTheme.typography.bodyMedium)
@@ -255,7 +280,7 @@ internal fun BotContentDialog(
                             if (!busy && !failed && listing.isEmpty()) item {
                                 Text(stringResource(if (memory) R.string.local_bot_memory_empty else R.string.skills_empty_state))
                             }
-                            items(listing, key = { it.name }) { entry ->
+                            items(files, key = { it.name }) { entry ->
                                 LibraryRow(entry, !busy) {
                                     perform {
                                         if (!memory && record != null) {
@@ -265,12 +290,13 @@ internal fun BotContentDialog(
                                             editor = preview(files, entry.name)
                                         } else {
                                             val text = library.read(entry.name)
+                                            editingNote = false
                                             editor = EditorItem(if (memory) BotPrivateSkill(entry.name, text) else null, entry.name, text)
                                         }
                                     }
                                 }
                             }
-                        } else items(skills.privateSkills, key = { it.name }) { skill ->
+                        } else items(local, key = { it.name }) { skill ->
                             ListItem(headlineContent = { Text("/" + skill.command) },
                                 supportingContent = { Text(skill.text, maxLines = 2, overflow = TextOverflow.Ellipsis) },
                                 modifier = Modifier.testTag("bots.library." + skill.name).clickable(enabled = !busy) {

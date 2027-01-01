@@ -70,6 +70,7 @@ struct TeamDatasetShareSheet: View {
                 if let choice {
                     Section {
                         Text(choice.title).font(.headline)
+                        BotReachButton(target: .table(choice.dataset, context.uid))
                         Text("teams_dataset_audience \(choice.people.map(personName).joined(separator: " · "))")
                         Picker("teams_dataset_access", selection: $mode) {
                             ForEach(choice.live ? [Mode.live] : Mode.allCases, id: \.self) { Text($0.label).tag($0) }

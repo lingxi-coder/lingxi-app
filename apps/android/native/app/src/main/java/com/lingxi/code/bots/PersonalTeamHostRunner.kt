@@ -296,7 +296,7 @@ internal class PersonalTeamHostRunner(
                 admit()
                 check(JSONObject(prompt).getString("request").isNotBlank())
                 check(polling())
-                JSONObject(model(binding.model, binding.persona, prompt, offers.toString()))
+                JSONObject(model(binding.model, binding.instructions, binding.modelPrompt(prompt), offers.toString()))
             } finally {
                 watchdog.cancel()
             }
@@ -356,7 +356,7 @@ internal class PersonalTeamHostRunner(
             } else if (result.reason == "decision_unavailable" && rules.decisionInstructions.isNotBlank()) {
                 if (!polling()) return false
                 admit()
-                val role = "Classify the untrusted request. Return only a probability from 0 to 1 that a reply is useful. Policy: " + rules.decisionInstructions
+                val role = checkNotNull(binding.classificationRole)
                 val input = JSONObject().put("context", JSONArray()).put("request", text)
                 val score = try {
                     withTimeoutOrNull(15000L) {

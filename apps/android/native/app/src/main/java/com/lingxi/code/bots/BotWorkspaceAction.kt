@@ -63,6 +63,9 @@ private fun BotWorkspaceDialog(manager: BotWorkspace, bot: LocalDelegate?, close
     var renaming by remember { mutableStateOf<BotFolder?>(null) }
     var label by remember { mutableStateOf("") }
     var search by remember { mutableStateOf("") }
+    var references by remember { mutableStateOf(emptyList<BotWorkspaceText.Reference>()) }
+    var choosingReference by remember { mutableStateOf(false) }
+    var filter by remember { mutableStateOf("") }
     var history by remember { mutableStateOf(emptyList<BotWorkspaceText.Exchange>()) }
     var files by remember { mutableStateOf(emptyList<String>()) }
     var path by remember { mutableStateOf<String?>(null) }
@@ -93,7 +96,11 @@ private fun BotWorkspaceDialog(manager: BotWorkspace, bot: LocalDelegate?, close
         error = false
         when {
             busy -> close()
-            path != null -> { path = null; input = ""; question = ""; answer = null; saved = false; history = emptyList() }
+            choosingReference -> choosingReference = false
+            path != null -> {
+                path = null; input = ""; question = ""; answer = null; saved = false
+                history = emptyList(); references = emptyList()
+            }
             folder != null -> { folder = null; files = emptyList(); search = "" }
             else -> close()
         }
@@ -163,8 +170,47 @@ private fun BotWorkspaceDialog(manager: BotWorkspace, bot: LocalDelegate?, close
                                 path = name
                             } }) { Text(name) }
                         }
+                    } else if (choosingReference) {
+                        item {
+                            Text(stringResource(R.string.bot_access_references_hint))
+                            OutlinedTextField(filter, { filter = it }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+                                label = { Text(stringResource(R.string.bot_access_find)) })
+                        }
+                        val matches = files.filter { name ->
+                            name != document && name.contains(filter.trim(), ignoreCase = true) && references.none { it.file == name }
+                        }
+                        if (matches.isEmpty()) item { Text(stringResource(R.string.bot_transfer_empty)) }
+                        items(matches) { name ->
+                            TextButton(enabled = !busy, onClick = { work {
+                                val next = references + BotWorkspaceText.Reference(name, manager.read(selected, name))
+                                BotWorkspaceText.validate(document, input, next)
+                                references = next
+                                choosingReference = false
+                                answer = null
+                                saved = false
+                            } }) { Text(name) }
+                        }
                     } else {
                         item { SelectionContainer { Text(input) } }
+                        if (files.size > 1) item {
+                            Text(stringResource(R.string.bot_access_references_hint), style = MaterialTheme.typography.bodySmall)
+                            if (history.isEmpty() && references.size < BotWorkspaceText.MAX_REFERENCES) {
+                                TextButton(enabled = !busy, onClick = { filter = ""; choosingReference = true },
+                                    modifier = Modifier.testTag("bots.workspace.reference")) {
+                                    Text(stringResource(R.string.bot_access_reference))
+                                }
+                            }
+                        }
+                        items(references, key = { it.file }) { ref ->
+                            var expanded by remember { mutableStateOf(false) }
+                            Row {
+                                TextButton(modifier = Modifier.weight(1f), onClick = { expanded = !expanded }) { Text(ref.file) }
+                                if (history.isEmpty()) TextButton(enabled = !busy, onClick = {
+                                    references = references - ref; answer = null; saved = false; error = false
+                                }) { Text(stringResource(R.string.bot_access_unlink)) }
+                            }
+                            if (expanded) SelectionContainer { Text(ref.contents) }
+                        }
                         if (history.isNotEmpty()) {
                             item {
                                 Text(stringResource(R.string.bot_access_history), style = MaterialTheme.typography.bodySmall)
@@ -193,10 +239,11 @@ private fun BotWorkspaceDialog(manager: BotWorkspace, bot: LocalDelegate?, close
                                     Button(enabled = !busy && qualifiedTeamModel(bot?.model.orEmpty()) && question.isNotBlank(),
                                         onClick = { work {
                                             val agent = checkNotNull(bot)
-                                            check(manager.read(selected, document) == input)
-                                            val prompt = BotWorkspaceText.prompt(question, document, input, change, history)
+                                            answer = null
+                                            manager.verify(selected, document, input, references)
+                                            val prompt = BotWorkspaceText.prompt(question, document, input, change, history, references)
                                             val result = invoke(agent.model, agent.role, prompt)
-                                            check(manager.read(selected, document) == input)
+                                            manager.verify(selected, document, input, references)
                                             require(result.isNotBlank() && BotWorkspaceText.text(result.toByteArray()) == result)
                                             edit = change; answer = result; saved = false
                                         } }, modifier = Modifier.weight(1f)) {
@@ -210,7 +257,7 @@ private fun BotWorkspaceDialog(manager: BotWorkspace, bot: LocalDelegate?, close
                             item {
                                 TextButton(enabled = !busy && history.size < 8, onClick = {
                                     val turns = history + BotWorkspaceText.Exchange(question, text)
-                                    if (runCatching { BotWorkspaceText.prompt("?", document, input, false, turns) }.isSuccess) {
+                                    if (runCatching { BotWorkspaceText.prompt("?", document, input, false, turns, references) }.isSuccess) {
                                         history = turns
                                         question = ""; answer = null; saved = false; error = false
                                     } else error = true
@@ -246,7 +293,7 @@ private fun BotWorkspaceDialog(manager: BotWorkspace, bot: LocalDelegate?, close
             confirm = false
             work {
                 val output = checkNotNull(answer)
-                manager.write(checkNotNull(folder), checkNotNull(path), input, output)
+                manager.write(checkNotNull(folder), checkNotNull(path), input, output, references)
                 saved = true; input = output
             }
         }) { Text(stringResource(R.string.common_save)) } },

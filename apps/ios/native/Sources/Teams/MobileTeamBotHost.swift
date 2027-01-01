@@ -102,6 +102,7 @@ enum MobileTeamBotWork {
     struct Input: Decodable, Equatable {
         let grantId, resourceId, kind, digest: String
         let revision: Int
+        var publisher: TeamMemberRef?
     }
     struct Deployment: Decodable, Equatable {
         struct Features: Decodable, Equatable { let durableWait: Bool }
@@ -131,11 +132,11 @@ enum MobileTeamBotWork {
 
         /// A prepared task is never authority to run it. Recheck the entire binding
         /// and source identity in the start grant and each live validation.
-        func verify(_ queued: Request, expected: Deployment, grant: Input,
+        func verify(_ queued: Request, expected: Deployment, grant: Input, documents: [Input] = [],
                     running: Bool, partition: String?, now: Int, epoch: Int? = nil) throws {
             var live = deployment
             live.capabilities = nil
-            guard queued.eligible, live == expected, inputs == [grant], grant.kind == "persona",
+            guard queued.eligible, live == expected, inputs == [grant] + documents, grant.kind == "persona",
                   task.taskId == queued.taskId, task.conversationId == queued.conversationId,
                   task.sharedBotId == expected.sharedBotId, task.sharedBotId == queued.sharedBotId,
                   task.requester == queued.requester, task.delegation == queued.delegation,
@@ -225,6 +226,15 @@ enum MobileTeamBotWork {
         let context: [Line]
         let request: String
         var delegation: Delegation?
+        struct Reference: Encodable { let name, text: String }
+        var sharedFiles: [Reference]?
+
+        func including(_ documents: [TeamBotDocument]) -> Self {
+            var result = self
+            let files = documents.filter { !$0.skill }.map { Reference(name: $0.name, text: $0.text) }
+            result.sharedFiles = files.isEmpty ? nil : files
+            return result
+        }
     }
 
     enum Answer: Equatable {
@@ -548,6 +558,7 @@ private final class MobileTeamBotWorker {
         guard (1..<9_007_199_254_740_991).contains(binding.accountEpoch),
               PersonalBotTeamDraft.validModel(binding.model),
               Self.digest(Data(binding.role.utf8)) == binding.roleDigest else { throw Work.Failure.invalidTask }
+        try binding.verifyDocuments()
         let next = binding.accountEpoch + 1
         let id = Self.digest(try JSONSerialization.data(withJSONObject: [binding.deploymentID, next, "activate", session] as [Any]))
         let reply: Activation = try await command("activateDeployment", [
@@ -637,14 +648,22 @@ private final class MobileTeamBotWorker {
         try check()
         guard request.optional != true || binding.autoReply?.valid == true && binding.friendUID == nil,
               binding.allowsRequest(request.requester, conversation: context.conversationKind, delegated: request.delegation != nil),
-              binding.grantIDs.count == 1, let id = binding.grantIDs.first else { throw Work.Failure.invalidTask }
+              binding.grantIDs.count == 1 + binding.materials.count, let id = binding.grantIDs.first else { throw Work.Failure.invalidTask }
+        let owner = TeamMemberRef(uid: binding.uid, generation: binding.generation)
+        let documents = zip(binding.materials, binding.grantIDs.dropFirst()).map { doc, grant in
+            Work.Input(grantId: grant, resourceId: doc.id, kind: doc.kind, digest: doc.digest,
+                       revision: doc.revision, publisher: owner)
+        }
+        let publisher = context.inputs.first?.publisher
+        guard publisher == owner || (publisher == nil && documents.isEmpty) else { throw Work.Failure.invalidTask }
         try context.verify(request, expected: .init(
             deploymentId: binding.deploymentID, hostId: binding.hostID, hostSession: session,
             sharedBotId: binding.sharedBotID, instanceId: binding.projectID, definitionDigest: binding.definitionDigest,
             accountEpoch: binding.accountEpoch, revision: binding.revision,
             owner: .init(uid: binding.uid, generation: binding.generation), enabled: true
         ), grant: .init(grantId: id, resourceId: binding.resourceID, kind: "persona", digest: binding.roleDigest,
-                        revision: binding.documentRevision), running: running, partition: partition, now: now, epoch: epoch)
+                        revision: binding.documentRevision, publisher: publisher), documents: documents,
+            running: running, partition: partition, now: now, epoch: epoch)
     }
 
     private struct Permit {
@@ -873,12 +892,12 @@ private final class MobileTeamBotWorker {
 
     private func generate(_ permit: Permit, prompt: Work.Prompt, offers: [Work.Offer]) async throws -> Work.Answer {
         struct Status: Decodable { let active: Bool }
-        let input = String(decoding: try JSONEncoder().encode(prompt), as: UTF8.self)
+        let input = String(decoding: try JSONEncoder().encode(prompt.including(binding.materials)), as: UTF8.self)
         let choices = String(decoding: try JSONEncoder().encode(offers), as: UTF8.self)
         let model = Task {
             try check()
             guard available(binding.model), now < permit.deadline else { throw Work.Failure.invalidTask }
-            return try await infer(binding.model, binding.role, input, choices)
+            return try await infer(binding.model, binding.instructions, input, choices)
         }
         let monitor = Task {
             do {

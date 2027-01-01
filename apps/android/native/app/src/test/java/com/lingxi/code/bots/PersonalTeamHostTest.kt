@@ -70,6 +70,11 @@ class PersonalTeamHostTest {
             return state.copy(projects = listOf(saved))
         }
         assertFalse(binding.canHost("owner", installed(true), catalog))
+        val approved = binding.copy(documents = listOf(TeamBotDocument(slot = "notes", text = "Reviewed")))
+        assertTrue(approved.canHost("owner", installed(true), catalog))
+        assertFalse(approved.canHost("other", installed(true), catalog))
+        assertFalse(approved.canHost("owner", installed(false), catalog))
+        assertFalse(approved.copy(profileRevision = 6).canHost("owner", installed(true), catalog))
         assertTrue(binding.canHost("owner", installed(false), catalog))
         assertFalse(binding.canHost("owner", state, ProviderAccountsState()))
         assertFalse(binding.canHost("owner", state, catalog.copy(error = "stale")))
@@ -154,6 +159,7 @@ class PersonalTeamHostTest {
         val messages = JSONArray().put(message)
         var kind = "group"
         var voiceInput: String? = null
+        val inputs = JSONArray().put(grant)
         var lastPrompt = ""
         var lastOffers = ""
         var validations = 0
@@ -164,7 +170,7 @@ class PersonalTeamHostTest {
             if (started) row.put("state", "running").put("epoch", if (paused == null) 1 else 2)
                 .put("deadline", clock + 300_000)
             else if (paused != null) row.put("epoch", 1)
-            return JSONObject().put("task", row).put("inputs", JSONArray().put(grant)).put("deployment", deployment)
+            return JSONObject().put("task", row).put("inputs", inputs).put("deployment", deployment)
                 .put("voiceInput", voiceInput).put("conversationKind", kind).put("sourceLastChangeSeq", 5).put("messageId", "msg_test").put("messageSeq", 4)
                 .apply { if (paused != null && !started) put("wait", answer()) }
                 .put("delegates", if (loseOffer && validations > 1) JSONArray() else
@@ -264,7 +270,7 @@ class PersonalTeamHostTest {
         }, { model, role, prompt, offers ->
             runs++
             assertEquals("provider/model", model)
-            assertEquals("Published role", role)
+            assertEquals(published.instructions, role)
             lastPrompt = prompt
             lastOffers = offers
             response()
@@ -990,6 +996,44 @@ class PersonalTeamHostTest {
         assertEquals(1, f.calls.count { it.first == "delegateTask" })
         assertTrue(store.load(f.published, f.clock).isEmpty())
         assertEquals("Delegated", f.completions.single().getString("text"))
+    }
+
+    @Test fun backgroundTurnRecognizesOnlyThePublishedRoleOrItsIsolatedClassifier() {
+        val host = binding.copy(documents = listOf(TeamBotDocument(name = "guide", text = "secret", skill = true)),
+            autoReply = BotReplyPolicy(policy = "Support requests only"))
+        val classifier = requireNotNull(host.classificationRole)
+        assertFalse(classifier.contains("secret"))
+        assertTrue(host.allowsModelTurn(host.instructions, "[]"))
+        assertTrue(host.allowsModelTurn(classifier, "[]"))
+        assertFalse(host.allowsModelTurn(host.persona, "[]"))
+        assertFalse(host.allowsModelTurn(classifier, "[{}]"))
+        assertFalse(host.copy(autoReply = null).allowsModelTurn(classifier, "[]"))
+        assertFalse(host.allowsModelTurn("different role", "[]"))
+    }
+
+    @Test fun restoredHostRequiresEveryGrantAndSeparatesFilesFromSkillInstructions() = runTest {
+        val file = TeamBotDocument(name = "Notes", text = "Team reference")
+        val skill = TeamBotDocument(name = "Format", text = "Be precise", skill = true)
+        val host = binding.copy(documents = listOf(file, skill))
+        fun admitted() = Fixture(host).apply {
+            for ((index, doc) in host.documents.withIndex())
+                inputs.put(doc.input().put("grantId", host.grantIds[index + 1]).put("publisher", owner))
+        }
+        val valid = admitted()
+        valid.host(once = true).run()
+        assertEquals(1, valid.runs)
+        assertTrue(host.instructions.contains(skill.text))
+        assertFalse(host.instructions.contains(file.text))
+        assertFalse(valid.lastPrompt.contains(skill.text))
+        assertEquals(file.text, JSONObject(valid.lastPrompt).getJSONArray("sharedFiles").getJSONObject(0).getString("text"))
+        assertEquals(JSONArray(host.grantIds).toString(), valid.completions.single().getJSONArray("inputGrantIds").toString())
+        for (bad in listOf(Fixture(host), admitted().apply { inputs.getJSONObject(2).put("digest", "stale") },
+            admitted().apply { inputs.put(2, inputs.getJSONObject(1)) },
+            admitted().apply { inputs.getJSONObject(1).put("publisher", JSONObject().put("uid", "other").put("generation", 4)) })) {
+            bad.host(once = true).run()
+            assertEquals(0, bad.runs)
+            assertEquals(0, bad.reads)
+        }
     }
 
     @Test fun executesOnceWithExactGrantAndSendsOnlyAuthorizedText() = runTest {

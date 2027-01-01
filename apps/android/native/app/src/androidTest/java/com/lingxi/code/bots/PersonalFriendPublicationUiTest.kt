@@ -45,6 +45,52 @@ class PersonalFriendPublicationUiTest {
     private val pair = TeamSummary("f_active_1", "Ann", 2, "member", 1)
     private val members = listOf(TeamMember("me", "Myself", "member", 1), TeamMember("peer", "Ann", "member", 1))
 
+    @Test fun localSharingLogUsesTheProvidedReaderAndRefreshesWithoutSwitchingChats() {
+        val card = TeamBotCard("shared_1", "Reader", "", TeamMemberRef("me", 1), 1, "published",
+            true, true, 0, JSONObject(), JSONObject(), "project1")
+        val queries = mutableListOf<Pair<String?, Int>>()
+        val read: com.lingxi.code.teams.TeamTriageRead = { cursor, limit ->
+            queries.add(cursor to limit)
+            com.lingxi.code.teams.TeamTriagePage(emptyList())
+        }
+        compose.setContent {
+            LingXiTheme {
+                com.lingxi.code.teams.TeamTriageLogDialog(card, null, read, {}, {})
+            }
+        }
+        compose.onNodeWithTag("teams.triage.refresh").performClick()
+        compose.runOnIdle { assertEquals(listOf(null to 20, null to 20), queries) }
+    }
+
+    @Test fun addingAndRemovingSharedDocumentsRequiresExplicitTextBeforePublication() {
+        val profile = PersonalBotProfile(persona = "Private role", model = "provider/model")
+        val record = ProjectRecord("project1", "Research", ProjectStorageKind.Internal, 1, 1,
+            visibleModes = setOf(SessionMode.Code), personalBot = profile)
+        val bot = PersonalBotRow(record, profile, emptyList(), null, null)
+        val directory = TeamPublicationDirectory.from("me", pair, members, record.id, emptyList(), emptyList(), "peer")
+        var draft by mutableStateOf(directory.initialDraft().copy(role = "Shared"))
+        compose.setContent {
+            LingXiTheme {
+                LazyColumn(Modifier.testTag("publication")) {
+                    teamPublicationForm(bot, directory, draft, true, true, { draft = it }, {})
+                }
+            }
+        }
+        fun node(tag: String) = compose.onNodeWithTag("publication").performScrollToNode(hasTestTag(tag))
+            .let { compose.onNodeWithTag(tag) }
+        node("bots.team.addFile").performClick()
+        val id = compose.runOnIdle { draft.documents.single().id }
+        node("bots.team.publish").assertIsNotEnabled()
+        node("bots.team.docName.$id").performTextReplacement("Agenda")
+        node("bots.team.docText.$id").performTextReplacement("Review")
+        node("bots.team.publish").assertIsEnabled()
+        compose.runOnIdle { assertEquals("Review", draft.documents.single().text) }
+        node("bots.team.docRemove.$id").performClick()
+        compose.runOnIdle { assertEquals(true, draft.documents.isEmpty()) }
+        node("bots.team.addSkill").performClick()
+        compose.runOnIdle { assertEquals(true, draft.documents.single().skill) }
+    }
+
     @Test fun shareEntryRequiresAnOnlineFriendshipAndVerifiedDirectory() {
         var clicked = false
         var state by mutableStateOf(TeamMessagingState(botsLoaded = true, offline = true, directoryReady = true))

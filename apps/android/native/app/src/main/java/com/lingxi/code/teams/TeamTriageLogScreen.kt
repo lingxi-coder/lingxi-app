@@ -63,12 +63,21 @@ import java.util.Date
  */
 @Composable
 internal fun TeamTriageLogDialog(bot: TeamBotCard, conversation: TeamTriageChat?, model: TeamMessagingModel, onDenied: (String) -> Unit, onClose: () -> Unit) {
+    val read: TeamTriageRead = remember(model, bot.sharedBotId, conversation?.id) {
+        { cursor, limit -> model.listTriage(bot.sharedBotId, conversation?.id, cursor, limit) }
+    }
+    TeamTriageLogDialog(bot, conversation, read, onDenied, onClose)
+}
+
+@Composable
+internal fun TeamTriageLogDialog(bot: TeamBotCard, conversation: TeamTriageChat?, read: TeamTriageRead,
+                                onDenied: (String) -> Unit, onClose: () -> Unit) {
     val scope = rememberCoroutineScope()
     // The list says whose it is: a change of Bot or Chat starts a new one, and nothing read for the old one is shown for the new one.
     val key = bot.sharedBotId + "|" + (conversation?.id ?: "")
-    var list by remember(key) { mutableStateOf(TeamTriageList()) }
-    val reader = remember(key, model) {
-        TeamTriageReader(read = { cursor, limit -> model.listTriage(bot.sharedBotId, conversation?.id, cursor, limit) }, changed = { list = it })
+    var list by remember(key, read) { mutableStateOf(TeamTriageList()) }
+    val reader = remember(key, read) {
+        TeamTriageReader(read = read, changed = { list = it })
     }
     LaunchedEffect(reader) { reader.load() }
     // Leaving drops what is still being read.

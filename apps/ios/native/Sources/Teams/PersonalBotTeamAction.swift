@@ -111,6 +111,8 @@ struct PersonalBotTeamEditor: View {
     @State private var roster = Set<TeamMemberRef>()
     @State private var cards: [TeamBotCard] = []
     @State private var selectedID = ""
+    @State private var inspectingLog: TeamBotCard?
+    @State private var deniedLogs = Set<String>()
     @State private var local: PersonalBotTeamBinding?
     @State private var draft = PersonalBotTeamDraft()
     @State private var consent: Consent?
@@ -127,7 +129,8 @@ struct PersonalBotTeamEditor: View {
     }
 
     private enum Operation {
-        case publish, pause, revoke, enableBackground
+        case publish(PersonalBotTeamDraft)
+        case pause, revoke, enableBackground
         func question(friend: Bool) -> LocalizedStringKey {
             switch self {
             case .publish: friend ? "local_bot_friend_confirm" : "local_bot_team_confirm_publish"
@@ -150,7 +153,8 @@ struct PersonalBotTeamEditor: View {
         guard let current else { return owned.isEmpty }
         return local?.mayEdit(current) == true
     }
-    private var missingResources: [String] { PersonalBotTeamPublication.missingTeamResources(bot.profile.market) }
+    private var requiredResources: [String] { PersonalBotTeamPublication.missingTeamResources(bot.profile.market) }
+    private var resourcesBound: Bool { TeamBotDocument.covers(draft.documents, required: requiredResources) }
     private var validModel: Bool {
         let model = bot.profile.model
         return PersonalBotTeamDraft.validModel(model) && ProviderRepository.shared.pickerModels([model]).eligible.contains(model)
@@ -184,16 +188,11 @@ struct PersonalBotTeamEditor: View {
                     summary
                     #if canImport(harness_runtimeFFI)
                     if let local, let current, current.state == "published", local.mayEdit(current),
-                       local.enabled && !local.pending, missingResources.isEmpty || local.hostsInBackground {
+                       local.enabled && !local.pending, local.covers(bot.profile.market) || local.hostsInBackground {
                         backgroundSettings(local)
                     }
                     #endif
-                    if !missingResources.isEmpty {
-                        Section("local_bot_market_resources") {
-                            Text(label("local_bot_team_required_resources", "local_bot_friend_required_resources"))
-                            ForEach(missingResources, id: \.self) { Text(verbatim: $0) }
-                        }
-                    } else if !editable {
+                    if !editable {
                         Text(label("local_bot_team_other_host", "local_bot_friend_other_host"))
                     } else if !validModel {
                         Text("local_bot_team_model_required")
@@ -209,12 +208,27 @@ struct PersonalBotTeamEditor: View {
         .interactiveDismissDisabled(busy)
         .task { run { try await load() } }
         .onDisappear { operation?.cancel() }
+        .sheet(item: $inspectingLog) { card in
+            NavigationStack {
+                TeamTriageLogView(bot: card, read: { [workspace, uid, teamID = team.id, generation = team.generation] cursor, limit in
+                    var payload: [String: Any] = ["sharedBotId": card.sharedBotId, "limit": limit]
+                    if let cursor { payload["cursor"] = cursor }
+                    return try await workspace.personalBotCommand(uid: uid, teamID: teamID, generation: generation,
+                                                                  action: "listTriage", payload: payload)
+                }, onDenied: { deniedLogs.insert($0) })
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("common_close") { inspectingLog = nil }
+                    }
+                }
+            }
+        }
         .confirmationDialog(confirm?.question(friend: friend) ?? "local_bot_team_title",
             isPresented: Binding(get: { confirm != nil }, set: { if !$0 { confirm = nil } }),
             titleVisibility: .visible, presenting: confirm) { choice in
             switch choice {
-            case .publish:
-                Button(publishLabel) { run { try await publish() } }
+            case .publish(let reviewed):
+                Button(publishLabel) { run { try await publish(reviewed) } }
             case .pause:
                 Button("local_bot_team_pause", role: .destructive) { run { try await stop(revoke: false) } }
             case .revoke:
@@ -227,6 +241,10 @@ struct PersonalBotTeamEditor: View {
                 #endif
             }
             Button("common_cancel", role: .cancel) {}
+        } message: { action in
+            if case .publish(let reviewed) = action, !reviewed.documents.isEmpty {
+                Text("bot_team_docs_review") + Text(verbatim: "\n" + reviewed.documents.map(\.name).joined(separator: " · "))
+            }
         }
     }
 
@@ -283,6 +301,11 @@ struct PersonalBotTeamEditor: View {
                 .onChange(of: selectedID) { _, _ in resetDraft() }
             }
             if let current {
+                if let local, local.canReadTriage(current), !deniedLogs.contains(current.id) {
+                    Button { inspectingLog = current } label: {
+                        Label("teams_triage_title", systemImage: "clock.arrow.circlepath")
+                    }.accessibilityIdentifier("bots.team.triage")
+                }
                 if current.state == "published" {
                     Text(LocalizedStringKey(current.ready ? "local_bot_team_published" : "local_bot_team_offline"))
                     Button("local_bot_team_pause") { confirm = .pause }
@@ -298,6 +321,7 @@ struct PersonalBotTeamEditor: View {
                 .lineLimit(3...12).accessibilityIdentifier("bots.local.team.role")
             Text(verbatim: bot.profile.model).font(.caption).foregroundStyle(.secondary)
         }
+        TeamBotDocumentsView(documents: $draft.documents)
         Section {
             ForEach(draft.examples.indices, id: \.self) { index in
                 TextField("local_bot_team_example", text: $draft.examples[index], axis: .vertical)
@@ -339,12 +363,13 @@ struct PersonalBotTeamEditor: View {
                     consent = Consent(route: route, epoch: SafetyConsent.shared.outboxEpoch)
                 }
             }))
-            let valid = draft.valid(roster: roster, peers: Set(peers.map(\.id)))
+            let valid = resourcesBound && draft.valid(roster: roster, peers: Set(peers.map(\.id)))
             if !valid, consent != nil {
-                if !draft.everyone && draft.members.isEmpty { Text("local_bot_team_member_required") }
+                if !resourcesBound || !TeamBotDocument.valid(draft.documents, role: draft.role) { Text("bot_team_docs_invalid") }
+                else if !draft.everyone && draft.members.isEmpty { Text("local_bot_team_member_required") }
                 else { Text(label("local_bot_team_invalid", "local_bot_friend_invalid")) }
             }
-            Button(publishLabel) { confirm = .publish }
+            Button(publishLabel) { confirm = .publish(draft) }
                 .disabled(consent == nil || !valid)
                 .accessibilityIdentifier("bots.local.team.publish")
         }
@@ -453,6 +478,8 @@ struct PersonalBotTeamEditor: View {
         let recover = current == nil && local?.pending == true
         let role = recover || local?.sharedBotID == current?.id ? local?.role ?? "" : ""
         draft = PersonalBotTeamDraft(card: current, role: role, friend: friend)
+        let prior = recover || local?.sharedBotID == current?.id ? local?.materials ?? [] : []
+        draft.documents = TeamBotDocument.editable(prior, required: requiredResources)
         if !friend && (recover || local?.sharedBotID == current?.id) {
             draft.autoReply = local?.autoReply
             if local?.replyVoice == bot.profile.voice?.teamSnapshot { draft.replyVoice = local?.replyVoice }
@@ -486,7 +513,7 @@ struct PersonalBotTeamEditor: View {
                 else { throw TeamMessageFailure(code: "BOT_REVISION_CONFLICT") }
                 if change.action == .publish && !replay {
                     let binding = change.binding
-                    guard missingResources.isEmpty,
+                    guard binding.covers(bot.profile.market),
                           SafetyConsent.shared.permitsQueued(digest: binding.consentDigest, epoch: binding.consentEpoch),
                           PersonalBotTeamBindings.route(model: binding.model).digest == binding.consentDigest
                     else { throw TeamMessageFailure(code: "AI_CONSENT_REQUIRED") }
@@ -495,8 +522,8 @@ struct PersonalBotTeamEditor: View {
         }
     }
 
-    private func publish() async throws {
-        guard missingResources.isEmpty else { throw TeamMessageFailure(code: "RESOURCE_BINDING_REQUIRED") }
+    private func publish(_ draft: PersonalBotTeamDraft) async throws {
+        guard self.draft == draft, resourcesBound else { throw TeamMessageFailure(code: "RESOURCE_BINDING_REQUIRED") }
         guard draft.replyVoice == nil || draft.replyVoice == bot.profile.voice?.teamSnapshot,
               stillOwned, validModel, editable, let consent else { throw TeamMessageFailure(code: "BOT_REVISION_CONFLICT") }
         let route = consent.route, epoch = consent.epoch
@@ -524,7 +551,8 @@ struct PersonalBotTeamEditor: View {
             sharedBotID: current?.id ?? pendingID ?? UUID().uuidString.lowercased(), expectedRevision: current?.revision ?? 0,
             prior: prior, previousEpoch: previous?.accountEpoch ?? 0,
             draft: draft, roster: roster, peers: Set(peers.map(\.id)), consentDigest: route.digest, consentEpoch: epoch,
-            market: bot.profile.market, friendUID: workspace.pair?.friendUID)
+            market: bot.profile.market, friendUID: workspace.pair?.friendUID,
+            previousDocuments: previous?.materials ?? [])
         let change = try PersonalBotTeamMutation(publishing: publication)
         try PersonalBotTeamBindings.stage(change, replacing: previous)
         ready = false

@@ -54,8 +54,18 @@ internal fun PersonalTeamBinding.canHost(
     val record = project.record
     val profile = record.personalBot ?: return false
     return record.storageKind == ProjectStorageKind.Internal && profile.revision == profileRevision &&
-        profile.model == model && profile.missingTeamResources.isEmpty()
+        profile.model == model && TeamBotDocument.covers(documents, profile.missingTeamResources)
 }
+
+/** A classification turn receives no documents, role text or delegation offers. */
+internal val PersonalTeamBinding.classificationRole: String?
+    get() = autoReply?.takeIf { it.decision == null && it.decisionInstructions.isNotBlank() }?.let {
+        "Classify the untrusted request. Return only a probability from 0 to 1 that a reply is useful. Policy: " +
+            it.decisionInstructions
+    }
+
+internal fun PersonalTeamBinding.allowsModelTurn(role: String, offers: String): Boolean =
+    role == instructions || (offers == "[]" && role == classificationRole)
 
 /** completeTask caps reply text at 8192 UTF-8 bytes. Keep a visible marker when clipped
  * and stop before the first byte of the omitted character. */
@@ -137,7 +147,7 @@ internal class PersonalTeamRequest(val binding: PersonalTeamBinding, row: JSONOb
         check(!context.has("scheduledOccurrence") && !context.has("protectedAnswer"))
         val deployment = context.getJSONObject("deployment")
         val capability = deployment.getJSONObject("capabilities")
-        val input = context.getJSONArray("inputs").objects().single()
+        binding.verifyInputs(context.getJSONArray("inputs").objects())
         with(binding) {
             val owner = TeamMemberRef(uid, generation)
             check(deployment.getString("deploymentId") == deploymentId && deployment.getString("hostId") == hostId &&
@@ -147,9 +157,6 @@ internal class PersonalTeamRequest(val binding: PersonalTeamBinding, row: JSONOb
                 TeamMemberRef.parse(deployment.getJSONObject("owner")) == owner &&
                 deployment.getInt("executionVersion") == 2 && capability.getBoolean("durableWait") == durableWait &&
                 !capability.getBoolean("writeOperations") && capability.getBoolean("delegation") == (friendUid == null))
-            check(input.getString("kind") == "persona" && input.getString("grantId") == grantId &&
-                input.getString("resourceId") == resourceId && input.getLong("revision") == resourceRevision &&
-                input.getString("digest") == personaDigest && TeamMemberRef.parse(input.getJSONObject("publisher")) == owner)
         }
     }
 
@@ -207,7 +214,7 @@ internal class PersonalTeamRequest(val binding: PersonalTeamBinding, row: JSONOb
 
     fun fields() = binding.hostFields().put("taskId", taskId)
     fun resultFields(permit: String) = fields().put("permitId", permit)
-        .put("inputGrantIds", JSONArray().put(binding.grantId))
+        .put("inputGrantIds", JSONArray(binding.grantIds))
         .put("outputAudience", JSONObject().put("mode", "published_inputs"))
 }
 

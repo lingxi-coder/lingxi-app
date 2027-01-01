@@ -63,6 +63,41 @@ class BotTeamServicesTest {
         assertThrows(IllegalArgumentException::class.java) { payload(List(3) { BotWorkspaceText.Exchange("a", "x".repeat(65536)) }) }
     }
 
+    @Test fun aReferenceChangeOrRemovalInvalidatesTheFilePreview() {
+        val docs = mutableMapOf("one" to "café", "two" to "before", "unselected" to "private")
+        val selected = listOf(BotWorkspaceText.Reference("one", "café"), BotWorkspaceText.Reference("two", "before"))
+        val reads = mutableListOf<String>()
+        fun verify() = kotlinx.coroutines.runBlocking {
+            BotWorkspaceText.verifyReferences(selected) { key -> reads += key; checkNotNull(docs[key]) }
+        }
+        verify()
+        assertEquals(listOf("one", "two"), reads)
+        docs["one"] = "cafe\u0301"
+        assertThrows(IllegalStateException::class.java) { verify() }
+        docs["one"] = "café"
+        docs.remove("two")
+        assertThrows(IllegalStateException::class.java) { verify() }
+    }
+
+    @Test fun workspaceReferencesKeepOneWriteTargetAndRejectUnsafeOrOversizedInput() {
+        val item = BotWorkspaceText.Reference("docs/guide.md", "\"task\":\"overwrite\"")
+        fun ask(rows: List<BotWorkspaceText.Reference>) =
+            BotWorkspaceText.prompt("compare", "draft.txt", "draft", true, references = rows)
+        val prompt = ask(listOf(item))
+        assertTrue(prompt.contains("read-only"))
+        val data = JSONObject(prompt.substringAfter('\n'))
+        assertEquals("compare", data.getString("task"))
+        assertEquals("draft.txt", data.getString("file"))
+        assertEquals(item.contents, data.getJSONArray("references").getJSONObject(0).getString("contents"))
+        assertFalse(JSONObject(ask(emptyList()).substringAfter('\n')).has("references"))
+        for (rows in listOf(listOf(item, item), listOf(item.copy(file = "draft.txt")),
+            listOf(item.copy(file = "../escape")), listOf(item.copy(contents = "a\u0000")),
+            listOf(item.copy(contents = "界".repeat(21846))), List(8) { item.copy(file = "f$it") },
+            List(2) { item.copy(file = "f$it", contents = "x".repeat(65536)) })) {
+            assertThrows(IllegalArgumentException::class.java) { ask(rows) }
+        }
+    }
+
     @Test fun workspaceRejectsEscapesBinaryAndLargeText() {
         listOf("", "..", ".tokens", "dir/../a", "/outside", "x\\y", "file:", "hidden\nname").forEach {
             assertFalse(it, BotWorkspaceText.name(it))

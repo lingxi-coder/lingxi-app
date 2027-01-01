@@ -86,6 +86,79 @@ class PersonalTeamPublicationTest {
         assertFalse(everyone.command.getJSONObject("payload").has("acceptFrom"))
     }
 
+    @Test fun decisionHistoryMatchesOnlyTheMaintainedTeamPublication() {
+        val binding = publication().binding
+        assertTrue(binding.canReadTriage(card("published", 1)))
+        assertTrue(binding.canReadTriage(card("paused", 2)))
+        assertFalse(binding.canReadTriage(card("published", 2)))
+        assertFalse(binding.copy(generation = 9).canReadTriage(card("published", 1)))
+        assertFalse(binding.copy(projectId = "other").canReadTriage(card("published", 1)))
+        assertFalse(binding.copy(sharedBotId = "other").canReadTriage(card("published", 1)))
+    }
+
+    @Test fun reviewedTeamFilesStayLocalAndReceiptsCoverEveryInput() {
+        val ref = TeamBotDocument(name = "Roadmap", text = "Team notes")
+        val skill = TeamBotDocument(name = "Style", text = "Use short sentences", skill = true)
+        val pending = publication(draft.copy(documents = listOf(ref, skill)))
+        val wire = pending.command.toString()
+        for (value in listOf(ref.name, ref.text, skill.name, skill.text)) assertFalse(wire.contains(value))
+        val restored = PersonalTeamPublication.decode(JSONObject(pending.record.toString()))
+        assertEquals(pending.binding, restored.binding)
+        assertEquals(listOf(ref, skill), restored.draft().documents)
+        assertEquals(3, restored.binding.grantIds.toSet().size)
+        assertThrows(IllegalStateException::class.java) { restored.verifyReceipt(receipt(restored)) }
+        restored.verifyReceipt(receipt(restored).put("grantIds", JSONArray(restored.binding.grantIds)))
+        val damaged = JSONObject(pending.record.toString())
+        damaged.getJSONArray("documents").getJSONObject(0).put("text", "changed")
+        assertThrows(IllegalArgumentException::class.java) { PersonalTeamPublication.decode(damaged) }
+    }
+
+    @Test fun replacementBumpsOnlyChangedInputsAndRemovalRevokesTheirGrants() {
+        val a = TeamBotDocument(name = "a", text = "one")
+        val b = TeamBotDocument(name = "b", text = "two")
+        val first = publication(draft.copy(documents = listOf(a, b)))
+        val second = publication(draft.copy(documents = listOf(a, b.copy(text = "next"))), first.binding, card("published", 1))
+        assertEquals(listOf(1L, 2L), second.binding.documents.map { it.revision })
+        assertEquals(b.id, second.binding.documents[1].id)
+        assertNotEquals(first.binding.definitionDigest, second.binding.definitionDigest)
+        assertTrue(first.binding.grantIds.intersect(second.binding.grantIds.toSet()).isEmpty())
+        val final = publication(draft, second.binding, card("published", 2))
+        assertTrue(final.binding.documents.isEmpty())
+        assertEquals(1, final.command.getJSONObject("payload").getJSONArray("inputs").length())
+        assertThrows(IllegalArgumentException::class.java) {
+            publication(draft.copy(documents = listOf(a.copy(skill = true))), first.binding, card("published", 1))
+        }
+    }
+
+    @Test fun requiredSlotsStartEmptyAndNeverInheritPersonalData() {
+        val installed = profile.copy(market = PersonalBotMarketSource("listing", "release", "a".repeat(64), "1.0.0", "MIT",
+            emptyList(), listOf(BotMarketResource("knowledge", true, "Private text")), emptyList()))
+        val row = bot.copy(record = local.copy(personalBot = installed), profile = installed)
+        val empty = TeamBotDocument.editable(emptyList(), row.profile.missingTeamResources).single()
+        assertEquals("", empty.text)
+        fun prepare(doc: TeamBotDocument) = PersonalTeamPublication.prepare(row, team, owner.uid, "host_001",
+            draft.copy(documents = listOf(doc)), roster, peers, null, null, botId)
+        for (doc in listOf(empty, empty.copy(slot = null, text = "Wrong"), empty.copy(skill = true, text = "Wrong")))
+            assertThrows(IllegalArgumentException::class.java) { prepare(doc) }
+        val value = prepare(empty.copy(text = "Reviewed reference"))
+        assertFalse(value.record.toString().contains("Private text"))
+        assertEquals("Reviewed reference", value.binding.documents.single().text)
+        assertFalse(TeamBotDocument.covers(value.binding.documents, listOf("different")))
+    }
+
+    @Test fun sharedTextIsBoundedAndRejectsDuplicateIdentities() {
+        val file = TeamBotDocument(name = "中文", text = "a".repeat(16384))
+        fun valid(vararg rows: TeamBotDocument) = draft.copy(documents = rows.toList()).valid(roster, peers)
+        assertTrue(valid(file))
+        assertFalse(valid(file, file))
+        assertFalse(valid(file.copy(text = "界".repeat(5462))))
+        assertFalse(valid(file.copy(text = "abc\u0000")))
+        assertFalse(valid(file.copy(name = "x\ny")))
+        assertFalse(valid(*Array(5) { TeamBotDocument(name = "a", text = file.text) }))
+        assertFalse(valid(*Array(4) { TeamBotDocument(name = "a", text = file.text, skill = true) }))
+        assertFalse(valid(*Array(50) { TeamBotDocument(name = "a", text = "a") }))
+    }
+
     @Test fun teamResourcesRequireIndependentGrantsAndNeverCopyLocalText() {
         fun reviewed(required: Boolean, text: String?): PersonalBotRow {
             val source = PersonalBotMarketSource("listing", "release", "a".repeat(64), "1.0.0", "MIT",

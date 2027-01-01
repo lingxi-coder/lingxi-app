@@ -100,7 +100,7 @@ enum PersonalBotTeamBindings {
             guard let byProject else { return true }
             guard let project = byProject[binding.projectID], let profile = project.record.personalBot else { return false }
             return project.record.storageKind == .internal && profile.revision == binding.profileRevision &&
-                profile.model == binding.model && PersonalBotTeamPublication.missingTeamResources(profile.market).isEmpty
+                profile.model == binding.model && binding.covers(profile.market)
         }
     }
 
@@ -119,7 +119,7 @@ enum PersonalBotTeamBindings {
         guard binding.enabled, binding.uid == uid, let project,
               let generation = binding.membership(teamGeneration: team?.generation, friends: friends),
               let profile = project.record.personalBot, project.record.storageKind == .internal,
-              PersonalBotTeamPublication.missingTeamResources(profile.market).isEmpty,
+              binding.covers(profile.market),
               SafetyConsent.shared.permitsQueued(digest: binding.consentDigest, epoch: binding.consentEpoch)
         else { return false }
         return binding.permits(uid: uid, hostID: hostID, generation: generation,

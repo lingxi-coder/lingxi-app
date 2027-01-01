@@ -225,7 +225,7 @@ class PersonalTeamHostWorker(appContext: Context, params: WorkerParameters) : Co
             teamRunner(app, binding, PersonalTeamApi(user), grant, ::permitted, polling, true,
                 LocaleWrapper.getString(app, R.string.local_bot_host_failed),
                 LocaleWrapper.getString(app, R.string.local_bot_host_delegated)) { model, role, prompt, offers ->
-                check(model == binding.model && role == binding.persona && ready() && polling())
+                check(model == binding.model && binding.allowsModelTurn(role, offers) && ready() && polling())
                 val result = runHostedBotTurn(handle, model, role, prompt, offers)
                 check(ready())
                 result

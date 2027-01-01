@@ -41,6 +41,15 @@ enum BotFiles {
         return data
     }
 
+    static func teamText(_ url: URL) throws -> String {
+        let access = url.startAccessingSecurityScopedResource()
+        defer { if access { url.stopAccessingSecurityScopedResource() } }
+        let data = try read(url, limit: TeamBotDocument.limit)
+        guard let text = String(data: data, encoding: .utf8), !text.utf8.contains(0), !JSText.isBlank(text)
+        else { throw ProjectRepositoryError.invalidProjectData }
+        return text
+    }
+
     static func folder(_ url: URL, skill: Bool = true, addingTo selected: [BotPayloadFile] = []) throws -> [BotPayloadFile] {
         let access = url.startAccessingSecurityScopedResource()
         defer { if access { url.stopAccessingSecurityScopedResource() } }

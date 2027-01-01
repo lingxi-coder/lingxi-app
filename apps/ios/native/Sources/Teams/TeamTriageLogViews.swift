@@ -17,8 +17,25 @@ extension TeamConversationContext {
 struct TeamTriageLogView: View {
     let bot: TeamBotCard
     var conversation: TeamTriageChat? = nil
-    let model: TeamMessagingModel
+    private let read: TeamTriageRead
     let onDenied: (String) -> Void
+
+    init(bot: TeamBotCard, conversation: TeamTriageChat? = nil, model: TeamMessagingModel,
+         onDenied: @escaping (String) -> Void) {
+        self.bot = bot
+        self.conversation = conversation
+        self.onDenied = onDenied
+        self.read = { cursor, limit in
+            try await model.listTriage(bot.sharedBotId, conversationId: conversation?.id, cursor: cursor, limit: limit)
+        }
+    }
+
+    init(bot: TeamBotCard, read: @escaping TeamTriageRead, onDenied: @escaping (String) -> Void) {
+        self.bot = bot
+        self.read = read
+        self.onDenied = onDenied
+    }
+
     @Environment(\.dismiss) private var dismiss
     @State private var list = TeamTriageList()
     @State private var reader: TeamTriageReader?
@@ -79,9 +96,7 @@ struct TeamTriageLogView: View {
         // A change of Bot or Chat starts a list over; leaving the screen drops what is still being read.
         .task(id: key) { @MainActor in
             reader?.close()
-            let next = TeamTriageReader(read: { [model, bot, conversation] cursor, limit in
-                try await model.listTriage(bot.sharedBotId, conversationId: conversation?.id, cursor: cursor, limit: limit)
-            }, changed: { list = $0 })
+            let next = TeamTriageReader(read: read, changed: { list = $0 })
             reader = next
             await next.load()
         }

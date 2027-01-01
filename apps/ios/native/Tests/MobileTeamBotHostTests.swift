@@ -32,6 +32,32 @@ final class MobileTeamBotHostTests: XCTestCase {
                     "delegates": [["sharedBotId": "bot-0002", "name": "Travel"], ["sharedBotId": "bot-0003", "name": "Work"]]])
     }
 
+    func testDocumentGrantsPinPublisherRevisionAndKindBeforeEveryTurn() throws {
+        let queued: Work.Request = try decode(request)
+        let expected: Work.Deployment = try decode(deployment)
+        let role: Work.Input = try decode(grant)
+        let file: JSON = ["grantId": "ref1", "resourceId": "guide", "kind": "file", "revision": 2,
+                          "digest": "approved", "publisher": ["uid": "owner", "generation": 1]]
+        let approved: Work.Input = try decode(file)
+        func check(_ inputs: [JSON]) throws {
+            try context(request, inputs: inputs).verify(queued, expected: expected, grant: role,
+                documents: [approved], running: false, partition: nil, now: 1000)
+        }
+        try check([grant, file])
+        XCTAssertThrowsError(try check([grant]))
+        XCTAssertThrowsError(try check([grant, file, file]))
+        for (key, value) in ["publisher": ["uid": "other", "generation": 1], "revision": 1,
+                             "kind": "skill", "grantId": "old", "digest": "replaced"] as JSON {
+            var changed = file
+            changed[key] = value
+            XCTAssertThrowsError(try check([grant, changed]), key)
+        }
+        let prompt = Work.Prompt(context: [], request: "Question")
+        let answer = prompt.including([.init(name: "Guide", text: "Reviewed"), .init(name: "Style", text: "Instructions", skill: true)])
+        XCTAssertEqual(answer.sharedFiles?.map(\.text), ["Reviewed"])
+        XCTAssertNil(prompt.sharedFiles)
+    }
+
     func testGrantPinsOwnerHostPublicationTaskAndSingleRole() throws {
         let queued: Work.Request = try decode(request)
         let expected: Work.Deployment = try decode(deployment)

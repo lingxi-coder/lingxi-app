@@ -11,6 +11,9 @@ struct BotWorkspaceView: View {
     @State private var renaming: BotFolder?
     @State private var label = ""
     @State private var search = ""
+    @State private var references = [BotWorkspaceText.Reference]()
+    @State private var choosingReference = false
+    @State private var filter = ""
     @State private var history = [BotWorkspaceText.Exchange]()
     @State private var files: [String] = []
     @State private var path: String?
@@ -51,11 +54,15 @@ struct BotWorkspaceView: View {
             if failed { Text("bot_access_error").foregroundStyle(.red) }
             if let selected {
                 Button("remote_back") {
-                    if path != nil { path = nil; task = ""; contents = ""; output = nil; saved = false; history = [] }
-                    else { self.selected = nil; files = []; search = "" }
+                    if choosingReference { choosingReference = false }
+                    else if path != nil {
+                        path = nil; task = ""; contents = ""; output = nil; saved = false
+                        history = []; references = []
+                    } else { self.selected = nil; files = []; search = "" }
                     failed = false
                 }
-                if let path { document(selected, path: path) }
+                if let path, choosingReference { referencePicker(selected, path: path) }
+                else if let path { document(selected, path: path) }
                 else {
                     TextField("bot_access_find", text: $search).autocorrectionDisabled()
                     let matches = files.filter { search.isEmpty || $0.localizedCaseInsensitiveContains(search) }
@@ -141,10 +148,56 @@ struct BotWorkspaceView: View {
         }
     }
 
+    @ViewBuilder private func referencePicker(_ folder: BotFolder, path: String) -> some View {
+        Text("bot_access_references_hint").font(.footnote).foregroundStyle(.secondary)
+        TextField("bot_access_find", text: $filter).autocorrectionDisabled()
+        let matches = files.filter { file in
+            file != path && !references.contains { $0.file == file } &&
+                (filter.isEmpty || file.localizedCaseInsensitiveContains(filter))
+        }
+        if matches.isEmpty { Text("bot_transfer_empty") }
+        ForEach(matches, id: \.self) { file in
+            Button {
+                run {
+                    let text = try await service.read(folder, owner: owner, path: file)
+                    try check()
+                    let next = references + [.init(file: file, contents: text)]
+                    try BotWorkspaceText.validate(path: path, input: contents, references: next)
+                    references = next
+                    choosingReference = false
+                    output = nil
+                    saved = false
+                }
+            } label: { Text(verbatim: file) }
+        }
+    }
+
+    @ViewBuilder private var referenceList: some View {
+        Section {
+            ForEach(references, id: \.file) { ref in
+                DisclosureGroup {
+                    Text(verbatim: ref.contents).textSelection(.enabled)
+                    if history.isEmpty {
+                        Button("bot_access_unlink") {
+                            references.removeAll { $0.file == ref.file }
+                            output = nil; saved = false; failed = false
+                        }
+                    }
+                } label: { Text(verbatim: ref.file) }
+            }
+            if history.isEmpty && references.count < BotWorkspaceText.maxReferences {
+                Button("bot_access_reference", systemImage: "doc.badge.plus") {
+                    filter = ""; choosingReference = true
+                }.accessibilityIdentifier("bots.workspace.reference")
+            }
+        } footer: { Text("bot_access_references_hint") }
+    }
+
     @ViewBuilder private func document(_ folder: BotFolder, path: String) -> some View {
         Section {
             Text(verbatim: contents).textSelection(.enabled)
         } header: { Text(verbatim: path) }
+        if files.count > 1 { referenceList }
         if !history.isEmpty {
             Section {
                 DisclosureGroup("local_bot_delegate_history") {
@@ -164,14 +217,16 @@ struct BotWorkspaceView: View {
                 ForEach(folder.writable ? [false, true] : [false], id: \.self) { update in
                     Button {
                         run {
-                            let input = try await service.read(folder, owner: owner, path: path)
-                            guard input.utf8.elementsEqual(contents.utf8) else { throw BotWorkspace.Failure.invalid }
+                            output = nil
+                            try await service.verify(folder, owner: owner, path: path, original: contents, references: references)
                             try check()
-                            let prompt = try BotWorkspaceText.prompt(task: task, path: path, input: input, edit: update, history: history)
+                            let prompt = try BotWorkspaceText.prompt(task: task, path: path, input: contents, edit: update,
+                                                                     history: history, references: references)
                             let answer = try await turn(bot.model, bot.role, prompt)
                             try check()
-                            let after = try await service.read(folder, owner: owner, path: path)
-                            guard after.utf8.elementsEqual(input.utf8), !answer.isEmpty else { throw BotWorkspace.Failure.invalid }
+                            try await service.verify(folder, owner: owner, path: path, original: contents, references: references)
+                            try check()
+                            guard !answer.isEmpty else { throw BotWorkspace.Failure.invalid }
                             edit = update
                             output = try BotWorkspaceText.text(Data(answer.utf8))
                             saved = false
@@ -189,7 +244,7 @@ struct BotWorkspaceView: View {
                     Button("bot_access_continue") {
                         let turns = history + [.init(task: task, reply: output)]
                         guard (try? BotWorkspaceText.prompt(task: "?", path: path, input: contents, edit: false,
-                                                            history: turns)) != nil else { failed = true; return }
+                                                            history: turns, references: references)) != nil else { failed = true; return }
                         history = turns
                         task = ""
                         self.output = nil
@@ -204,7 +259,8 @@ struct BotWorkspaceView: View {
                             .confirmationDialog("bot_access_apply", isPresented: $confirm, titleVisibility: .visible) {
                                 Button("common_save") {
                                     run {
-                                        try await service.write(folder, owner: owner, path: path, original: contents, output: output)
+                                        try await service.write(folder, owner: owner, path: path, original: contents,
+                                                                output: output, references: references)
                                         saved = true
                                         contents = output
                                     }

@@ -3,6 +3,18 @@ import XCTest
 @testable import LingxiCode
 
 final class BotFilesAndVoiceTests: XCTestCase {
+    func testPublishedTextAcceptsOnlyBoundedUTF8RegularFiles() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let exact = String(repeating: "好", count: 5461) + "!"
+        try Data(exact.utf8).write(to: file)
+        XCTAssertEqual(try BotFiles.teamText(file), exact)
+        for invalid in [Data([0xff]), Data([65, 0]), Data("   ".utf8), Data((exact + "a").utf8)] {
+            try invalid.write(to: file)
+            XCTAssertThrowsError(try BotFiles.teamText(file))
+        }
+    }
+
     func testReviewedSelectionRejectsIncompleteAmbiguousAndOversizedLists() throws {
         func file(_ path: String) -> BotPayloadFile { BotPayloadFile(path: path, bytes: Data([0, 255, 3])) }
         let main = file("SKILL.md"), asset = file("assets/嵌套/ref.png")

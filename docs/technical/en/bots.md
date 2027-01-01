@@ -24,6 +24,8 @@ Select a UTF-8 text file up to 64 KiB. Ask Bot sends its relative path and conte
 
 Give the folder a label to distinguish directories with the same name. The label is private to this Bot. Search by filename or relative path, then choose Follow up on this file to include earlier questions and answers with your next request. Up to eight exchanges fit within the context limit. Clear the history or close the file to start fresh.
 
+Open the main file and choose Add reference file to compare it with up to seven other UTF-8 text files in the same folder. Each file can be up to 64 KiB, with 128 KiB for all files together. The model receives the selected relative paths and their contents. Only the main file can be changed. If any file changes, reopen the main file and review the references again. Clear follow-up history before changing the selection.
+
 In a local Bot chat, the Bot can suggest a folder or another Bot for a task. Choose Review in Bots on the card. You can decline, select an actual folder with the system picker or review a delegation before sending. A write request can be granted read-only access. Pending requests expire after 24 hours or an app restart. Declining blocks the same request for ten minutes.
 
 Open Auto-memory files on the Bot to review, edit or delete Markdown notes in its default project memory folder. If a note changed while open, reopen it before saving. Check the links in MEMORY.md after deleting a note. You can still edit long-term memory separately in the Bot editor.
@@ -52,7 +54,11 @@ To allow replies while you use other apps, enable Background hosting in Team sha
 
 On iPhone you can turn off background hosting for this Bot across all teams from Team sharing, even when offline. If a publication request is interrupted, refresh that team to check its status before trying again.
 
-A Bot with required package resources needs separate team bindings. Use Desktop to configure those bindings before sharing the package. Personal resource access never authorizes team use.
+In Team sharing or while sharing with a friend, open Shared references and skills. Supply each required package reference separately. Type the text or load a UTF-8 file and review its contents. Personal references and private skills are never filled in automatically.
+
+Add references to provide read-only context. Shared skills become instructions for the model. Replies may reveal either to the selected audience. Each item can be up to 16 KiB, with a maximum of 49 items and 64 KiB in total. The role and skill instructions together must fit in 64 KiB. Edit or remove a copy and republish to change access. Previously sent messages remain.
+
+To investigate a reply or a silence, open the team where this device published the Bot. Choose Auto-reply log in Team sharing. Refresh or load older decisions to check the outcome, reason and any score. Access ends if you lose the maintainer role.
 
 <a id="mobile-market"></a>
 

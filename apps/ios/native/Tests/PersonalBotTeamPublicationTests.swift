@@ -15,12 +15,12 @@ final class PersonalBotTeamPublicationTests: XCTestCase {
 
     private func publication(_ draft: PersonalBotTeamDraft, expected: Int = 0,
                              prior: TeamBotCard? = nil, model: String = "provider/model",
-                             market: PersonalBotMarketInfo? = nil) throws -> PersonalBotTeamPublication {
+                             market: PersonalBotMarketInfo? = nil, previous: [TeamBotDocument] = []) throws -> PersonalBotTeamPublication {
         try PersonalBotTeamPublication(uid: "owner", teamID: "team_0001", generation: 3,
             projectID: "project_01", name: "Editor", description: "Edits prose", model: model, profileRevision: 4,
             hostID: "ios_host_01", hostSession: "v2_123456789_host", sharedBotID: "sharedbot_01",
             expectedRevision: expected, prior: prior, draft: draft, roster: [member],
-            peers: ["inbound_1", "outbound_1", "sharedbot_01"], consentDigest: "private-consent", consentEpoch: "epoch", market: market)
+            peers: ["inbound_1", "outbound_1", "sharedbot_01"], consentDigest: "private-consent", consentEpoch: "epoch", market: market, previousDocuments: previous)
     }
 
     func testTeamSpeechOnlyUsesOnDeviceRoutesAndAnnouncedInputKinds() {
@@ -491,6 +491,78 @@ final class PersonalBotTeamPublicationTests: XCTestCase {
         XCTAssertTrue(directory.entries[0].enabled)
         XCTAssertFalse(directory.entries[0].hostsInBackground)
         XCTAssertTrue(directory.disableBackground(uid: old.uid, projectID: old.projectID).isEmpty)
+    }
+
+    func testTriageLogRequiresConfirmedPublicationAndExactOwnerAndRevision() throws {
+        var binding = try publication(draft()).binding
+        XCTAssertFalse(try binding.canReadTriage(card(binding)))
+        binding.pending = false
+        XCTAssertTrue(try binding.canReadTriage(card(binding)))
+        XCTAssertTrue(try binding.canReadTriage(card(binding, revision: 2, state: "paused")))
+        XCTAssertFalse(try binding.canReadTriage(card(binding, revision: 2)))
+        XCTAssertFalse(try binding.canReadTriage(card(binding, owner: "other")))
+    }
+
+    func testTeamReferencesAreIndependentFromPrivateTextAndSkills() throws {
+        let market = PersonalBotMarketInfo(listingId: "listing", versionId: "v1", releaseDigest: String(repeating: "a", count: 64),
+            version: "1.0.0", license: "MIT", skills: [], resources: [.init(id: "faq", required: true, text: "Private FAQ")],
+            examples: [])
+        var candidate = draft()
+        candidate.documents = TeamBotDocument.editable([], required: PersonalBotTeamPublication.missingTeamResources(market))
+        XCTAssertEqual(candidate.documents.first?.text, "")
+        XCTAssertThrowsError(try publication(candidate, market: market))
+        candidate.documents = [.init(name: "faq", text: "Not bound")]
+        XCTAssertThrowsError(try publication(candidate, market: market))
+        candidate.documents = [.init(slot: "faq", text: "Approved FAQ"), .init(name: "Style", text: "Be precise", skill: true)]
+        let published = try publication(candidate, market: market)
+        let wire = String(decoding: try JSONSerialization.data(withJSONObject: published.payload), as: UTF8.self)
+        for text in ["Approved FAQ", "Private FAQ", "Style", "Be precise"] { XCTAssertFalse(wire.contains(text)) }
+        let data = try JSONEncoder().encode(published.binding)
+        XCTAssertFalse(String(decoding: data, as: UTF8.self).contains("Private FAQ"))
+        var restored = try JSONDecoder().decode(PersonalBotTeamBinding.self, from: data)
+        XCTAssertTrue(restored.covers(market))
+        XCTAssertFalse(restored.covers(nil))
+        XCTAssertTrue(restored.instructions.contains("Be precise"))
+        XCTAssertFalse(restored.instructions.contains("Approved FAQ"))
+        XCTAssertEqual(Set(restored.grantIDs).count, 3)
+        XCTAssertFalse(PersonalBotTeamReceipt(sharedBotId: restored.sharedBotID, revision: 1,
+            grantIds: Array(restored.grantIDs.dropLast())).confirms(restored))
+        try restored.verifyDocuments()
+        restored.documents?[0].text = "Tampered"
+        XCTAssertThrowsError(try restored.verifyDocuments())
+    }
+
+    func testReplacementsKeepResourceIdentityAndOnlyChangedTextAdvances() throws {
+        var candidate = draft()
+        candidate.documents = [.init(name: "One", text: "One"), .init(name: "Two", text: "Two")]
+        let first = try publication(candidate).binding
+        let prior = try card(first)
+        candidate.documents[1].text = "Changed"
+        let next = try publication(candidate, expected: 1, prior: prior, previous: first.materials).binding
+        XCTAssertEqual(next.materials.map(\.id), first.materials.map(\.id))
+        XCTAssertEqual(next.materials.map(\.revision), [1, 2])
+        XCTAssertNotEqual(first.definitionDigest, next.definitionDigest)
+        XCTAssertTrue(Set(first.grantIDs).isDisjoint(with: next.grantIDs))
+        let removed = try publication(draft(), expected: 1, prior: prior, previous: first.materials)
+        XCTAssertEqual(removed.binding.grantIDs.count, 1)
+        XCTAssertTrue(removed.binding.materials.isEmpty)
+    }
+
+    func testDocumentLimitsCoverUnicodeRepeatedIDsAndCombinedInstructions() throws {
+        var value = draft()
+        let full = String(repeating: "a", count: 16384)
+        value.documents = [.init(name: "文", text: full)]
+        XCTAssertNoThrow(try publication(value))
+        value.documents += value.documents
+        XCTAssertThrowsError(try publication(value))
+        for bad in ["", "   ", "bad\0", String(repeating: "界", count: 5462)] {
+            value.documents = [.init(name: "file", text: bad)]
+            XCTAssertThrowsError(try publication(value))
+        }
+        value.documents = (1...4).map { TeamBotDocument(name: String($0), text: full, skill: true) }
+        XCTAssertThrowsError(try publication(value))
+        value.documents = (1...50).map { TeamBotDocument(name: String($0), text: "a") }
+        XCTAssertThrowsError(try publication(value))
     }
 
     func testRequiredResourcesNeedIndependentTeamGrantsEvenWhenLocallyBound() throws {

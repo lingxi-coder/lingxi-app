@@ -51,6 +51,7 @@ internal fun checkedBotFiles(entries: List<BotPayloadFile>, skill: Boolean): Lis
 internal suspend fun readBotDocuments(
     context: Context, uris: List<Uri>, folder: Boolean,
     skill: Boolean = folder, selected: List<BotPayloadFile> = emptyList(),
+    maxFileBytes: Int = 32 * BOT_MIB,
 ): List<BotPayloadFile> =
     withContext(Dispatchers.IO) {
         val result = selected.toMutableList()
@@ -68,7 +69,7 @@ internal suspend fun readBotDocuments(
                 document.listFiles().forEach { collect(it, "$path/", depth + 1) }
             } else {
                 require(document.isFile && result.size < (if (skill) 512 else 16))
-                val cap = minOf(32 * BOT_MIB, budget)
+                val cap = minOf(maxFileBytes, budget)
                 require(document.length() <= cap)
                 val data = ByteArrayOutputStream()
                 checkNotNull(context.contentResolver.openInputStream(document.uri)).use { input ->

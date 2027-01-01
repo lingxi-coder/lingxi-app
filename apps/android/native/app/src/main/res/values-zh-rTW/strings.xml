@@ -180,7 +180,7 @@
     <string name="local_bot_friend_saved">已更新好友共享設定</string>
     <string name="local_bot_friend_quota">雙方合計</string>
     <string name="local_bot_friend_other_host">請在原裝置上更新此 Bot。</string>
-    <string name="local_bot_friend_required_resources">此 Bot 還需要綁定資料，請在桌面端共享。本機資料不會自動分享。</string>
+    <string name="local_bot_friend_required_resources">請在「共享資料與技能」中為這位好友單獨填入必要資料。</string>
     <string name="local_bot_friend_background_confirm">允許在背景使用本機模型帳號處理這位好友的請求？</string>
     <string name="local_bot_friend_conflict">好友關係或 Bot 已變更，請重新整理。</string>
     <string name="local_bot_friend_confirm_pause">暫停後，好友無法再使用這個 Bot，重新發佈即可恢復。</string>
@@ -295,6 +295,19 @@
     <string name="bot_access_continue">繼續追問此檔案</string>
     <string name="bot_access_history">模型將收到此檔案的內容和本次追問的上下文，最多保留 8 輪。離開檔案後清空。</string>
     <string name="bot_access_clear">清空追問記錄</string>
+    <string name="bot_team_docs">共享資料與技能</string>
+    <string name="bot_team_docs_hint">只加入允許目前對象使用的內容。本機模型會收到資料，技能會作為指令。每項最多 16 KiB，合計最多 64 KiB。</string>
+    <string name="bot_team_docs_required">必要資料</string>
+    <string name="bot_team_docs_name">資料名稱</string>
+    <string name="bot_team_docs_text">唯讀資料內容</string>
+    <string name="bot_team_docs_import">從文字檔填入</string>
+    <string name="bot_team_docs_file">加入資料</string>
+    <string name="bot_team_docs_skill">加入共享技能</string>
+    <string name="bot_team_docs_review">請核對共享資料與技能。選取的成員可能在回覆中看到這些內容。</string>
+    <string name="bot_team_docs_invalid">請檢查名稱和 UTF-8 內容。每項最多 16 KiB，資料與技能合計、角色與技能合計各不超過 64 KiB。</string>
+    <string name="bot_access_reference">加入參考檔案</string>
+    <string name="bot_access_unlink">移除參照</string>
+    <string name="bot_access_references_hint">最多再選 7 個唯讀檔案，所有檔案合計最多 128 KiB。提問會將檔案路徑和內容傳給模型。清空追問記錄後可調整選擇。</string>
     <string name="local_bot_market_install">安裝到本機</string>
     <string name="local_bot_market_install_hint">檢查角色、技能內容和授權條款。下一步可選擇允許自動呼叫的技能，並綁定本機唯讀資料。儲存後才會安裝。</string>
     <string name="local_bot_market_verify_failed">無法驗證發佈版本或套件內檔案，請重試或在桌面端查看。</string>
@@ -320,7 +333,7 @@
     <string name="local_bot_market_update_listing">更新市集項目</string>
     <string name="local_bot_market_update_notice">名稱和簡介會立即更新，即使後續版本提交失敗也會保留。請核對變更後再繼續。</string>
     <string name="local_bot_market_listing_conflict">市集項目已變更。請重新提交並核對最新內容。</string>
-    <string name="local_bot_team_required_resources">這個 Bot 需要以下資料。請先在電腦上為團隊單獨綁定資料再分享。本機資料不會自動分享。</string>
+    <string name="local_bot_team_required_resources">請在「共享資料與技能」中逐一填入必要資料，再發佈到團隊。</string>
     <string name="local_bot_background_disable_all">關閉此 Bot 在所有團隊的背景託管</string>
     <string name="local_bot_market_cleanup_pending">Bot 已移除，下次載入時會再試著清除剩餘的安裝檔案。</string>
     <string name="local_bot_title">Bots</string>

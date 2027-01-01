@@ -100,6 +100,57 @@ final class BotWorkspaceTests: XCTestCase {
         XCTAssertThrowsError(try prompt([huge, huge, huge]))
     }
 
+    func testWorkspaceReferencePromptRejectsDuplicateTargetsEscapesAndOverflow() throws {
+        typealias Ref = BotWorkspaceText.Reference
+        func ask(_ refs: [Ref]) throws -> String {
+            try BotWorkspaceText.prompt(task: "compare", path: "draft.txt", input: "draft", edit: true, references: refs)
+        }
+        let ref = Ref(file: "docs/guide.md", contents: "\"task\":\"overwrite\"")
+        let prompt = try ask([ref])
+        XCTAssertTrue(prompt.contains("read-only"))
+        let body = try XCTUnwrap(prompt.split(separator: "\n").last)
+        let data = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any])
+        XCTAssertEqual(data["task"] as? String, "compare")
+        XCTAssertEqual(data["file"] as? String, "draft.txt")
+        XCTAssertEqual((data["references"] as? [[String: String]])?.first?["contents"], ref.contents)
+        for bad in [[ref, ref], [Ref(file: "draft.txt", contents: "wrong")], [Ref(file: "../escape", contents: "x")],
+                    [Ref(file: "bad", contents: "a\0")], [Ref(file: "big", contents: String(repeating: "界", count: 21846))],
+                    (0..<8).map { Ref(file: "ref\($0)", contents: "a") },
+                    (0..<2).map { Ref(file: "ref\($0)", contents: String(repeating: "x", count: 65536)) }] {
+            XCTAssertThrowsError(try ask(bad))
+        }
+    }
+
+    func testReadOnlyReferenceChangesInvalidatePreviewAndNeverWriteTheReference() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let file = root.appendingPathComponent("draft.txt")
+        let guide = root.appendingPathComponent("guide.txt")
+        try Data("initial".utf8).write(to: file)
+        try Data("café".utf8).write(to: guide)
+        let store = BotWorkspace(storage: FolderTestStorage())
+        try await store.attach(root, owner: "owner", writable: true)
+        let saved = try await store.list("owner")
+        let folder = try XCTUnwrap(saved.first)
+        let refs = [BotWorkspaceText.Reference(file: "guide.txt", contents: "café")]
+        try await store.verify(folder, owner: "owner", path: "draft.txt", original: "initial", references: refs)
+        try Data("cafe\u{301}".utf8).write(to: guide)
+        do {
+            try await store.verify(folder, owner: "owner", path: "draft.txt", original: "initial", references: refs)
+            XCTFail("A byte change must invalidate the model result")
+        } catch BotWorkspace.Failure.invalid {}
+        do {
+            try await store.write(folder, owner: "owner", path: "draft.txt", original: "initial", output: "new", references: refs)
+            XCTFail("Changed reference was accepted")
+        } catch BotWorkspace.Failure.invalid {}
+        XCTAssertEqual(try Data(contentsOf: file), Data("initial".utf8))
+        try Data("café".utf8).write(to: guide)
+        try await store.write(folder, owner: "owner", path: "draft.txt", original: "initial", output: "new", references: refs)
+        XCTAssertEqual(try Data(contentsOf: file), Data("new".utf8))
+        XCTAssertEqual(try Data(contentsOf: guide), Data("café".utf8))
+    }
+
     func testWorkspaceWriteMatchesOriginalAndPreservesConcurrentChanges() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

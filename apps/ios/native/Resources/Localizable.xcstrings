@@ -7074,6 +7074,74 @@
         }
       }
     },
+    "bot_access_reference": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "添加参考文件"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "加入參考檔案"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Add reference file"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "参照ファイルを追加"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "참조 파일 추가"
+          }
+        }
+      }
+    },
+    "bot_access_references_hint": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "最多再选 7 个只读文件，所有文件合计最多 128 KiB。提问会将文件路径和内容发送给模型。清空追问记录后可调整选择。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "最多再選 7 個唯讀檔案，所有檔案合計最多 128 KiB。提問會將檔案路徑和內容傳給模型。清空追問記錄後可調整選擇。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose up to 7 read-only references. All files together may total 128 KiB. Asking sends their relative paths and contents to the model. Clear the follow-up history to change the selection."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "参照用に読み取り専用のファイルを 7 件まで追加できます。全ファイルで最大 128 KiB です。質問すると相対パスと内容がモデルに送られます。選択の変更には履歴を消去してください。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "읽기 전용 파일을 최대 7개 추가할 수 있습니다. 파일 전체는 최대 128 KiB입니다. 질문하면 상대 경로와 내용이 모델로 전송됩니다. 선택을 변경하려면 후속 질문 기록을 지우세요."
+          }
+        }
+      }
+    },
     "bot_access_revoke": {
       "localizations": {
         "zh-Hans": {
@@ -7274,6 +7342,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "허용한 폴더"
+          }
+        }
+      }
+    },
+    "bot_access_unlink": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移除引用"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移除參照"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remove reference"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "参照を解除"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "참조 해제"
           }
         }
       }
@@ -9688,6 +9790,346 @@
           "stringUnit": {
             "state": "translated",
             "value": "기기 내 시스템 또는 오프라인 음성을 선택하고 텍스트 전용을 끈 후 Bot을 저장하세요."
+          }
+        }
+      }
+    },
+    "bot_team_docs": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "共享资料与技能"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "共享資料與技能"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Shared references and skills"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "共有資料とスキル"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "공유 자료 및 스킬"
+          }
+        }
+      }
+    },
+    "bot_team_docs_file": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "添加资料"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "加入資料"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Add reference"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "資料を追加"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "자료 추가"
+          }
+        }
+      }
+    },
+    "bot_team_docs_hint": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "只添加允许当前受众使用的内容。本机模型会收到资料，技能会作为指令。每项最多 16 KiB，合计最多 64 KiB。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "只加入允許目前對象使用的內容。本機模型會收到資料，技能會作為指令。每項最多 16 KiB，合計最多 64 KiB。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Add only content this audience can use. The configured model receives references as data and skills as instructions. Up to 16 KiB each and 64 KiB total."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "この共有相手に許可する内容だけを追加してください。設定したモデルに資料はデータ、スキルは指示として渡されます。各 16 KiB、合計 64 KiB まで。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "공유 대상이 사용해도 되는 내용만 추가하세요. 설정한 모델에 자료는 데이터로, 스킬은 지침으로 전송됩니다. 항목당 최대 16 KiB, 총 64 KiB입니다."
+          }
+        }
+      }
+    },
+    "bot_team_docs_import": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "从文本文件填入"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "從文字檔填入"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Load from text file"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "テキストファイルから読み込む"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "텍스트 파일에서 불러오기"
+          }
+        }
+      }
+    },
+    "bot_team_docs_invalid": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请检查名称和 UTF-8 正文。每项最多 16 KiB，资料与技能合计、角色与技能合计各不超过 64 KiB。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "請檢查名稱和 UTF-8 內容。每項最多 16 KiB，資料與技能合計、角色與技能合計各不超過 64 KiB。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Check names and UTF-8 text. Each item must fit in 16 KiB. References plus skills and role plus skills must each fit in 64 KiB."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "名前と UTF-8 の本文を確認してください。各 16 KiB 以内で、資料とスキルの合計および役割とスキルの合計はそれぞれ 64 KiB 以内です。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이름과 UTF-8 본문을 확인하세요. 각 항목은 16 KiB 이내, 자료와 스킬의 합계 및 역할과 스킬의 합계는 각각 64 KiB 이내여야 합니다."
+          }
+        }
+      }
+    },
+    "bot_team_docs_name": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "资料名称"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "資料名稱"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reference name"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "資料名"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "자료 이름"
+          }
+        }
+      }
+    },
+    "bot_team_docs_required": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "必需资料"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "必要資料"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Required reference"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "必須の資料"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "필수 자료"
+          }
+        }
+      }
+    },
+    "bot_team_docs_review": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请核对共享资料和技能。所选成员可能在回复中看到这些内容。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "請核對共享資料與技能。選取的成員可能在回覆中看到這些內容。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Review shared references and skills. Replies may reveal this content to the selected audience."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "共有資料とスキルを確認してください。選択した共有相手への返信に内容が含まれることがあります。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "공유 자료와 스킬을 확인하세요. 선택한 공유 대상에게 답변을 통해 내용이 공개될 수 있습니다."
+          }
+        }
+      }
+    },
+    "bot_team_docs_skill": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "添加共享技能"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "加入共享技能"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Add shared skill"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "共有スキルを追加"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "공유 스킬 추가"
+          }
+        }
+      }
+    },
+    "bot_team_docs_text": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "只读资料正文"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "唯讀資料內容"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Read-only reference text"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "読み取り専用の資料本文"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "읽기 전용 자료 내용"
           }
         }
       }
@@ -58193,31 +58635,31 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "此 Bot 还需要绑定资料，请在桌面端共享。本机资料不会自动分享。"
+            "value": "请在「共享资料与技能」中为这位好友单独填写必需资料。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "此 Bot 還需要綁定資料，請在桌面端共享。本機資料不會自動分享。"
+            "value": "請在「共享資料與技能」中為這位好友單獨填入必要資料。"
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Share this Bot from Desktop to bind its required resources. Local data stays private."
+            "value": "Fill in the required references separately for this friend under Shared references and skills."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "必要な資料を連携するには、デスクトップから共有してください。端末の資料は自動共有されません。"
+            "value": "「共有資料とスキル」でこの友達用の必須資料を個別に入力してください。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "필수 자료를 연결하려면 데스크톱에서 공유하세요. 기기 자료는 자동으로 공유되지 않습니다."
+            "value": "공유 자료 및 스킬에서 이 친구용 필수 자료를 별도로 입력하세요."
           }
         }
       }
@@ -63055,31 +63497,31 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "此 Bot 需要下列资料。手机暂不支持为团队单独绑定资料，请在桌面端完成绑定后再共享。本机资料不会自动分享。"
+            "value": "请在「共享资料与技能」中逐项填写必需资料，再发布到团队。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "這個 Bot 需要以下資料。請先在電腦上為團隊單獨綁定資料再分享。本機資料不會自動分享。"
+            "value": "請在「共享資料與技能」中逐一填入必要資料，再發佈到團隊。"
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "This Bot requires the resources below. Bind them separately for the team on Desktop before sharing. Your local data stays private."
+            "value": "Fill in every required reference under Shared references and skills before publishing to the team."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "この Bot には次の資料が必要です。共有の前にデスクトップでチーム用の資料を別途設定してください。端末内の資料は自動で共有されません。"
+            "value": "「共有資料とスキル」で必須の資料をすべて入力してからチームに公開してください。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "이 Bot에는 다음 자료가 필요합니다. 공유하기 전에 데스크톱에서 팀용 자료를 따로 연결하세요. 기기의 자료는 자동으로 공유되지 않습니다."
+            "value": "팀에 게시하기 전에 공유 자료 및 스킬에서 필수 자료를 모두 입력하세요."
           }
         }
       }

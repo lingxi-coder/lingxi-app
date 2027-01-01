@@ -1,5 +1,7 @@
 package com.lingxi.code.bots
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
@@ -43,6 +45,9 @@ import com.lingxi.code.teams.TeamMember
 import com.lingxi.code.teams.TeamMemberRef
 import com.lingxi.code.teams.TeamMessageFailure
 import com.lingxi.code.teams.TeamSummary
+import com.lingxi.code.teams.TeamTriageLogDialog
+import com.lingxi.code.teams.TeamTriagePage
+import com.lingxi.code.teams.TeamTriageRead
 import com.lingxi.code.theme.lingxiOutlinedColors
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -135,7 +140,7 @@ private fun PersonalTeamDialog(
     val projects: ProjectStore = viewModel(key = "projects", factory = ProjectStore.factory(context))
     val settings: SettingsStore = viewModel(factory = SettingsStore.factory(context))
     val accounts by settings.providerAccounts.state.collectAsStateWithLifecycle()
-    val eligible = bot.profile.missingTeamResources.isEmpty() && qualifiedTeamModel(bot.profile.model) &&
+    val eligible = qualifiedTeamModel(bot.profile.model) &&
         findModelAvailability(accounts.modelAvailability, bot.profile.model)?.hasEligibleAccounts == true
     val store = remember { PersonalTeamBindings.get(context) }
     val background by store.backgroundGrants.collectAsStateWithLifecycle()
@@ -177,7 +182,10 @@ private fun PersonalTeamDialog(
         val loaded = this.directory(store, team, bot.record.id, friendUid)
         directory = loaded
         val initial = loaded.initialDraft()
-        draft = initial.copy(replyVoice = initial.replyVoice?.takeIf { it == bot.profile.voice?.teamSnapshot() })
+        draft = initial.copy(
+            documents = TeamBotDocument.editable(initial.documents, bot.profile.missingTeamResources),
+            replyVoice = initial.replyVoice?.takeIf { it == bot.profile.voice?.teamSnapshot() },
+        )
         scroll.scrollToItem(0)
     }
     fun refresh() = run {
@@ -196,6 +204,23 @@ private fun PersonalTeamDialog(
         }
     }
     LaunchedEffect(api) { refresh() }
+    var logOpen by remember(api, directory) { mutableStateOf(false) }
+    var denied by remember(api, directory) { mutableStateOf(false) }
+    val logBot = directory?.current?.takeIf { card ->
+        val prior = directory?.previous
+        !denied && prior != null && prior.state != "pending" && prior.binding.uid == user?.uid &&
+            prior.binding.canReadTriage(card)
+    }
+    if (logOpen && logBot != null && api != null) {
+        val team = checkNotNull(directory).team
+        val read: TeamTriageRead = remember(api, team.id, team.generation, logBot.sharedBotId, logBot.revision) {
+            { cursor, limit ->
+                val payload = org.json.JSONObject().put("sharedBotId", logBot.sharedBotId).put("limit", limit).put("cursor", cursor)
+                TeamTriagePage.parse(api.command(team.id, team.generation, "listTriage", payload))
+            }
+        }
+        TeamTriageLogDialog(logBot, null, read, onDenied = { denied = true }, onClose = { logOpen = false })
+    }
     Dialog(onDismissRequest = ::back, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(modifier = Modifier.widthIn(max = 640.dp).fillMaxSize()) {
             Column(Modifier.safeDrawingPadding().imePadding().testTag("bots.team")) {
@@ -242,6 +267,12 @@ private fun PersonalTeamDialog(
                                 }
                             }
                         } else directory?.let { current ->
+                            if (logBot != null) teamSection("triage") {
+                                TextButton(enabled = !busy, onClick = { logOpen = true },
+                                    modifier = Modifier.testTag("bots.team.triage")) {
+                                    Text(stringResource(R.string.teams_triage_title))
+                                }
+                            }
                             val binding = current.previous?.binding
                             if (binding != null && binding in published && current.current?.state == "published") teamSection("background") {
                                 val on = binding.deploymentId in background
@@ -251,7 +282,7 @@ private fun PersonalTeamDialog(
                                     }
                                 }
                                 val available = approved && eligible && binding.profileRevision == bot.profile.revision &&
-                                    binding.model == bot.profile.model
+                                    binding.model == bot.profile.model && TeamBotDocument.covers(binding.documents, bot.profile.missingTeamResources)
                                 Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
                                     .toggleable(on, enabled = !busy && (on || available), role = Role.Switch) { value ->
                                         if (value) enableBackground = binding
@@ -301,6 +332,8 @@ private fun PersonalTeamDialog(
     val action = confirmation ?: return
     val current = directory ?: return
     val publishing = action == PublicationAction.Publish || action == PublicationAction.Republish
+    // An asynchronous file picker must not change a publication after review starts.
+    val reviewed = remember(action) { draft }
     var consent by remember(action) { mutableStateOf(false) }
     AlertDialog(
         onDismissRequest = { confirmation = null },
@@ -314,6 +347,10 @@ private fun PersonalTeamDialog(
                 }))
                 if (publishing) {
                     Text(bot.profile.model, style = MaterialTheme.typography.bodySmall)
+                    if (reviewed.documents.isNotEmpty()) {
+                        Text(stringResource(R.string.bot_team_docs_review))
+                        Text(reviewed.documents.joinToString(" · ") { it.name })
+                    }
                     TeamCheck(stringResource(if (friend) R.string.local_bot_friend_consent else R.string.local_bot_team_consent),
                         consent, true) { consent = it }
                 }
@@ -321,13 +358,13 @@ private fun PersonalTeamDialog(
         },
         dismissButton = { TextButton(onClick = { confirmation = null }) { Text(stringResource(R.string.common_cancel)) } },
         confirmButton = {
-            TextButton(enabled = !publishing || consent && eligible, modifier = Modifier.testTag("bots.team.confirm"), onClick = {
+            TextButton(enabled = !publishing || consent && eligible && reviewed == draft, modifier = Modifier.testTag("bots.team.confirm"), onClick = {
                 confirmation = null
                 if (publishing && !SharingConsent.admit()) return@TextButton
                 run {
                     if (!currentFriend()) throw TeamMessageFailure("STALE_MEMBERSHIP")
                     if (publishing) {
-                        publish(store, bot, current, draft) {
+                        publish(store, bot, current, reviewed) {
                             val state = projects.state.value
                             val record = state.projects.singleOrNull { it.record.id == bot.record.id }?.record
                             currentFriend() && !state.storageUnavailable && record?.name == bot.record.name && record.personalBot == bot.profile &&
@@ -381,13 +418,6 @@ internal fun LazyListScope.teamPublicationForm(
         }
     }
     val required = bot.profile.missingTeamResources
-    if (required.isNotEmpty()) {
-        teamSection("required") {
-            Text(stringResource(if (friend) R.string.local_bot_friend_required_resources else R.string.local_bot_team_required_resources))
-            Text(required.joinToString(", "), style = MaterialTheme.typography.bodySmall)
-        }
-        return
-    }
     if (!directory.editable || !eligible) {
         teamSection("ineligible") {
             Text(stringResource(when {
@@ -410,6 +440,24 @@ internal fun LazyListScope.teamPublicationForm(
             TeamHeading(R.string.local_bot_team_audience)
             TeamChoice(R.string.local_bot_team_everyone, draft.allMembers, enabled) { update(draft.copy(allMembers = true)) }
             TeamChoice(R.string.local_bot_team_listed, !draft.allMembers, enabled) { update(draft.copy(allMembers = false)) }
+        }
+    }
+    teamSection("materials") {
+        TeamHeading(R.string.bot_team_docs)
+        Text(stringResource(R.string.bot_team_docs_hint), style = MaterialTheme.typography.bodySmall)
+    }
+    items(draft.documents, key = { "doc:" + it.id }) { doc ->
+        TeamBotDocumentEditor(doc, enabled) { next ->
+            update(draft.copy(documents = draft.documents.mapNotNull { if (it.id == doc.id) next else it }))
+        }
+    }
+    teamSection("addMaterials") {
+        for (skill in listOf(false, true)) {
+            TextButton(enabled = enabled && draft.documents.size < TeamBotDocument.COUNT, onClick = {
+                update(draft.copy(documents = draft.documents + TeamBotDocument(skill = skill)))
+            }, modifier = Modifier.testTag(if (skill) "bots.team.addSkill" else "bots.team.addFile")) {
+                Text(stringResource(if (skill) R.string.bot_team_docs_skill else R.string.bot_team_docs_file))
+            }
         }
     }
     if (!friend && !draft.allMembers) items(directory.members, key = { directory.team.memberKey(it) }, contentType = { "member" }) { member ->
@@ -466,8 +514,10 @@ internal fun LazyListScope.teamPublicationForm(
         TeamLimit(if (friend) R.string.local_bot_friend_quota else R.string.local_bot_team_quota_team, draft.teamQuota, enabled) { update(draft.copy(teamQuota = it)) }
         TeamLimit(R.string.local_bot_team_quota_member, draft.memberQuota, enabled) { update(draft.copy(memberQuota = it)) }
         TeamLimit(R.string.local_bot_team_quota_bot, draft.botQuota, enabled) { update(draft.copy(botQuota = it)) }
-        val valid = draft.valid(directory.roster, directory.peerIds)
+        val bound = TeamBotDocument.covers(draft.documents, required)
+        val valid = bound && draft.valid(directory.roster, directory.peerIds)
         if (!valid) Text(stringResource(when {
+            !bound || !TeamBotDocument.valid(draft.documents, draft.role) -> R.string.bot_team_docs_invalid
             !draft.validExamples -> R.string.local_bot_team_examples_hint
             friend -> R.string.local_bot_friend_invalid
             !draft.allMembers && draft.members.isEmpty() -> R.string.local_bot_team_member_required
@@ -547,4 +597,58 @@ private fun BotReplySettings(rules: BotReplyPolicy, enabled: Boolean, update: (B
         TeamChoice(title, rules.approval == mode, enabled) { update(rules.copy(approval = mode)) }
     }
     if (!rules.valid()) Text(stringResource(R.string.bot_reply_invalid), color = MaterialTheme.colorScheme.error)
+}
+
+@Composable
+private fun TeamBotDocumentEditor(doc: TeamBotDocument, enabled: Boolean, update: (TeamBotDocument?) -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val current by rememberUpdatedState(doc)
+    val apply by rememberUpdatedState(update)
+    val active by rememberUpdatedState(enabled)
+    var error by remember { mutableStateOf(false) }
+    var importing by remember { mutableStateOf(false) }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null && enabled) scope.launch {
+            importing = true
+            try {
+                val file = readBotDocuments(context, listOf(uri), folder = false, maxFileBytes = TeamBotDocument.LIMIT).single()
+                val text = BotWorkspaceText.text(file.bytes)
+                require(text.isNotBlank())
+                if (active && current == doc) apply(doc.copy(name = doc.name.ifBlank { file.path }, text = text))
+                error = false
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                error = true
+            } finally {
+                importing = false
+            }
+        }
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (doc.slot != null) {
+            TeamHeading(R.string.bot_team_docs_required)
+            Text(doc.slot)
+        } else {
+            OutlinedTextField(doc.name, { if (it.length <= 200) update(doc.copy(name = it)) },
+                label = { Text(stringResource(if (doc.skill) R.string.local_bot_market_skill_name else R.string.bot_team_docs_name)) },
+                singleLine = true, colors = lingxiOutlinedColors(), enabled = enabled && !importing,
+                modifier = Modifier.fillMaxWidth().testTag("bots.team.docName." + doc.id))
+        }
+        OutlinedTextField(doc.text, { if (it.length <= TeamBotDocument.LIMIT) update(doc.copy(text = it)) },
+            label = { Text(stringResource(if (doc.skill) R.string.local_bot_market_skill_text else R.string.bot_team_docs_text)) },
+            minLines = 2, maxLines = 7, colors = lingxiOutlinedColors(), enabled = enabled && !importing,
+            modifier = Modifier.fillMaxWidth().testTag("bots.team.docText." + doc.id))
+        Row {
+            TextButton(onClick = { picker.launch(arrayOf("text/*", "application/octet-stream")) }, enabled = enabled && !importing) {
+                Text(stringResource(R.string.bot_team_docs_import))
+            }
+            if (doc.slot == null) TextButton(onClick = { update(null) }, enabled = enabled && !importing,
+                modifier = Modifier.testTag("bots.team.docRemove." + doc.id)) {
+                Text(stringResource(R.string.common_delete), color = MaterialTheme.colorScheme.error)
+            }
+        }
+        if (error) Text(stringResource(R.string.bot_team_docs_invalid), color = MaterialTheme.colorScheme.error)
+    }
 }

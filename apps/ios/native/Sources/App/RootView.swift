@@ -928,6 +928,7 @@ struct RootView: View {
         .environment(projectStore)
         .environmentObject(source.model)
         .environment(\.personalBotActions, personalBotActions)
+        .modifier(BotResourcePresentation(store: projectStore))
         .modifier(BotTaskLifetime(store: projectStore))
         .environment(teamsWorkspace)
         .environment(friendsWorkspace)
@@ -1821,6 +1822,9 @@ struct RootView: View {
                                   sessionID: row.sessionId, transcriptPath: row.transcriptPath)
             },
             openProject: { project in navigation.openProject(project.id) },
+            workspaceChat: { id, folder in
+                requestUserNavigation(.botWorkspace(id, folder))
+            },
             openSchedule: { project, taskID in
                 guard projectStore.projects.contains(where: { $0.personalBotProjectID == project.id }) else { return }
                 requestCron(.cron(scopeID: project.id, taskID: taskID))
@@ -2214,6 +2218,7 @@ struct RootView: View {
         case mode(SessionMode)
         case scope(ConversationScope, SessionMode, String?, Bool, String?, SessionHost.WorkspaceDraft?)
         case recoverAuthoring(String)
+        case botWorkspace(String, BotChatFolder)
     }
 
     private func requestUserNavigation(_ request: UserConversationNavigation) {
@@ -2230,7 +2235,7 @@ struct RootView: View {
         switch request {
         case let .scope(scope, _, _, _, _, _): projectID = scope.projectID
         case let .mode(mode): projectID = scopedPreferences.lastScope(mode: mode)?.projectID
-        case let .recoverAuthoring(id): projectID = id
+        case let .recoverAuthoring(id), let .botWorkspace(id, _): projectID = id
         }
         if let projectID { localAppRegistrationOrder.invalidateProjectSelection(projectID: projectID) }
         if userNavigation.submit(request, whileBusy: projectSwitching) {
@@ -2244,6 +2249,9 @@ struct RootView: View {
         switch request {
         case let .mode(mode):
             if mode != activeMode { _ = switchMode(to: mode) }
+        case let .botWorkspace(id, folder):
+            guard projectStore.projects.contains(where: { $0.personalBotProjectID == id }) else { return }
+            _ = switchScope(to: .project(id), mode: .code, startNew: true, botFolder: folder)
         case let .recoverAuthoring(projectID):
             recoverLocalAppAuthoring(projectID: projectID)
         case let .scope(scope, mode, sessionID, startNew, transcriptPath, transfer):
@@ -3622,6 +3630,7 @@ struct RootView: View {
         expectedAuthoringWorkspace: ExistingAuthoringWorkspace? = nil,
         retainedEntry: SessionHost.Entry? = nil,
         sourceSnapshot: ProviderLaunchSnapshot? = nil,
+        botFolder: BotChatFolder? = nil,
         onFailure: ((Error) -> Void)? = nil
     ) -> Bool {
         localAppSelectionAuthority.invalidate()
@@ -3835,6 +3844,24 @@ struct RootView: View {
                     #else
                     throw LocalAppServiceFailure("ENGINE_UNAVAILABLE", "App development requires the local conversation engine.")
                     #endif
+                }
+                if let botFolder {
+                    guard startNew, newlyRetained === entry, let id = scope.projectID else { throw CancellationError() }
+                    for _ in 0..<100 where entry.source.model.sessionTransitionPending || entry.source.model.activeSessionId.isEmpty {
+                        guard userNavigation.isCurrent(navigationGeneration) else { throw CancellationError() }
+                        try await Task.sleep(for: .milliseconds(50))
+                    }
+                    let session = canonicalSessionID(entry.source.model.activeSessionId)
+                    guard !entry.source.model.sessionTransitionPending,
+                          entry.sessionID.isEmpty || canonicalSessionID(entry.sessionID) == session,
+                          let record = try projectStore.projectsForOwnerAdmission().first(where: { $0.record.id == id })?.record,
+                          record.personalBot != nil,
+                          botFolder.owner == BotFolder.owner(uid: FirebaseAccount.shared.user?.uid, bot: id, createdAt: record.createdAt),
+                          try await BotWorkspace.shared.list(botFolder.owner).contains(where: botFolder.matches),
+                          userNavigation.isCurrent(navigationGeneration), draftSelectionIsCurrent()
+                    else { throw BotWorkspace.Failure.invalid }
+                    try botFolder.bind(session)
+                    entry.draft = String(localized: "bot_scope_prompt")
                 }
                 guard userNavigation.isCurrent(navigationGeneration), draftSelectionIsCurrent() else { throw CancellationError() }
                 saveCurrentDraft()

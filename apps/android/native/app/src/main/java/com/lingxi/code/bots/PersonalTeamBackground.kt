@@ -250,7 +250,7 @@ class PersonalTeamHostWorker(appContext: Context, params: WorkerParameters) : Co
 
 /** Cold starts have no activity-owned ProjectStore. Read the same canonical, indexed
  * internal project under the same lock before granting any model access. */
-private suspend fun loadBotProject(app: Context, id: String): ProjectStoreState =
+internal suspend fun loadBotProject(app: Context, id: String): ProjectStoreState =
     ProjectStore.admissionRepositoryMutex.withLock {
         val roots = MobileUserStorage.directories(app)
         val repository = ProjectRepository(File(roots.projects), userHome = File(roots.home),

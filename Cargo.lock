@@ -137,6 +137,7 @@ dependencies = [
  "mobile-linux-api",
  "mobile-linux-core",
  "orchestrator",
+ "permission",
  "platform-android",
  "platform-posix-minimal",
  "provider-usage",
@@ -152,6 +153,7 @@ dependencies = [
  "tool-git-mobile",
  "tracing",
  "uniffi",
+ "url",
 ]
 
 [[package]]
@@ -3479,6 +3481,7 @@ dependencies = [
  "mobile-linux-core",
  "mobile-linux-ios",
  "orchestrator",
+ "permission",
  "platform-ios",
  "platform-posix-minimal",
  "provider-usage",
@@ -3490,8 +3493,10 @@ dependencies = [
  "thiserror 2.0.18",
  "tokio",
  "tokio-util",
+ "tool-api",
  "tracing",
  "uniffi",
+ "url",
 ]
 
 [[package]]

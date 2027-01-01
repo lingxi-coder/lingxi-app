@@ -20,6 +20,38 @@ class PersonalBotLibraryUiTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
     @After fun finish() = finishComposeFixture(compose.activity)
 
+    @Test fun accessDraftNormalizesDomainsAndCommitsOnlyOnDone() {
+        var saved: com.lingxi.code.project.BotAccess? = null
+        val initial = com.lingxi.code.project.BotAccess()
+        compose.setContent { LingXiTheme { BotAccessEditor(initial, {}, installedApps = { emptyMap() }) { saved = it } } }
+        val entry = compose.onNodeWithTag("bots.scope.domain")
+        val add = compose.onNodeWithText(compose.activity.getString(com.lingxi.code.R.string.bot_scope_add))
+        entry.performTextInput("https://bad.test")
+        add.assertIsNotEnabled()
+        entry.performTextReplacement("*.Docs.Example")
+        add.performClick()
+        compose.onNodeWithText("*.docs.example").assertExists()
+        assertEquals(null, saved)
+        compose.onNodeWithText(compose.activity.getString(com.lingxi.code.R.string.common_done)).performClick()
+        assertEquals(initial.copy(domains = listOf("*.docs.example")), saved)
+    }
+
+    @Test fun replacingAnInstalledAppVersionRequiresExplicitSelection() {
+        if (!com.lingxi.code.distribution.localApps) return
+        val old = com.lingxi.code.project.BotAppGrant("app.notes", 2)
+        val next = old.copy(revision = 3)
+        val initial = com.lingxi.code.project.BotAccess(localApps = listOf(old))
+        var saved: com.lingxi.code.project.BotAccess? = null
+        compose.setContent { LingXiTheme {
+            BotAccessEditor(initial, {}, installedApps = { mapOf(next to "Notes") }) { saved = it }
+        } }
+        compose.onNodeWithText("app.notes · v2").assertIsOn()
+        compose.onNodeWithText("Notes · app.notes · v3").assertIsOff().performClick()
+        compose.onNodeWithText("app.notes · v2").assertDoesNotExist()
+        compose.onNodeWithText(compose.activity.getString(com.lingxi.code.R.string.common_done)).performClick()
+        assertEquals(listOf(next), saved?.localApps)
+    }
+
     @Test fun folderSuggestionOnlyOpensOwnerReviewWhenTapped() {
         val suggestion = BotSuggestion.parse("write\nTeam notes\nRevise the summary")!!
         var offers = 0

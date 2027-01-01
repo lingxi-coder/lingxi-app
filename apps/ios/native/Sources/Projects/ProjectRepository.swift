@@ -301,6 +301,7 @@ final class ProjectRepository: @unchecked Sendable {
         guard live.createdAt == expected.createdAt, live.directory == expected.directory,
               previous.revision < Int.max, let current = previous.market, let incoming = profile.market,
               incoming.unbound == marketFiles.info,
+              profile.botAccess == previous.botAccess,
               profile.voice == previous.voice, profile.privateSkills == previous.privateSkills, profile.delegationSources == previous.delegationSources,
               profile.memory.utf8.elementsEqual(previous.memory.utf8), profile.model == previous.model,
               profile.permissionMode == previous.permissionMode, profile.description == previous.description,

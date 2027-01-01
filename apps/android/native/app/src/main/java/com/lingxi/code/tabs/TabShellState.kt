@@ -249,10 +249,11 @@ class TabShellState(
 
     internal fun requestPersonalBot(
         projectId: String, sessionId: String? = null, schedule: Boolean = false, scheduleTaskId: String? = null,
+        workspace: com.lingxi.code.bots.BotChatFolder? = null,
     ) {
         if (selected == AppTab.Bots && !remoteBotsSelected) {
             selectionSequence.incrementAndGet()
-            personalBotRequest = PersonalBotRequest(nextId(), projectId, sessionId, schedule || scheduleTaskId != null, scheduleTaskId)
+            personalBotRequest = PersonalBotRequest(nextId(), projectId, sessionId, schedule || scheduleTaskId != null, scheduleTaskId, workspace)
         }
     }
 

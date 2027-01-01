@@ -40,6 +40,7 @@ internal fun PersonalBotEditor(
 ) {
     val profile = draft.profile
     var choosingModel by remember { mutableStateOf(false) }
+    var editingAccess by remember { mutableStateOf(false) }
     var editingVoice by remember { mutableStateOf(false) }
     var editingPrivate by remember { mutableStateOf(false) }
     var editingSources by remember { mutableStateOf(false) }
@@ -87,6 +88,8 @@ internal fun PersonalBotEditor(
                         "text" -> R.string.bot_voice_text
                         else -> R.string.bot_voice_follow
                     }), onTap = if (busy) null else ({ editingVoice = true }))
+                SettingsRow(stringResource(R.string.bot_scope_title), icon = LXIconName.Folder,
+                    onTap = if (busy) null else ({ editingAccess = true }))
                 SettingsRow(stringResource(R.string.local_bot_private_skills), icon = LXIconName.Skill,
                     value = profile.privateSkills.size.toString(), onTap = if (busy) null else ({ editingPrivate = true }))
                 SettingsRow(stringResource(R.string.local_bot_sources), icon = LXIconName.Branch,
@@ -112,6 +115,10 @@ internal fun PersonalBotEditor(
                 }, selected = profile.permissionMode, onSelect = { onChange(draft.copy(profile = profile.copy(permissionMode = it))) })
             }
         }
+    }
+    if (editingAccess) BotAccessEditor(profile.botAccess ?: com.lingxi.code.project.BotAccess(), { editingAccess = false }) {
+        onChange(draft.copy(profile = profile.copy(botAccess = it)))
+        editingAccess = false
     }
     if (editingVoice) BotVoiceEditor(profile.voice, { editingVoice = false }) {
         onChange(draft.copy(profile = profile.copy(voice = it)))

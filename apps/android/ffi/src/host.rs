@@ -1172,6 +1172,7 @@ pub fn build_android_engine(
         // interactive/headless engine receives one app-host-issued attachment,
         // and both its tool service and Conversation adapter use that same ID.
         let bot = super::personal_bot::prepare(&mut cfg, personal_bot_project_id.as_deref())?;
+        let platform = super::personal_bot::access::platform(bot.as_ref(), platform);
         let media_scope = if app_agent_host {
             None
         } else {

@@ -6,6 +6,7 @@ struct PersonalBotActions {
     let newChat: @MainActor (ProjectSnapshot) -> Void
     let openChat: @MainActor (ProjectSnapshot, ProjectSessionSummary) -> Void
     let openProject: @MainActor (ProjectSnapshot) -> Void
+    var workspaceChat: (@MainActor (String, BotChatFolder) -> Void)? = nil
     var openSchedule: (@MainActor (ProjectSnapshot, String?) -> Void)? = nil
     var loadSchedules: (@MainActor (String) async throws -> [CronTaskRecord])? = nil
     var localBotTurn: (@MainActor (String, String, String) async throws -> String)? = nil
@@ -476,6 +477,10 @@ private struct PersonalBotEditor: View {
                             else { Text(draft.profile.model).lineLimit(2) }
                         }
                     }
+                    NavigationLink {
+                        BotAccessEditor(access: $draft.profile.botAccess)
+                    } label: { Label("bot_scope_title", systemImage: "network.badge.shield.half.filled") }
+                    .accessibilityIdentifier("bots.personal.scope")
                     NavigationLink {
                         BotVoiceEditor(selection: $draft.profile.voice)
                     } label: {

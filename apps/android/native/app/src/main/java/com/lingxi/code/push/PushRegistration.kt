@@ -70,6 +70,7 @@ class LingxiApplication : Application(), SingletonImageLoader.Factory {
         super.onCreate()
         com.lingxi.code.safety.SharingConsent.initialize(this)
         com.lingxi.code.bindings.android.configureAndroidLocalApps(com.lingxi.code.distribution.localApps)
+        com.lingxi.code.bindings.android.installPersonalBotResourceHost(com.lingxi.code.bots.BotResourceHost(this))
         com.lingxi.code.diagnostics.CrashReporting.initialize()
         val firestore = com.google.firebase.firestore.FirebaseFirestore.getInstance()
         firestore.firestoreSettings = com.google.firebase.firestore.FirebaseFirestoreSettings.Builder(firestore.firestoreSettings)

@@ -26,6 +26,12 @@ Give the folder a label to distinguish directories with the same name. The label
 
 Open the main file and choose Add reference file to compare it with up to seven other UTF-8 text files in the same folder. Each file can be up to 64 KiB, with 128 KiB for all files together. The model receives the selected relative paths and their contents. Only the main file can be changed. If any file changes, reopen the main file and review the references again. Clear follow-up history before changing the selection.
 
+Open Resources and network in a personal Bot. In builds with Local Apps and dataset management, choose individual app versions and personal cloud datasets. An app update requires a new grant. Datasets start read-only. Enable writes or report review on an editable stored dataset, then confirm each action. Reviewing a report does not publish it. Remove old dataset grants before changing accounts.
+
+The mobile network sandbox is on by default. Add an exact domain or a wildcard such as *.example.org. The wildcard excludes example.org itself. BotResources reads public HTTPS pages without following redirects. Shell, Git and general web tools are unavailable while the sandbox is on. Model connections, MCP servers and explicitly approved apps have their own network settings. Save the Bot and start a new chat to use the new policy.
+
+In Authorized folders, select a folder and choose Start a chat in this workspace. Review or change the draft before sending. This Code chat can list and read supported text files throughout that folder. The model receives the file names and content it reads. Check the original and proposed text before approving a write. If the file changes, read it again. Reopen the chat in Bot history to continue. Revoking or replacing the grant disconnects the folder from that chat.
+
 In a local Bot chat, the Bot can suggest a folder or another Bot for a task. Choose Review in Bots on the card. You can decline, select an actual folder with the system picker or review a delegation before sending. A write request can be granted read-only access. Pending requests expire after 24 hours or an app restart. Declining blocks the same request for ten minutes.
 
 Open Auto-memory files on the Bot to review, edit or delete Markdown notes in its default project memory folder. If a note changed while open, reopen it before saving. Check the links in MEMORY.md after deleting a note. You can still edit long-term memory separately in the Bot editor.

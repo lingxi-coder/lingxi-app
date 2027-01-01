@@ -1080,6 +1080,7 @@ pub fn build_ios_engine_with_config(
                     &mut cfg,
                     config.personal_bot_project_id.as_deref(),
                 )?;
+                let platform = super::personal_bot::access::platform(bot.as_ref(), platform);
                 let engine = harness_runtime::mobile::build_mobile_engine(
                     cfg,
                     platform,

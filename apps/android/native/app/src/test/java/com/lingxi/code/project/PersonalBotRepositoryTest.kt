@@ -23,6 +23,20 @@ class PersonalBotRepositoryTest {
         projectsGuestRoot = "/home/mobile/.custom-workspaces/projects", userHomeGuestPath = "/home/mobile",
     )
 
+    @Test fun accessDoesNotLeakAcrossProjectsAndIsRevokedOnEdit() {
+        val scope = BotAccess(localApps = listOf(BotAppGrant("app:notes", 4)),
+            datasets = listOf(BotDatasetGrant("notes", write = true)), account = "alice")
+        val profile = PersonalBotProfile(botAccess = scope)
+        val first = repository().createPersonalBot("Review", profile).record
+        val peer = repository().createPersonalBot("Review", PersonalBotProfile()).record
+        assertNull(repository().project(peer.id).record.personalBot?.botAccess)
+        assertEquals(scope, repository().project(first.id).record.personalBot?.botAccess)
+        repository().updatePersonalBot(first, first.name, profile.copy(botAccess = null))
+        val after = repository().project(first.id).record.personalBot!!
+        assertNull(after.botAccess)
+        assertEquals(first.personalBot!!.revision + 1, after.revision)
+    }
+
     @Test fun privateSkillsAndSourcePolicyRoundTripWithoutBroadeningOldProfiles() {
         val source = repository().createPersonalBot("Source", PersonalBotProfile()).record
         assertNull(source.personalBot!!.delegationSources)

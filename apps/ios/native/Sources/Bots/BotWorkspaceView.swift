@@ -64,6 +64,15 @@ struct BotWorkspaceView: View {
                 if let path, choosingReference { referencePicker(selected, path: path) }
                 else if let path { document(selected, path: path) }
                 else {
+                    if let openChat = actions?.workspaceChat {
+                        Button("bot_scope_chat") {
+                            do {
+                                try check()
+                                openChat(record.id, BotChatFolder(selected))
+                            } catch { failed = true }
+                        }
+                        .accessibilityIdentifier("bots.workspace.chat")
+                    }
                     TextField("bot_access_find", text: $search).autocorrectionDisabled()
                     let matches = files.filter { search.isEmpty || $0.localizedCaseInsensitiveContains(search) }
                     if matches.isEmpty { Text("bot_transfer_empty") }

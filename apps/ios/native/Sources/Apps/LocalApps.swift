@@ -496,9 +496,14 @@ final class UnifiedLocalApps {
         try await client.request(["op": .string("getRelease"), "appId": .string(id), "revision": .number(Double(revision))])
     }
     func launch(_ id: String) async throws -> LocalAppLaunch {
+        try await launch(id, revision: nil)
+    }
+    func launch(_ id: String, revision: UInt64?) async throws -> LocalAppLaunch {
         guard busy.insert(id).inserted else { throw LocalAppServiceFailure("APP_BUSY", "An operation is already in progress.") }
         defer { busy.remove(id) }
-        let result: LocalAppLaunch = try await client.request(["op": .string("start"), "appId": .string(id)])
+        var fields: [String: LocalAppJSON] = ["op": .string("start"), "appId": .string(id)]
+        if let revision { fields["revision"] = .number(Double(revision)) }
+        let result: LocalAppLaunch = try await client.request(fields)
         runs[id] = result.run
         return result
     }

@@ -25,7 +25,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 @Composable
-internal fun BotWorkspaceAction(bot: PersonalBotRow, store: ProjectStore, turn: (suspend (String, String, String) -> String)?) {
+internal fun BotWorkspaceAction(bot: PersonalBotRow, store: ProjectStore, turn: (suspend (String, String, String) -> String)?,
+                                openChat: ((BotChatFolder) -> Unit)? = null) {
     var showing by remember(bot.record.id) { mutableStateOf(false) }
     SettingsRow(stringResource(R.string.bot_access_title), icon = LXIconName.Folder, onTap = { showing = true })
     if (!showing) return
@@ -47,7 +48,15 @@ internal fun BotWorkspaceAction(bot: PersonalBotRow, store: ProjectStore, turn: 
         BotWorkspace(context, BotFolder.owner(owner?.uid, record.id, record.createdAtEpochMillis), ::valid)
     }
     key(manager) {
-        BotWorkspaceDialog(manager, participant.takeIf { turn != null }, { showing = false }) { model, role, prompt ->
+        val chat = openChat?.let { start ->
+            { folder: BotFolder ->
+                if (valid()) {
+                    showing = false
+                    start(BotChatFolder(folder.owner, folder.id))
+                }
+            }
+        }
+        BotWorkspaceDialog(manager, participant.takeIf { turn != null }, { showing = false }, chat) { model, role, prompt ->
             check(valid())
             checkNotNull(turn)(model, role, prompt).also { check(valid()) }
         }
@@ -56,6 +65,7 @@ internal fun BotWorkspaceAction(bot: PersonalBotRow, store: ProjectStore, turn: 
 
 @Composable
 private fun BotWorkspaceDialog(manager: BotWorkspace, bot: LocalDelegate?, close: () -> Unit,
+                               chat: ((BotFolder) -> Unit)?,
                                invoke: suspend (String, String, String) -> String) {
     val scope = rememberCoroutineScope()
     var folders by remember { mutableStateOf(emptyList<BotFolder>()) }
@@ -158,6 +168,11 @@ private fun BotWorkspaceDialog(manager: BotWorkspace, bot: LocalDelegate?, close
                             }
                         }
                     } else if (document == null) {
+                        if (chat != null) item {
+                            Button(onClick = { chat(selected) }, enabled = !busy) {
+                                Text(stringResource(R.string.bot_scope_chat))
+                            }
+                        }
                         item {
                             OutlinedTextField(search, { search = it }, singleLine = true, modifier = Modifier.fillMaxWidth(),
                                 label = { Text(stringResource(R.string.bot_access_find)) })

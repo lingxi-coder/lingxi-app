@@ -43,6 +43,7 @@ data class PersonalBotProfile(
     /** null accepts reviewed requests from any local Bot. Empty accepts none. */
     val delegationSources: List<String>? = null,
     val voice: BotVoice? = null,
+    val botAccess: BotAccess? = null,
 ) {
     fun permitsDelegation(sourceId: String) = delegationSources?.contains(sourceId) != false
 
@@ -79,7 +80,7 @@ data class PersonalBotProfile(
                 PersonalBotProblem.InvalidSkills
             skillNames != null && (skillNames.any { !validPersonalBotSkill(it) } ||
                 skillNames.toSet().size > MAX_PERSONAL_BOT_SKILLS) -> PersonalBotProblem.InvalidSkills
-            market?.validGrants() == false -> PersonalBotProblem.InvalidResources
+            botAccess?.valid() == false || market?.validGrants() == false -> PersonalBotProblem.InvalidResources
             else -> null
         }
     }

@@ -352,6 +352,7 @@ internal fun RootScreen(
     onOpenInboxAlert: (String) -> Unit = {},
 ) {
     val context = LocalContext.current
+    com.lingxi.code.bots.BotResourceReviewDialog()
     val resources by rememberUpdatedState(androidx.compose.ui.platform.LocalResources.current)
     val projectStore: ProjectStore = viewModel(
         key = "projects",
@@ -2837,6 +2838,7 @@ internal fun RootScreen(
         target: ConversationScope,
         mode: SessionMode = activeSessionMode,
         carryDraft: Boolean = false,
+        workspace: com.lingxi.code.bots.BotChatFolder? = null,
     ) {
         val project = projectSnapshotForScope(target)
         if (target is ConversationScope.Project && project == null) return
@@ -2876,7 +2878,7 @@ internal fun RootScreen(
         }
         scope.launch {
             queueCurrentDraft()
-            val previous = if (carryDraft) null else try {
+            val previous = if (carryDraft || workspace != null) null else try {
                 ordinaryDraft(target, mode)
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -2888,9 +2890,17 @@ internal fun RootScreen(
                     target = previous?.let { SessionRef(it.sessionId, it.title) },
                     newSession = previous == null, sessionModeOverride = mode, navigationIntent = intent,
                     selectedTranscriptPath = previous?.transcriptPath, requireSelectedTranscript = previous != null,
-                    ordinaryNew = !carryDraft,
+                    ordinaryNew = !carryDraft && workspace == null,
                     presentationIsCurrent = ::stillVisible, workspaceDraftText = textToCopy,
                     onActivated = { owner, _ ->
+                        if (workspace != null) {
+                            val id = owner.state.value.session.id
+                            if (workspace.bind(context, id)) {
+                                publishOwnerDraft(owner, target, id, context.getString(R.string.bot_scope_prompt))
+                            } else {
+                                android.widget.Toast.makeText(context, R.string.bot_access_error, android.widget.Toast.LENGTH_LONG).show()
+                            }
+                        }
                         // Capture the admitted owner before indexing awaits I/O.
                         // A subsequent navigation must never receive this copy.
                         if (textToCopy != null) {
@@ -2945,7 +2955,7 @@ internal fun RootScreen(
             row != null -> openSession(target, SessionRef(row.sessionId, row.title), row.mode, row.transcriptPath)
             else -> {
                 rememberModeSelection(SessionMode.Code)
-                startNewSessionIn(target, SessionMode.Code)
+                startNewSessionIn(target, SessionMode.Code, workspace = request.workspace)
             }
         }
     }

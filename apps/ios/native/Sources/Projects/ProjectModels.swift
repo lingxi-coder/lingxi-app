@@ -328,6 +328,7 @@ struct PersonalBotProfile: Codable, Equatable, Sendable {
     var privateSkills: [BotPrivateSkill] = []
     var delegationSources: [String]? = nil
     var voice: BotVoice? = nil
+    var botAccess: BotAccess? = nil
 
     func permitsDelegation(from id: String) -> Bool { delegationSources?.contains(id) ?? true }
 
@@ -354,6 +355,7 @@ struct PersonalBotProfile: Codable, Equatable, Sendable {
     }
 
     func fieldsValidationError(name: String) -> String? {
+        if botAccess?.valid == false { return String(localized: "bot_scope_invalid") }
         func singleLine(_ text: String, limit: Int) -> Bool {
             text.utf16.count <= limit && !text.utf8.contains { $0 < 32 || $0 == 127 }
         }
@@ -415,6 +417,11 @@ extension PersonalBotProfile {
         // An explicit null must not turn a damaged restriction into unrestricted access.
         if values.contains(.skillNames) { skillNames = try values.decode([String].self, forKey: .skillNames) }
         voice = try values.decodeIfPresent(BotVoice.self, forKey: .voice)
+        if values.contains(.botAccess) {
+            let scope = try values.decode(BotAccess.self, forKey: .botAccess)
+            guard scope.valid else { throw ProjectRepositoryError.invalidProjectData }
+            botAccess = scope
+        }
         if values.contains(.privateSkills) { privateSkills = try values.decode([BotPrivateSkill].self, forKey: .privateSkills) }
         if values.contains(.delegationSources) { delegationSources = try values.decode([String].self, forKey: .delegationSources) }
         if values.contains(.market) { market = try values.decode(PersonalBotMarketInfo.self, forKey: .market) }

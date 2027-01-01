@@ -972,6 +972,7 @@ internal class ProjectRepository(
                 .put("revision", bot.revision)
                 .put("skillNames", bot.skillNames?.let { JSONArray(it) })
                 .put("voice", bot.voice?.json())
+                .put("botAccess", bot.botAccess?.json())
                 .put("privateSkills", bot.privateSkills.takeIf { it.isNotEmpty() }?.let { skills ->
                     JSONArray(skills.map { JSONObject().put("name", it.name).put("text", it.text).put("bundle", it.bundle) })
                 })
@@ -998,6 +999,7 @@ internal class ProjectRepository(
                 require(names.length() <= MAX_PERSONAL_BOT_SKILLS)
                 List(names.length()) { names.get(it) as String }
             } else null,
+            botAccess = if (json.has("botAccess")) BotAccess.decode(json.getJSONObject("botAccess")) else null,
             voice = if (json.has("voice")) BotVoice.decode(json.getJSONObject("voice")) else null,
             privateSkills = if (json.has("privateSkills")) json.getJSONArray("privateSkills").let { entries ->
                 require(entries.length() <= 64)

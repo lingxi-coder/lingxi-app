@@ -34,6 +34,9 @@ default = ["uniffi"]
 uniffi = [
     "dep:provider-usage",
     "dep:uniffi",
+    "dep:permission",
+    "dep:url",
+    "dep:tool-api",
     "dep:async-trait",
     "dep:client",
     "dep:command-api",
@@ -55,6 +58,9 @@ uniffi = [
     "harness-runtime/uniffi",
 ]
 [dependencies]
+permission = { workspace = true, optional = true }
+url = { version = "2", optional = true }
+tool-api = { workspace = true, optional = true }
 decision-api = { workspace = true, optional = true }
 decision-runtime = { workspace = true, optional = true }
 http-client = { workspace = true, optional = true }

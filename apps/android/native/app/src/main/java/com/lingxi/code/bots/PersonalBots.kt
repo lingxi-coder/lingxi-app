@@ -123,7 +123,9 @@ internal fun PersonalBots(
                     key(selected.record.id) {
                         PersonalBotDetail(selected, onBack = ::back,
                             delegation = {
-                                BotWorkspaceAction(selected, store, shell.localBotTurn)
+                                BotWorkspaceAction(selected, store, shell.localBotTurn) { folder ->
+                                    shell.requestPersonalBot(selected.record.id, workspace = folder)
+                                }
                                 PersonalBotDelegationAction(selected, store, shell.localBotTurn)
                             },
                             onEdit = { shell.leavePersonalBot(); screen.edit(PersonalBotDraft(selected.record)) },

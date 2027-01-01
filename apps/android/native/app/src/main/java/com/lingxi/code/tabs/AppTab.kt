@@ -82,6 +82,7 @@ internal data class PersonalBotRequest(
     val sessionId: String?,
     val schedule: Boolean,
     val scheduleTaskId: String? = null,
+    val workspace: com.lingxi.code.bots.BotChatFolder? = null,
 )
 
 /** Only inbox rows and notifications carry the expected pair team. Keep Back in their own section. */

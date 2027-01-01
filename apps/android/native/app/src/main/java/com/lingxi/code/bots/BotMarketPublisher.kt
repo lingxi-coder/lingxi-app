@@ -87,7 +87,10 @@ internal class BotMarketPublisher(
             if (state in setOf("uploaded", "queued", "processing", "pending_review", "published", "rejected")) {
                 check(data.opt("sha256") == reviewed.sha256 && data.opt("sizeBytes") == reviewed.byteCount)
             } else check(data.isNull("sha256") || data.get("sha256") == reviewed.sha256)
-            check(data.isNull("releaseDigest") || data.get("releaseDigest") == reviewed.releaseDigest())
+            // Once ingested, the receipt must bind the manifest and complete inventory as well as the ZIP.
+            if (state in setOf("pending_review", "published", "rejected") || !data.isNull("releaseDigest")) {
+                check(data.opt("releaseDigest") == reviewed.releaseDigest())
+            }
         }
         return BotReleaseReceipt(listing, version, state)
     }

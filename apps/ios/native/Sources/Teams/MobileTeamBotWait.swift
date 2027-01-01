@@ -171,6 +171,41 @@ struct MobileTeamBotWait: Codable {
         try Self.hash([action, checkpointDigest, String(epoch), String(accountEpoch)])
     }
 
+    struct PauseReceipt: Decodable {
+        let taskId, waitId, state: String
+        let expiresAt, holdsUntil: Int?
+    }
+
+    struct DetachReceipt: Decodable {
+        let taskId, state: String
+    }
+
+    /// A background visit may have only one queue read. Save the pause before
+    /// following a refusal or a timeout. Only prepareTask can supply the result,
+    /// including when the other Bot answered just before detachDelegation.
+    @MainActor
+    func requeued(now: Int, after pause: PauseReceipt? = nil,
+                  save: (Self) async throws -> Void,
+                  detach: (String) async throws -> DetachReceipt) async throws -> Self? {
+        guard let waitID = source.waitId else { throw Work.Failure.invalidTask }
+        var record = self
+        if let pause {
+            guard case .pausing = state, pause.taskId == source.task.taskId, pause.waitId == waitID,
+                  ["queued", "waiting"].contains(pause.state), let expiry = pause.expiresAt,
+                  let until = pause.holdsUntil, expiry > 0, expiry <= until else { throw Work.Failure.invalidTask }
+            record.state = .waiting(expiresAt: expiry, holdsUntil: until)
+            record.deadline = until
+            try await save(record)
+        }
+        guard case .waiting(let expiry, let until) = record.state else { throw Work.Failure.invalidTask }
+        guard now < until else { return nil }
+        if pause?.state == "queued" { return record }
+        guard now >= expiry else { return nil }
+        let receipt = try await detach(waitID)
+        guard receipt.taskId == source.task.taskId else { throw Work.Failure.invalidTask }
+        return receipt.state == "queued" ? record : nil
+    }
+
     /// Authority is a deterministic digest of the whole signed-in publication
     /// except its rotating account epoch. Credentials are never serialized.
     struct Store {

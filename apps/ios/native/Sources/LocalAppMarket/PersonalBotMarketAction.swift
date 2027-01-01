@@ -33,12 +33,100 @@ struct PersonalBotMarketAction: View {
     }
 }
 
+private struct PublicBotSkillEditor: View {
+    @Environment(\.dismiss) private var dismiss
+    @Binding private var skills: [PersonalBotMarketDraftSkill]
+    private let originalName: String?
+    @State private var skill: PersonalBotMarketDraftSkill
+    @State private var saving = false
+    @State private var issue: String?
+
+    init(skills: Binding<[PersonalBotMarketDraftSkill]>, original: PersonalBotMarketDraftSkill? = nil) {
+        _skills = skills
+        originalName = original?.name
+        _skill = State(initialValue: original ?? .init(name: "", text: ""))
+    }
+
+    var body: some View {
+        Form {
+            Section {
+                TextField("local_bot_market_skill_name", text: $skill.name)
+                    .accessibilityIdentifier("bots.local.market.skill.name")
+            }
+            Section {
+                TextEditor(text: $skill.text)
+                    .font(.body.monospaced())
+                    .frame(minHeight: 240)
+                    .accessibilityLabel("local_bot_market_skill_text")
+                    .accessibilityIdentifier("bots.local.market.skill.text")
+            } header: {
+                Text("local_bot_market_skill_text")
+            } footer: {
+                Text("local_bot_market_skill_hint")
+            }
+            if let issue { Text(issue).foregroundStyle(.red) }
+            if let originalName {
+                Button("common_delete", role: .destructive) {
+                    skills.removeAll { $0.name == originalName }
+                    dismiss()
+                }
+            }
+        }
+        .textInputAutocapitalization(.never)
+        .autocorrectionDisabled()
+        .disabled(saving)
+        .navigationTitle(originalName ?? String(localized: "local_bot_market_add_skill"))
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+                if saving {
+                    ProgressView()
+                } else {
+                    Button("common_save") { saving = true }
+                        .disabled(skill.name.allSatisfy(\.isWhitespace) || skill.text.allSatisfy(\.isWhitespace))
+                        .accessibilityIdentifier("bots.local.market.skill.save")
+                }
+            }
+        }
+        .task(id: saving) {
+            if saving { await save() }
+        }
+    }
+
+    private func save() async {
+        defer { saving = false }
+        do {
+            let input = skill
+            let value = try await Task.detached(priority: .userInitiated) { try input.validated() }.value
+            guard !Task.isCancelled else { return }
+            let key = value.name.lowercased()
+            guard !skills.contains(where: { $0.name != originalName && $0.name.lowercased() == key }) else {
+                issue = String(localized: "local_bot_market_invalid_extras")
+                return
+            }
+            if let originalName {
+                guard let index = skills.firstIndex(where: { $0.name == originalName }) else { return }
+                skills[index] = value
+            } else {
+                skills.append(value)
+            }
+            dismiss()
+        } catch let failure as MarketFailure {
+            issue = failure.message
+        } catch {
+            issue = String(localized: "local_bot_market_invalid_extras")
+        }
+    }
+}
+
 private struct PersonalBotMarketSheet: View {
     @Environment(AppNavigationModel.self) private var navigation
     @Environment(ProjectStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     @State private var expected: ProjectRecord
     @State private var draft: PersonalBotMarketDraft
+    @State private var resourceIDs = ""
+    @State private var exampleLines = ""
     @State private var preview: PersonalBotMarketPackage?
     @State private var listingChange: PersonalBotListingChange?
     @State private var author: String?
@@ -119,6 +207,7 @@ private struct PersonalBotMarketSheet: View {
         Section("local_bot_market_persona") {
             TextField("local_bot_market_persona", text: $draft.persona, axis: .vertical).lineLimit(4...12)
         }
+        optionalFields
         Section {
             LabeledContent("local_bot_market_version") {
                 TextField("local_bot_market_version", text: $draft.version)
@@ -130,9 +219,13 @@ private struct PersonalBotMarketSheet: View {
         }
         Button("local_bot_market_preview") {
             perform {
-                let input = draft
+                var input = draft
+                input.resources = publicLines(resourceIDs)
+                input.examples = publicLines(exampleLines)
                 let owner = BotMarketHandoff.currentUser?.uid
-                let package = try await Task.detached(priority: .userInitiated) { try PersonalBotMarketPackage(input) }.value
+                let package = try await Task.detached(priority: .userInitiated) { [input] in
+                    try PersonalBotMarketPackage(input)
+                }.value
                 try checkOwner(owner)
                 author = owner
                 confirmed = false
@@ -140,6 +233,46 @@ private struct PersonalBotMarketSheet: View {
             }
         }
         .accessibilityIdentifier("bots.local.market.preview")
+    }
+
+    private var optionalFields: some View {
+        Section("local_bot_market_optional") {
+            DisclosureGroup {
+                ForEach(draft.skills, id: \.name) { skill in
+                    NavigationLink {
+                        PublicBotSkillEditor(skills: $draft.skills, original: skill)
+                    } label: {
+                        Text(verbatim: skill.name)
+                    }
+                }
+                NavigationLink {
+                    PublicBotSkillEditor(skills: $draft.skills)
+                } label: {
+                    Label("local_bot_market_add_skill", systemImage: "plus")
+                }
+                .disabled(draft.skills.count >= PersonalBotMarketDraft.maxSkills)
+                .accessibilityIdentifier("bots.local.market.addSkill")
+            } label: {
+                LabeledContent("local_bot_market_skills", value: draft.skills.count.formatted())
+            }
+            DisclosureGroup("local_bot_market_resources") {
+                TextField("local_bot_market_resource_ids", text: $resourceIDs, axis: .vertical)
+                    .lineLimit(3...10).textInputAutocapitalization(.never).autocorrectionDisabled()
+                    .accessibilityIdentifier("bots.local.market.resources")
+                Text("local_bot_market_resource_ids_hint").font(.footnote).foregroundStyle(.secondary)
+            }
+            DisclosureGroup("local_bot_market_examples") {
+                TextField("local_bot_market_example_lines", text: $exampleLines, axis: .vertical)
+                    .lineLimit(3...10).textInputAutocapitalization(.never).autocorrectionDisabled()
+                    .accessibilityIdentifier("bots.local.market.examples")
+            }
+        }
+    }
+
+    private func publicLines(_ text: String) -> [String] {
+        text.split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
     }
 
     @ViewBuilder private func review(_ package: PersonalBotMarketPackage) -> some View {
@@ -157,6 +290,7 @@ private struct PersonalBotMarketSheet: View {
             }
             Text(verbatim: "SHA-256  " + package.sha256).font(.caption.monospaced()).textSelection(.enabled)
         }
+        reviewExtras(listing)
         if let status {
             Section {
                 LabeledContent("local_bot_market_listing", value: status.appId)
@@ -177,6 +311,7 @@ private struct PersonalBotMarketSheet: View {
         } else {
             Section {
                 Toggle("local_bot_market_confirm", isOn: $confirmed)
+                    .accessibilityIdentifier("bots.local.market.confirm")
                 if author == nil {
                     Text("local_bot_market_signin").foregroundStyle(.secondary)
                     Button("remote_sign_in") {
@@ -191,15 +326,56 @@ private struct PersonalBotMarketSheet: View {
         }
         Section {
             Button("local_bot_market_export") {
+                guard confirmed else { return }
                 do { try checkOwner(author); exporting = true }
                 catch { notice = error.localizedDescription }
             }
             .disabled(!confirmed)
+            .accessibilityIdentifier("bots.local.market.export")
             Button("remote_back") {
                 self.preview = nil
                 confirmed = false
+                listingChange = nil
                 status = nil
                 notice = nil
+            }
+        }
+    }
+
+    @ViewBuilder private func reviewExtras(_ listing: PersonalBotMarketDraft) -> some View {
+        if !listing.skills.isEmpty {
+            Section("local_bot_market_skills") {
+                ForEach(listing.skills, id: \.name) { skill in
+                    NavigationLink {
+                        ScrollView {
+                            Text(verbatim: skill.text)
+                                .font(.body.monospaced()).textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading).padding()
+                        }
+                        .navigationTitle(Text(verbatim: skill.path))
+                        .navigationBarTitleDisplayMode(.inline)
+                    } label: {
+                        Text(verbatim: skill.path)
+                    }
+                }
+            }
+        }
+        if !listing.resources.isEmpty {
+            Section("local_bot_market_resources") {
+                ForEach(listing.resources, id: \.self) { id in
+                    LabeledContent {
+                        Text("local_bot_market_required")
+                    } label: {
+                        Text(verbatim: id).textSelection(.enabled)
+                    }
+                }
+            }
+        }
+        if !listing.examples.isEmpty {
+            Section("local_bot_market_examples") {
+                ForEach(listing.examples.indices, id: \.self) { index in
+                    Text(verbatim: listing.examples[index]).textSelection(.enabled)
+                }
             }
         }
     }
@@ -266,6 +442,7 @@ private struct PersonalBotMarketSheet: View {
             catch let failure as MarketFailure {
                 switch failure.code {
                 case "REVISION_CONFLICT": notice = String(localized: "local_bot_market_listing_conflict")
+                case "INVALID_BOT_EXTRAS": notice = String(localized: "local_bot_market_invalid_extras")
                 case "ACCOUNT_CHANGED", "SIGN_IN_REQUIRED", "INVALID_BOT_METADATA", "SECRET_MATERIAL_FORBIDDEN":
                     notice = failure.message
                 default: notice = String(localized: "local_bot_market_failed") + " (\(failure.code))"

@@ -90,6 +90,28 @@ final class PersonalBotDelegationTests: XCTestCase {
         }
     }
 
+    func testCancellingSummaryKeepsFirstReplyAndDropsLateResult() async throws {
+        let source = participant("source")
+        let target = participant("target")
+        let request = try PersonalBotDelegation(source: source, target: target, task: "Review")
+        var models: [String] = []
+        var shown: [String] = []
+        let operation = Task { @MainActor in
+            try await request.run(current: { [source, target] }, turn: { model, _, _ in
+                models.append(model)
+                if models.count == 1 { return "First reply" }
+                withUnsafeCurrentTask { $0?.cancel() }
+                return "Late summary"
+            }, received: { shown.append($0) })
+        }
+        do {
+            _ = try await operation.value
+            XCTFail("Late summary escaped cancellation")
+        } catch is CancellationError {}
+        XCTAssertEqual(shown, ["First reply"])
+        XCTAssertEqual(models, ["provider/target", "provider/source"])
+    }
+
     func testCancellationDropsLateOutputAndNeverCallsRequester() async throws {
         let source = participant("source")
         let target = participant("target")

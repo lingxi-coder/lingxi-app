@@ -36,6 +36,8 @@ A Bot with required package resources needs separate team bindings. Use Desktop 
 
 In Publish to Bot Market, review the name, summary, public persona, version and license. You can export the reviewed package or sign in and submit it. New listings start private. Check the publication status and use Manage publications to set the audience. Deleting a local Bot leaves its listing in place.
 
+You can add plain-text skills, required resource IDs and example prompts. Enter one ID or prompt per line. Review each skill before publishing. The package lists resource IDs only. Each person who installs it chooses what data to provide.
+
 When you change the name or summary of an existing listing, check the current and proposed values before confirming. Confirmed listing changes take effect immediately and remain if the version upload fails. If another device changed the listing, review its latest values first.
 
 Open a Bot Market link and choose Install on this device. Check the license, role, skills, resource requirements and examples. The phone verifies the release and its files. Choose your own model and permissions, then save to install a local copy.

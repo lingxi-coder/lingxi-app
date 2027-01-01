@@ -133,6 +133,97 @@ final class MobileTeamBotHostTests: XCTestCase {
               target: "bot-0002", question: "Check the current revision")
     }
 
+    @MainActor
+    func testImmediateRefusalAndExpiredPauseReplayCanContinueInOneVisit() async throws {
+        typealias Wait = MobileTeamBotWait
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = try waitSource()
+        let store = try Wait.Store(authority: source.authority, base: root)
+        let ticket = try Wait(source: source, permitID: "permit", deadline: 2_000, accountEpoch: 1, pausedAt: 500)
+        for state in ["queued", "waiting"] {
+            try store.save(ticket)
+            let restored = try XCTUnwrap(store.load().first)
+            let receipt: Wait.PauseReceipt = try decode(["taskId": "task-001", "waitId": "wait-001",
+                                                         "state": state, "expiresAt": 10_000, "holdsUntil": 80_000])
+            var calls: [String] = []
+            let queued = try await restored.requeued(now: state == "queued" ? 9_999 : 10_000, after: receipt) { record in
+                calls.append("save")
+                try store.save(record)
+            } detach: { id in
+                calls.append("detach")
+                XCTAssertEqual(id, "wait-001")
+                return .init(taskId: "task-001", state: "queued")
+            }
+            XCTAssertEqual(calls, state == "queued" ? ["save"] : ["save", "detach"])
+            let ready = try XCTUnwrap(queued)
+            XCTAssertEqual(ready.deadline, 80_000)
+            XCTAssertEqual(ready.checkpointDigest, ticket.checkpointDigest)
+            XCTAssertNil(ready.answer, "only prepareTask can supply the answer")
+            guard case .waiting = try XCTUnwrap(store.load().first).state else { return XCTFail("lost pause receipt") }
+        }
+    }
+
+    @MainActor
+    func testQueuedPauseRequiresMatchingReceiptAndDurableSave() async throws {
+        typealias Wait = MobileTeamBotWait
+        let ticket = try Wait(source: waitSource(), permitID: "permit", deadline: 2_000, accountEpoch: 1, pausedAt: 500)
+        let receipt: JSON = ["taskId": "task-001", "waitId": "wait-001", "state": "queued",
+                             "expiresAt": 10_000, "holdsUntil": 80_000]
+        for (key, value) in ["taskId": "other", "waitId": "other", "state": "running", "holdsUntil": 5_000] as JSON {
+            var wrong = receipt
+            wrong[key] = value
+            do {
+                _ = try await ticket.requeued(now: 10_000, after: decode(wrong), save: { _ in XCTFail(key) }) { _ in
+                    throw Work.Failure.invalidResult
+                }
+                XCTFail("accepted invalid \(key)")
+            } catch Work.Failure.invalidTask {}
+        }
+        do {
+            _ = try await ticket.requeued(now: 10_000, after: decode(receipt), save: { _ in
+                throw CocoaError(.fileWriteOutOfSpace)
+            }) { _ in throw Work.Failure.invalidResult }
+            XCTFail("advanced before saving the checkpoint")
+        } catch let error as CocoaError { XCTAssertEqual(error.code, .fileWriteOutOfSpace) }
+    }
+
+    @MainActor
+    func testOnlyAMatchingQueuedDetachCanAdvanceAWait() async throws {
+        typealias Wait = MobileTeamBotWait
+        let source = try waitSource()
+        var ticket = try Wait(source: source, permitID: "permit", deadline: 80_000, accountEpoch: 1, pausedAt: 500)
+        ticket.state = .waiting(expiresAt: 10_000, holdsUntil: 80_000)
+        var calls = 0
+        func visit(_ now: Int, state: String = "queued", task: String = "task-001") async throws -> Wait? {
+            try await ticket.requeued(now: now, save: { _ in XCTFail("unexpected rewrite") }) { _ in
+                calls += 1
+                if state == "lost" { throw URLError(.timedOut) }
+                return .init(taskId: task, state: state)
+            }
+        }
+        for now in [9_999, 80_000] {
+            let result = try await visit(now)
+            XCTAssertNil(result)
+        }
+        XCTAssertEqual(calls, 0)
+        for status in ["waiting", "cancelled", "running", "completed"] {
+            let result = try await visit(10_000, state: status)
+            XCTAssertNil(result)
+        }
+        do {
+            _ = try await visit(10_000, task: "task-002")
+            XCTFail("accepted another task's receipt")
+        } catch Work.Failure.invalidTask {}
+        do {
+            _ = try await visit(10_000, state: "lost")
+            XCTFail("lost detach receipt must leave the checkpoint recoverable")
+        } catch let error as URLError { XCTAssertEqual(error.code, .timedOut) }
+        let queued = try await visit(10_000)
+        XCTAssertEqual(queued?.checkpointDigest, ticket.checkpointDigest)
+        XCTAssertEqual(calls, 7)
+    }
+
     func testOnlyAnAuthorizedCompletedDelegationCanReturnText() throws {
         let source = try waitSource()
         let id = try source.delegationID

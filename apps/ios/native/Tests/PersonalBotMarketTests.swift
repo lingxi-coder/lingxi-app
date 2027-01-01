@@ -29,6 +29,15 @@ final class PersonalBotMarketTests: XCTestCase {
               license: "LicenseRef-Demo", licenseText: "Only for testing.")
     }
 
+    private var draftWithExtras: PersonalBotMarketDraft {
+        var draft = marketDraft
+        draft.skills = [.init(name: " z-last ", text: "\u{feff}---\r\nname: z-last\r\n---\r\n  总结。\r\n"),
+                        .init(name: "A.first", text: "  Review.  \n")]
+        draft.resources = [" notes ", "FAQ_2"]
+        draft.examples = [" Try it\n", "给我一个例子"]
+        return draft
+    }
+
     func testPersonalBotMarketPackageMatchesServiceFixtureAndRefusesPrivateText() throws {
         let release = try PersonalBotMarketPackage(marketDraft)
         XCTAssertEqual(release.bytes, try PersonalBotMarketPackage(marketDraft).bytes)
@@ -54,10 +63,123 @@ final class PersonalBotMarketTests: XCTestCase {
         invalid = marketDraft
         invalid.name = String(repeating: "🫧", count: 31)
         XCTAssertThrowsError(try PersonalBotMarketPackage(invalid))
+        invalid = marketDraft
+        invalid.licenseText = " \u{feff}\n"
+        XCTAssertThrowsError(try PersonalBotMarketPackage(invalid))
+    }
+
+    func testBotExtrasPreserveSelectionOrderAndRoundTripThroughReviewAndInstall() async throws {
+        let draft = draftWithExtras
+        let package = try PersonalBotMarketPackage(draft)
+        XCTAssertEqual(package.bytes, try PersonalBotMarketPackage(package.draft).bytes)
+        // Independently computed by local-app-market's validateBotPackage.
+        XCTAssertEqual(package.digest, "1d0b3f9e096b955704e7ea4dd934516ede9084897abd7e338e3900e8d52c3cd8")
+        XCTAssertEqual(package.draft.skills.map(\.name), ["z-last", "A.first"])
+        XCTAssertEqual(package.draft.resources, ["notes", "FAQ_2"])
+        XCTAssertEqual(package.draft.examples, ["Try it", "给我一个例子"])
+        let paths = ["skills/z-last/SKILL.md", "skills/A.first/SKILL.md"]
+        let declared = ["persona.md", "LICENSE"] + paths
+        let manifest = try XCTUnwrap(JSONSerialization.jsonObject(with: package.manifest) as? [String: Any])
+        let decoded = try JSONDecoder().decode(BotMarketRelease.Manifest.self, from: package.manifest)
+        XCTAssertEqual(decoded.files.map(\.path), declared)
+        XCTAssertEqual(decoded.skills.map(\.path), paths)
+        XCTAssertTrue(decoded.resources.allSatisfy { $0.required && $0.binding == "installer" })
+        XCTAssertTrue(decoded.capabilities.allSatisfy { $0.operations == ["read"] })
+
+        // Derive the registry's signed inventory from the actual ZIP, independently of the builder.
+        let archive = try Archive(data: package.bytes, accessMode: .read)
+        XCTAssertEqual(archive.map(\.path), (declared + ["lingxi-bot.json"]).sorted())
+        let inventory = try archive.map { entry in
+            var bytes = Data()
+            _ = try archive.extract(entry) { bytes.append($0) }
+            return PersonalBotMarketPackage.file(entry.path, bytes).merging(["executable": false]) { _, new in new }
+        }
+        let install = try verifyRelease(bytes: package.bytes, manifest: manifest, inventory: inventory, digest: package.digest)
+        XCTAssertEqual(install.capabilities, ["chat.read_messages", "shared_resource.search"])
+        XCTAssertEqual(install.info.resources, [.init(id: "notes", required: true), .init(id: "FAQ_2", required: true)])
+        XCTAssertEqual(install.info.examples, package.draft.examples)
+        XCTAssertEqual(install.info.skills.map(\.command), ["market:z-last", "market:A.first"])
+        XCTAssertEqual(install.info, install.info.unbound)
+        let stage = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: stage, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: stage) }
+        try install.materials.install(in: stage)
+        for (path, skill) in zip(paths, draft.skills) {
+            let preview = try await install.preview(path)
+            XCTAssertEqual(Data(preview.utf8), Data(skill.text.utf8))
+            XCTAssertEqual(try Data(contentsOf: stage.appendingPathComponent("market-package/" + path)), Data(skill.text.utf8))
+        }
+
+        var withoutResources = draft
+        withoutResources.resources = []
+        let smaller = try PersonalBotMarketPackage(withoutResources)
+        let manifestWithoutResources = try JSONDecoder().decode(BotMarketRelease.Manifest.self, from: smaller.manifest)
+        XCTAssertEqual(manifestWithoutResources.capabilities.map(\.tool), ["chat.read_messages"])
+    }
+
+    func testBotExtrasRejectUnsafeDirectoriesDuplicatesAndPrivateMaterial() {
+        func rejects(_ code: String = "INVALID_BOT_EXTRAS", _ edit: (inout PersonalBotMarketDraft) -> Void,
+                     line: UInt = #line) {
+            var draft = draftWithExtras
+            edit(&draft)
+            XCTAssertThrowsError(try PersonalBotMarketPackage(draft), line: line) {
+                XCTAssertEqual(($0 as? MarketFailure)?.code, code, line: line)
+            }
+        }
+        for name in [" ", "..", "dir/name", "a..b", "trailing.", ".env", "x\\x", "x\0y", "中文", "MEMORY",
+                     "chat", "runtime", "node_modules", "profile", "Aux.txt", "com1", "demo-token", "client.pem",
+                     " Z-LAST ", String(repeating: "x", count: 65)] {
+            rejects { $0.skills[1].name = name }
+        }
+        for body in ["", "\u{feff} \n", "zero\0byte"] { rejects { $0.skills[1].text = body } }
+        for id in ["", "bad.id", "bad/id", "two words", "notes\n", String(repeating: "x", count: 129)] {
+            rejects { $0.resources[1] = id }
+        }
+        for text in ["\t", "Try it ", "zero\0byte", String(repeating: "汉", count: 667)] {
+            rejects { $0.examples[1] = text }
+        }
+        let token = "sk-" + String(repeating: "a", count: 24)
+        rejects("SECRET_MATERIAL_FORBIDDEN") { $0.skills[0].name = token }
+        rejects("SECRET_MATERIAL_FORBIDDEN") { $0.skills[0].name = "Users" }
+        rejects("SECRET_MATERIAL_FORBIDDEN") { $0.skills[0].text = "password: private" }
+        rejects("SECRET_MATERIAL_FORBIDDEN") { $0.skills[0].text = "请使用\(token)进行测试" }
+        rejects("SECRET_MATERIAL_FORBIDDEN") { $0.examples[1] = "密钥AIza" + String(repeating: "x", count: 35) }
+        rejects("SECRET_MATERIAL_FORBIDDEN") { $0.resources[1] = token }
+        rejects("SECRET_MATERIAL_FORBIDDEN") { $0.examples[0] = "/home/me/notes" }
+    }
+
+    func testBotExtrasLimitCountsAndUTF8Bytes() throws {
+        var draft = marketDraft
+        draft.skills = (0..<100).map { .init(name: "demo\($0)", text: "Skill") }
+        draft.skills[0] = .init(name: String(repeating: "S", count: 64), text: String(repeating: "a", count: 1_048_576))
+        draft.resources = (0..<100).map { "id_\($0)" }
+        draft.resources[0] = String(repeating: "R", count: 128)
+        draft.examples = (0..<20).map { "example \($0)" }
+        draft.examples[0] = String(repeating: "汉", count: 666) + "ab"
+        XCTAssertNoThrow(try PersonalBotMarketPackage(draft))
+        let valid = draft
+        func invalid(_ edit: (inout PersonalBotMarketDraft) -> Void) {
+            var copy = valid
+            edit(&copy)
+            XCTAssertThrowsError(try PersonalBotMarketPackage(copy)) {
+                XCTAssertEqual(($0 as? MarketFailure)?.code, "INVALID_BOT_EXTRAS")
+            }
+        }
+        invalid { $0.skills.append(.init(name: "extra", text: "Skill")) }
+        invalid { $0.resources.append("extra") }
+        invalid { $0.examples.append("extra") }
+        invalid { $0.skills[0].text.append("a") }
+        let large = draft.skills[0].text
+        invalid { $0.skills = (0..<25).map { .init(name: "large\($0)", text: large) } }
     }
 
     func testBotMarketRequiresUploadProofAndIngestedReleaseDigest() throws {
-        let package = try PersonalBotMarketPackage(marketDraft)
+        let package = try PersonalBotMarketPackage(draftWithExtras)
+        var different = draftWithExtras
+        different.skills[1].text = "  Rewind.  \n"
+        let other = try PersonalBotMarketPackage(different)
+        XCTAssertEqual(package.bytes.count, other.bytes.count)
+        XCTAssertNotEqual(package.digest, other.digest)
         var version: [String: Any] = ["id": "v", "appId": "a", "schema": 3, "resourceKind": "bot",
                                        "expectedBytes": package.bytes.count, "status": "uploaded"]
         func validate() throws {
@@ -79,7 +201,12 @@ final class PersonalBotMarketTests: XCTestCase {
         version["sizeBytes"] = package.bytes.count
         XCTAssertNoThrow(try validate())
         XCTAssertNoThrow(try validateReceipt())
+        version["sha256"] = other.sha256
+        XCTAssertThrowsError(try validateReceipt())
+        version["sha256"] = package.sha256
         version["status"] = "pending_review"
+        XCTAssertThrowsError(try validate())
+        version["releaseDigest"] = other.digest
         XCTAssertThrowsError(try validate())
         version["releaseDigest"] = package.digest
         XCTAssertNoThrow(try validate())
@@ -155,7 +282,7 @@ final class PersonalBotMarketTests: XCTestCase {
 
     @MainActor
     func testMarketPublicationRetriesOnlyUnconfirmedStepsAndPinsUploadRoute() async throws {
-        let package = try PersonalBotMarketPackage(marketDraft)
+        let package = try PersonalBotMarketPackage(draftWithExtras)
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [BotPublicationURLProtocol.self]
         let api = try MarketAPI(baseURL: URL(string: "https://market.test/api/v3/")!, configuration: config,
@@ -253,15 +380,21 @@ extension PersonalBotMarketTests {
         let bytes = try XCTUnwrap(archive.data)
         let hash = UnifiedAppMarket.digest(bytes)
         let digest = try PersonalBotMarketPackage.releaseDigest(archiveHash: hash, manifest: manifest, files: inventory)
+        return try verifyRelease(bytes: bytes, manifest: manifest, inventory: inventory, digest: digest, modify: modify)
+    }
+
+    private func verifyRelease(bytes: Data, manifest: [String: Any], inventory: [[String: Any]], digest: String,
+                               modify: (inout [String: Any]) -> Void = { _ in }) throws -> PersonalBotMarketInstall {
         var release: [String: Any] = [
             "id": "v", "appId": "a", "resourceKind": "bot", "schema": 3, "publishedAt": "2026-11-01T12:00:00Z",
-            "manifest": manifest, "dependencies": [], "files": inventory, "sha256": hash, "releaseDigest": digest,
+            "manifest": manifest, "dependencies": [], "files": inventory, "sha256": UnifiedAppMarket.digest(bytes),
+            "releaseDigest": digest,
             "downloadPath": "/api/v3/bots/a/versions/v/download", "sizeBytes": bytes.count, "format": "zip"
         ]
         modify(&release)
         let data = try JSONSerialization.data(withJSONObject: release)
         return try JSONDecoder().decode(BotMarketRelease.self, from: data)
-            .verified(listing: "a", version: "v", summary: draft.summary,
+            .verified(listing: "a", version: "v", summary: marketDraft.summary,
                       authorization: .init(owner: "account", isCurrent: { true }), archive: bytes)
     }
 

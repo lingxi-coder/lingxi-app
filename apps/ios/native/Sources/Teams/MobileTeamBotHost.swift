@@ -849,10 +849,6 @@ private extension MobileTeamBotWorker {
     }
 
     func sendPause(_ record: Ticket) async throws {
-        struct Receipt: Decodable {
-            let taskId, waitId, state: String
-            let expiresAt, holdsUntil: Int?
-        }
         guard case .pausing(let pausedAt, _) = record.state else { throw Work.Failure.invalidTask }
         let source = record.source
         guard let waitID = source.waitId, let target = source.target, let question = source.question else {
@@ -867,18 +863,26 @@ private extension MobileTeamBotWorker {
         payload["pausedAt"] = pausedAt
         payload["expiresInMs"] = 600_000
         payload["dispatchedRequests"] = 1
-        let receipt: Receipt = try await command("pauseTask", payload, id: record.commandID("pauseTask", accountEpoch: binding.accountEpoch))
-        guard receipt.taskId == source.task.taskId, receipt.waitId == source.waitId else { throw Work.Failure.invalidTask }
-        if ["queued", "waiting"].contains(receipt.state), let expires = receipt.expiresAt,
-           let until = receipt.holdsUntil, expires > 0, expires <= until {
-            var saved = record
-            saved.state = .waiting(expiresAt: expires, holdsUntil: until)
-            saved.deadline = until
-            try await save(saved)
-        } else if receipt.expiresAt == nil && Self.terminal.contains(receipt.state) {
+        let receipt: Ticket.PauseReceipt = try await command("pauseTask", payload,
+            id: record.commandID("pauseTask", accountEpoch: binding.accountEpoch))
+        if receipt.expiresAt == nil && Self.terminal.contains(receipt.state) {
             // The audience gate settled the task instead of creating a wait.
+            guard receipt.taskId == source.task.taskId, receipt.waitId == waitID else { throw Work.Failure.invalidTask }
             try await remove(record)
+            return
         }
+        try await advanceWait(record, after: receipt)
+    }
+
+    func advanceWait(_ record: Ticket, after pause: Ticket.PauseReceipt? = nil) async throws {
+        let queued = try await record.requeued(now: now, after: pause, save: save) { waitID in
+            var body = fields
+            body["taskId"] = record.source.task.taskId
+            body["waitId"] = waitID
+            return try await command("detachDelegation", body,
+                id: record.commandID("detachDelegation", accountEpoch: binding.accountEpoch))
+        }
+        if let queued { try await prepareAnswer(queued) }
     }
 
     static var terminal: Set<String> {
@@ -927,13 +931,8 @@ private extension MobileTeamBotWorker {
                           status.wait?.kind == "delegation" else { throw Work.Failure.invalidTask }
                     if case .waiting(let expiry, let until) = record.state {
                         if now >= until { try await remove(record); continue }
-                        if expiry <= now {
-                            var body = fields
-                            body["taskId"] = taskID
-                            body["waitId"] = waitID
-                            let _: Data = try await command("detachDelegation", body,
-                                id: record.commandID("detachDelegation", accountEpoch: binding.accountEpoch))
-                        } else { store.inspected(record, now: now) }
+                        if expiry <= now { try await advanceWait(record) }
+                        else { store.inspected(record, now: now) }
                     } else if case .pausing = record.state {
                         // The first receipt was lost. The same wait ID is a read
                         // of the original pause, even after account reactivation.
@@ -965,24 +964,34 @@ private extension MobileTeamBotWorker {
         return recovery
     }
 
+    func prepareAnswer(_ saved: Ticket, resume hint: Work.Request.Resume? = nil) async throws {
+        // The queue can move ahead of a lost pause receipt. Replaying pauseTask
+        // may report the original waiting state even after a reply arrived.
+        switch saved.state {
+        case .pausing, .waiting, .continuing: break
+        default: throw Work.Failure.invalidTask
+        }
+        guard saved.answer == nil || saved.answer?.waitId == saved.source.waitId else { throw Work.Failure.invalidTask }
+        var payload = fields
+        payload["taskId"] = saved.source.task.taskId
+        let context: Work.Context = try await command("prepareTask", payload)
+        try verify(context, saved.source.task, running: false, partition: saved.source.partition, epoch: saved.epoch)
+        guard context.deployment.capabilities?.durableWait == true,
+              let answer = context.wait, saved.answer == nil || saved.answer == answer
+        else { throw Work.Failure.invalidTask }
+        _ = try answer.checked(for: saved.source, resume: hint)
+        var record = saved
+        record.answer = answer
+        try await resume(record, reason: "answer")
+    }
+
     func reconcile(_ saved: Ticket, status: Work.Request) async throws {
         var record = saved
         guard status.state == "queued" || status.state == "running", status.deadline > now,
               status.epoch >= record.epoch, status.epoch <= record.epoch + 1 else { throw Work.Failure.invalidTask }
         if status.state == "queued" {
             guard status.epoch == record.epoch, status.cancelRequestedAt == nil else { throw Work.Failure.invalidTask }
-            if case .pausing = record.state { try await sendPause(record); return }
-            guard record.answer == nil || record.answer?.waitId == record.source.waitId else { throw Work.Failure.invalidTask }
-            var payload = fields
-            payload["taskId"] = status.taskId
-            let context: Work.Context = try await command("prepareTask", payload)
-            try verify(context, record.source.task, running: false, partition: record.source.partition, epoch: record.epoch)
-            guard context.deployment.capabilities?.durableWait == true,
-                  let answer = context.wait, record.answer == nil || record.answer == answer
-            else { throw Work.Failure.invalidTask }
-            _ = try answer.checked(for: record.source, resume: status.resume)
-            record.answer = answer
-            try await resume(record, reason: "answer")
+            try await prepareAnswer(record, resume: status.resume)
             return
         }
 

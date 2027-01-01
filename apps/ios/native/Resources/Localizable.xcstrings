@@ -54890,6 +54890,40 @@
         }
       }
     },
+    "local_bot_market_add_skill": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "添加公开技能"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新增公開技能"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Add public skill"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "公開スキルを追加"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "공개 스킬 추가"
+          }
+        }
+      }
+    },
     "local_bot_market_approve": {
       "localizations": {
         "zh-Hans": {
@@ -55128,6 +55162,40 @@
         }
       }
     },
+    "local_bot_market_example_lines": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "示例，每行一个"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "範例，每行一個"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Examples, one per line"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "使用例（1 行に 1 件）"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "예시, 한 줄에 하나씩"
+          }
+        }
+      }
+    },
     "local_bot_market_examples": {
       "localizations": {
         "zh-Hans": {
@@ -55226,6 +55294,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "Bot 패키지를 내보냈습니다"
+          }
+        }
+      }
+    },
+    "local_bot_market_extras": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "技能、资源和示例（可选）"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "技能、資源和範例（選填）"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Skills, resources and examples (optional)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "スキル、リソース、使用例（任意）"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "스킬, 리소스 및 예시 (선택 사항)"
           }
         }
       }
@@ -55405,31 +55507,31 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "只提交下列公开内容和清单，不包含记忆、对话、账号、工作文件或技能。新条目默认仅自己可见。"
+            "value": "只打包下方核对过的公开内容。不会自动加入记忆、对话、账号、工作文件或本机技能。新条目默认仅自己可见。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "只提交下列公開內容和清單，不包含記憶、對話、帳號、工作檔案或技能。新條目預設僅自己可見。"
+            "value": "只打包下方核對過的公開內容。不會自動加入記憶、對話、帳號、工作檔案或本機技能。新項目預設僅自己可見。"
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Only the public text below and the manifest are submitted. Memory, chats, accounts, workspace files and skills stay on this device. New listings are private by default."
+            "value": "Only the public content you review below is packaged. Memory, chats, accounts, workspace files and local skills are never added automatically. New listings are private by default."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "以下の公開テキストとマニフェストのみを送信します。メモリ、会話、アカウント、作業ファイル、スキルは含まれません。新規掲載は初期設定で自分のみ閲覧できます。"
+            "value": "以下で確認した公開内容だけをパッケージに含めます。メモリ、会話、アカウント、作業ファイル、端末のスキルは自動で追加されません。新規掲載は初期設定で自分のみ閲覧できます。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "아래 공개 텍스트와 매니페스트만 제출합니다. 메모리, 대화, 계정, 작업 파일, 스킬은 이 기기에 남습니다. 새 등록 항목은 기본적으로 비공개입니다."
+            "value": "아래에서 검토한 공개 내용만 패키지에 포함됩니다. 메모리, 대화, 계정, 작업 파일과 기기의 스킬은 자동으로 추가되지 않습니다. 새 등록 항목은 기본적으로 비공개입니다."
           }
         }
       }
@@ -55439,31 +55541,65 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "请填写所有字段。名称最多 60 个字符，简介最多 160 个字符，版本号示例为 1.0.0。"
+            "value": "请填写公开名称、简介、角色、版本和许可证。名称最多 60 个字符，简介最多 160 个字符，版本号示例为 1.0.0。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "請填寫所有欄位。名稱最多 60 個字元，簡介最多 160 個字元，版本號範例為 1.0.0。"
+            "value": "請填寫公開名稱、簡介、角色、版本和授權條款。名稱最多 60 個字元，簡介最多 160 個字元，版本號範例為 1.0.0。"
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Fill in every field. Use up to 60 characters for the name and 160 for the summary. A version looks like 1.0.0."
+            "value": "Enter a public name, summary, role, version and license. Use up to 60 characters for the name and 160 for the summary. A version looks like 1.0.0."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "すべての項目を入力してください。名前は 60 文字以内、概要は 160 文字以内です。バージョンの例は 1.0.0 です。"
+            "value": "公開名、概要、役割、バージョン、ライセンスを入力してください。名前は 60 文字以内、概要は 160 文字以内です。バージョンの例は 1.0.0 です。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "모든 항목을 입력하세요. 이름은 60자, 소개는 160자 이내입니다. 버전 예시는 1.0.0입니다."
+            "value": "공개 이름, 소개, 역할, 버전 및 라이선스를 입력하세요. 이름은 60자, 소개는 160자 이내입니다. 버전 예시는 1.0.0입니다."
+          }
+        }
+      }
+    },
+    "local_bot_market_invalid_extras": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请检查技能名称、正文和资源 ID，避免重名。技能和资源各限 100 项，示例最多 20 条，每条不超过 2000 字节。安装包最多 25 MiB。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "請檢查技能名稱、內容和資源 ID，避免重複。技能和資源各限 100 項，範例最多 20 則，每則不超過 2000 位元組。安裝包最多 25 MiB。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Check skill names, content and resource IDs for errors or duplicates. Use up to 100 skills, 100 resources and 20 examples of up to 2,000 bytes each. The package limit is 25 MiB."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "スキル名、本文、リソース ID に誤りや重複がないか確認してください。スキルとリソースは各 100 件、使用例は各 2,000 バイトまでで最大 20 件です。パッケージの上限は 25 MiB です。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "스킬 이름, 내용, 리소스 ID에 오류나 중복이 없는지 확인하세요. 스킬과 리소스는 각각 최대 100개, 예시는 각 2,000바이트 이내로 최대 20개입니다. 패키지 한도는 25 MiB입니다."
           }
         }
       }
@@ -56012,6 +56148,74 @@
         }
       }
     },
+    "local_bot_market_resource_ids": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "必需资源 ID，每行一个"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "必要資源 ID，每行一個"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Required resource IDs, one per line"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "必須のリソース ID（1 行に 1 件）"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "필수 리소스 ID, 한 줄에 하나씩"
+          }
+        }
+      }
+    },
+    "local_bot_market_resource_ids_hint": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅发布资源 ID，由安装者提供只读资料。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "僅發佈資源 ID，由安裝者提供唯讀資料。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Only resource IDs are published. The installer provides the read-only content."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "リソース ID のみを公開します。読み取り専用の資料はインストールする人が指定します。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "리소스 ID만 공개됩니다. 설치하는 사람이 읽기 전용 자료를 제공합니다."
+          }
+        }
+      }
+    },
     "local_bot_market_resources": {
       "localizations": {
         "zh-Hans": {
@@ -56144,6 +56348,108 @@
           "stringUnit": {
             "state": "translated",
             "value": "게시자 계정으로 먼저 로그인하세요."
+          }
+        }
+      }
+    },
+    "local_bot_market_skill_hint": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "手动填写要公开的纯文本，每个技能最多 1 MiB。不会附带其他文件。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "手動填寫要公開的純文字，每項技能最多 1 MiB。不會附帶其他檔案。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enter the plain text to share, up to 1 MiB per skill. No other files are included."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "公開するテキストを入力してください。1 スキルあたり最大 1 MiB です。他のファイルは含まれません。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "공개할 일반 텍스트를 직접 입력하세요. 스킬당 최대 1 MiB이며 다른 파일은 포함되지 않습니다."
+          }
+        }
+      }
+    },
+    "local_bot_market_skill_name": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "技能名"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "技能名稱"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Skill name"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "スキル名"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "스킬 이름"
+          }
+        }
+      }
+    },
+    "local_bot_market_skill_text": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SKILL.md 正文"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SKILL.md 內容"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SKILL.md content"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SKILL.md の本文"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SKILL.md 내용"
           }
         }
       }

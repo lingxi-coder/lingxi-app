@@ -1,6 +1,7 @@
 package com.lingxi.code.bots
 
 import com.lingxi.code.market.MarketException
+import com.lingxi.code.project.MARKET_PACKAGE_DIR
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -28,6 +29,14 @@ class BotMarketPublisherTest {
 
     private val draft = BotMarketDraft("Writer", "Polishes text", "先确认读者。\nCheck facts.", license = "Custom",
         licenseText = "Use with attribution.")
+    private val complete = draft.copy(
+        skills = listOf(
+            BotMarketDraftSkill(" polish ", "  保留作者口吻。\r\n\r\n检查段落。\r\n"),
+            BotMarketDraftSkill("Check.facts-2", "---\nname: Check.facts-2\n---\nCheck each citation.\n"),
+        ),
+        resources = listOf(" glossary ", "source_2"),
+        examples = listOf("  请润色这段话。 ", "Check the facts.\nInclude sources."),
+    )
     private val prepared get() = BotMarketPackage.prepare(draft)
 
     @Test fun immutablePackageHasTheDesktopAllowlistAndFileChecksums() {
@@ -51,6 +60,8 @@ class BotMarketPublisherTest {
         assertEquals(1, manifest.getInt("schema"))
         assertEquals(0, manifest.getJSONArray("skills").length())
         assertEquals(0, manifest.getJSONArray("resources").length())
+        assertEquals(0, manifest.getJSONArray("examples").length())
+        assertEquals(1, manifest.getJSONArray("capabilities").length())
         val inventory = manifest.getJSONArray("files")
         val archiveInventory = JSONArray(release.inventory)
         assertEquals(entries.size, archiveInventory.length())
@@ -75,6 +86,90 @@ class BotMarketPublisherTest {
         assertNotEquals(release.reviewDigest, BotMarketPackage.prepare(draft.copy(summary = "Changed")).reviewDigest)
     }
 
+    @Test fun publishedSkillsRoundTripThroughVerificationAndInstallationWithoutResourceBindings() = runBlocking {
+        val input = complete.skills.toMutableList()
+        val original = BotMarketPackage.prepare(complete.copy(skills = input))
+        input.clear()
+        assertArrayEquals(original.bytes(), BotMarketPackage.prepare(complete.normalized()).bytes())
+        val reviewed = original.draft
+        assertEquals(listOf("polish", "Check.facts-2"), reviewed.skills.map { it.name })
+        assertEquals(complete.skills.map { it.text }, reviewed.skills.map { it.text })
+        assertEquals(listOf("glossary", "source_2"), reviewed.resources)
+        assertEquals(listOf("请润色这段话。", "Check the facts.\nInclude sources."), reviewed.examples)
+        val record = releaseRecord(original)
+        val checked = checkedBotRelease("b1", "v1", reviewed.summary, record)
+        val paths = listOf("skills/polish/SKILL.md", "skills/Check.facts-2/SKILL.md")
+        assertEquals(listOf("LICENSE", "lingxi-bot.json", "persona.md") + paths.sorted(), checked.files.keys.toList())
+        assertEquals(listOf("chat.read_messages", "shared_resource.search"), checked.capabilities)
+        val verified = checked.verify(original.bytes())
+        assertEquals(original.manifest, verified.text("lingxi-bot.json"))
+        val copy = verified.draft { true }
+        val source = checkNotNull(copy.profile.market)
+        assertEquals(paths, source.skills.map { it.path })
+        assertEquals(reviewed.resources, source.resources.map { it.id })
+        assertTrue(source.resources.all { it.required && it.text == null })
+        assertEquals(reviewed.examples, source.examples)
+        assertEquals(emptyList<String>(), copy.profile.skillNames)
+        val project = temp.newFolder()
+        checkNotNull(copy.install).install(project)
+        source.skills.forEachIndexed { index, skill ->
+            val text = complete.skills[index].text
+            assertEquals(botMarketHash(text.toByteArray()), skill.sha256)
+            assertEquals(text, verified.text(skill.path))
+            assertEquals(text, project.resolve(MARKET_PACKAGE_DIR).resolve(skill.path).readText())
+        }
+        val unbound = BotMarketPackage.prepare(complete.copy(resources = emptyList()))
+        assertEquals(listOf("chat.read_messages"),
+            checkedBotRelease("b1", "v1", draft.summary, releaseRecord(unbound)).capabilities)
+    }
+
+    @Test fun rejectsIllegalOrDuplicatePublicExtrasAndPrivateMaterialBeforeUpload() {
+        fun rejects(entry: BotMarketDraft, code: String = "INVALID_BOT_EXTRAS") {
+            assertEquals(code, assertThrows(MarketException::class.java) { BotMarketPackage.prepare(entry) }.code)
+        }
+        fun skill(name: String = "writer", text: String = "Check facts.") =
+            draft.copy(skills = listOf(BotMarketDraftSkill(name, text)))
+        for (name in listOf(" ", "../outside", "a..b", "a/b", "a\\b", ".env", "工作", "_private", "a".repeat(65),
+            "memories", "CHAT", "state", "credentials", "sessions", "bindings", "logs", "private-key", "secrets.txt",
+            "CON", "Lpt9.md", "trailing.", "cache", "notes.db", "service_account")) rejects(skill(name))
+        rejects(complete.copy(skills = complete.skills + BotMarketDraftSkill(" PoLiSh ", "Different")))
+        for (text in listOf("", " \t", "\uFEFF \n", "broken\uD800", "a\u0000b")) {
+            rejects(skill(text = text))
+            rejects(draft.copy(examples = listOf(text)))
+        }
+        for (id in listOf("", " ", "docs/a", "docs.a", "a".repeat(129))) rejects(draft.copy(resources = listOf(id)))
+        rejects(draft.copy(resources = listOf(" docs ", "docs")))
+        rejects(draft.copy(examples = listOf("hello", " hello ")))
+        val key = "sk-" + "x".repeat(24)
+        for (entry in listOf(skill(key), skill(text = "示例${key}密钥"), skill(text = "access_token: test"), skill(text = "/home/me/private"),
+            draft.copy(examples = listOf("ownerUid: user")), draft.copy(resources = listOf(key)))) {
+            rejects(entry, "SECRET_MATERIAL_FORBIDDEN")
+        }
+        assertEquals(BotMarketDraftSkill("polish", complete.skills.first().text), complete.skills.first().validated())
+        assertEquals("INVALID_BOT_EXTRAS",
+            assertThrows(MarketException::class.java) { BotMarketDraftSkill("history", "x").validated() }.code)
+    }
+
+    @Test fun enforcesTheDesktopUtf8AndMarketArchiveLimits() {
+        val megabyte = "x".repeat(1024 * 1024)
+        val limit = draft.copy(
+            skills = List(100) { BotMarketDraftSkill("s$it", if (it == 0) megabyte else "Check.") },
+            resources = List(100) { "id$it" },
+            examples = List(20) { "界".repeat(666) + it.toString().padStart(2, '0') },
+        )
+        val archive = BotMarketPackage.prepare(limit)
+        assertEquals(103, JSONArray(archive.inventory).length())
+        for (entry in listOf(
+            limit.copy(skills = limit.skills + BotMarketDraftSkill("extra", "One more")),
+            limit.copy(resources = limit.resources + "extra"),
+            limit.copy(examples = limit.examples + "One more"),
+            draft.copy(examples = listOf("界".repeat(667))),
+            draft.copy(skills = listOf(BotMarketDraftSkill("large", megabyte.dropLast(2) + "界"))),
+            draft.copy(skills = List(25) { BotMarketDraftSkill("large$it", megabyte) }),
+        )) assertEquals("INVALID_BOT_EXTRAS",
+            assertThrows(MarketException::class.java) { BotMarketPackage.prepare(entry) }.code)
+    }
+
     @Test fun userTextCannotPublishPrivateMaterialOrMalformedMetadata() {
         for (entry in listOf(
             draft.copy(name = "a".repeat(61)), draft.copy(license = ""), draft.copy(version = "1.0"),
@@ -90,12 +185,15 @@ class BotMarketPublisherTest {
             assertThrows(MarketException::class.java) { BotMarketPackage.prepare(entry) }.code)
     }
 
-    @Test fun copyVerifiesTextFilesAndReleaseIdentityThenPreparesOnlyAnUnprivilegedDraft() = runBlocking {
-        val original = prepared
-        val release = version("published").put("publishedAt", "2026-01-01T00:00:00.000Z")
+    private fun releaseRecord(original: BotMarketPackage) =
+        version("published", original).put("publishedAt", "2026-01-01T00:00:00.000Z")
             .put("files", JSONArray(original.inventory)).put("manifest", JSONObject(original.manifest))
             .put("format", "zip").put("downloadPath", "/api/v3/bots/b1/versions/v1/download")
-            .put("sha256", original.sha256).put("releaseDigest", original.releaseDigest()).put("dependencies", JSONArray())
+            .put("dependencies", JSONArray())
+
+    @Test fun copyVerifiesTextFilesAndReleaseIdentityThenPreparesOnlyAnUnprivilegedDraft() = runBlocking {
+        val original = prepared
+        val release = releaseRecord(original)
         fun checked(record: JSONObject) = checkedBotRelease("b1", "v1", draft.summary, record)
         val verified = checked(release).verify(original.bytes())
         val copy = verified.draft { true }
@@ -125,13 +223,14 @@ class BotMarketPublisherTest {
         rejects { it.getJSONArray("files").getJSONObject(0).put("executable", true) }
     }
 
-    private fun version(status: String = "awaiting_upload") = JSONObject().put("id", "v1")
-        .put("expectedBytes", prepared.byteCount)
+    private fun version(status: String = "awaiting_upload", artifact: BotMarketPackage = prepared, id: String = "v1") =
+        JSONObject().put("id", id).put("expectedBytes", artifact.byteCount)
         .put("appId", "b1").put("status", status).put("resourceKind", "bot").put("schema", 3)
         .apply {
-            if (status != "awaiting_upload") put("sha256", prepared.sha256).put("sizeBytes", prepared.byteCount)
+            if (status != "awaiting_upload") put("sha256", artifact.sha256).put("sizeBytes", artifact.byteCount)
+            if (status in setOf("pending_review", "published", "rejected")) put("releaseDigest", artifact.releaseDigest())
         }
-        .put("upload", JSONObject().put("method", "PUT").put("path", "/api/v3/versions/v1/artifact")
+        .put("upload", JSONObject().put("method", "PUT").put("path", "/api/v3/versions/$id/artifact")
             .put("contentType", "application/octet-stream"))
 
     private fun listing(summary: String = draft.summary, revision: Long = 3) =
@@ -139,14 +238,14 @@ class BotMarketPublisherTest {
             .put("permissions", JSONObject().put("canEdit", true))
             .put("name", draft.name).put("summary", summary).put("description", "Independent description")
 
-    private fun response(request: BotMarketRequest) = when (request.path) {
+    private fun response(request: BotMarketRequest, artifact: BotMarketPackage = prepared, id: String = "v1") = when (request.path) {
         "/bots/b1" -> listing()
         "/bots" -> JSONObject().put("id", "b1").put("resourceKind", "bot")
-        "/bots/b1/versions" -> version()
-        "/versions/v1/artifact" -> JSONObject().put("id", "v1").put("sha256", botMarketHash(request.archive!!))
+        "/bots/b1/versions" -> version(artifact = artifact, id = id)
+        "/versions/$id/artifact" -> JSONObject().put("id", id).put("sha256", botMarketHash(request.archive!!))
             .put("sizeBytes", request.archive.size)
-        "/versions/v1/publish" -> version("queued")
-        "/versions/v1" -> version("pending_review")
+        "/versions/$id/publish" -> version("queued", artifact, id)
+        "/versions/$id" -> version("pending_review", artifact, id)
         else -> error("Unexpected route")
     }
 
@@ -207,6 +306,53 @@ class BotMarketPublisherTest {
         assertEquals("queued", publisher { error("Unexpected network") }.latest()?.status)
         assertEquals(null, publisher("another") { error("Unexpected network") }.latest())
         assertEquals("pending_review", writer.latest(refresh = true)?.status)
+    }
+
+    @Test fun changingAnyPublicExtraNeedsFreshConfirmationAndItsOwnVersionReceipt() = runBlocking {
+        val requests = mutableListOf<BotMarketRequest>()
+        var reviewed = BotMarketPackage.prepare(complete)
+        var id = "v1"
+        fun writer() = publisher { requests += it; response(it, reviewed, id) }
+        assertEquals(id, writer().submit(reviewed, reviewed.reviewDigest).version)
+        val changes = listOf(
+            complete.copy(skills = complete.skills.map { it.copy(text = it.text + "\n") }),
+            complete.copy(resources = complete.resources + "guide"),
+            complete.copy(examples = complete.examples + "Proofread this."),
+        )
+        for ((index, change) in changes.withIndex()) {
+            val previous = reviewed
+            reviewed = BotMarketPackage.prepare(change)
+            id = "v${index + 2}"
+            val count = requests.size
+            assertThrows(IllegalArgumentException::class.java) { runBlocking {
+                writer().submit(reviewed, previous.reviewDigest)
+            } }
+            assertEquals(count, requests.size)
+            assertEquals(id, writer().submit(reviewed, reviewed.reviewDigest).version)
+            assertArrayEquals(reviewed.bytes(), requests.last { it.archive != null }.archive)
+            assertEquals("pending_review", writer().submit(reviewed, reviewed.reviewDigest).status)
+        }
+        assertEquals(1, requests.count { it.path == "/bots" })
+        assertEquals(4, requests.count { it.archive != null })
+        assertEquals(4, requests.filter { it.path == "/bots/b1/versions" }.map { it.key }.toSet().size)
+    }
+
+    @Test fun ingestedReceiptsMustMatchTheReviewedManifestAndInventory() = runBlocking {
+        val reviewed = BotMarketPackage.prepare(complete)
+        publisher { response(it, reviewed) }.submit(reviewed, reviewed.reviewDigest)
+        for (state in listOf("pending_review", "published", "rejected")) {
+            for (digest in listOf(null, prepared.releaseDigest())) {
+                val retry = publisher { request ->
+                    if (request.path == "/bots/b1") return@publisher listing()
+                    assertEquals("/versions/v1", request.path)
+                    version(state, reviewed).put("releaseDigest", digest)
+                }
+                assertThrows(IllegalStateException::class.java) { runBlocking {
+                    retry.submit(reviewed, reviewed.reviewDigest)
+                } }
+                assertEquals("queued", retry.latest()?.status)
+            }
+        }
     }
 
     @Test fun summaryOnlyChangeNeedsReviewAndDoesNotOverwriteDescriptionOrReupload() = runBlocking {

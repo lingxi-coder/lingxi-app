@@ -2370,8 +2370,9 @@ final class EngineConversationSource: ConversationSource {
               await SafetyConsent.shared.request(route), handle === engine, SafetyConsent.shared.permits(route)
         else { throw CancellationError() }
         try Task.checkCancellation()
-        let raw = try await runHostedBotTurn(engine: engine, model: model, instructions: role,
-                                             prompt: prompt, offersJson: "[]")
+        let raw = try await MobileTeamBotBackgroundEngine.turn(
+            engine: engine, model: model, role: role, prompt: prompt, offers: "[]"
+        )
         try Task.checkCancellation()
         guard handle === engine, !isRetiredForReconnect, SafetyConsent.shared.permits(route) else { throw CancellationError() }
         return try JSONDecoder().decode(Reply.self, from: Data(raw.utf8)).text

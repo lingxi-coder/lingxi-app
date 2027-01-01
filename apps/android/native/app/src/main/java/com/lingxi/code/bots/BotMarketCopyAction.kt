@@ -145,15 +145,20 @@ internal fun BotReleaseReview(verified: VerifiedBotRelease, busy: Boolean, onRev
     }
     reading?.let { path ->
         ModelSelectionSheet(path, onDismiss = { reading = null }) {
-            val content by produceState<List<String>?>(null, verified, path) {
-                value = withContext(Dispatchers.Default) { verified.text(path).displayChunks() }
-            }
-            val lines = content
-            if (lines == null) CircularProgressIndicator(Modifier.padding(16.dp))
-            else SelectionContainer {
-                LazyColumn(contentPadding = PaddingValues(16.dp)) { items(lines) { Text(it) } }
-            }
+            key(verified, path) { MarketFileText { verified.text(path) } }
         }
+    }
+}
+
+@Composable
+internal fun MarketFileText(read: () -> String) {
+    val content by produceState<List<String>?>(null) {
+        value = withContext(Dispatchers.Default) { read().displayChunks() }
+    }
+    val lines = content
+    if (lines == null) CircularProgressIndicator(Modifier.padding(16.dp))
+    else SelectionContainer {
+        LazyColumn(contentPadding = PaddingValues(16.dp)) { items(lines) { Text(it) } }
     }
 }
 

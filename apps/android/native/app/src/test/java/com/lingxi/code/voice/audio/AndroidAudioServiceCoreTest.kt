@@ -1162,6 +1162,23 @@ class AndroidAudioServiceCoreTest {
     }
 
     @Test
+    fun teamVoiceRequiresALocalRouteAndForwardsTheOnDeviceRestriction() = runTest {
+        val runtime = FakeRuntime()
+        val driver = FakeDriver()
+        val service = AndroidAudioServiceCore(runtime, driver, 64, epoch)
+        val speech = DeviceAudioOperation.Synthesize("approved", null, null, null,
+            AudioConfigurationV4(speech = AudioSpeechPreference(AudioSource.SYSTEM)), requireOnDeviceVoice = true)
+        val rejected = service.execute(request("unpinned", speech)) as DeviceAudioResult.Failed
+        assertEquals(DeviceAudioErrorKind.InvalidRequest, rejected.error.kind)
+        assertFalse(runtime.renderStarted.isCompleted)
+        val result = service.execute(request("team-local", speech, routePolicy = DeviceAudioRoutePolicy.HOST_CONFIGURED_LOCAL_ONLY))
+        assertTrue(result is DeviceAudioResult.Synthesized)
+        assertTrue(runtime.onDeviceVoiceRequired)
+        assertFalse(driver.playStarted.isCompleted)
+        assertEquals(0, service.diagnostics().activeLeaseCount)
+    }
+
+    @Test
     fun synthesizedFfiResultPreservesRuntimeRendererSampleRate() = runTest {
         val service = AndroidAudioServiceCore(
             runtime = FakeRuntime(renderSampleRateHz = 16_000),
@@ -1465,6 +1482,7 @@ class AndroidAudioServiceCoreTest {
                 SttResult.Ok("offline transcript", language, null)
             }
 
+        var onDeviceVoiceRequired = false
         override suspend fun render(
             text: String,
             language: String?,
@@ -1472,7 +1490,9 @@ class AndroidAudioServiceCoreTest {
             rate: Float?,
             maxPcmBytes: Int,
             configuration: AudioConfigurationV4,
+            requireOnDeviceVoice: Boolean,
         ): Pair<ByteArray, Int> {
+            onDeviceVoiceRequired = requireOnDeviceVoice
             renderStarted.complete(Unit)
             return try {
                 if (blockRender) awaitCancellation()

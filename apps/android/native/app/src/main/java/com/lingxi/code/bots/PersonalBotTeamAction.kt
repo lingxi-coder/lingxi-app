@@ -176,7 +176,8 @@ private fun PersonalTeamDialog(
     suspend fun PersonalTeamApi.load(team: TeamSummary) {
         val loaded = this.directory(store, team, bot.record.id, friendUid)
         directory = loaded
-        draft = loaded.initialDraft()
+        val initial = loaded.initialDraft()
+        draft = initial.copy(replyVoice = initial.replyVoice?.takeIf { it == bot.profile.voice?.teamSnapshot() })
         scroll.scrollToItem(0)
     }
     fun refresh() = run {
@@ -262,7 +263,7 @@ private fun PersonalTeamDialog(
                                 Text(stringResource(if (available) R.string.local_bot_background_hint
                                     else R.string.local_bot_background_unavailable), style = MaterialTheme.typography.bodySmall)
                             }
-                            teamPublicationForm(bot, current, draft, eligible, !busy, { draft = it }, { confirmation = it })
+                            teamPublicationForm(bot, current, draft, eligible, !busy, { draft = it }, { confirmation = it }, api.user.uid)
                         }
                     }
                 }
@@ -356,7 +357,7 @@ internal fun TeamSummary.peerKey(direction: String, bot: TeamBotCard) =
 
 internal fun LazyListScope.teamPublicationForm(
     bot: PersonalBotRow, directory: TeamPublicationDirectory, draft: PersonalTeamDraft, eligible: Boolean,
-    enabled: Boolean, update: (PersonalTeamDraft) -> Unit, confirm: (PublicationAction) -> Unit,
+    enabled: Boolean, update: (PersonalTeamDraft) -> Unit, confirm: (PublicationAction) -> Unit, uid: String = "",
 ) {
     val current = directory.current
     val friend = directory.team.friendship
@@ -447,6 +448,17 @@ internal fun LazyListScope.teamPublicationForm(
             update(draft.copy(autoReply = if (it) BotReplyPolicy() else null))
         }
         draft.autoReply?.let { policy -> BotReplySettings(policy, enabled) { update(draft.copy(autoReply = it)) } }
+    }
+    if (!friend) teamSection("services") {
+        if (draft.autoReply != null) BotDecisionSettings(uid, directory.team, bot.record.id, draft.autoReply.decision, enabled) {
+            update(draft.copy(autoReply = draft.autoReply.copy(decision = it)))
+        }
+        val voice = bot.profile.voice?.takeIf { it.teamEligible() }?.teamSnapshot()
+        TeamCheck(stringResource(R.string.bot_team_audio), draft.replyVoice != null, enabled && voice != null) {
+            update(draft.copy(replyVoice = if (it) voice else null))
+        }
+        Text(stringResource(if (voice == null) R.string.bot_team_audio_setup else R.string.bot_team_audio_hint),
+            style = MaterialTheme.typography.bodySmall)
     }
     teamSection("quotas") {
         if (!friend && draft.to.isNotEmpty()) TeamLimit(R.string.local_bot_team_daily, draft.daily, enabled) { update(draft.copy(daily = it)) }

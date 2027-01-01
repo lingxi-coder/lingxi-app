@@ -32,6 +32,7 @@ class SystemTextToSpeechTts(private val context: Context) {
         language: String? = null,
         strictVoice: Boolean = voice != null,
         maxPcmBytes: Int = Int.MAX_VALUE,
+        requireOnDeviceVoice: Boolean = false,
     ): Pair<ByteArray, Int> {
         if (text.isBlank()) return ByteArray(0) to defaultSampleRateHz
         if (!com.lingxi.code.safety.SharingConsent.admit(target = com.lingxi.code.safety.SharingTarget.System)) {
@@ -72,6 +73,15 @@ class SystemTextToSpeechTts(private val context: Context) {
                 val languageStatus = tts.setLanguage(Locale.forLanguageTag(language))
                 if (languageStatus == TextToSpeech.LANG_MISSING_DATA || languageStatus == TextToSpeech.LANG_NOT_SUPPORTED) {
                     throw AudioOperationException(DeviceAudioErrorKind.Unavailable, "System speech does not support the selected language.")
+                }
+            }
+            // An installed system engine can still select a network-only voice. Check the
+            // actual selection, including defaults, before passing it any team reply text.
+            if (requireOnDeviceVoice) {
+                val selected = tts.voice
+                if (selected == null || selected.isNetworkConnectionRequired ||
+                    (languageCompatibleVoice != null && selected.name != languageCompatibleVoice.name)) {
+                    throw AudioOperationException(DeviceAudioErrorKind.Unavailable, "On-device system voice unavailable.")
                 }
             }
             val utterance = "lingxi-${UUID.randomUUID()}"

@@ -34,6 +34,9 @@ uniffi = [
     "dep:async-trait",
     "dep:client",
     "dep:command-api",
+    "dep:decision-api",
+    "dep:decision-runtime",
+    "dep:http-client",
     "dep:media-api",
     "dep:platform-posix-minimal",
     "dep:tokio",
@@ -54,6 +57,9 @@ uniffi = [
 ]
 
 [dependencies]
+decision-api = { workspace = true, optional = true }
+decision-runtime = { workspace = true, optional = true }
+http-client = { workspace = true, optional = true }
 sha2 = "0.10"
 provider-usage = { path = "../../../packages/provider-usage", default-features = false, features = ["native-accounts"], optional = true }
 audio-provider = { path = "../../audio-provider" }

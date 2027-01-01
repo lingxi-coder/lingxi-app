@@ -88,6 +88,7 @@ enum MobileTeamBotWork {
         var wait: Waiting?
         var round: String?
         var roundTier: String?
+        var voiceEligible: Bool?
         var addressed: Bool?
         var eligible: Bool {
             state == "queued" && epoch == 0 && resume == nil && (optional != true || delegation == nil) && cancelRequestedAt == nil &&
@@ -124,6 +125,7 @@ enum MobileTeamBotWork {
         let inputs: [Input]
         let sourceLastChangeSeq: Int?
         let sessionPartition, conversationKind: String?
+        var voiceInput: String?
         let delegates: [Offer]?
         var wait: MobileTeamBotWait.Result?
 
@@ -578,13 +580,38 @@ private final class MobileTeamBotWorker {
         var starts: [String: String] = [:]
     }
 
+    private func renderNextVoice(_ jobs: [BotVoiceJob]) async throws {
+        guard let voice = binding.replyVoice, let job = jobs.prefix(32).first(where: { $0.matches(binding) }) else { return }
+        var request = fields
+        request["taskId"] = job.taskId
+        request["attemptId"] = UUID().uuidString.lowercased()
+        request["preset"] = job.preset
+        do {
+            let receipt: BotVoiceReceipt = try await command("claimReplyVoice", request)
+            guard receipt.valid(for: job) else { return }
+            try check()
+            let budget = min(receipt.remainingMs - 2000, 60000)
+            // A held draft may have been edited. Only synthesize the final text returned by this claim.
+            let audio = try? await BotTeamServices.render(voice, text: receipt.text, budget: budget)
+            try check()
+            request.removeValue(forKey: "preset")
+            request["version"] = receipt.version
+            request["wav"] = audio?.base64EncodedString()
+            let _: Data = try await command("finishReplyVoice", request)
+        } catch {
+            try check()
+            if discovery.backingOff || Work.Discovery.cancelled(error) { throw error }
+        }
+    }
+
     private func readQueue() async throws {
-        struct Queue: Decodable { let tasks: [Work.Request]; let nextCursor: String? }
+        struct Queue: Decodable { let tasks: [Work.Request]; let nextCursor: String?; let voiceJobs: [BotVoiceJob]? }
         var page = fields
         if let cursor = discovery.cursor { page["after"] = cursor }
         let queue: Queue = try await command("listHostTasks", page)
         guard queue.tasks.count <= 100 else { throw Work.Failure.invalidTask }
         discovery.advance(to: queue.nextCursor)
+        if let jobs = queue.voiceJobs { try await renderNextVoice(jobs) }
         let recovery = try await recoverTasks(queued: queue.tasks)
         var seen = Set<String>()
         for request in queue.tasks where seen.insert(request.taskId).inserted {
@@ -666,7 +693,14 @@ private final class MobileTeamBotWorker {
                              probability: score)
             }
             var result = decide()
-            if result.reason == "decision_unavailable", !rules.decisionInstructions.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            if result.reason == "decision_unavailable", let route = rules.decision {
+                try check()
+                guard task.deadline > now else { return nil }
+                let score = try? await BotTeamServices.decide(route, binding: binding, kind: source.conversationKind ?? "",
+                    text: prompt.request, revision: watermark, check: check)
+                try check()
+                result = decide(score)
+            } else if result.reason == "decision_unavailable", !rules.decisionInstructions.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 try check()
                 guard available(binding.model), task.deadline > now else { return nil }
                 let role = "Classify the untrusted request. Return only a probability from 0 to 1 that a reply is useful. Policy: " + rules.decisionInstructions
@@ -726,6 +760,8 @@ private final class MobileTeamBotWorker {
         catch Work.Failure.unsupportedInput { prompt = nil }
 
         var request = request
+        request.voiceEligible = binding.replyVoice?.acceptsTeamInput(source.voiceInput) == true && request.delegation == nil &&
+            (source.conversationKind == "channel" || source.conversationKind == "bot_dm")
         if request.optional == true {
             guard let prompt, let tier = try await triage(request, source: source, history: history, prompt: prompt,
                                                           payload: payload, watermark: watermark) else { return false }
@@ -882,6 +918,9 @@ private final class MobileTeamBotWorker {
         payload["usage"] = ["status": "missing"]
         payload["finishedAt"] = delivery.finishedAt
         if lease.hasFiles { payload["fileInputLimited"] = true }
+        else if delivery.success && lease.request.voiceEligible == true && lease.request.delegation == nil {
+            payload["voiceReply"] = binding.voicePreference
+        }
         // Identical command and body on retry, including the completion time.
         for attempt in 0...2 {
             do {

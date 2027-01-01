@@ -122,7 +122,10 @@ internal fun PersonalBots(
                 if (selected != null && !state.storageUnavailable) {
                     key(selected.record.id) {
                         PersonalBotDetail(selected, onBack = ::back,
-                            delegation = { PersonalBotDelegationAction(selected, store, shell.localBotTurn) },
+                            delegation = {
+                                BotWorkspaceAction(selected, store, shell.localBotTurn)
+                                PersonalBotDelegationAction(selected, store, shell.localBotTurn)
+                            },
                             onEdit = { shell.leavePersonalBot(); screen.edit(PersonalBotDraft(selected.record)) },
                             onChat = { shell.requestPersonalBot(selected.record.id, it) },
                             onWorkspace = { shell.openProject(selected.record.id) },

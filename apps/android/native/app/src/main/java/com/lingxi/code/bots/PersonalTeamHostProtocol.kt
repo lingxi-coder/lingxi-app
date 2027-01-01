@@ -86,6 +86,9 @@ internal class PersonalTeamRequest(val binding: PersonalTeamBinding, row: JSONOb
     private val messageId = row.getString("messageId")
     private val requester = TeamMemberRef.parse(row.getJSONObject("requester"))
     // Only listHostTasks carries the bidding metadata. prepareTask returns the narrower task view.
+    var voiceEligible = row.optBoolean("voiceEligible")
+        private set
+    fun voicePreference() = if (voiceEligible && parent == null) binding.voicePreference() else null
     val optional = row.optBoolean("optional")
     val addressed = row.optBoolean("addressed")
     val round = row.opt("round") as? String
@@ -113,6 +116,7 @@ internal class PersonalTeamRequest(val binding: PersonalTeamBinding, row: JSONOb
         .put("state", "queued").put("epoch", 0)
         .apply {
             if (optional) put("optional", true)
+            if (voiceEligible) put("voiceEligible", true)
             if (uncertain) put("roundTier", "may_decline")
         }
         .apply { parent?.let { put("delegation", JSONObject().put("parentBotId", it)) } }
@@ -164,9 +168,12 @@ internal class PersonalTeamRequest(val binding: PersonalTeamBinding, row: JSONOb
 
     /** Keep the task's text only. A DM can also include a short, contiguous exchange with this
      * exact Bot. Never forward IDs, attachments, hidden replies or other members' history. */
-    fun prompt(page: JSONObject, kind: String, cursor: Long): String {
+    fun prompt(page: JSONObject, kind: String, cursor: Long, voiceInput: String? = null): String {
         check(binding.friendUid == null || kind == "bot_dm")
         val request = requestText(page, cursor)
+        // Older servers do not accept voiceReply. Only prepareTask announces support.
+        voiceEligible = parent == null && kind in setOf("channel", "bot_dm") &&
+            binding.replyVoice?.acceptsTeamInput(voiceInput) == true
         val context = mutableListOf<JSONObject>()
         if (kind == "bot_dm" && parent == null) {
             val messages = page.getJSONArray("messages").objects()

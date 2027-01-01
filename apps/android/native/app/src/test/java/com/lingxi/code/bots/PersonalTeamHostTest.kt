@@ -153,6 +153,7 @@ class PersonalTeamHostTest {
         val message = JSONObject("""{"id":"msg_test","seq":4,"kind":"text","changeSeq":5,"author":{"kind":"user","uid":"member"},"taskIds":["tasktest"],"text":"Question","extra":"private-metadata"}""")
         val messages = JSONArray().put(message)
         var kind = "group"
+        var voiceInput: String? = null
         var lastPrompt = ""
         var lastOffers = ""
         var validations = 0
@@ -164,7 +165,7 @@ class PersonalTeamHostTest {
                 .put("deadline", clock + 300_000)
             else if (paused != null) row.put("epoch", 1)
             return JSONObject().put("task", row).put("inputs", JSONArray().put(grant)).put("deployment", deployment)
-                .put("conversationKind", kind).put("sourceLastChangeSeq", 5).put("messageId", "msg_test").put("messageSeq", 4)
+                .put("voiceInput", voiceInput).put("conversationKind", kind).put("sourceLastChangeSeq", 5).put("messageId", "msg_test").put("messageSeq", 4)
                 .apply { if (paused != null && !started) put("wait", answer()) }
                 .put("delegates", if (loseOffer && validations > 1) JSONArray() else
                     JSONArray("""[{"sharedBotId":"targetid","name":"Allowed"},{"sharedBotId":"another","name":"Blocked"}]"""))
@@ -174,6 +175,8 @@ class PersonalTeamHostTest {
             .put("delegation", JSONObject().put("targetBotId", returnedTarget).put("outcome", outcome)
                 .put("text", "child answer").put("targetName", "private label").put("code", "private code"))
 
+        var decide: BotDecisionCall? = null
+        var speech: BotSpeechCall? = null
         fun host(store: PersonalTeamCheckpoints? = null, once: Boolean = false) =
             PersonalTeamHostRunner(published, { active }, { action, payload, id ->
             calls.add(Triple(action, payload, id))
@@ -265,7 +268,7 @@ class PersonalTeamHostTest {
             lastPrompt = prompt
             lastOffers = offers
             response()
-        }, "Failed", "Delegated", store, { polls }, once, throttle, elapsed)
+        }, "Failed", "Delegated", store, { polls }, once, throttle, elapsed, decide, speech)
 
         suspend fun startWait(store: PersonalTeamCheckpoints) {
             response = { """{"delegate":{"target":"targetid","request":"Public question","expectReply":true}}""" }
@@ -470,6 +473,101 @@ class PersonalTeamHostTest {
         assertEquals(10, f.calls.count { it.first == "getHostTask" && it.second.getString("taskId").startsWith("other-") })
         assertEquals(10, store.load(f.published, f.clock).size)
         assertEquals(1, f.runs)
+    }
+
+    @Test fun privateDecisionServiceUsesOneScoreAndNeverFallsThroughToTheChatClassifier() = runTest {
+        val route = BotDecisionRoute("jev", "sample", "12345678-abcd-4abc-8abc-123456789abc")
+        for (available in listOf(false, true)) {
+            val f = Fixture(binding.copy(autoReply = BotReplyPolicy(policy = "private rule", decision = route)))
+            f.task.put("optional", true)
+            var calls = 0
+            f.decide = { actual, policy, kind, text, revision ->
+                calls++
+                assertEquals(route, actual)
+                assertEquals("private rule", policy)
+                assertEquals("Question", text)
+                assertEquals("group", kind)
+                assertEquals(5L, revision)
+                if (!available) throw IOException("offline")
+                0.88
+            }
+            f.intercept = { action, _ -> if (action in listOf("recordTriage", "declineTask")) JSONObject() else null }
+            f.host(once = true).run()
+            assertEquals(1, calls)
+            assertEquals(if (available) 1 else 0, f.runs)
+            assertEquals(if (available) "decision" else "fallback",
+                f.calls.single { it.first == "recordTriage" }.second.getString("source"))
+        }
+    }
+
+    @Test fun onlyPublishedApprovedVoiceJobsAreRenderedAndFailureKeepsText() = runTest {
+        val voice = com.lingxi.code.project.BotVoice("voice", "system", voice = "private", rate = 1.0)
+        val host = binding.copy(replyVoice = voice)
+        val preset = host.voicePreference()!!.getString("preset")
+        for (outcome in listOf("ready", "failed", "stale", "expired", "revoked")) {
+            val f = Fixture(host)
+            val job = JSONObject().put("taskId", "voice-job").put("deploymentId", host.deploymentId)
+                .put("preset", if (outcome == "stale") "bad" else preset)
+            var renders = 0
+            f.speech = { actual, text, budget ->
+                renders++
+                assertEquals(voice, actual)
+                assertEquals("edited after approval", text)
+                assertEquals(8000L, budget)
+                if (outcome == "failed") throw IOException()
+                if (outcome == "revoked") f.active = false
+                byteArrayOf(1, 2, 3)
+            }
+            f.intercept = { action, _ ->
+                when (action) {
+                    "listHostTasks" -> JSONObject().put("tasks", JSONArray()).put("voiceJobs", JSONArray().put(job))
+                    "claimReplyVoice" -> JSONObject().put("taskId", "voice-job").put("version", "a".repeat(64))
+                        .put("text", "edited after approval").put("remainingMs", if (outcome == "expired") 0 else 10000)
+                    "finishReplyVoice" -> JSONObject()
+                    else -> null
+                }
+            }
+            runCatching { f.host(once = true).run() }
+            val finish = f.calls.singleOrNull { it.first == "finishReplyVoice" }?.second
+            assertEquals(if (outcome in setOf("stale", "expired")) 0 else 1, renders)
+            if (outcome in setOf("ready", "failed")) {
+                assertEquals(outcome == "ready", finish!!.has("wav"))
+                assertFalse(finish.has("text") || finish.has("preset"))
+                assertEquals("a".repeat(64), finish.getString("version"))
+                assertEquals(f.calls.single { it.first == "claimReplyVoice" }.second.getString("attemptId"), finish.getString("attemptId"))
+            } else assertNull(finish)
+        }
+    }
+
+    @Test fun teamAudioPreferenceIsOpaqueAndExcludedFromGroupAndLimitedReplies() = runTest {
+        val host = binding.copy(replyVoice = com.lingxi.code.project.BotVoice("follow", "system", voice = "private"))
+        for (kind in listOf("group", "bot_dm", "channel")) {
+            val f = Fixture(host)
+            f.kind = kind
+            f.voiceInput = "voice_message"
+            f.host(once = true).run()
+            val result = f.completions.single()
+            assertEquals(kind != "group", result.has("voiceReply"))
+            if (kind != "group") {
+                val audio = result.getJSONObject("voiceReply")
+                assertEquals("follow", audio.getString("mode"))
+                assertEquals(64, audio.getString("preset").length)
+                assertFalse(audio.toString().contains("private"))
+            }
+        }
+        for (input in listOf(null, "text", "unsupported")) {
+            val f = Fixture(host)
+            f.kind = "channel"
+            f.voiceInput = input
+            f.host(once = true).run()
+            assertFalse(f.completions.single().has("voiceReply"))
+        }
+        val limited = Fixture(host)
+        limited.kind = "bot_dm"
+        limited.voiceInput = "voice_message"
+        limited.message.put("attachments", JSONArray().put(JSONObject()))
+        limited.host(once = true).run()
+        assertFalse(limited.completions.single().has("voiceReply"))
     }
 
     @Test fun optionalTasksNeedConsentAndWinningBidBeforeStarting() = runTest {

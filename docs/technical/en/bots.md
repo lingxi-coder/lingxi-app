@@ -18,6 +18,10 @@ You can also write a prompt or import just one Markdown file. Save the Bot and r
 
 Open Bot voice to choose automatic read-aloud, text only or the app setting. You can preview a system voice, an installed offline model or a configured provider. Cloud speech sends spoken text to the provider and uses normal speed. Save the voice settings and then save the Bot. Other Bots keep their own settings.
 
+On mobile, open Authorized folders in a saved Bot. Add a read-only or writable folder with the system picker. This device remembers the grant for your account and this Bot. Choose Make read-only to stop writes, select the folder again with Add writable folder to upgrade, or choose Revoke access to disconnect it.
+
+Select a UTF-8 text file up to 64 KiB. Ask Bot sends its relative path and contents to the selected model. In a writable folder, preview the complete edit and confirm before writing to the original. If the file changes, reopen it and generate a new preview. Team members and other Bots do not receive the folder grant.
+
 Open Auto-memory files on the Bot to review, edit or delete Markdown notes in its default project memory folder. If a note changed while open, reopen it before saving. Check the links in MEMORY.md after deleting a note. You can still edit long-term memory separately in the Bot editor.
 
 Each Bot on this device has its own Code project. Open the Bot to start or resume a conversation. Choose Scheduled Tasks to review and edit this Bot’s tasks, or create a new one. Changes take effect when the engine starts again. Deleting the Bot removes its profile and saved instructions. The project, files and past conversations stay in Code. Check Scheduled Tasks separately for any tasks you want to stop.
@@ -34,7 +38,11 @@ Stay signed in to handle team text requests. The team role cannot read your pers
 
 To answer without a direct request, enable automatic replies in Team sharing, set a daily UTC limit and publish. Enable the Bot in each team conversation too. Direct calls take priority over quiet hours, cooldown and keywords. Group replies must win the service selection. Friend sharing does not offer automatic replies.
 
-Leave the decision instructions blank for rules only. Otherwise the hosted model may receive the current message and those instructions for an extra decision. By default, scores below 0.30 skip the reply and scores from 0.30 to below 0.75 count as uncertain. Require review for uncertain replies or for all replies, including direct requests.
+For rules only, leave the decision instructions blank and the Decision service unset. To score messages that did not match a rule, choose OpenAI Decisions or Jev · TypeSafe, save the key on this device and republish. The service receives the current message, conversation type and up to 1,000 UTF-16 units of instructions. Removing the key stops new calls immediately. If scoring fails, groups stay silent and direct messages can still receive a reply.
+
+Without a separate service, filling in the instructions uses the hosted model for scoring. By default, scores below 0.30 skip the reply and scores from 0.30 to below 0.75 count as uncertain. You can require review for uncertain replies or all replies, including direct requests.
+
+To attach speech to team replies, save a system or offline voice in Bot voice, enable Generate voice messages for team replies in Team sharing and publish. Follow settings covers supported voice turns. Read aloud also covers text. The host uses the final published text in channels and Bot DMs after any review. Replies with unsupported attachments stay text only. Unavailable voices, generation errors and audio over 60 seconds leave the text intact.
 
 To allow replies while you use other apps, enable Background hosting in Team sharing for this publication. It is off by default and needs fresh approval after republishing. It uses battery, data and your model account. Android and iOS decide when the app may run. If the device is locked or a reply is late, unlock it and open the app.
 

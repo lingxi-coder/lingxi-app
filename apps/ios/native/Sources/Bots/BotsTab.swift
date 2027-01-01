@@ -302,6 +302,10 @@ private struct PersonalBotDetail: View {
                     BotContentList(record: bot.project.record).id(bot.profile.revision)
                 } label: { Label("local_bot_memories", systemImage: "brain") }
                 .accessibilityIdentifier("bots.local.memories")
+                NavigationLink {
+                    BotWorkspaceView(record: bot.project.record).id(bot.profile.revision)
+                } label: { Label("bot_access_title", systemImage: "folder.badge.person.crop") }
+                .accessibilityIdentifier("bots.local.workspaces")
                 PersonalBotDelegationAction(bot: bot)
                 PersonalBotTeamAction(bot: bot)
                 PersonalBotMarketAction(bot: bot)

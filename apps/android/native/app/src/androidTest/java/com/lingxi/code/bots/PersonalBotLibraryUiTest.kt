@@ -20,6 +20,27 @@ class PersonalBotLibraryUiTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
     @After fun finish() = finishComposeFixture(compose.activity)
 
+    @Test fun decisionProviderSwitchClearsTheKeyAndChangesTheModel() {
+        val team = com.lingxi.code.teams.TeamSummary("team", "Team", 2, "member", 7)
+        compose.setContent {
+            LingXiTheme {
+                androidx.compose.foundation.layout.Column {
+                    BotDecisionSettings("owner", team, "bot", null, true) {}
+                }
+            }
+        }
+        fun string(id: Int) = compose.activity.getString(id)
+        compose.onNodeWithText(string(com.lingxi.code.R.string.bot_service_add)).performClick()
+        val save = compose.onNodeWithText(string(com.lingxi.code.R.string.bot_service_save))
+        compose.onNodeWithText("gpt-6-luna").assertExists()
+        save.assertIsNotEnabled()
+        compose.onNodeWithText("API Key").performTextInput("sample")
+        save.assertIsEnabled()
+        compose.onNodeWithText("Jev · TypeSafe").performClick()
+        compose.onNodeWithText("jev-1.16.0").assertExists()
+        save.assertIsNotEnabled()
+    }
+
     @Test fun botVoiceEditorAppliesOnlyTheSelectedLocalOutput() {
         val selected = mutableStateOf<com.lingxi.code.project.BotVoice?>(null)
         compose.setContent { LingXiTheme { BotVoiceEditor(null, {}) { selected.value = it } } }

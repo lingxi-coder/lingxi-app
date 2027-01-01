@@ -314,6 +314,17 @@ struct PersonalBotTeamEditor: View {
         }
         if !friend {
             BotReplySettings(value: $draft.autoReply)
+            if let rules = Binding($draft.autoReply) {
+                BotDecisionSettings(uid: uid, team: team.id, bot: bot.id, generation: team.generation, selection: rules.decision)
+            }
+            Section {
+                Toggle("bot_team_audio", isOn: Binding(get: { draft.replyVoice != nil }, set: {
+                    draft.replyVoice = $0 ? bot.profile.voice?.teamSnapshot : nil
+                })).disabled(bot.profile.voice?.teamEligible != true)
+            } footer: {
+                if bot.profile.voice?.teamEligible == true { Text("bot_team_audio_hint") }
+                else { Text("bot_team_audio_setup") }
+            }
             delegation
         }
         Section {
@@ -442,7 +453,10 @@ struct PersonalBotTeamEditor: View {
         let recover = current == nil && local?.pending == true
         let role = recover || local?.sharedBotID == current?.id ? local?.role ?? "" : ""
         draft = PersonalBotTeamDraft(card: current, role: role, friend: friend)
-        if !friend && (recover || local?.sharedBotID == current?.id) { draft.autoReply = local?.autoReply }
+        if !friend && (recover || local?.sharedBotID == current?.id) {
+            draft.autoReply = local?.autoReply
+            if local?.replyVoice == bot.profile.voice?.teamSnapshot { draft.replyVoice = local?.replyVoice }
+        }
         draft.members.removeAll { !roster.contains($0) }
         let available = Set(peers.map(\.id))
         draft.acceptFrom.formIntersection(available)
@@ -483,7 +497,8 @@ struct PersonalBotTeamEditor: View {
 
     private func publish() async throws {
         guard missingResources.isEmpty else { throw TeamMessageFailure(code: "RESOURCE_BINDING_REQUIRED") }
-        guard stillOwned, validModel, editable, let consent else { throw TeamMessageFailure(code: "BOT_REVISION_CONFLICT") }
+        guard draft.replyVoice == nil || draft.replyVoice == bot.profile.voice?.teamSnapshot,
+              stillOwned, validModel, editable, let consent else { throw TeamMessageFailure(code: "BOT_REVISION_CONFLICT") }
         let route = consent.route, epoch = consent.epoch
         guard SafetyConsent.shared.permitsQueued(digest: route.digest, epoch: epoch),
               PersonalBotTeamBindings.route(model: bot.profile.model) == route else {

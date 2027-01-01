@@ -3,6 +3,17 @@ import XCTest
 @testable import LingxiCode
 
 final class BotReplyPolicyTests: XCTestCase {
+    func testSecureDecisionSlotsSeparateAccountsTeamsAndGenerations() throws {
+        let id = UUID().uuidString.lowercased()
+        let route = BotDecisionRoute(provider: "openai", model: "fast", id: id)
+        XCTAssertTrue(route.valid)
+        XCTAssertFalse(BotDecisionRoute(provider: "openai", model: "https://other.invalid", id: id).valid)
+        let key = try route.account(uid: "one", team: "a", generation: 1, bot: "b")
+        XCTAssertNotEqual(key, try route.account(uid: "two", team: "a", generation: 1, bot: "b"))
+        XCTAssertNotEqual(key, try route.account(uid: "one", team: "a", generation: 2, bot: "b"))
+        XCTAssertNotEqual(key, try route.account(uid: "one", team: "a", generation: 1, bot: "c"))
+    }
+
     func testAddressedQuietHoursCooldownAndProbabilityBoundaries() throws {
         let rules = BotReplyPolicy(keywords: "help，消息", start: "22:00", end: "06:00", zone: "UTC",
                                    cooldown: "20", approval: "uncertain")

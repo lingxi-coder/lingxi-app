@@ -23,6 +23,52 @@ final class PersonalBotTeamPublicationTests: XCTestCase {
             peers: ["inbound_1", "outbound_1", "sharedbot_01"], consentDigest: "private-consent", consentEpoch: "epoch", market: market)
     }
 
+    func testTeamSpeechOnlyUsesOnDeviceRoutesAndAnnouncedInputKinds() {
+        let speech = BotVoice(reply: "voice", source: "system")
+        XCTAssertTrue(speech.acceptsTeamInput("text"))
+        XCTAssertFalse(speech.acceptsTeamInput(nil))
+        XCTAssertFalse(speech.acceptsTeamInput("audio_file"))
+        XCTAssertFalse(BotVoice(reply: "voice", source: "provider", profile: "cloud").acceptsTeamInput("text"))
+        XCTAssertFalse(BotVoice(reply: "text", source: "system").acceptsTeamInput("voice_message"))
+        XCTAssertFalse(BotVoice().acceptsTeamInput("voice_message"))
+        let follow = BotVoice(reply: "follow", source: "offline")
+        XCTAssertTrue(follow.acceptsTeamInput("voice_message"))
+        XCTAssertFalse(follow.acceptsTeamInput("text"))
+    }
+
+    func testTeamSpeechAndDecisionReferencesRemainPrivate() throws {
+        var value = draft()
+        let route = BotDecisionRoute(provider: "jev", model: "private-model", id: UUID().uuidString.lowercased())
+        value.autoReply = BotReplyPolicy(decision: route)
+        value.replyVoice = BotVoice(reply: "voice", source: "system", voice: "private-voice", rate: 1)
+        let published = try publication(value)
+        let wire = String(decoding: try JSONSerialization.data(withJSONObject: published.payload), as: UTF8.self)
+        XCTAssertFalse(wire.contains("private-model"))
+        XCTAssertFalse(wire.contains("private-voice"))
+        XCTAssertFalse(wire.contains(route.id))
+        let binding = try JSONDecoder().decode(PersonalBotTeamBinding.self, from: JSONEncoder().encode(published.binding))
+        XCTAssertEqual(binding.autoReply?.decision, route)
+        XCTAssertEqual(binding.replyVoice, value.replyVoice)
+        let preference = try XCTUnwrap(binding.voicePreference)
+        XCTAssertEqual(preference["mode"], "voice")
+        let preset = try XCTUnwrap(preference["preset"])
+        XCTAssertEqual(preset.count, 64)
+        let job = BotVoiceJob(taskId: "task", deploymentId: binding.deploymentID, preset: preset)
+        XCTAssertTrue(job.matches(binding))
+        XCTAssertFalse(BotVoiceJob(taskId: "task", deploymentId: "stale", preset: preset).matches(binding))
+        var changed = binding
+        changed.replyVoice?.voice = "other"
+        XCTAssertFalse(job.matches(changed))
+        XCTAssertTrue(BotVoiceReceipt(taskId: "task", text: "approved", version: preset, remainingMs: 60000).valid(for: job))
+        XCTAssertFalse(BotVoiceReceipt(taskId: "task", text: "approved", version: preset, remainingMs: 0).valid(for: job))
+        XCTAssertFalse(BotVoiceReceipt(taskId: "task", text: "approved", version: "invalid", remainingMs: 90).valid(for: job))
+        value.replyVoice?.reply = "text"
+        XCTAssertThrowsError(try publication(value))
+        value.replyVoice = nil
+        value.autoReply?.decision = .init(provider: "other", model: "bad", id: route.id)
+        XCTAssertThrowsError(try publication(value))
+    }
+
     func testAutomaticReplyOnlyPublishesTheCap() throws {
         var value = draft()
         let policy = BotReplyPolicy(daily: "7", keywords: "confidential", policy: "private direction", approval: "always")

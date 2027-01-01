@@ -45,12 +45,13 @@ struct PersonalBotTeamBinding: Equatable, Codable, Sendable {
     var backgroundEnabled: Bool? = nil
     var friendUID: String? = nil
     var autoReply: BotReplyPolicy? = nil
+    var replyVoice: BotVoice? = nil
 
     func membership(teamGeneration: Int?, friends: [String: PersonalBotFriend]) -> Int? {
         guard teamID.hasPrefix("f_") else { return friendUID == nil ? teamGeneration : nil }
         guard let friendUID, !friendUID.isEmpty, friendUID != uid,
               friends[teamID] == PersonalBotFriend(uid: friendUID, generation: generation),
-              delegateTo.isEmpty, durableWait != true, autoReply == nil else { return nil }
+              delegateTo.isEmpty, durableWait != true, autoReply == nil, replyVoice == nil else { return nil }
         return generation
     }
 
@@ -68,7 +69,7 @@ struct PersonalBotTeamBinding: Equatable, Codable, Sendable {
 
     func permits(uid: String, hostID: String, generation: Int?, profileRevision: Int?, model: String?,
                  consentDigest: String, consentEpoch: String) -> Bool {
-        enabled && !pending && autoReply?.valid != false && self.uid == uid && self.hostID == hostID && self.generation == generation
+        enabled && !pending && replyVoice?.teamEligible != false && autoReply?.valid != false && self.uid == uid && self.hostID == hostID && self.generation == generation
             && self.profileRevision == profileRevision && self.model == model && self.consentDigest == consentDigest
             && self.consentEpoch == consentEpoch && grantIDs.count == 1
     }
@@ -115,6 +116,7 @@ struct PersonalBotTeamDraft: Equatable {
     var botDaily = "100"
     var examples = ["", "", ""]
     var autoReply: BotReplyPolicy?
+    var replyVoice: BotVoice?
     var publicExamples: [String] { examples.map { JSText.trim($0) }.filter { !$0.isEmpty } }
 
     init(card: TeamBotCard? = nil, role: String = "", friend: Bool = false) {
@@ -155,7 +157,7 @@ struct PersonalBotTeamDraft: Equatable {
     }
 
     func valid(roster: Set<TeamMemberRef>, peers: Set<String>) -> Bool {
-        guard autoReply?.valid != false, !JSText.isBlank(role), !role.utf8.contains(0), role.utf16.count <= 12000,
+        guard replyVoice?.teamEligible != false, autoReply?.valid != false, !JSText.isBlank(role), !role.utf8.contains(0), role.utf16.count <= 12000,
               examples.count <= 3, publicExamples.allSatisfy({ !$0.utf8.contains(0) && $0.utf8.count <= 2000 }),
               everyone || (!members.isEmpty && members.count <= Self.maxMembers &&
                   Set(members.map(\.uid)).count == members.count && selectedMembers.isSubset(of: roster)),
@@ -194,7 +196,7 @@ struct PersonalBotTeamPublication {
         // substitutes for independently reviewed team grants.
         guard Self.missingTeamResources(market).isEmpty else { throw TeamMessageFailure(code: "RESOURCE_BINDING_REQUIRED") }
         let pair = teamID.hasPrefix("f_")
-        guard pair == (friendUID != nil), !pair || draft.autoReply == nil else { throw TeamMessageFailure(code: "STALE_MEMBERSHIP") }
+        guard pair == (friendUID != nil), !pair || draft.autoReply == nil && draft.replyVoice == nil else { throw TeamMessageFailure(code: "STALE_MEMBERSHIP") }
         if let friendUID {
             guard PersonalBotFriend(uid: friendUID, generation: generation).matches(owner: uid, roster: roster),
                   draft.everyone, draft.members.isEmpty, draft.acceptDelegation == "none",
@@ -227,7 +229,7 @@ struct PersonalBotTeamPublication {
             role: draft.role, model: model, definitionDigest: definition,
             resourceID: resourceID, roleDigest: roleDigest, documentRevision: documentRevision, grantIDs: [grantID],
             delegateTo: draft.delegateTo.sorted(), consentDigest: consentDigest, consentEpoch: consentEpoch,
-            durableWait: !pair, friendUID: friendUID, autoReply: draft.autoReply)
+            durableWait: !pair, friendUID: friendUID, autoReply: draft.autoReply, replyVoice: draft.replyVoice)
         let capabilities = ["durableWait": !pair, "writeOperations": false, "delegation": !pair]
         let deployment: [String: Any] = [
             "deploymentId": deploymentID, "sharedBotId": sharedBotID, "revision": revision, "hostId": hostID,

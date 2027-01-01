@@ -12,6 +12,7 @@ internal data class BotReplyPolicy(
     val start: String = "", val end: String = "", val zone: String = ZoneId.systemDefault().id,
     val cooldown: String = "0", val low: String = "0.30", val high: String = "0.75",
     val approval: String = "never",
+    val decision: BotDecisionRoute? = null,
 ) {
     private val words get() = keywords.split(',', '，', '\n').map { it.trim() }.filter { it.isNotEmpty() }
     private fun folded(s: String) = Normalizer.normalize(s, Normalizer.Form.NFKC).lowercase()
@@ -35,7 +36,7 @@ internal data class BotReplyPolicy(
         val clock = Regex("([01][0-9]|2[0-3]):[0-5][0-9]")
         val floor = low.toDoubleOrNull() ?: return false
         val ceiling = high.toDoubleOrNull() ?: return false
-        return (daily.toIntOrNull() ?: 0) in 1..10000 && (cooldown.toIntOrNull() ?: -1) in 0..86400 &&
+        return decision?.valid() != false && (daily.toIntOrNull() ?: 0) in 1..10000 && (cooldown.toIntOrNull() ?: -1) in 0..86400 &&
             policy.length <= 4000 && zone.length <= 64 && keywords.length <= 2080 && '\u0000' !in policy && '\u0000' !in keywords &&
             words.size <= 32 && words.all { it.length <= 64 } && floor in 0.0..ceiling && ceiling <= 1.0 &&
             approval in listOf("never", "uncertain", "always") &&
@@ -75,12 +76,13 @@ internal data class BotReplyPolicy(
 
     fun json(): JSONObject = JSONObject().put("daily", daily).put("keywords", keywords).put("policy", policy)
         .put("start", start).put("end", end).put("zone", zone).put("cooldown", cooldown)
-        .put("low", low).put("high", high).put("approval", approval)
+        .put("low", low).put("high", high).put("approval", approval).put("decision", decision?.json())
 
     companion object {
         fun decode(v: JSONObject) = BotReplyPolicy(v.getString("daily"), v.getString("keywords"), v.getString("policy"),
             v.getString("start"), v.getString("end"), v.getString("zone"), v.getString("cooldown"),
-            v.getString("low"), v.getString("high"), v.getString("approval")).also { require(it.valid()) }
+            v.getString("low"), v.getString("high"), v.getString("approval"),
+            if (v.has("decision")) BotDecisionRoute.decode(v.getJSONObject("decision")) else null).also { require(it.valid()) }
     }
 }
 

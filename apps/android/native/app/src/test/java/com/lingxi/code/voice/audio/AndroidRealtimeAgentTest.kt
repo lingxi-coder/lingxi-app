@@ -368,6 +368,6 @@ class AndroidRealtimeAgentTest {
         override fun resolveSpeech(configuration: AudioConfigurationV4, language: String?, voice: String?, rate: Float?, systemStatusOverride: AudioReadiness?): AudioRouteResolution = error("unexpected local speech")
         override suspend fun transcribe(language: String?, configuration: AudioConfigurationV4): SttResult = error("unexpected local recognition")
         override fun openRealtimeSession(language: String?, configuration: AudioConfigurationV4, callbacks: RealtimeSpeechCallbacks): RealtimeSpeechSession = error("unexpected local recognition")
-        override suspend fun render(text: String, language: String?, voice: String?, rate: Float?, maxPcmBytes: Int, configuration: AudioConfigurationV4): Pair<ByteArray, Int> = error("unexpected local speech")
+        override suspend fun render(text: String, language: String?, voice: String?, rate: Float?, maxPcmBytes: Int, configuration: AudioConfigurationV4, requireOnDeviceVoice: Boolean): Pair<ByteArray, Int> = error("unexpected local speech")
     }
 }

@@ -181,6 +181,7 @@ internal class AndroidVoiceRuntime(
         speedOverride: Float? = null,
         maxPcmBytes: Int,
         configuration: AudioConfigurationV4? = null,
+        requireOnDeviceVoice: Boolean = false,
     ): Pair<ByteArray, Int> {
         if (text.isBlank()) throw AudioOperationException(DeviceAudioErrorKind.InvalidRequest, "speech text must not be blank")
         if (maxPcmBytes < 0) throw AudioOperationException(DeviceAudioErrorKind.InvalidRequest, "audio payload limit must not be negative")
@@ -196,6 +197,7 @@ internal class AndroidVoiceRuntime(
                 speed = resolution.speed,
                 language = resolution.languageTag,
                 strictVoice = effective.voiceId != null,
+                requireOnDeviceVoice = requireOnDeviceVoice,
                 maxPcmBytes = maxPcmBytes,
             )
             AudioSource.OFFLINE -> {

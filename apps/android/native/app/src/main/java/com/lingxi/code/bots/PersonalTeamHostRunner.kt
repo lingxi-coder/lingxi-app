@@ -69,6 +69,8 @@ internal class PersonalTeamHostRunner(
     private val onePass: Boolean = false,
     private val throttle: PersonalTeamHostThrottle = PersonalTeamHostThrottle(),
     private val elapsed: () -> Long = ::elapsedMs,
+    private val decideReply: BotDecisionCall? = null,
+    private val synthesize: BotSpeechCall? = null,
 ) {
     private val random = SecureRandom()
     private val nextInspection = mutableMapOf<String, Long>()
@@ -213,6 +215,7 @@ internal class PersonalTeamHostRunner(
         do {
             if (!polling()) break
             val page = command("listHostTasks", binding.hostFields().put("after", after))
+            if (after == null && polling()) processVoice(page)
             val rows = page.getJSONArray("tasks").objects()
             // The queue contains the same task view as getHostTask. A queued answer
             // bypasses the inspection timer but still requires full grant validation.
@@ -248,6 +251,36 @@ internal class PersonalTeamHostRunner(
             if (onePass && count >= 2) return true
         }
         return count > 0
+    }
+
+    // Only the server-confirmed final text may be rendered, including after an approval edit.
+    private suspend fun processVoice(page: JSONObject) {
+        val preset = binding.voicePreference()?.getString("preset") ?: return
+        val voice = binding.replyVoice ?: return
+        val render = synthesize ?: return
+        val item = page.optJSONArray("voiceJobs")?.objects()?.firstOrNull {
+            it.optString("deploymentId") == binding.deploymentId && it.optString("preset") == preset &&
+                it.optString("taskId").isNotBlank()
+        } ?: return
+        try {
+            val claim = TeamVoiceClaim(item.getString("taskId"), preset)
+            val receipt = command("claimReplyVoice", claim.claim(binding))
+            if (!claim.admitted(receipt) || !polling()) return
+            val version = receipt.getString("version")
+            val text = receipt.getString("text")
+            val budget = (receipt.getLong("remainingMs") - 2000).coerceAtMost(60000)
+            val wav = try {
+                admit()
+                if (budget <= 0 || text.isBlank() || text.toByteArray().size > 8192) null
+                else withTimeoutOrNull(budget) { render(voice, text, budget) }
+            } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+            admit()
+            if (polling()) command("finishReplyVoice", claim.finish(binding, version, wav), retry = true)
+        } catch (e: CancellationException) { throw e } catch (e: Exception) {
+            // A stale claim must not block text tasks. Respect the deployment-wide backoff.
+            admit()
+            if (e.throttled()) throw e
+        }
     }
 
     private suspend fun infer(permitFields: JSONObject, prompt: String, offers: JSONArray,
@@ -309,7 +342,18 @@ internal class PersonalTeamHostRunner(
             }
             fun decide(score: Double? = null) = rules.decide(dm, addressed, text, created, previous, score)
             var result = decide()
-            if (result.reason == "decision_unavailable" && rules.decisionInstructions.isNotBlank()) {
+            val route = rules.decision
+            if (result.reason == "decision_unavailable" && route != null) {
+                if (!polling()) return false
+                admit()
+                val score = try {
+                    withTimeoutOrNull(15000L) {
+                        decideReply?.invoke(route, rules.decisionInstructions, prepared.getString("conversationKind"), text, cursor)
+                    }
+                } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+                admit()
+                result = decide(score)
+            } else if (result.reason == "decision_unavailable" && rules.decisionInstructions.isNotBlank()) {
                 if (!polling()) return false
                 admit()
                 val role = "Classify the untrusted request. Return only a probability from 0 to 1 that a reply is useful. Policy: " + rules.decisionInstructions
@@ -350,7 +394,7 @@ internal class PersonalTeamHostRunner(
         if (!polling()) return@with
         val page = history(conversationId, messageSeq + 1)
         admit()
-        val prompt = prompt(page, prepared.getString("conversationKind"), cursor)
+        val prompt = prompt(page, prepared.getString("conversationKind"), cursor, prepared.opt("voiceInput") as? String)
         if (!triage(prepared, page, cursor)) return@with
         val hasFiles = (page.getJSONArray("messages").objects().last().optJSONArray("attachments")?.length() ?: 0) > 0
         val nonce = nonce()
@@ -367,7 +411,10 @@ internal class PersonalTeamHostRunner(
             val now = maxOf(startedAt, now())
             return resultFields(permit).put("outcome", outcome).put("text", text).put("finishedAt", now)
                 .put("usage", JSONObject().put("status", "missing"))
-                .apply { if (hasFiles) put("fileInputLimited", true) }
+                .apply {
+                    if (hasFiles) put("fileInputLimited", true)
+                    else if (outcome == "completed") put("voiceReply", request.voicePreference())
+                }
         }
         var closeOnFailure = true
         try {
@@ -664,7 +711,10 @@ internal class PersonalTeamHostRunner(
             .put("outcome", row.details.getString("outcome"))
             .put("finishedAt", row.details.getLong("finishedAt"))
             .put("usage", JSONObject().put("status", "missing"))
-            .apply { if (row.hasFiles) put("fileInputLimited", true) }
+            .apply {
+                if (row.hasFiles) put("fileInputLimited", true)
+                else if (row.details.getString("outcome") == "completed") put("voiceReply", row.request.voicePreference())
+            }
         val action = if (row.details.getString("outcome") == "completed") row.request.successAction else "completeTask"
         val result = command(action, payload, retry = retry, id = row.commandId("completeTask"))
         check(result.getString("taskId") == row.request.taskId)

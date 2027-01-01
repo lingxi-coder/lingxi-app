@@ -119,8 +119,11 @@ internal fun teamRunner(
     model: HostedBotModel,
 ): PersonalTeamHostRunner {
     fun current() = authorized() && grant == backgroundGrant(binding)
+    val services = BotTeamServices(app, binding, ::current)
     return PersonalTeamHostRunner(
         binding = binding,
+        decideReply = services::decide,
+        synthesize = services::speak,
         authorized = ::current,
         send = { action, payload, id ->
             try {

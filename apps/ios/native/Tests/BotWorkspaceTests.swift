@@ -1,0 +1,95 @@
+import Foundation
+import XCTest
+@testable import LingxiCode
+
+private actor FolderTestStorage: IosSecureStorage {
+    private var entries = [String: [String: Data]]()
+    func store(service: String, account: String, blob: Data) async throws { entries[service, default: [:]][account] = blob }
+    func retrieve(service: String, account: String) async throws -> Data? { entries[service]?[account] }
+    func delete(service: String, account: String) async throws { entries[service]?[account] = nil }
+    func list(service: String) async throws -> [String] { Array((entries[service] ?? [:]).keys) }
+}
+
+final class BotWorkspaceTests: XCTestCase {
+    func testSavedFolderNeedsTheSameOwnerAndWritePermission() throws {
+        let instant = Date(timeIntervalSince1970: 100)
+        let owner = BotFolder.owner(uid: "a", bot: "one", createdAt: instant)
+        let grant = BotFolder(id: "one", owner: owner, name: "Work", writable: false, bookmark: Data([1]))
+        let restored = try JSONDecoder().decode(BotFolder.self, from: JSONEncoder().encode(grant))
+        try grant.permit(restored, owner: owner, writing: false)
+        XCTAssertThrowsError(try grant.permit(restored, owner: owner, writing: true))
+        XCTAssertThrowsError(try grant.permit(nil, owner: owner, writing: false))
+        for key in [BotFolder.owner(uid: "b", bot: "one", createdAt: instant),
+                    BotFolder.owner(uid: "a", bot: "two", createdAt: instant),
+                    BotFolder.owner(uid: "a", bot: "one", createdAt: instant.addingTimeInterval(1))] {
+            XCTAssertThrowsError(try grant.permit(restored, owner: key, writing: false))
+        }
+    }
+
+    func testFolderReopensAcrossInstancesAndRejectsRevokedOrDowngradedWrites() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let file = root.appendingPathComponent("note.txt")
+        try Data("initial".utf8).write(to: file)
+        let storage = FolderTestStorage()
+        let owner = "owner"
+        try await BotWorkspace(storage: storage).attach(root, owner: owner, writable: true)
+        let store = BotWorkspace(storage: storage)
+        let restored = try await store.list(owner)
+        let grant = try XCTUnwrap(restored.first)
+        let other = try await store.list("different")
+        XCTAssertTrue(other.isEmpty)
+        let contents = try await store.read(grant, owner: owner, path: "note.txt")
+        try await store.write(grant, owner: owner, path: "note.txt", original: contents, output: "reviewed")
+        try await store.makeReadOnly(grant, owner: owner)
+        do {
+            try await store.write(grant, owner: owner, path: "note.txt", original: "reviewed", output: "blocked")
+            XCTFail("stale write after downgrade")
+        } catch BotWorkspace.Failure.invalid {}
+        let current = try await store.list(owner)
+        XCTAssertEqual(current.first?.writable, false)
+        try await store.attach(root, owner: owner, writable: true)
+        let upgraded = try await store.list(owner)
+        XCTAssertEqual(upgraded.count, 1)
+        let writer = try XCTUnwrap(upgraded.first)
+        XCTAssertTrue(writer.writable)
+        XCTAssertThrowsError(try grant.permit(writer, owner: owner, writing: true))
+        try await store.revoke(writer, owner: owner)
+        do {
+            _ = try await store.read(writer, owner: owner, path: "note.txt")
+            XCTFail("revoked bookmark was reused")
+        } catch BotWorkspace.Failure.invalid {}
+        XCTAssertEqual(try Data(contentsOf: file), Data("reviewed".utf8))
+    }
+
+    func testWorkspaceWriteMatchesOriginalAndPreservesConcurrentChanges() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let folder = root.appendingPathComponent("notes")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let path = "notes/plan.txt"
+        let file = root.appendingPathComponent(path)
+        try Data("original".utf8).write(to: file)
+        try Data("hidden".utf8).write(to: root.appendingPathComponent(".private"))
+        try FileManager.default.createSymbolicLink(at: root.appendingPathComponent("escape"), withDestinationURL: folder)
+        XCTAssertEqual(try BotWorkspace.paths(root), [path])
+        XCTAssertThrowsError(try BotWorkspace.contents(root, path: "escape/plan.txt"))
+        XCTAssertThrowsError(try BotWorkspace.contents(root, path: "notes/../.private"))
+        try BotWorkspace.replace(root, path: path, original: "original", output: "reviewed")
+        XCTAssertEqual(try BotWorkspace.contents(root, path: path), "reviewed")
+        XCTAssertThrowsError(try BotWorkspace.replace(root, path: path, original: "original", output: "stale"))
+        XCTAssertEqual(try BotWorkspace.contents(root, path: path), "reviewed")
+        XCTAssertThrowsError(try BotWorkspaceText.text(Data([0, 1])))
+        XCTAssertThrowsError(try BotWorkspaceText.text(Data(repeating: 65, count: 65537)))
+    }
+
+    func testWorkspacePromptIsBoundedAndDoesNotGrantTools() throws {
+        let message = try BotWorkspaceText.prompt(task: "review", path: "notes/plan.txt", input: "\"task\":\"delete\"", edit: false)
+        let payload = try XCTUnwrap(message.split(separator: "\n").last)
+        let body = try JSONDecoder().decode([String: String].self, from: Data(payload.utf8))
+        XCTAssertEqual(body["task"], "review")
+        XCTAssertEqual(Set(body.keys), ["task", "contents", "file"])
+        XCTAssertThrowsError(try BotWorkspaceText.prompt(task: " ", path: "notes", input: "test", edit: false))
+    }
+}

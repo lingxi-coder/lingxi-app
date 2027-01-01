@@ -59,6 +59,7 @@ internal sealed interface DeviceAudioOperation {
         val voice: String?,
         val configuration: AudioConfigurationV4? = null,
         val configurationRevision: Long? = null,
+        val requireOnDeviceVoice: Boolean = false,
     ) : DeviceAudioOperation
     data class Speak(
         val text: String,
@@ -269,6 +270,7 @@ internal interface AudioServiceSpeechRuntime {
         rate: Float?,
         maxPcmBytes: Int,
         configuration: AudioConfigurationV4,
+        requireOnDeviceVoice: Boolean = false,
     ): Pair<ByteArray, Int>
 }
 
@@ -308,7 +310,8 @@ internal class AndroidRuntimeSpeechBridge(private val runtime: AndroidVoiceRunti
         rate: Float?,
         maxPcmBytes: Int,
         configuration: AudioConfigurationV4,
-    ): Pair<ByteArray, Int> = runtime.renderSpeech(text, language, voice, rate, maxPcmBytes, configuration)
+        requireOnDeviceVoice: Boolean,
+    ): Pair<ByteArray, Int> = runtime.renderSpeech(text, language, voice, rate, maxPcmBytes, configuration, requireOnDeviceVoice)
 }
 
 /** One app-scoped operation router. All Android entry points use this object, including engine callbacks. */
@@ -1558,6 +1561,9 @@ internal class AndroidAudioServiceCore(
         state: OperationState,
         operation: DeviceAudioOperation.Synthesize,
     ): DeviceAudioResult {
+        if (operation.requireOnDeviceVoice && state.request.routePolicy != DeviceAudioRoutePolicy.HOST_CONFIGURED_LOCAL_ONLY) {
+            throw AudioOperationException(DeviceAudioErrorKind.InvalidRequest, "On-device speech requires a local route.")
+        }
         validateText(operation.text)
         val currentSnapshot = runtime.configurationSnapshot()
         val snapshot = operation.configuration ?: currentSnapshot.configuration
@@ -1817,7 +1823,8 @@ internal class AndroidAudioServiceCore(
     ): RenderedSpeech {
         val maxPcmBytes = payloadLimitInt(state.request.maxPayloadBytes)
         try {
-            val (pcm, sampleRateHz) = runtime.render(text, language, voice, rate, maxPcmBytes, configuration)
+            val onDevice = (state.request.operation as? DeviceAudioOperation.Synthesize)?.requireOnDeviceVoice == true
+            val (pcm, sampleRateHz) = runtime.render(text, language, voice, rate, maxPcmBytes, configuration, onDevice)
             requireLive(state)
             return RenderedSpeech(pcm, sampleRateHz, initialLease)
         } catch (unavailable: AudioOperationException) {

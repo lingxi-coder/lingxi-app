@@ -37,8 +37,10 @@ internal data class PersonalTeamBinding(
     val durableWait: Boolean = false,
     val friendUid: String? = null,
     val autoReply: BotReplyPolicy? = null,
+    val replyVoice: com.lingxi.code.project.BotVoice? = null,
 ) {
     init {
+        require(replyVoice == null || friendUid == null && replyVoice.teamEligible())
         require(autoReply == null || friendUid == null && autoReply.valid())
         require((friendUid != null) == teamId.startsWith("f_"))
         if (friendUid != null) {
@@ -66,6 +68,7 @@ internal data class PersonalTeamDraft(
     val botQuota: String = "100",
     val examples: List<String> = emptyList(),
     val autoReply: BotReplyPolicy? = null,
+    val replyVoice: com.lingxi.code.project.BotVoice? = null,
 ) {
     val publicExamples: List<String> get() = examples.map { it.trim() }.filter { it.isNotEmpty() }
     val validExamples: Boolean get() = examples.size <= 3 && publicExamples.all {
@@ -76,7 +79,7 @@ internal data class PersonalTeamDraft(
 
     /** Invalid or obsolete selections cannot broaden the audience or silently remove another grant. */
     fun valid(roster: Set<TeamMemberRef>, peers: Set<String>): Boolean =
-        role.isNotBlank() && '\u0000' !in role && role.length <= 12000 && validExamples && autoReply?.valid() != false &&
+        role.isNotBlank() && '\u0000' !in role && role.length <= 12000 && validExamples && replyVoice?.teamEligible() != false && autoReply?.valid() != false &&
             (allMembers || members.size in 1..200 && roster.containsAll(members)) &&
             (accept == "none" || accept == "team_bots" ||
                 accept == "listed" && from.size in 1..20 && peers.containsAll(from)) &&
@@ -127,6 +130,7 @@ internal class PersonalTeamPublication private constructor(val record: JSONObjec
         resourceId = resource, resourceRevision = input.getLong("revision"),
         durableWait = deployment.getJSONObject("capabilities").getBoolean("durableWait"),
         friendUid = record.opt("friendUid") as? String,
+        replyVoice = record.optJSONObject("replyVoice")?.let { com.lingxi.code.project.BotVoice.decode(it) },
         autoReply = record.optJSONObject("replyPolicy")?.let { BotReplyPolicy.decode(it) },
     )
     val state = record.getString("state")
@@ -158,7 +162,7 @@ internal class PersonalTeamPublication private constructor(val record: JSONObjec
             daily = payload.optJSONObject("delegation")?.getInt("daily")?.toString() ?: "10",
             teamQuota = quotas.getInt("team").toString(), memberQuota = quotas.getInt("member").toString(),
             botQuota = quotas.getInt("bot").toString(),
-            autoReply = binding.autoReply,
+            autoReply = binding.autoReply, replyVoice = binding.replyVoice,
             examples = payload.optJSONArray("examples")?.strings().orEmpty(),
         )
     }
@@ -183,6 +187,7 @@ internal class PersonalTeamPublication private constructor(val record: JSONObjec
             require(bot.profile.missingTeamResources.isEmpty())
             require(draft.valid(roster, peers - sharedBotId))
             require(team.friendship == (friendUid != null))
+            require(draft.replyVoice == null || !team.friendship && draft.replyVoice == bot.profile.voice?.teamSnapshot())
             if (friendUid != null) {
                 require(friendUid.isNotBlank() && friendUid != ownerUid && team.memberCount == 2 && team.generation > 0)
                 require(roster == setOf(TeamMemberRef(ownerUid, team.generation), TeamMemberRef(friendUid, team.generation)))
@@ -223,6 +228,7 @@ internal class PersonalTeamPublication private constructor(val record: JSONObjec
                 .put("delegation", JSONObject().put("daily", draft.daily.toInt()))
             return PersonalTeamPublication(JSONObject().put("state", "pending")
                 .put("friendUid", friendUid).put("replyPolicy", draft.autoReply?.json())
+                .put("replyVoice", draft.replyVoice?.json())
                 .put("profileRevision", bot.profile.revision).put("model", bot.profile.model).put("role", draft.role)
                 .put("command", teamCommand(team.id, team.generation, "publishSharedBot", payload)))
         }

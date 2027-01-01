@@ -22,6 +22,9 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use tokio_util::sync::CancellationToken;
 
+#[path = "bot_services.rs"]
+mod services;
+
 fn unavailable() -> MobileEngineError {
     // Provider failures may contain credentials, URLs, task text or private paths.
     MobileEngineError::Internal("Hosted Bot could not complete this request".into())

@@ -6,6 +6,8 @@ struct BotReplyPolicy: Codable, Equatable, Sendable {
     var start = "", end = "", zone = TimeZone.current.identifier
     var cooldown = "0", low = "0.30", high = "0.75", approval = "never"
 
+    var decision: BotDecisionRoute?
+
     private var words: [String] {
         keywords.components(separatedBy: CharacterSet(charactersIn: ",，\n"))
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
@@ -28,7 +30,7 @@ struct BotReplyPolicy: Codable, Equatable, Sendable {
         func clock(_ s: String) -> Bool {
             s.utf8.count == 5 && s.range(of: "^([01][0-9]|2[0-3]):[0-5][0-9]$", options: .regularExpression) != nil
         }
-        guard let cap = Int(daily), (1...10000).contains(cap), let seconds = Int(cooldown), (0...86400).contains(seconds),
+        guard decision?.valid != false, let cap = Int(daily), (1...10000).contains(cap), let seconds = Int(cooldown), (0...86400).contains(seconds),
               let floor = Double(low), let ceiling = Double(high), floor >= 0, floor <= ceiling, ceiling <= 1,
               policy.utf16.count <= 4000, zone.utf16.count <= 64, keywords.utf16.count <= 2080, !policy.utf8.contains(0), !keywords.utf8.contains(0),
               words.count <= 32, words.allSatisfy({ $0.utf16.count <= 64 }),

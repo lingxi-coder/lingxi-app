@@ -147,7 +147,7 @@ private struct PersonalBotsView: View {
 
     @ViewBuilder private func detail(_ id: String?, in bots: [PersonalBotRow]) -> some View {
         if let bot = bots.first(where: { $0.id == id }) {
-            PersonalBotDetail(bot: bot, edit: { edit(bot.project.record) }, removed: {
+            PersonalBotDetail(bot: bot, directoryQuery: search.text, edit: { edit(bot.project.record) }, removed: {
                 if selectedID == bot.id { selectedID = nil }
             })
             .id(bot.id)
@@ -267,6 +267,7 @@ private struct PersonalBotDetail: View {
     @Environment(ProjectStore.self) private var store
     @Environment(\.personalBotActions) private var actions
     let bot: PersonalBotRow
+    let directoryQuery: String
     let edit: () -> Void
     let removed: () -> Void
     @State private var removal: ProjectRecord?
@@ -328,7 +329,7 @@ private struct PersonalBotDetail: View {
                     }
                 }
             }
-            BotChatHistory(record: bot.project.record, chats: bot.chats, newChat: actions?.workspaceChat) { chat in
+            BotChatHistory(record: bot.project.record, chats: bot.chats, newChat: actions?.workspaceChat, directoryQuery: directoryQuery) { chat in
                 Button { actions?.openChat(bot.project, chat) } label: {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(chat.title.isEmpty ? String(localized: "remote_untitled") : chat.title)
@@ -352,11 +353,7 @@ private struct PersonalBotDetail: View {
                         Button("common_delete", role: .destructive) { remove(expected) }
                         Button("common_cancel", role: .cancel) {}
                     } message: { expected in
-                        if expected.personalBot?.market != nil {
-                            Text(String(localized: "local_bot_remove_body") + "\n" + String(localized: "local_bot_market_remove_hint"))
-                        } else {
-                            Text("local_bot_remove_body")
-                        }
+                        Text(verbatim: removalMessage(expected))
                     }
             }
         }
@@ -370,6 +367,17 @@ private struct PersonalBotDetail: View {
             }
         }
         .disabled(removing)
+    }
+
+    private func removalMessage(_ expected: ProjectRecord) -> String {
+        var lines = [String(localized: "local_bot_remove_body")]
+        if expected.personalBot?.market != nil { lines.append(String(localized: "local_bot_market_remove_hint")) }
+        if let impact = BotTaskBoard.shared.impact(uid: FirebaseAccount.shared.user?.uid ?? "", bot: expected.id,
+                                                  records: store.projects.map(\.record)) {
+            lines.append(String(localized: "bot_remove_tasks"))
+            lines.append("\(String(localized: "bot_tasks_received")) · \(impact.received)   \(String(localized: "bot_tasks_sent")) · \(impact.sent)")
+        }
+        return lines.joined(separator: "\n")
     }
 
     private func remove(_ expected: ProjectRecord) {
@@ -387,7 +395,7 @@ private struct PersonalBotDetail: View {
     }
 }
 
-private struct PersonalBotDraft: Identifiable {
+struct PersonalBotDraft: Identifiable {
     let id = UUID()
     let expected: ProjectRecord?
     var name: String
@@ -417,6 +425,13 @@ private struct PersonalBotDraft: Identifiable {
         self.init(expected: expected, name: expected?.name ?? "", profile: expected?.personalBot ?? PersonalBotProfile())
     }
 
+    func replacement(_ current: ProjectRecord?) -> PersonalBotDraft? {
+        guard let expected, let current, current.personalBot != nil, current.id == expected.id,
+              current.createdAt == expected.createdAt,
+              current.name != expected.name || current.personalBot != expected.personalBot else { return nil }
+        return PersonalBotDraft(expected: current)
+    }
+
     var profileForSave: PersonalBotProfile {
         var result = profile
         result.market?.resources = grants.resources
@@ -432,6 +447,7 @@ private struct PersonalBotEditor: View {
     @State private var draft: PersonalBotDraft
     @State private var saving = false
     @State private var confirmingDiscard = false
+    @State private var confirmingReload = false
     @State private var attempted = false
     @State private var errorMessage: String?
 
@@ -442,7 +458,13 @@ private struct PersonalBotEditor: View {
     }
 
     private var dirty: Bool {
-        draft.grants.dirty || draft.name != initial.name || draft.profile != initial.profile
+        draft.grants.dirty || draft.name != (draft.expected?.name ?? initial.name) ||
+            draft.profile != (draft.expected?.personalBot ?? initial.profile)
+    }
+
+    private var replacement: PersonalBotDraft? {
+        guard let expected = draft.expected, !store.loading else { return nil }
+        return draft.replacement(store.projects.first { $0.id == expected.id }?.record)
     }
 
     var body: some View {
@@ -493,7 +515,7 @@ private struct PersonalBotEditor: View {
                         }
                     }.accessibilityIdentifier("bots.local.voice")
                     NavigationLink {
-                        BotContentList(record: initial.expected, skills: $draft.profile)
+                        BotContentList(record: draft.expected, skills: $draft.profile)
                     } label: {
                         LabeledContent("local_bot_private_skills") { Text(draft.profile.privateSkills.count, format: .number) }
                     }.accessibilityIdentifier("bots.local.privateSkills")
@@ -534,7 +556,22 @@ private struct PersonalBotEditor: View {
                 }
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                if attempted {
+                if let latest = replacement, !saving {
+                    HStack {
+                        Text("bot_edit_changed").font(.callout)
+                        Spacer()
+                        Button("bot_edit_reload") { confirmingReload = true }
+                            .accessibilityIdentifier("bots.edit.reload")
+                            .confirmationDialog("bot_edit_reload", isPresented: $confirmingReload, titleVisibility: .visible) {
+                                Button("bot_edit_reload", role: .destructive) {
+                                    draft = latest
+                                    errorMessage = nil
+                                    attempted = false
+                                }
+                                Button("cron_keep_editing", role: .cancel) {}
+                            } message: { Text("bot_edit_reload_hint") }
+                    }.padding().background(.bar)
+                } else if attempted {
                     PersonalBotEditorError(name: draft.name, profile: draft.profile,
                                            fallback: draft.grants.validationError ?? errorMessage)
                         .equatable()
@@ -560,7 +597,7 @@ private struct PersonalBotEditor: View {
                         if initial.installation != nil { Text("local_bot_market_install") }
                         else { Text("common_save") }
                     }
-                        .disabled(saving || (initial.expected != nil && !dirty))
+                        .disabled(saving || replacement != nil || (draft.expected != nil && !dirty))
                         .accessibilityIdentifier("bots.local.save")
                 }
             }
@@ -585,7 +622,7 @@ private struct PersonalBotEditor: View {
             defer { saving = false }
             do {
                 let project: ProjectSnapshot
-                if let expected = initial.expected {
+                if let expected = draft.expected {
                     project = try await store.updatePersonalBot(expected: expected, name: name, profile: profile)
                 } else {
                     if let installation = initial.installation, !installation.isAuthorized {
@@ -598,6 +635,9 @@ private struct PersonalBotEditor: View {
                 }
                 saved(project)
                 dismiss()
+            } catch ProjectRepositoryError.personalBotChanged {
+                errorMessage = String(localized: "local_bot_conflict")
+                await store.reloadAsync()
             } catch {
                 errorMessage = error.localizedDescription
             }

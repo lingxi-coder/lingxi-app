@@ -45,6 +45,25 @@ internal fun botChatGroups(
     }
 }
 
+internal data class BotHistoryWindow(val groups: List<BotHistoryGroup>, val hidden: Int, val expandable: Boolean)
+
+/** Filter the in-memory snapshot. Typing must never enumerate folders or reopen a document provider. */
+internal fun botHistoryWindow(groups: List<BotHistoryGroup>, query: String, expanded: Boolean): BotHistoryWindow {
+    val term = query.trim()
+    var extra = 0
+    val visible = groups.mapNotNull { group ->
+        if (term.isNotEmpty()) {
+            val matches = if (group.folder?.name?.contains(term, true) == true) group.chats
+                else group.chats.filter { it.title.contains(term, true) }
+            if (matches.isEmpty()) null else group.copy(chats = matches)
+        } else if (!group.removed && group.chats.size > 5) {
+            extra += group.chats.size - 5
+            if (expanded) group else group.copy(chats = group.chats.take(5))
+        } else group
+    }
+    return BotHistoryWindow(visible, if (expanded) 0 else extra, extra > 0)
+}
+
 internal val botFolderChanges = MutableStateFlow(0L)
 
 @Composable

@@ -99,9 +99,12 @@ internal fun PersonalBots(
     Box(modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)
         .windowInsetsPadding(WindowInsets.systemBars).imePadding().testTag(BotsTags.ROOT), contentAlignment = Alignment.TopCenter) {
         if (draft != null) {
-            key(draft.install, draft.expected?.id) {
+            val replacement = if (draft.expected == null || state.loading || state.storageUnavailable) null
+                else draft.replacement(rows.firstOrNull { it.record.id == draft.expected.id }?.record)
+            key(draft.install, draft.expected?.id, draft.expected?.personalBot?.revision) {
                 PersonalBotEditor(draft, remember(models) { personalBotModels(models) }, screen.busy, screen.error,
                     onChange = screen::edit, onBack = screen::cancelEdit, onSave = { screen.save(store) },
+                    onReload = replacement?.let { next -> { screen.edit(next) } },
                     skills = shell.botSkills, skillInfo = shell.botSkillInfo, sources = remember(rows, draft.expected?.id) {
                         rows.filterNot { it.record.id == draft.expected?.id }.map { it.record.id to it.record.name }
                     })
@@ -121,7 +124,7 @@ internal fun PersonalBots(
                 }
                 if (selected != null && !state.storageUnavailable) {
                     key(selected.record.id) {
-                        PersonalBotDetail(selected, onBack = ::back,
+                        PersonalBotDetail(selected, onBack = ::back, directoryQuery = screen.query,
                             delegation = {
                                 BotWorkspaceAction(selected, store, shell.localBotTurn) { folder ->
                                     shell.requestPersonalBot(selected.record.id, workspace = folder)
@@ -148,9 +151,12 @@ internal fun PersonalBots(
         BotConfirmation(R.string.connect_discard_action, R.string.local_bot_discard_body,
             onDismiss = { screen.discarding = false }, onConfirm = screen::discard)
     }
-    if (screen.confirmingRemoval != null) {
+    screen.confirmingRemoval?.let { expected ->
+        val tasks by BotTaskBoard.shared.rows.collectAsStateWithLifecycle()
+        val uid = botAccountUid().orEmpty()
+        val impact = remember(tasks, uid, expected, state) { BotTaskBoard.shared.impact(uid, expected.id, state) }
         BotConfirmation(R.string.local_bot_remove, R.string.local_bot_remove_body,
-            removesPackage = screen.confirmingRemoval?.personalBot?.market != null,
+            removesPackage = expected.personalBot?.market != null, impact = impact,
             busy = screen.busy, error = screen.error, onDismiss = { screen.confirmRemoval(null) }, onConfirm = { screen.remove(store) })
     }
 }
@@ -233,10 +239,17 @@ internal fun PersonalBotDetail(
     onRemove: () -> Unit,
     onWorkspaceChat: ((BotChatFolder) -> Unit)? = null,
     onEditSchedule: ((String) -> Unit)? = null,
+    directoryQuery: String = "",
     delegation: @Composable () -> Unit = {},
 ) {
     val now = rememberNowMs()
     val history = rememberBotHistory(bot, onWorkspaceChat != null)
+    var search by remember(bot.record.id, directoryQuery) {
+        val term = directoryQuery.trim()
+        mutableStateOf(if (bot.record.name.contains(term, true) || bot.profile.description.contains(term, true)) "" else term)
+    }
+    var expanded by remember(bot.record.id) { mutableStateOf(false) }
+    val window = remember(history.groups, search, expanded) { botHistoryWindow(history.groups, search, expanded) }
     Column(Modifier.fillMaxSize().testTag("bots.personal.detail")) {
         PageTopBar(bot.record.name, onBack) {
             IconButton(onClick = onEdit, modifier = Modifier.testTag("bots.personal.edit")) {
@@ -274,7 +287,13 @@ internal fun PersonalBotDetail(
                     TextButton(onClick = { botFolderChanges.value++ }) { Text(stringResource(R.string.common_retry)) }
                 } else if (history.groups.isEmpty()) LinearProgressIndicator(Modifier.fillMaxWidth())
             }
-            for (group in history.groups) {
+            if (history.groups.isNotEmpty() && (bot.chats.isNotEmpty() || search.isNotEmpty())) {
+                item { BotSearch(search, history = true) { search = it } }
+                if (window.groups.isEmpty()) item {
+                    Text(stringResource(R.string.local_bot_no_results), Modifier.padding(16.dp))
+                }
+            }
+            for (group in window.groups) {
                 if (history.groups.size > 1) item { BotHistoryHeader(group, onWorkspaceChat) }
                 if (group.chats.isEmpty()) item {
                     Text(stringResource(R.string.remote_bot_no_chats), Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
@@ -291,6 +310,13 @@ internal fun PersonalBotDetail(
                         modifier = Modifier.fillMaxWidth().clickable(enabled = !group.removed, role = Role.Button) { onChat(chat.sessionId) }
                             .testTag("bots.personal.session.${chat.sessionId}"),
                     )
+                }
+            }
+            if (window.expandable) item {
+                TextButton(onClick = { expanded = !expanded }, modifier = Modifier.padding(horizontal = 8.dp)
+                    .testTag("bots.history.expand")) {
+                    Text(if (expanded) stringResource(R.string.chat_tool_show_less)
+                        else stringResource(R.string.mobile_bots_show_more_fmt, window.hidden))
                 }
             }
             item {
@@ -315,7 +341,7 @@ private fun BotActivity(awaiting: Boolean, running: Boolean, time: Long?, now: L
 @Composable
 private fun BotConfirmation(
     title: Int, body: Int, busy: Boolean = false, error: Int? = null, removesPackage: Boolean = false,
-    onDismiss: () -> Unit, onConfirm: () -> Unit,
+    impact: BotTaskBoard.Impact? = null, onDismiss: () -> Unit, onConfirm: () -> Unit,
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -324,6 +350,11 @@ private fun BotConfirmation(
             Column {
                 Text(stringResource(body))
                 if (removesPackage) Text(stringResource(R.string.local_bot_market_remove_hint))
+                if (impact != null) {
+                    Text(stringResource(R.string.bot_remove_tasks))
+                    Text(stringResource(R.string.bot_tasks_received) + " · " + impact.received + "   " +
+                        stringResource(R.string.bot_tasks_sent) + " · " + impact.sent)
+                }
                 error?.let { Text(stringResource(it), color = MaterialTheme.colorScheme.error) }
             }
         },

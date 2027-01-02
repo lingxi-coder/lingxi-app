@@ -342,6 +342,15 @@
     <string name="bot_catalog_limit">128 件を超えます。絞り込んでください。</string>
     <string name="bot_note_edit">メモリを編集</string>
     <string name="bot_catalog_rename_hint">名前を変更してもファイルは保持されます。自動実行には新しいコマンドの許可が必要です。</string>
+    <string name="bot_history_search">チャットやフォルダを検索</string>
+    <string name="bot_edit_changed">この Bot は別の場所で更新されました。</string>
+    <string name="bot_edit_reload">最新の設定を読み込む</string>
+    <string name="bot_edit_reload_hint">この下書きを破棄して、保存済みの役割、メモリ、権限を読み込みますか？</string>
+    <string name="bot_remove_tasks">削除すると、この Bot が送受信した実行中の委任タスクも停止します。</string>
+    <string name="bot_voice_choice">音声</string>
+    <string name="bot_voice_missing">現在の選択は利用できません。アカウント、インストール済みのモデル、音声をご確認ください。</string>
+    <string name="bot_voice_manual">ID を手動で入力</string>
+    <string name="bot_voice_search">名前、ID、言語で検索</string>
     <string name="local_bot_market_install">この端末にインストール</string>
     <string name="local_bot_market_install_hint">役割、スキルの本文、ライセンスを確認してください。次に自動呼び出しを許可するスキルを選び、読み取り専用の資料を設定できます。保存時にインストールされます。</string>
     <string name="local_bot_market_verify_failed">リリースまたはファイルを検証できませんでした。再試行するかデスクトップで開いてください。</string>

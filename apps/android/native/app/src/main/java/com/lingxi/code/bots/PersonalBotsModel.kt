@@ -139,6 +139,14 @@ internal data class PersonalBotDraft(
 
     fun withGrants(value: BotMarketGrantDraft) = copy(grants = value.takeUnless { it.resources == it.source.resources })
 
+    // A deleted or recreated project is never a replacement for a draft.
+    fun replacement(current: ProjectRecord?): PersonalBotDraft? {
+        if (expected == null || current?.personalBot == null || expected.id != current.id ||
+            expected.createdAtEpochMillis != current.createdAtEpochMillis ||
+            (expected.name == current.name && expected.personalBot == current.personalBot)) return null
+        return PersonalBotDraft(current)
+    }
+
     fun profileForSave(): PersonalBotProfile = grants?.let {
         profile.copy(market = it.source.copy(resources = it.resources))
     } ?: profile

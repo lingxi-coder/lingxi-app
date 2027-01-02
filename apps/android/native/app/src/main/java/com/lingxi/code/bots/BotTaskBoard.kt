@@ -55,6 +55,15 @@ internal class BotTaskBoard(private val timeoutMs: Long = 300_000L) {
     val rows = tasks.asStateFlow()
     private val jobs = mutableMapOf<String, Job>()
 
+    data class Impact(val received: Int, val sent: Int)
+
+    fun impact(uid: String, bot: String, state: ProjectStoreState): Impact? {
+        val active = rows.value.filter { it.active && it.visible(uid, bot, state) }
+        if (active.isEmpty()) return null
+        val received = active.count { it.request.target.id == bot }
+        return Impact(received, active.size - received)
+    }
+
     fun start(
         scope: CoroutineScope, owner: String, request: LocalDelegation, files: List<File>,
         current: () -> Boolean, prepare: suspend () -> String?,

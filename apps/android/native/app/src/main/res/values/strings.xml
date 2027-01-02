@@ -342,6 +342,15 @@
     <string name="bot_catalog_limit">选择后将超过 128 项，请缩小筛选范围。</string>
     <string name="bot_note_edit">编辑记忆</string>
     <string name="bot_catalog_rename_hint">重命名保留技能文件，但需要重新授权自动调用。</string>
+    <string name="bot_history_search">搜索会话或工作区</string>
+    <string name="bot_edit_changed">此 Bot 已在其他地方更新。</string>
+    <string name="bot_edit_reload">加载最新设置</string>
+    <string name="bot_edit_reload_hint">将放弃当前草稿，载入已保存的角色、记忆和权限设置。</string>
+    <string name="bot_remove_tasks">删除还会停止与此 Bot 相关的进行中委派任务。</string>
+    <string name="bot_voice_choice">音色</string>
+    <string name="bot_voice_missing">当前选择不可用。请检查服务账号、已安装的模型或音色。</string>
+    <string name="bot_voice_manual">手动填写 ID</string>
+    <string name="bot_voice_search">按名称、ID 或语言搜索</string>
     <string name="local_bot_market_install">安装到本机</string>
     <string name="local_bot_market_install_hint">检查角色、技能正文和许可证。下一步可选择允许自动调用的技能，并绑定本机只读资料。保存后才会安装。</string>
     <string name="local_bot_market_verify_failed">无法验证发布版本或包内文件，请重试或在桌面端查看。</string>

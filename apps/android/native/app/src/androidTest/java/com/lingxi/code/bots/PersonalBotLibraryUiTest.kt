@@ -7,6 +7,12 @@ import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.lingxi.code.project.BotPrivateSkill
 import com.lingxi.code.project.PersonalBotProfile
+import com.lingxi.code.project.BotVoice
+import com.lingxi.code.project.ProjectRecord
+import com.lingxi.code.project.ProjectSessionSummary
+import com.lingxi.code.project.ProjectStorageKind
+import com.lingxi.code.model.SessionMode
+import com.lingxi.code.settings.RadioOption
 import com.lingxi.code.testing.finishComposeFixture
 import com.lingxi.code.theme.LingXiTheme
 import org.junit.After
@@ -133,6 +139,71 @@ class PersonalBotLibraryUiTest {
         compose.onNodeWithText("Jev · TypeSafe").performClick()
         compose.onNodeWithText("jev-1.16.0").assertExists()
         save.assertIsNotEnabled()
+    }
+
+    private fun record() = ProjectRecord("bot", "Research", ProjectStorageKind.Internal, 1, 1,
+        visibleModes = setOf(SessionMode.Code), personalBot = PersonalBotProfile())
+
+    @Test fun reloadNeedsConfirmationAndCancelKeepsTheDraft() {
+        var confirmed = 0
+        val draft = PersonalBotDraft(record(), name = "Unpublished")
+        compose.setContent {
+            LingXiTheme {
+                PersonalBotEditor(draft, emptyList(), false, null, {}, {}, {}, onReload = { confirmed++ })
+            }
+        }
+        compose.onNodeWithTag("bots.personal.save").assertIsNotEnabled()
+        val reload = compose.onNodeWithTag("bots.edit.reload")
+        reload.performClick()
+        compose.onNodeWithText(compose.activity.getString(com.lingxi.code.R.string.cron_keep_editing)).performClick()
+        compose.onNodeWithText("Unpublished").assertExists()
+        compose.runOnIdle { assertEquals(0, confirmed) }
+        reload.performClick()
+        val title = compose.activity.getString(com.lingxi.code.R.string.bot_edit_reload)
+        compose.onNode(hasText(title) and hasClickAction() and hasAnyAncestor(isDialog())).performClick()
+        compose.runOnIdle { assertEquals(1, confirmed) }
+    }
+
+    @Test fun openingAHistorySearchFindsTheSixthChatAndCanExpandTheGroup() {
+        val record = record()
+        val chats = (1..6).map { ProjectSessionSummary("id$it", "Note $it", 1, "", 1, SessionMode.Code) }
+        val row = PersonalBotRow(record, record.personalBot!!, chats, null, null)
+        compose.setContent {
+            LingXiTheme {
+                PersonalBotDetail(row, {}, {}, {}, {}, {}, {}, directoryQuery = "Note 6")
+            }
+        }
+        val history = compose.onNodeWithTag("bots.personal.history")
+        history.performScrollToNode(hasTestTag("bots.personal.session.id6"))
+        compose.onNodeWithTag("bots.personal.session.id6").assertIsDisplayed()
+        compose.onNodeWithTag("bots.personal.session.id1").assertDoesNotExist()
+        history.performScrollToNode(hasTestTag("bots.history.search"))
+        compose.onNodeWithTag("bots.history.search").performTextClearance()
+        history.performScrollToNode(hasTestTag("bots.history.expand"))
+        compose.onNodeWithTag("bots.personal.session.id6").assertDoesNotExist()
+        compose.onNodeWithTag("bots.history.expand").performClick()
+        history.performScrollToNode(hasTestTag("bots.personal.session.id6"))
+        compose.onNodeWithTag("bots.personal.session.id6").assertIsDisplayed()
+    }
+
+    @Test fun selectingAProviderVoiceBindsTheModelAndChangingAccountClearsIt() {
+        val selected = mutableStateOf<BotVoice?>(null)
+        val initial = BotVoice("voice", "provider", profile = "account.one")
+        val catalog = BotVoiceCatalog(
+            profiles = listOf(RadioOption("account.one", "First"),
+                RadioOption("account.two", "Second")),
+            models = listOf(RadioOption("m1", "Model 1")),
+            voices = listOf(RadioOption("en", "English sample")),
+            effectiveModel = "m1", cloud = true)
+        compose.setContent { LingXiTheme { BotVoiceEditor(initial, {}, catalog = { _, _ -> catalog }) { selected.value = it } } }
+        compose.onNodeWithTag("bots.voice.pick.voice").performScrollTo().performClick()
+        compose.onNodeWithText("English sample").performClick()
+        compose.onNodeWithText("Model 1").assertExists()
+        compose.onNodeWithTag("bots.voice.pick.profile").performScrollTo().performClick()
+        compose.onNodeWithText("Second").performClick()
+        compose.onNodeWithText("English sample").assertDoesNotExist()
+        compose.onNodeWithTag("bots.voice.apply").performScrollTo().performClick()
+        compose.runOnIdle { assertEquals(initial.copy(profile = "account.two"), selected.value) }
     }
 
     @Test fun botVoiceEditorAppliesOnlyTheSelectedLocalOutput() {

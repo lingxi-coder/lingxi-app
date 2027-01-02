@@ -39,8 +39,10 @@ internal fun PersonalBotEditor(
     skills: List<String> = emptyList(),
     sources: List<Pair<String, String>> = emptyList(),
     skillInfo: Map<String, BotSkillInfo> = emptyMap(),
+    onReload: (() -> Unit)? = null,
 ) {
     val profile = draft.profile
+    var confirmingReload by remember { mutableStateOf(false) }
     var choosingModel by remember { mutableStateOf(false) }
     var editingAccess by remember { mutableStateOf(false) }
     var editingVoice by remember { mutableStateOf(false) }
@@ -49,7 +51,7 @@ internal fun PersonalBotEditor(
     var choosingSkills by remember { mutableStateOf(false) }
     Column(Modifier.widthIn(max = 640.dp).fillMaxSize().testTag("bots.personal.form")) {
         PageTopBar(stringResource(if (draft.expected == null) R.string.local_bot_new else R.string.local_bot_edit), onBack) {
-            TextButton(onClick = onSave, enabled = !busy, modifier = Modifier.testTag("bots.personal.save")) {
+            TextButton(onClick = onSave, enabled = !busy && onReload == null && (draft.expected == null || draft.dirty), modifier = Modifier.testTag("bots.personal.save")) {
                 Text(stringResource(when {
                     draft.install != null -> R.string.local_bot_market_install
                     draft.expected == null -> R.string.common_create
@@ -58,7 +60,22 @@ internal fun PersonalBotEditor(
             }
         }
         if (busy) Text(stringResource(R.string.local_bot_saving), Modifier.padding(horizontal = 16.dp))
-        if (error != null) Text(stringResource(error), Modifier.padding(horizontal = 16.dp),
+        if (onReload != null) {
+            Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                Text(stringResource(R.string.bot_edit_changed), Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                TextButton(onClick = { confirmingReload = true }, enabled = !busy,
+                    modifier = Modifier.testTag("bots.edit.reload")) { Text(stringResource(R.string.bot_edit_reload)) }
+            }
+            if (confirmingReload) AlertDialog(
+                onDismissRequest = { confirmingReload = false },
+                title = { Text(stringResource(R.string.bot_edit_reload)) },
+                text = { Text(stringResource(R.string.bot_edit_reload_hint)) },
+                confirmButton = { TextButton(onClick = { confirmingReload = false; onReload() }) {
+                    Text(stringResource(R.string.bot_edit_reload))
+                } },
+                dismissButton = { TextButton(onClick = { confirmingReload = false }) { Text(stringResource(R.string.cron_keep_editing)) } },
+            )
+        } else if (error != null) Text(stringResource(error), Modifier.padding(horizontal = 16.dp),
             color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {

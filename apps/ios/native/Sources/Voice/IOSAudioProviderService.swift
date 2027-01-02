@@ -600,6 +600,21 @@ final class IOSAudioProviderService {
         _ = await (input, output, live)
     }
 
+    /// Look up an explicit Bot speech selection without publishing it as the app's current route.
+    func speechCatalog(for snapshot: AudioConfigurationSnapshot) async throws -> IOSAudioCloudCapability {
+        let binding = snapshot.configuration.speech.cloud
+        guard snapshot.configuration.speech.source == .provider, binding.binding == "explicit_profile",
+              let profile = binding.profileId, !profile.isEmpty else { throw AudioServiceFailure.unavailable }
+        let host = try obtainHost(binding: binding)
+        let route = try route(for: binding, owner: nil, revision: snapshot.revision)
+        let revision = ProviderRepository.shared.syncRevision
+        let request = try requestJSON(binding: binding, kind: "speech", operationID: UUID().uuidString.lowercased(),
+                                      snapshot: snapshot, timeoutBudgetMs: 5_000)
+        let response = try await preview(host: host, request: request, route: route)
+        guard revision == ProviderRepository.shared.syncRevision else { throw CancellationError() }
+        return try Self.parseCapability(response, kind: .speech, profileID: profile, request: request)
+    }
+
     private func refreshOperation(_ kind: AudioProviderKind, snapshot: AudioConfigurationSnapshot, epoch: UInt64, version: UInt64) async {
         let binding = Self.binding(for: kind, configuration: snapshot.configuration)
         let profileID = profileID(for: binding)

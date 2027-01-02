@@ -3,6 +3,8 @@ package com.lingxi.code.bots
 import com.lingxi.code.conversation.ConversationSlashCommand
 import com.lingxi.code.model.SessionMode
 import com.lingxi.code.project.*
+import com.lingxi.code.settings.RadioOption
+import com.lingxi.code.voice.audio.*
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -50,6 +52,62 @@ class BotParityTest {
     }
 
     private fun chat(id: String) = ProjectSessionSummary(id, id, 1, "", 1, SessionMode.Code)
+
+    @Test fun historyFindsOlderMatchesWithoutEnablingRevokedConversations() {
+        val folder = BotHistoryFolder(BotChatFolder("owner", "a"), "Ledger", true)
+        val chats = (1..7).map { chat("report $it") }
+        val groups = listOf(BotHistoryGroup(null, chats), BotHistoryGroup(folder, chats),
+            BotHistoryGroup(null, chats, removed = true))
+        val collapsed = botHistoryWindow(groups, "  ", false)
+        assertEquals(listOf(5, 5, 7), collapsed.groups.map { it.chats.size })
+        assertEquals(4, collapsed.hidden)
+        assertEquals(groups, botHistoryWindow(groups, "", true).groups)
+        val result = botHistoryWindow(groups, " REPORT 7 ", false)
+        assertTrue(result.groups.last().removed)
+        assertFalse(result.expandable)
+        assertTrue(result.groups.all { it.chats == listOf(chats.last()) })
+        assertEquals(listOf(groups[1]), botHistoryWindow(groups, "ledger", false).groups)
+        assertTrue(botHistoryWindow(groups, "missing", true).groups.isEmpty())
+    }
+
+    @Test fun reloadRequiresAChangedVersionOfTheSameBotAndResetsTheDraft() {
+        val draft = PersonalBotDraft(record, name = "pending")
+        val changed = record.copy(personalBot = record.personalBot!!.copy(revision = 5, memory = "updated"))
+        for (invalid in listOf(null, record, changed.copy(id = "other"), changed.copy(createdAtEpochMillis = 13),
+            changed.copy(personalBot = null))) assertNull(draft.replacement(invalid))
+        val reloaded = requireNotNull(draft.replacement(changed))
+        assertEquals(changed, reloaded.expected)
+        assertEquals("updated", reloaded.profile.memory)
+        assertFalse(reloaded.dirty)
+        assertTrue(draft.dirty)
+    }
+
+    @Test fun voiceCatalogPinsTheDefaultModelAndRejectsStaleOrBlockedChoices() {
+        val draft = BotVoice("voice", "provider", profile = "account.1")
+        val profiles = listOf(RadioOption("account.1", "One"))
+        fun voice(id: String, model: String, profile: String) =
+            ProviderAudioVoice(AudioVoiceSelection(AudioSource.PROVIDER, id, model, profile), id)
+        val ready = ProviderAudioCapability(true, "ready", null, draft.profile, "test", "v1", listOf("v1", "v2"),
+            listOf(voice("ok", "v1", draft.profile), voice("other", "v1", "account.2"), voice("wrong", "v2", draft.profile)))
+        val options = BotVoiceCatalog.provider(draft, profiles, ready)
+        assertEquals(listOf("ok"), options.voices.map { it.value })
+        val selected = options.select(draft, "ok")
+        assertEquals("v1", selected.model)
+        assertFalse(options.missing(selected))
+        assertEquals(draft.profile, selected.resolved(AudioConfigurationV4()).speech.cloud.profileId)
+        assertEquals(draft, selected.selectModel(""))
+        assertEquals("", selected.selectProfile("account.2").voice)
+        assertEquals(selected, selected.selectProfile(selected.profile))
+        assertEquals(draft, options.select(draft, "wrong"))
+        for (bad in listOf(ready.copy(profileId = "other"), ready.copy(accountIssue = AudioAccountIssue.Quota),
+            ready.copy(modelId = "v2"), ready.copy(modelIds = listOf("v2")))) {
+            assertTrue(BotVoiceCatalog.provider(selected, profiles, bad).missing(selected))
+        }
+        assertTrue(BotVoiceCatalog.provider(selected, emptyList(), ready).unavailable)
+        val blocked = ready.copy(accountIssue = AudioAccountIssue.Quota)
+        assertEquals(AudioAccountIssue.Quota, BotVoiceCatalog.provider(selected, profiles, blocked).issue)
+        assertNull(BotVoiceCatalog.provider(selected, profiles, blocked.copy(profileId = "account.other")).issue)
+    }
 
     @Test fun historyGroupsInFolderOrderWithoutCopyingPathsOrJoiningByLabel() {
         val a = BotHistoryFolder(BotChatFolder("owner", "a"), "Work", true)

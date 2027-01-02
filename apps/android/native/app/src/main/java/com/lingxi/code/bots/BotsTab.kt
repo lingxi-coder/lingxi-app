@@ -555,7 +555,7 @@ internal fun BotsRootContent(
                 icon = Icons.Outlined.Computer,
             )
             else -> {
-                BotSearch(search, onSearch)
+                BotSearch(search, onSearch = onSearch)
                 BotsTree(rows, hostsError, creating, errors, actions, listState, Modifier.fillMaxSize())
             }
         }
@@ -563,9 +563,9 @@ internal fun BotsRootContent(
 }
 
 @Composable
-internal fun BotSearch(query: String, onSearch: (String) -> Unit) {
+internal fun BotSearch(query: String, history: Boolean = false, onSearch: (String) -> Unit) {
     val palette = LocalPalette.current
-    val prompt = stringResource(R.string.mobile_bots_search)
+    val prompt = stringResource(if (history) R.string.bot_history_search else R.string.mobile_bots_search)
     var focused by remember { mutableStateOf(false) }
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 8.dp)
@@ -578,7 +578,7 @@ internal fun BotSearch(query: String, onSearch: (String) -> Unit) {
             value = query, onValueChange = onSearch, singleLine = true,
             textStyle = MaterialTheme.typography.bodyMedium.copy(color = palette.text), cursorBrush = SolidColor(palette.accent),
             modifier = Modifier.weight(1f).heightIn(min = 48.dp).onFocusChanged { focused = it.isFocused }
-                .semantics { contentDescription = prompt }.testTag("bots.search"),
+                .semantics { contentDescription = prompt }.testTag(if (history) "bots.history.search" else "bots.search"),
             decorationBox = { field ->
                 Box(contentAlignment = Alignment.CenterStart) {
                     if (query.isEmpty()) Text(prompt, color = palette.text4, style = MaterialTheme.typography.bodyMedium, maxLines = 1)

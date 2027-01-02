@@ -70,10 +70,15 @@ class PersonalBotDelegationTest {
             if (calls.size == 1) "answer" else "private summary"
         }
         assertNotNull(id)
+        assertEquals(BotTaskBoard.Impact(0, 1), board.impact("uid", source.id, state))
+        assertEquals(BotTaskBoard.Impact(1, 0), board.impact("uid", target.id, state))
+        assertNull(board.impact("other", source.id, state))
+        assertNull(board.impact("uid", target.id, state.copy(projects = listOf(second))))
         assertNull(board.start(this, "uid", request, emptyList(), { true }, { null }) { _, _, _ -> "duplicate" })
         yield()
         val row = board.rows.value.single()
         assertEquals(BotTaskBoard.Phase.DONE, row.phase)
+        assertNull(board.impact("uid", source.id, state))
         assertTrue(row.visible("uid", source.id, state))
         assertTrue(row.visible("uid", target.id, state))
         assertFalse(row.visible("other", source.id, state))

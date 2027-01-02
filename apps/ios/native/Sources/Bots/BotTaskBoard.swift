@@ -37,6 +37,18 @@ final class BotTaskBoard {
         func privateSummary(_ bot: String) -> String? { request.source.id == bot ? summary : nil }
     }
 
+    struct Impact: Equatable {
+        let received: Int
+        let sent: Int
+    }
+
+    func impact(uid: String, bot: String, records: [ProjectRecord]) -> Impact? {
+        let active = rows.filter { $0.active && $0.visible(uid: uid, bot: bot, records: records) }
+        guard !active.isEmpty else { return nil }
+        let received = active.filter { $0.request.target.id == bot }.count
+        return Impact(received: received, sent: active.count - received)
+    }
+
     static let shared = BotTaskBoard()
     private(set) var rows = [Row]()
     @ObservationIgnored private var jobs = [UUID: Task<Void, Never>]()

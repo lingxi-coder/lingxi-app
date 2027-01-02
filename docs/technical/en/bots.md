@@ -20,7 +20,7 @@ You can also write a prompt or import just one Markdown file. Save the Bot and r
 
 To rename a private skill, open it, change the command name and save the Bot. Its files stay in place. Select the new name again for automatic use. Existing memory files open in a read-only preview. Choose Edit memory to change the text. Search memory files by name or description.
 
-Open Bot voice to choose automatic read-aloud, text only or the app setting. You can preview a system voice, an installed offline model or a configured provider. Cloud speech sends spoken text to the provider and uses normal speed. Save the voice settings and then save the Bot. Other Bots keep their own settings.
+Open Bot voice to choose automatic read-aloud, text only or the app setting. Choose a system voice, an installed offline model or a provider and account. Search the voice list by name, ID or language. Changing accounts clears the previous model and voice. Choosing a different model clears the voice. You can stop a preview at any time. Cloud speech sends spoken text to the provider and uses normal speed. Save the voice settings and then save the Bot. Other Bots keep their own settings.
 
 On mobile, open Authorized folders in a saved Bot. Add a read-only or writable folder with the system picker. This device remembers the grant for your account and this Bot. Choose Make read-only to stop writes, select the folder again with Add writable folder to upgrade, or choose Revoke access to disconnect it.
 
@@ -38,13 +38,13 @@ The mobile network sandbox is on by default. Add an exact domain or a wildcard s
 
 In Authorized folders, select a folder and choose Start a chat in this workspace. Review or change the draft before sending. This Code chat can list and read supported text files throughout that folder. The model receives the file names and content it reads. Check the original and proposed text before approving a write. If the file changes, read it again. Reopen the chat in Bot history to continue. Revoking or replacing the grant disconnects the folder from that chat.
 
-Bot history groups chats by workspace. Start another chat from a folder heading. A label change keeps the history together. Revoking or replacing a grant moves the affected chats to a separate group. A new grant for the same folder does not reconnect them.
+Bot history groups chats by workspace and initially shows the five most recent chats in each active group. Expand the list or search by title or folder name to find older chats. Start another chat from a folder heading. A label change keeps the history together. Revoking or replacing a grant moves the affected chats to a separate group. A new grant for the same folder does not reconnect them.
 
 In a local Bot chat, the Bot can suggest a folder or another Bot for a task. Choose Review in Bots on the card. You can decline, select an actual folder with the system picker or review a delegation before sending. A write request can be granted read-only access. Pending requests expire after 24 hours or an app restart. Declining blocks the same request for ten minutes.
 
 Open Auto-memory files on the Bot to review, edit or delete Markdown notes in its default project memory folder. If a note changed while open, reopen it before saving. Check the links in MEMORY.md after deleting a note. You can still edit long-term memory separately in the Bot editor.
 
-Each Bot on this device has its own Code project. Open the Bot to start or resume a conversation. Choose Scheduled Tasks to review and edit this Bot’s tasks, or create a new one. Changes take effect when the engine starts again. Deleting the Bot removes its profile and saved instructions. The project, files and past conversations stay in Code. Check Scheduled Tasks separately for any tasks you want to stop.
+Each Bot on this device has its own Code project. Open the Bot to start or resume a conversation. Choose Scheduled Tasks to review and edit this Bot’s tasks, or create a new one. Changes take effect when the engine starts again. If another edit was saved first, choose Load latest settings and confirm to discard your draft. Deleting the Bot stops its active incoming and outgoing delegations and removes its profile and saved instructions. The project, files and past conversations stay in Code. Check Scheduled Tasks separately for any tasks you want to stop.
 
 Local Bots stay on this device and use your configured model providers. To use a Bot hosted on a paired computer, switch to Bots → Remote Controllers.
 

@@ -342,6 +342,15 @@
     <string name="bot_catalog_limit">This would exceed 128 skills. Narrow the filter.</string>
     <string name="bot_note_edit">Edit memory</string>
     <string name="bot_catalog_rename_hint">Renaming keeps the files. Approve the new command separately for automatic use.</string>
+    <string name="bot_history_search">Search chats or folders</string>
+    <string name="bot_edit_changed">This Bot was updated elsewhere.</string>
+    <string name="bot_edit_reload">Load latest settings</string>
+    <string name="bot_edit_reload_hint">Discard this draft and load the saved persona, memory and permissions?</string>
+    <string name="bot_remove_tasks">Deleting this Bot will also stop its active delegations.</string>
+    <string name="bot_voice_choice">Voice</string>
+    <string name="bot_voice_missing">Selection unavailable. Check the account, installed models or voice.</string>
+    <string name="bot_voice_manual">Enter IDs manually</string>
+    <string name="bot_voice_search">Search by name, ID or language</string>
     <string name="local_bot_market_install">Install on this device</string>
     <string name="local_bot_market_install_hint">Review the persona, skill text and license. Next, choose which skills can run automatically and add any read-only reference text. Installation starts when you save.</string>
     <string name="local_bot_market_verify_failed">Couldn’t verify this release or its files. Try again or open it on Desktop.</string>

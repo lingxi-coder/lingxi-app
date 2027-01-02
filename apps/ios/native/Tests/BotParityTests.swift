@@ -14,6 +14,76 @@ final class BotParityTests: XCTestCase {
         return record
     }
 
+    @MainActor func testHistorySearchIncludesHiddenAndRevokedRowsWithoutChangingGrants() {
+        let folder = BotFolder(id: "a", owner: "owner", name: "Ledger", writable: true, bookmark: Data())
+        let chats = (1...7).map { index in
+            var row = chat()
+            row.title = "Report \(index)"
+            return row
+        }
+        let groups = [BotHistoryGroup(id: .home, chats: chats),
+                      BotHistoryGroup(id: .folder("a"), folder: BotHistoryFolder(folder), chats: chats),
+                      BotHistoryGroup(id: .removed, chats: chats)]
+        let collapsed = BotHistoryWindow(groups, query: " ", expanded: false)
+        XCTAssertEqual(collapsed.groups.map { $0.chats.count }, [5, 5, 7])
+        XCTAssertEqual(collapsed.hidden, 4)
+        XCTAssertEqual(BotHistoryWindow(groups, query: "", expanded: true).groups[1].chats, chats)
+        let result = BotHistoryWindow(groups, query: "  report 7 ", expanded: false)
+        XCTAssertEqual(result.groups.last?.id, .removed)
+        XCTAssertFalse(result.expandable)
+        XCTAssertTrue(result.groups.allSatisfy { $0.chats == [chats[6]] })
+        XCTAssertEqual(BotHistoryWindow(groups, query: "ledger", expanded: false).groups.map(\.id), [.folder("a")])
+        XCTAssertTrue(BotHistoryWindow(groups, query: "missing", expanded: true).groups.isEmpty)
+    }
+
+    @MainActor func testDraftReloadRejectsReplacementAndRestoresSavedPermissionsAndMemory() throws {
+        var draft = PersonalBotDraft(expected: record())
+        draft.name = "pending"
+        var changed = record()
+        changed.personalBot?.revision = 5
+        changed.personalBot?.memory = "updated"
+        var deleted = changed
+        deleted.personalBot = nil
+        XCTAssertNil(draft.replacement(nil))
+        for unrelated in [record(), record("two"), record(created: 10), deleted] {
+            XCTAssertNil(draft.replacement(unrelated))
+        }
+        let reloaded = try XCTUnwrap(draft.replacement(changed))
+        XCTAssertEqual(reloaded.profile.memory, "updated")
+        XCTAssertEqual(reloaded.expected, changed)
+        XCTAssertEqual(reloaded.profileForSave, changed.personalBot)
+        XCTAssertEqual(draft.name, "pending")
+    }
+
+    func testVoiceCatalogScopesNamedVoiceToModelAndRejectsStaleResponses() {
+        var voice = BotVoice(reply: "voice", source: "provider", profile: "account.one")
+        func response(_ profile: String, _ model: String) -> IOSAudioCloudCapability {
+            let route = AudioProviderCapability(profileId: profile, providerId: "test", kind: .speech,
+                supported: true, readiness: "ready", defaultModelId: model, modelIds: ["v1", "v2"])
+            return IOSAudioCloudCapability(maxDurationSeconds: nil, route: route, voices: ["demo", "demo"], reason: nil)
+        }
+        let ready = response(voice.profile, "v1")
+        let options = BotVoiceCatalog.provider(voice, capability: ready)
+        XCTAssertEqual(options.voices.map(\.id), ["demo"])
+        options.select("unknown", for: &voice)
+        XCTAssertTrue(voice.voice.isEmpty)
+        options.select("demo", for: &voice)
+        XCTAssertEqual(voice.model, "v1")
+        XCTAssertFalse(options.missing(voice))
+        var blocked = ready
+        blocked.accountIssue = .quota
+        XCTAssertEqual(BotVoiceCatalog.provider(voice, capability: blocked).issue, .quota)
+        for result in [blocked, response(voice.profile, "v2"), response("account.two", "v1"), response(voice.profile, "unknown")] {
+            XCTAssertTrue(BotVoiceCatalog.provider(voice, capability: result).missing(voice))
+        }
+        voice.selectProfile("account.one")
+        XCTAssertEqual(voice.voice, "demo")
+        voice.selectModel("v2")
+        XCTAssertTrue(voice.voice.isEmpty)
+        voice.selectProfile("account.two")
+        XCTAssertEqual(voice, BotVoice(reply: "voice", source: "provider", profile: "account.two"))
+    }
+
     func testReverseLookupChecksBuildAccountVersionAndOrdering() {
         var normal = record("normal")
         normal.personalBot = nil

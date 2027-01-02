@@ -623,10 +623,14 @@ class MainActivity : ComponentActivity() {
                         account = account.user,
                         privateChatsBadge = inbox.badge,
                         bots = { body ->
-                            com.lingxi.code.bots.BotsTab(
-                                tabState.botsRequest, tabState::onBotsRequestHandled, body, tabState,
-                                desktopProjectStore, settingsState.accountModelAvailability,
-                            )
+                            androidx.compose.runtime.CompositionLocalProvider(
+                                com.lingxi.code.bots.LocalBotVoiceSettings provides settingsStore,
+                            ) {
+                                com.lingxi.code.bots.BotsTab(
+                                    tabState.botsRequest, tabState::onBotsRequestHandled, body, tabState,
+                                    desktopProjectStore, settingsState.accountModelAvailability,
+                                )
+                            }
                         },
                         messages = { body ->
                             com.lingxi.code.friends.FriendsTab(tabState.friendsRequest, tabState::onFriendsRequestHandled, { root ->

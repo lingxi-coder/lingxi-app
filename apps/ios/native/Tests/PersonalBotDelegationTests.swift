@@ -57,10 +57,15 @@ final class PersonalBotDelegationTests: XCTestCase {
             })
         }
         let id = try XCTUnwrap(submit())
+        XCTAssertEqual(board.impact(uid: "a", bot: source.id, records: records), .init(received: 0, sent: 1))
+        XCTAssertEqual(board.impact(uid: "a", bot: peer.id, records: records), .init(received: 1, sent: 0))
+        XCTAssertNil(board.impact(uid: "b", bot: source.id, records: records))
+        XCTAssertNil(board.impact(uid: "a", bot: peer.id, records: [peer]))
         XCTAssertNil(submit())
         for _ in 0..<100 where board.rows.first?.active == true { await Task.yield() }
         let row = try XCTUnwrap(board.rows.first)
         XCTAssertEqual(row.phase, .completed)
+        XCTAssertNil(board.impact(uid: "a", bot: source.id, records: records))
         XCTAssertEqual(row.privateSummary(source.id), "private summary")
         XCTAssertNil(row.privateSummary(peer.id))
         XCTAssertTrue(row.visible(uid: "a", bot: peer.id, records: records))

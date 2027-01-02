@@ -50,11 +50,41 @@ struct BotHistoryGroup: Identifiable {
     }
 }
 
+/// Filter only the loaded history. Never resolve bookmarks on each keystroke.
+struct BotHistoryWindow {
+    let groups: [BotHistoryGroup]
+    let hidden: Int
+    let expandable: Bool
+
+    init(_ all: [BotHistoryGroup], query: String, expanded: Bool) {
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        var extra = 0
+        groups = all.compactMap { group in
+            var result = group
+            if !term.isEmpty {
+                if group.folder?.name.localizedStandardContains(term) != true {
+                    result.chats = group.chats.filter { $0.title.localizedStandardContains(term) }
+                }
+                if result.chats.isEmpty { return nil }
+            } else if group.id != .removed && group.chats.count > 5 {
+                extra += group.chats.count - 5
+                if !expanded { result.chats = Array(group.chats.prefix(5)) }
+            }
+            return result
+        }
+        hidden = expanded ? 0 : extra
+        expandable = extra > 0
+    }
+}
+
 struct BotChatHistory<Row: View>: View {
     let record: ProjectRecord
     let chats: [ProjectSessionSummary]
     let newChat: (@MainActor (String, BotChatFolder) -> Void)?
+    var directoryQuery = ""
     @ViewBuilder let row: (ProjectSessionSummary) -> Row
+    @State private var search = ""
+    @State private var expanded = false
     @State private var groups: [BotHistoryGroup] = []
     @State private var loadedOwner: String?
     @State private var failed = false
@@ -77,7 +107,22 @@ struct BotChatHistory<Row: View>: View {
                     } else { ProgressView() }
                 }
             } else {
-                ForEach(groups) { group in
+                let window = BotHistoryWindow(groups, query: search, expanded: expanded)
+                if !chats.isEmpty || !search.isEmpty {
+                    Section {
+                        HStack {
+                            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                            TextField("bot_history_search", text: $search)
+                                .autocorrectionDisabled().accessibilityIdentifier("bots.history.search")
+                            if !search.isEmpty {
+                                Button("drawer_clear_search_a11y", systemImage: "xmark.circle.fill") { search = "" }
+                                    .labelStyle(.iconOnly).buttonStyle(.borderless)
+                            }
+                        }
+                        if window.groups.isEmpty { Text("local_bot_no_results").foregroundStyle(.secondary) }
+                    }
+                }
+                ForEach(window.groups) { group in
                     Section {
                         if let folder = group.folder, let newChat {
                             Button { newChat(record.id, folder.reference) } label: {
@@ -100,7 +145,21 @@ struct BotChatHistory<Row: View>: View {
                         else { Text("local_bot_chats") }
                     }
                 }
+                if window.expandable {
+                    Section {
+                        Button { expanded.toggle() } label: {
+                            if expanded { Text("chat_tool_show_less") }
+                            else { Text("mobile_bots_show_more \(window.hidden)") }
+                        }
+                        .accessibilityIdentifier("bots.history.expand")
+                    }
+                }
             }
+        }
+        .onChange(of: directoryQuery, initial: true) { _, value in
+            let term = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            search = record.name.localizedStandardContains(term) ||
+                record.personalBot?.description.localizedStandardContains(term) == true ? "" : term
         }
         .task(id: Load(owner: owner, sessions: chats, generation: generation)) {
             failed = false

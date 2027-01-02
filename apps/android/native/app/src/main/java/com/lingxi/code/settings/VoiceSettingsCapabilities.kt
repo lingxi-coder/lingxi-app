@@ -424,7 +424,7 @@ internal fun rememberVoiceCapability(
     }
 }
 
-private suspend fun readSystemTtsSnapshot(context: Context): Pair<List<VoiceOption>, String> {
+internal suspend fun readSystemTtsSnapshot(context: Context): Pair<List<VoiceOption>, String> {
     val tts = awaitTts(context)
     return try {
         val defaultVoiceName = tts.defaultVoice?.name

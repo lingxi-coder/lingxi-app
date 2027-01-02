@@ -60,6 +60,10 @@ use remote_control_client::version::HEARTBEAT_INTERVAL;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
+#[path = "remote/desktop.rs"]
+mod desktop;
+pub use desktop::{BotDesktopGrant, BotDesktopStateFfi};
+
 /// Largest image the desktop accepts in a prompt.
 const MAX_PROMPT_IMAGE_BYTES: usize = 2 * 1024 * 1024;
 
@@ -2017,6 +2021,7 @@ fn file_error(message: String) -> RemoteFfiError {
 }
 
 struct Core {
+    desktops: tokio_util::sync::CancellationToken,
     runtime: tokio::runtime::Handle,
     parts: Parts,
     out: OutSender,
@@ -2049,6 +2054,7 @@ impl Core {
         // UniFFI frees objects synchronously on the foreign caller's thread.
         // Session/tunnel shutdown may spawn async cleanup even from deinit.
         let _runtime = self.runtime.enter();
+        self.desktops.cancel();
         self.delivery.abort();
         for task in self.file_tasks.lock().expect("file tasks").values() {
             task.cancel.cancel();
@@ -2161,6 +2167,7 @@ impl RemoteControlCore {
         let tunnel_memory = Arc::new(TunnelMemory::new(Arc::clone(&parts.clock)));
         Self {
             core: Arc::new(Core {
+                desktops: tokio_util::sync::CancellationToken::new(),
                 runtime: tokio::runtime::Handle::current(),
                 parts,
                 out,

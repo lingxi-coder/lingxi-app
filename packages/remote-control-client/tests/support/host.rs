@@ -35,6 +35,8 @@ pub struct HostConfig {
     pub downgrade: bool,
     /// Compute a different pairing code for `pending_approval`.
     pub wrong_pairing_code: bool,
+    /// Simulate a host that skips the per-grant confirmation.
+    pub skip_pairing: bool,
     /// Sign answers with this key instead of the host key.
     pub sign_with: Option<Arc<IdentityKey>>,
     /// Fail `initialize` with this error.
@@ -54,6 +56,7 @@ impl Default for HostConfig {
             reject: None,
             downgrade: false,
             wrong_pairing_code: false,
+            skip_pairing: false,
             sign_with: None,
             initialize_error: None,
             initialize_hangs: false,
@@ -129,7 +132,8 @@ impl RequestHandler for HostHandler {
                     return Err(RpcError::code(RemoteErrorCode::UpgradeRequired));
                 }
                 let device_id = self.offer.draft.device.id.clone();
-                let known = self.shared.known.lock().unwrap().contains(&device_id);
+                let known =
+                    config.skip_pairing || self.shared.known.lock().unwrap().contains(&device_id);
                 let result = if known {
                     InitializeResult::Approved { host: host_info() }
                 } else {

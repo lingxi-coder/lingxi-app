@@ -22,6 +22,10 @@ To rename a private skill, open it, change the command name and save the Bot. It
 
 Open Bot voice to choose automatic read-aloud, text only or the app setting. Choose a system voice, an installed offline model or a provider and account. Search the voice list by name, ID or language. Changing accounts clears the previous model and voice. Choosing a different model clears the voice. You can stop a preview at any time. Cloud speech sends spoken text to the provider and uses normal speed. Save the voice settings and then save the Bot. Other Bots keep their own settings.
 
+In a saved Bot on mobile, open Device control. On a Mac signed in to the same account, enable Remote Control and Computer Use. Keep a Bot chat open with permission to control that Mac and accept remote requests. Select the online Mac on your phone. Check the pairing code on both devices before approving each connection on the Mac. This grant applies only to the selected Bot and Mac.
+
+Review the task and the executing Bot before starting. Observe only is on by default. Screen content may reach the model on the Mac and appear in its chat. Confirm the task and any requested actions on the Mac and check the result there. Stop requests cancellation. Wait for Stopped or check the Mac if the stop is unconfirmed. Revoking access, closing the page or leaving the app withdraws permission and requests a stop.
+
 On mobile, open Authorized folders in a saved Bot. Add a read-only or writable folder with the system picker. This device remembers the grant for your account and this Bot. Choose Make read-only to stop writes, select the folder again with Add writable folder to upgrade, or choose Revoke access to disconnect it.
 
 Select a UTF-8 text file up to 64 KiB. Ask Bot sends its relative path and contents to the selected model. In a writable folder, preview the complete edit and confirm before writing to the original. If the file changes, reopen it and generate a new preview. Team members and other Bots do not receive the folder grant.

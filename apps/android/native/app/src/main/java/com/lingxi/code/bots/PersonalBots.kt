@@ -129,6 +129,7 @@ internal fun PersonalBots(
                                 BotWorkspaceAction(selected, store, shell.localBotTurn) { folder ->
                                     shell.requestPersonalBot(selected.record.id, workspace = folder)
                                 }
+                                BotDesktopAction(selected.record, store)
                                 PersonalBotDelegationAction(selected, store, shell.localBotTurn)
                             },
                             onEdit = { shell.leavePersonalBot(); screen.edit(PersonalBotDraft(selected.record)) },

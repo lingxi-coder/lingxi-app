@@ -317,6 +317,9 @@ private struct PersonalBotDetail: View {
                     BotWorkspaceView(record: bot.project.record).id(bot.profile.revision)
                 } label: { Label("bot_access_title", systemImage: "folder.badge.person.crop") }
                 .accessibilityIdentifier("bots.local.workspaces")
+                #if canImport(harness_runtimeFFI)
+                BotDesktopAction(record: bot.project.record)
+                #endif
                 PersonalBotDelegationAction(bot: bot)
                 PersonalBotTeamAction(bot: bot)
                 PersonalBotMarketAction(bot: bot)

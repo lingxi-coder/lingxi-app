@@ -11,6 +11,7 @@ import com.lingxi.code.bots.BotsBadge
 import com.lingxi.code.bots.BotsRecorder
 import com.lingxi.code.bots.BotsStores
 import com.lingxi.code.bindings.android.AndroidRemoteControlClient
+import com.lingxi.code.bindings.android.BotDesktopGrantInterface
 import com.lingxi.code.bindings.android.AndroidRemoteBotsListener
 import com.lingxi.code.bindings.android.AndroidRemoteKeyStore
 import com.lingxi.code.bindings.android.AndroidRemoteListener
@@ -116,6 +117,9 @@ interface RemoteClientPort {
     suspend fun sendPromptWithFiles(sessionId: String, text: String, images: List<com.lingxi.code.bindings.android.RemotePromptImageFfi>, fileRefs: List<String>)
 
     fun setPushInstallationId(id: String?)
+    suspend fun botComputers(): List<RemoteHostFfi> = throw UnsupportedOperationException()
+    suspend fun grantBotDesktop(botId: String, name: String, host: RemoteHostFfi): BotDesktopGrantInterface =
+        throw UnsupportedOperationException()
     suspend fun watchHosts()
     suspend fun stopWatchingHosts()
     suspend fun connect(hostId: String)
@@ -382,6 +386,20 @@ class RemoteControlManager(
             if (uid != owner) throw CancellationException("remote account changed")
             binding?.takeIf { it.uid == owner }
         }.filterNotNull().first().client
+    }
+
+    // The device panel must not replace the regular viewer, its host watch or its stored pairing.
+    internal suspend fun botComputers(owner: String): List<RemoteHostFfi> =
+        client(owner).botComputers().also { check(account.uid.value == owner) }
+
+    internal suspend fun grantBotDesktop(owner: String, botId: String, name: String, host: RemoteHostFfi): BotDesktopGrantInterface {
+        val bound = client(owner)
+        val grant = bound.grantBotDesktop(botId, name, host)
+        if (account.uid.value != owner || mutableClient.value?.client !== bound) {
+            grant.revoke()
+            throw CancellationException("remote account changed")
+        }
+        return grant
     }
 
     /** Keep the list of computers current while the host list is shown. */
@@ -1114,6 +1132,9 @@ internal class FfiRemoteClientPort(private val client: AndroidRemoteControlClien
     override suspend fun sendPromptWithFiles(sessionId: String, text: String, images: List<com.lingxi.code.bindings.android.RemotePromptImageFfi>, fileRefs: List<String>) = client.sendPromptWithFiles(sessionId, text, images, fileRefs)
 
     override fun setPushInstallationId(id: String?) = client.setPushInstallationId(id)
+    override suspend fun botComputers() = client.listHosts()
+    override suspend fun grantBotDesktop(botId: String, name: String, host: RemoteHostFfi) =
+        client.grantBotDesktop(botId, name, host.hostId, host.name)
     override suspend fun watchHosts() = client.watchHosts()
     override suspend fun stopWatchingHosts() = client.stopWatchingHosts()
     override suspend fun connect(hostId: String) = client.connect(hostId)

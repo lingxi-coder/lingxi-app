@@ -541,6 +541,7 @@ impl DeliveryQueue {
 type Listeners = Mutex<Vec<(u64, Arc<dyn ConnectionListener>)>>;
 
 struct Inner {
+    desktop_only: bool,
     deps: ViewerConnectionDeps,
     tunnel_memory: Arc<TunnelMemory>,
     core: Mutex<Core>,
@@ -665,6 +666,22 @@ impl RemoteMediaControlChannel for AttemptMediaControl {
 impl ViewerConnection {
     /// Create a connection (not started). Must be called inside a Tokio runtime.
     pub fn new(deps: ViewerConnectionDeps) -> Self {
+        Self::build(deps, false)
+    }
+
+    /// A fresh identity and approval for each grant. The ordinary viewer's keys,
+    /// push registration, media callbacks and peer connector must never cross over.
+    pub(crate) fn desktop(mut deps: ViewerConnectionDeps) -> Self {
+        deps.keys = crate::device::MemoryViewerKeys::new();
+        deps.peers = None;
+        deps.force_tunnel = true;
+        deps.tunnel_memory = None;
+        deps.push_installation_id = None;
+        deps.media_offer_handler = None;
+        Self::build(deps, true)
+    }
+
+    fn build(deps: ViewerConnectionDeps, desktop_only: bool) -> Self {
         let tunnel_memory = deps
             .tunnel_memory
             .clone()
@@ -683,6 +700,7 @@ impl ViewerConnection {
         let (state_tx, _) = watch::channel(initial.clone());
         let (wake, mut receiver) = mpsc::channel(1);
         let inner = Arc::new(Inner {
+            desktop_only,
             deps,
             tunnel_memory,
             core: Mutex::new(Core {
@@ -797,6 +815,9 @@ impl ViewerConnection {
         params: Option<Value>,
         timeout: Option<Duration>,
     ) -> Result<Value, RpcError> {
+        if self.inner.desktop_only != (method == crate::desktop::METHOD) {
+            return Err(RpcError::code(RemoteErrorCode::Forbidden));
+        }
         match self.inner.live_rpc() {
             Some(rpc) if !rpc.is_closed() => rpc.request(method, params, timeout).await,
             _ => Err(RpcError::new(RemoteErrorCode::Closed, "not connected")),
@@ -1133,7 +1154,7 @@ impl Inner {
         }
         core.delivery.discard_held();
         core.failures += 1;
-        if failure.auto && core.failures <= MAX_AUTO_ATTEMPTS {
+        if !self.desktop_only && failure.auto && core.failures <= MAX_AUTO_ATTEMPTS {
             let delay = backoff_ms(core.failures, self.deps.random.as_ref());
             core.current.phase = ConnectionPhase::Reconnecting;
             core.current.retry_at = Some(self.deps.clock.now_ms() + delay);
@@ -1752,7 +1773,7 @@ impl Inner {
         let (approval_tx, approval_rx) = oneshot::channel();
         a.data.lock().expect("attempt").approval_tx = Some(approval_tx);
 
-        let params = serde_json::to_value(InitializeParams {
+        let mut params = serde_json::to_value(InitializeParams {
             protocol: REMOTE_PROTOCOL_MAJOR,
             client_protocol_version: client_protocol_major(),
             app: RemoteAppInfo {
@@ -1777,6 +1798,10 @@ impl Inner {
             push_installation_id: deps.push_installation_id.clone(),
         })
         .expect("initialize params serialize");
+        if self.desktop_only {
+            // Only the RPC role changes. The signed offer still names the actual mobile OS.
+            params["app"]["platform"] = Value::from("bot-desktop");
+        }
         // Before `initialize` has an answer, a dead direct link is the direct path's
         // fault; afterwards it is not.
         let direct = chosen == TransportKind::Webrtc;
@@ -1834,6 +1859,9 @@ impl Inner {
         };
 
         let host = match init {
+            InitializeResult::Approved { .. } if self.desktop_only => {
+                return Err(failed(FailureKind::PairingCodeMismatch, None, false));
+            }
             InitializeResult::Approved { host } => host,
             InitializeResult::PendingApproval {
                 pairing_code: theirs,
@@ -1960,6 +1988,7 @@ impl Inner {
                     )));
                 }
             }
+            _ if self.desktop_only && method != crate::desktop::STATE => {}
             _ => {
                 let bytes =
                     std::mem::size_of::<Notification>() + method.len() + payload_bytes(&params);

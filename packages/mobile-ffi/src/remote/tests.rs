@@ -3677,3 +3677,6 @@ async fn disconnect_during_repair_without_an_active_host_prevents_a_late_connect
         "a cancelled repair cannot reconnect a closed client"
     );
 }
+
+#[path = "desktop_tests.rs"]
+mod desktop_tests;

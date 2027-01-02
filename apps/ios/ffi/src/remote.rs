@@ -159,6 +159,19 @@ impl IosRemoteControlClient {
         self.inner.set_push_installation_id(id)
     }
 
+    /// Dial an isolated, explicitly authorized Bot desktop without replacing the viewer.
+    pub async fn grant_bot_desktop(
+        &self,
+        bot_id: String,
+        bot_name: String,
+        host_id: String,
+        host_name: String,
+    ) -> Result<Arc<BotDesktopGrant>, RemoteFfiError> {
+        self.inner
+            .grant_bot_desktop(bot_id, bot_name, host_id, host_name)
+            .await
+    }
+
     /// Read the user's computers once, with their online state.
     pub async fn list_hosts(&self) -> Result<Vec<RemoteHostFfi>, RemoteFfiError> {
         self.inner.list_hosts().await

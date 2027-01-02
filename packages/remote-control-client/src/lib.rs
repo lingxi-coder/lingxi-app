@@ -12,6 +12,7 @@
 pub mod clock;
 pub mod connection;
 pub mod decode;
+pub mod desktop;
 pub mod device;
 mod direct;
 pub mod encoding;

@@ -32,8 +32,9 @@ class NativeHostTests(unittest.TestCase):
                 return
             if "build-for-testing" in command:
                 self.assertEqual(kwargs, {"cwd": ci.IOS, "check": True, "timeout": 45 * 60})
-                self.assertEqual(resolutions, [command[2:-6]])
-                self.assertEqual(command[-6:-2], [
+                self.assertEqual(resolutions, [command[2:-7]])
+                self.assertEqual(command[-7:-2], [
+                    "-quiet",
                     "-jobs", "2", "OTHER_SWIFT_FLAGS=$(inherited) -driver-batch-size-limit 12",
                     "COMPILER_INDEX_STORE_ENABLE=NO",
                 ])
@@ -48,12 +49,21 @@ class NativeHostTests(unittest.TestCase):
                 (root / "App.xctestrun").write_bytes(plistlib.dumps(run_file))
                 return
             if command[0] == "xcrun":
+                if command[2] == "shutdown":
+                    self.assertEqual(command, ["xcrun", "simctl", "shutdown", "sim"])
+                    seen.append("shutdown")
+                    return
                 self.assertEqual(command, ["xcrun", "simctl", "bootstatus", "sim", "-b"])
                 self.assertEqual(len(self.builds), 1)
                 self.assertEqual(seen, [])
                 seen.append("boot")
                 return
             path = Path(command[command.index("-xctestrun") + 1])
+            if path.name == "Regressions.xctestrun":
+                self.assertIn(f"-skip-testing:{ci.IOS_GOAL_TEST}", command)
+                self.assertEqual(command[command.index("-parallel-testing-enabled") + 1], "NO")
+                self.assertEqual(command[command.index("-test-timeouts-enabled") + 1], "YES")
+                self.assertEqual(command[command.index("-default-test-execution-time-allowance") + 1], "600")
             spec = plistlib.loads(path.read_bytes())
             targets = ([spec[unit_target], spec["AppUITests"]] if flat else
                        spec["TestConfigurations"][0]["TestTargets"])
@@ -84,7 +94,10 @@ class NativeHostTests(unittest.TestCase):
                     self.assertEqual(output.read_text(), "previous=kept\n" + ("resolved=true\n" if resolved else ""))
 
     def test_boot_after_build_for_paired_suites(self):
-        self.assertEqual(self.run_suite(False, paired=True), ["boot", "http://127.0.0.1:1234", None])
+        with patch.dict(os.environ, GITHUB_ACTIONS="true"):
+            self.assertEqual(self.run_suite(False, paired=True), ["boot", "http://127.0.0.1:1234", "shutdown", None])
+        with patch.dict(os.environ, GITHUB_ACTIONS="false"):
+            self.assertEqual(self.run_suite(False, paired=True), ["boot", "http://127.0.0.1:1234", None])
 
     def test_stalled_download_reuses_project_and_budget(self):
         errors = [subprocess.TimeoutExpired("xcodebuild", 2700),

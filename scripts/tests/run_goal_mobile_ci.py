@@ -450,7 +450,7 @@ def ios(address, simulator, include_regressions, regressions_only=False, regress
         print("Building iOS test bundles", flush=True)
         # Bound both Xcode's target scheduling and each Swift driver's frontend
         # fan-out. The simulator tests consume products, not the IDE index.
-        subprocess.run(["xcodebuild", "build-for-testing", *project,
+        subprocess.run(["xcodebuild", "build-for-testing", *project, "-quiet",
                         "-jobs", "2", "OTHER_SWIFT_FLAGS=$(inherited) -driver-batch-size-limit 12",
                         "COMPILER_INDEX_STORE_ENABLE=NO",
                         "-disableAutomaticPackageResolution", "-skipPackageUpdates"],
@@ -484,6 +484,8 @@ def ios(address, simulator, include_regressions, regressions_only=False, regress
         regression_command = [*command[:-1], f"platform=iOS Simulator,id={regression_simulator or simulator}"]
         regressions = [
             *regression_command, "-xctestrun", str(regression_file), f"-skip-testing:{IOS_GOAL_TEST}",
+            "-parallel-testing-enabled", "NO",
+            "-test-timeouts-enabled", "YES", "-default-test-execution-time-allowance", "600",
             "-resultBundlePath", str(Path(tmp) / "regressions.xcresult"),
         ]
         if regressions_only:
@@ -495,6 +497,7 @@ def ios(address, simulator, include_regressions, regressions_only=False, regress
         with goal_run_file.open("wb") as output:
             plistlib.dump(test_run, output)
         try:
+            print("Running iOS Goal", flush=True)
             goal = run_goal([
                 *command, "-xctestrun", str(goal_run_file),
                 "-parallel-testing-enabled", "NO", f"-only-testing:{IOS_GOAL_TEST}",
@@ -503,6 +506,14 @@ def ios(address, simulator, include_regressions, regressions_only=False, regress
             verify_ios_goal(result, goal)
         finally:
             if include_regressions:
+                # Release the dedicated Goal device before starting the regression
+                # device. A second booted simulator and XCTest clones compete for RAM.
+                if regression_simulator and regression_simulator != simulator and os.environ.get("GITHUB_ACTIONS") == "true":
+                    try:
+                        subprocess.run(["xcrun", "simctl", "shutdown", simulator], check=False, timeout=120)
+                    except subprocess.TimeoutExpired:
+                        print("Goal simulator shutdown timed out; continuing with regressions", flush=True)
+                print("Running iOS regressions", flush=True)
                 regression_result = subprocess.run(regressions, cwd=IOS, check=False)
         if include_regressions:
             regression_result.check_returncode()
